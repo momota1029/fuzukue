@@ -3,8 +3,9 @@
 mod feed;
 mod install;
 mod release;
+mod serve_feed;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
@@ -213,6 +214,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             Protocol::parse(string(index + 1)?)?,
         )))
     };
+    let toryos = |start| -> Result<Vec<Protocol>> {
+        (start..args.len()).map(|index| Protocol::parse(string(index)?)).collect()
+    };
     match (op.to_str(), args.len()) {
         (Some("keygen"), 2) => release::keygen(path(0), path(1)),
         (Some("package"), 4) => release::package(path(0), string(1)?, path(2), path(3)),
@@ -227,7 +231,11 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         ),
         (Some("init"), 4) => install::init(path(0), path(1), path(2), string(3)?),
         (Some("apply"), 3 | 5) => install::apply(path(0), path(1), string(2)?, peer(3)?),
+        (Some("apply-apps"), 4..) => install::apply_apps(path(0), path(1), string(2)?, &toryos(3)?),
+        (Some("apply-client"), 4) => install::apply_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?),
         (Some("revert"), 1 | 3) => install::revert(path(0), peer(1)?),
+        (Some("revert-apps"), 2..) => install::revert_apps(path(0), &toryos(1)?),
+        (Some("revert-client"), 2) => install::revert_client(path(0), Protocol::parse(string(1)?)?),
         (Some("protocol"), 2) => {
             let value = install::protocol(path(0), Role::parse(string(1)?)?)?;
             println!("{}:{}:{}", value.current, value.min, value.max);
@@ -243,12 +251,20 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         }
         (Some("run"), n) if n >= 2 => install::run(path(0), &args[1..]),
         (Some("launch-client"), n) if n >= 1 => install::launch_client(path(0), &args[1..]),
+        (Some("follow-client"), 5..) => install::follow_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?, &args[4..]),
         (Some("server-path"), 1) => {
             println!("{}", install::server_path(path(0))?.display());
             Ok(())
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+/// Serve published update files over a dedicated loopback or Tailscale listener.
+pub async fn serve_feed(args: &[std::ffi::OsString]) -> Result<()> {
+    let [root, address] = args else { bail!("{USAGE}") };
+    let address = address.to_str().context("invalid feed address")?.parse()?;
+    serve_feed::serve(Path::new(root), address).await
 }
 
 /// Read the last committed local update state for protocol reporting.
@@ -260,12 +276,18 @@ const USAGE: &str = "usage: toryo update <command>
   keygen PRIVATE PUBLIC
   package SOURCE REVISION BIN OUTPUT
   publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE CHANNEL SEQUENCE PRIVATE
+  serve-feed FEED LISTEN_ADDRESS
   init INSTALL FEED PUBLIC CHANNEL
   apply INSTALL FEED CHANNEL [COMPONENT PEER_CURRENT:PEER_MIN:PEER_MAX]
+  apply-apps INSTALL FEED CHANNEL TORYO_CURRENT:TORYO_MIN:TORYO_MAX [...]
+  apply-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX
   revert INSTALL [COMPONENT PEER_CURRENT:PEER_MIN:PEER_MAX]
+  revert-apps INSTALL TORYO_CURRENT:TORYO_MIN:TORYO_MAX [...]
+  revert-client INSTALL SERVER_CURRENT:SERVER_MIN:SERVER_MAX
   protocol INSTALL COMPONENT
   idle INSTALL
   status INSTALL
   run INSTALL COMMAND [ARGS...]
   launch-client INSTALL [ARGS...]
+  follow-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX ADDRESS [ARGS...]
   server-path INSTALL";

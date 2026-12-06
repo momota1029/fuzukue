@@ -8,6 +8,7 @@ param(
     [string]$RemoteUpdateAddress = '127.0.0.1',
     [ValidateRange(1024, 65535)]
     [int]$RemoteUpdatePort = 49965,
+    [switch]$KeepToryo,
     [switch]$EnableGitWatch
 )
 
@@ -29,6 +30,7 @@ if (!(Test-Path -LiteralPath $powerShell -PathType Leaf)) { throw "Missing $powe
 # Windows filenames cannot contain a double quote, so each path can be quoted as one argument.
 $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -NoClient -DeskAdapter {2} -RemoteUpdate -RemoteUpdateAddress {3} -RemoteUpdatePort {4}' -f
     $supervisor, $root, $DeskAdapter, $RemoteUpdateAddress, $RemoteUpdatePort
+if ($KeepToryo) { $arguments += ' -KeepToryo' }
 if ($EnableGitWatch) { $arguments += ' -EnableGitWatch' }
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($linkPath)

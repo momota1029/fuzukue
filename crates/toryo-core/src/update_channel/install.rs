@@ -208,9 +208,10 @@ fn plan(
     Ok(steps)
 }
 
-fn check_peer(versions: &Versions, peer: Option<(Role, Protocol)>) -> Result<()> {
-    if let Some((role, _)) =
-        peer.filter(|(role, protocol)| !versions[role].protocol.compatible(*protocol))
+fn check_peers(versions: &Versions, peers: &[(Role, Protocol)]) -> Result<()> {
+    if let Some((role, _)) = peers
+        .iter()
+        .find(|(role, protocol)| !versions[role].protocol.compatible(*protocol))
     {
         bail!(
             "{} would be incompatible with its other-OS neighbour",
@@ -230,9 +231,33 @@ pub(super) fn apply(
     name: &str,
     peer: Option<(Role, Protocol)>,
 ) -> Result<()> {
+    apply_roles(root, feed, name, peer.as_slice(), &ORDER)
+}
+
+pub(super) fn apply_apps(
+    root: &Path,
+    feed: &Path,
+    name: &str,
+    toryos: &[Protocol],
+) -> Result<()> {
+    let peers: Vec<_> = toryos.iter().map(|&peer| (Role::Server, peer)).collect();
+    apply_roles(root, feed, name, &peers, &ORDER[1..])
+}
+
+pub(super) fn apply_client(root: &Path, feed: &Path, name: &str, server: Protocol) -> Result<()> {
+    apply_roles(root, feed, name, &[(Role::Client, server)], &[Role::Client])
+}
+
+fn apply_roles(
+    root: &Path,
+    feed: &Path,
+    name: &str,
+    peers: &[(Role, Protocol)],
+    roles: &[Role],
+) -> Result<()> {
     let _lock = exclusive(root)?;
     let mut state = load(root)?;
-    let result = apply_locked(root, feed, name, peer, &mut state);
+    let result = apply_locked(root, feed, name, peers, roles, &mut state);
     record_failure(root, result)
 }
 
@@ -240,7 +265,8 @@ fn apply_locked(
     root: &Path,
     feed: &Path,
     name: &str,
-    peer: Option<(Role, Protocol)>,
+    peers: &[(Role, Protocol)],
+    roles: &[Role],
     state: &mut State,
 ) -> Result<()> {
     if state.channel != name {
@@ -249,7 +275,9 @@ fn apply_locked(
     if let Some(transaction) = &state.transaction {
         match transaction.kind {
             Change::Apply => {
-                check_peer(&transaction.target, peer)?;
+                ensure!(transaction.order.iter().all(|role| roles.contains(role)),
+                    "resume the pending whole-installation update while its Toryo is stopped");
+                check_peers(&transaction.target, peers)?;
                 return finish(root, state);
             }
             Change::Revert => bail!("resume the pending manual revert first"),
@@ -266,9 +294,13 @@ fn apply_locked(
         {
             bail!("channel changed without advancing its sequence");
         }
-        check_peer(&state.current, peer)?;
-        state.failure = None;
-        return write_json(&state_path(root), &state);
+        if state.held.as_ref() == Some(&channel.revision)
+            || roles.iter().all(|role| state.current[role].revision == channel.revision)
+        {
+            check_peers(&state.current, peers)?;
+            state.failure = None;
+            return write_json(&state_path(root), &state);
+        }
     }
     if state.held.as_ref() == Some(&channel.revision) {
         bail!("this revision is held after manual rollback");
@@ -283,9 +315,13 @@ fn apply_locked(
             bail!("a known revision has changed contents");
         }
     }
-    let target = cohort((&release, &channel).into());
-    check_peer(&target, peer)?;
-    let order = plan(&state.current, &target, ORDER)?;
+    let version: Version = (&release, &channel).into();
+    let mut target = state.current.clone();
+    for &role in roles {
+        target.insert(role, version.clone());
+    }
+    check_peers(&target, peers)?;
+    let order = plan(&state.current, &target, roles.iter().copied())?;
     if order.is_empty() {
         advance(state, channel);
         return write_json(&state_path(root), &state);
@@ -311,45 +347,62 @@ fn advance(state: &mut State, channel: release::Channel) {
 }
 
 pub(super) fn revert(root: &Path, peer: Option<(Role, Protocol)>) -> Result<()> {
+    revert_roles(root, peer.as_slice(), &ORDER)
+}
+
+pub(super) fn revert_apps(root: &Path, toryos: &[Protocol]) -> Result<()> {
+    let peers: Vec<_> = toryos.iter().map(|&peer| (Role::Server, peer)).collect();
+    revert_roles(root, &peers, &ORDER[1..])
+}
+
+pub(super) fn revert_client(root: &Path, server: Protocol) -> Result<()> {
+    revert_roles(root, &[(Role::Client, server)], &[Role::Client])
+}
+
+fn revert_roles(root: &Path, peers: &[(Role, Protocol)], roles: &[Role]) -> Result<()> {
     let _lock = exclusive(root)?;
     let mut state = load(root)?;
-    let result = revert_locked(root, peer, &mut state);
+    let result = revert_locked(root, peers, roles, &mut state);
     record_failure(root, result)
 }
 
-fn revert_locked(root: &Path, peer: Option<(Role, Protocol)>, state: &mut State) -> Result<()> {
+fn revert_locked(
+    root: &Path,
+    peers: &[(Role, Protocol)],
+    roles: &[Role],
+    state: &mut State,
+) -> Result<()> {
     if let Some(transaction) = state
         .transaction
         .as_ref()
         .filter(|t| matches!(t.kind, Change::Revert))
     {
-        check_peer(&transaction.target, peer)?;
+        ensure!(transaction.order.iter().all(|role| roles.contains(role)),
+            "resume the pending whole-installation rollback while its Toryo is stopped");
+        check_peers(&transaction.target, peers)?;
         return finish(root, state);
     }
     if state.transaction.is_none()
         && state.previous.is_none()
         && state.held.as_ref() == Some(&state.channel_revision)
     {
-        check_peer(&state.current, peer)?;
+        check_peers(&state.current, peers)?;
         state.failure = None;
         return write_json(&state_path(root), &state);
     }
-    let (target, held) = if let Some(transaction) = &state.transaction {
-        (
-            transaction.before.clone(),
-            transaction.target[&Role::Toryo].revision.clone(),
-        )
+    let before = if let Some(transaction) = &state.transaction {
+        ensure!(transaction.order.iter().all(|role| roles.contains(role)),
+            "revert the pending whole-installation update while its Toryo is stopped");
+        &transaction.before
     } else {
-        (
-            state
-                .previous
-                .clone()
-                .context("there is no previous update to revert")?,
-            state.current[&Role::Toryo].revision.clone(),
-        )
+        state.previous.as_ref().context("there is no previous update to revert")?
     };
-    let order = plan(&state.current, &target, ORDER.into_iter().rev())?;
-    check_peer(&target, peer)?;
+    let mut target = state.current.clone();
+    for &role in roles {
+        target.insert(role, before[&role].clone());
+    }
+    let order = plan(&state.current, &target, roles.iter().rev().copied())?;
+    check_peers(&target, peers)?;
     check_installed(root, &target)?;
     state.transaction = Some(Transaction {
         kind: Change::Revert,
@@ -358,7 +411,7 @@ fn revert_locked(root: &Path, peer: Option<(Role, Protocol)>, state: &mut State)
         before: state.current.clone(),
         target,
     });
-    state.held = Some(held);
+    state.held = Some(state.channel_revision.clone());
     state.failure = None;
     write_json(&state_path(root), &state)?;
     finish(root, state)
@@ -418,6 +471,30 @@ pub(super) fn launch_client(root: &Path, args: &[std::ffi::OsString]) -> Result<
     let client = installed(&root, Role::Client, &state.current[&Role::Client])
         .join(&Platform::native()?.files(Role::Client)[0]);
     run_child(Command::new(client), args, &root, &state)
+}
+
+/// Check the configured signed feed after a normally closed client releases its lease.
+pub(super) fn follow_client(
+    root: &Path,
+    feed: &Path,
+    name: &str,
+    server: Protocol,
+    args: &[std::ffi::OsString],
+) -> Result<()> {
+    loop {
+        let (root, lease, state) = launch_state(root)?;
+        let current = &state.current[&Role::Client];
+        check_peers(&state.current, &[(Role::Client, server)])?;
+        let client = installed(&root, Role::Client, current)
+            .join(&Platform::native()?.files(Role::Client)[0]);
+        run_child(Command::new(client), args, &root, &state)?;
+        drop(lease);
+
+        apply_client(&root, feed, name, server)?;
+        if load(&root)?.current[&Role::Client] == *current {
+            return Ok(());
+        }
+    }
 }
 
 pub(super) fn server_path(root: &Path) -> Result<PathBuf> {

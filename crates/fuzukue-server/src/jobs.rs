@@ -13,7 +13,10 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     time::Duration,
 };
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::{
+    sync::watch,
+    time::{MissedTickBehavior, interval},
+};
 use toryo_core::AgentOutcome;
 
 mod document_edits;
@@ -171,8 +174,8 @@ fn finish_desk(server: &Server, turn: &Turn, status: &str, mut events: Vec<Event
     server.checkpoint(turn, None, None, &events)
 }
 
-pub(crate) async fn run_worker(server: &Server, job: &WorkerJob) -> Result<()> {
-    let outcome = run_worker_job(server, job).await;
+pub(crate) async fn run_worker(server: &Server, job: &WorkerJob, pause: watch::Receiver<bool>) -> Result<()> {
+    let outcome = run_worker_job(server, job, pause).await;
     match outcome {
         Err(error) if error.downcast_ref::<RemoteError>().is_some() && !retry(&error) => {
             complete(server, job, "failed", &format!("{error:#}"), None, None, None)
@@ -181,7 +184,7 @@ pub(crate) async fn run_worker(server: &Server, job: &WorkerJob) -> Result<()> {
     }
 }
 
-async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
+async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver<bool>) -> Result<()> {
     let turn = server.store.worker_origin(job)?;
     let mut remote: Remote = if let Some(remote) = &job.remote {
         serde_json::from_str(remote)?
@@ -239,7 +242,9 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
         return integrate(server, job, &mut remote, &route, &remote_id).await;
     }
     if remote.publication_report.is_none() {
-        follow(server, &turn, job, &mut remote, &route, &remote_id).await?;
+        if !follow(server, &turn, job, &mut remote, &route, &remote_id, pause).await? {
+            return Ok(());
+        }
         let result = route
             .agent(json!({"op":"result","job":remote_id}), "agent_result")
             .await?;
@@ -524,8 +529,18 @@ async fn follow(
     remote: &mut Remote,
     route: &Toryo,
     remote_id: &str,
-) -> Result<()> {
+    mut pause: watch::Receiver<bool>,
+) -> Result<bool> {
+    if *pause.borrow() {
+        return Ok(false);
+    }
     let mut stream = route.events(remote_id, remote.after).await?;
+    let pause = async move {
+        if pause.wait_for(|&paused| paused).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(pause);
     let mut tick = interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut cancellation_sent = false;
@@ -541,6 +556,9 @@ async fn follow(
             tokio::pin!(read);
             loop {
                 tokio::select! {
+                    // Only detach at this read boundary. Worker input and its receipt
+                    // are processed in the same tick before we can detach.
+                    _ = &mut pause => return Ok(false),
                     reply = &mut read => break reply?,
                     status = &mut status_read => {
                         // The final result includes the full journal if a live status read fails.
@@ -589,7 +607,7 @@ async fn follow(
             }
         };
         if reply.kind == "end" {
-            return Ok(());
+            return Ok(true);
         }
         if reply.kind == "cursor_expired" {
             let toryo_core::local::ReplaySnapshot::Agent(snapshot) =
@@ -608,7 +626,7 @@ async fn follow(
                 remote.after = Some(cursor);
                 save(server, job, remote, &events)?;
             }
-            return Ok(());
+            return Ok(true);
         }
         let frame = reply.expect("agent_progress")?;
         let cursor = frame["cursor"].as_u64().context("Toryo omitted the event cursor")?;

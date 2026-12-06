@@ -25,7 +25,7 @@ pub(super) fn run(flag: &str, args: impl IntoIterator<Item = OsString>) -> Resul
     let state = call(address, request)?;
     match state {
         State::Idle => println!("No remote update has been requested."),
-        State::WaitingForIdle => println!("Update queued. Waiting for active work to finish. Check again with --update-status {address}."),
+        State::WaitingForIdle => println!("Update queued. Waiting for the server to reach a safe restart point. Check again with --update-status {address}."),
         State::Completed => println!("The update check completed and the server is running. The installation may already have been current."),
         State::Busy => bail!("Update deferred: managed processes still hold the update lease. Close the remaining managed processes and request the update again."),
         State::Failed => bail!("The update failed. Check the supervisor's remote-update.log for details."),

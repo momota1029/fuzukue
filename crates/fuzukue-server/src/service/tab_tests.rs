@@ -809,6 +809,12 @@ esac
         "job":"agent-fixture","after":null,"output":"Draft prepared",
     }).to_string()), &[])?;
     let job = server.store.active_workers()?.pop().context("Missing remote worker")?;
+    // An application update can detach from this persisted Toryo job before
+    // opening a new event reader. The next server still has the same receipt.
+    let (_pause_updates, paused) = watch::channel(true);
+    jobs::run_worker(&server, &job, paused).await?;
+    let detached = server.store.active_workers()?.pop().context("Detached worker was lost")?;
+    assert_eq!(detached.remote, job.remote);
     let server = Arc::new(server);
     let after = server.store.last_cursor(&thread)?.unwrap();
     let mut subscriber = connection(&server, json!({
@@ -824,7 +830,7 @@ esac
     };
     let (worker, live) = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        async { tokio::join!(jobs::run_worker(&server, &job), wait_for_milestone) },
+        async { tokio::join!(jobs::run_worker(&server, &job, watch::channel(false).1), wait_for_milestone) },
     ).await?;
     live?;
     assert!(worker.is_err());
@@ -840,7 +846,7 @@ esac
 
     let mut server = fixture(home.path())?;
     server.settings = toml::from_str(&config)?;
-    jobs::run_worker(&server, &state).await?;
+    jobs::run_worker(&server, &state, watch::channel(false).1).await?;
     let todos = server.store.todo_list(&thread, true)?;
     assert_eq!(todos[0].state, "done");
     assert!(todos[0].evidence.as_deref().unwrap().contains("snapshot-fixture"));
