@@ -201,3 +201,16 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
     assert_eq!(reply(&mut io).await?["type"], "error");
     Ok(())
 }
+
+#[tokio::test]
+async fn conversation_model_choices_report_claude_image_limit() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut server = fixture(home.path())?;
+    server.settings.desk.adapter = Some(toryo_core::AgentAdapter::Claude);
+    let thread = server.store.create("Claude desk")?;
+    let mut io = connect(Arc::new(server)).await?;
+    hello(&mut io, Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES])).await?;
+    request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":thread.id})).await?;
+    assert_eq!(reply(&mut io).await?["claude_image_limit"], fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT);
+    Ok(())
+}

@@ -604,7 +604,11 @@ impl Server {
                         }
                     }
                     Response::ConversationModelChoices {
-                        models, model: self.store.conversation_model(&thread_id)?, default,
+                        models,
+                        model: self.store.conversation_model(&thread_id)?,
+                        default,
+                        claude_image_limit: (self.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude))
+                            .then_some(fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT),
                     }
                 }
             }

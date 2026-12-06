@@ -85,7 +85,7 @@ impl ClaudeProcess {
     pub async fn image_content(path: &Path, media_type: &str, size: u64) -> Result<Option<Value>, String> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         if !matches!(media_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
-            || size > 5 * 1024 * 1024
+            || size > fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT
         {
             return Ok(None);
         }

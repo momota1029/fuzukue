@@ -12,6 +12,7 @@ pub use document_merge::preview_document_edit;
 /// Maximum raw bytes in one attachment transfer frame.
 pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
 pub const MAX_ATTACHMENT_SIZE: u64 = 50 * 1024 * 1024;
+pub const CLAUDE_IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
 pub const MAX_MESSAGE_ATTACHMENTS: usize = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -636,7 +637,13 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-    ConversationModelChoices { models: Vec<String>, model: Option<String>, default: String },
+    ConversationModelChoices {
+        models: Vec<String>,
+        model: Option<String>,
+        default: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_image_limit: Option<u64>,
+    },
     ConversationModel { model: Option<String>, default: String },
     DevelopmentEnvironmentAdded,
     ReferenceFolders { folders: Vec<ReferenceFolder> },

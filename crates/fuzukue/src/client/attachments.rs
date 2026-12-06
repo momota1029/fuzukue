@@ -406,6 +406,11 @@ impl Client {
                 let thread = thread.to_owned();
                 let retry_thread = thread.clone();
                 let token = file.token;
+                let claude_limit = self.chat_models.as_ref()
+                    .and_then(|models| models.as_ref().ok()?.claude_image_limit);
+                let warning = file.stored.as_ref().and_then(|stored| {
+                    claude_attachment_warning(stored, claude_limit, &self.locale)
+                });
                 h_flex()
                     .gap_1()
                     .px_2()
@@ -427,6 +432,7 @@ impl Client {
                     .children(file.error.as_ref().map(|error| {
                         div().max_w(px(300.)).text_xs().text_color(danger).child(error.clone())
                     }))
+                    .children(warning.map(|warning| div().max_w(px(300.)).text_xs().child(warning)))
                     .when(file.error.is_some(), |row| row.child(
                         Button::new(format!("retry-attachment-{token}"))
                             .label(retry)
@@ -618,6 +624,26 @@ async fn send_file(
     }
 }
 
+fn claude_attachment_warning(
+    file: &Attachment,
+    limit: Option<u64>,
+    locale: &fuzukue_i18n::Locale,
+) -> Option<String> {
+    let limit = limit?;
+    if !file.media_type.starts_with("image/") {
+        return None;
+    }
+    if !file.is_image() {
+        return Some(locale.text("fuzukue-client-claude-image-format").to_owned());
+    }
+    if file.size > limit {
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("limit", format!("{} MiB", limit / (1024 * 1024)));
+        return Some(locale.format("fuzukue-client-claude-image-size", &args));
+    }
+    None
+}
+
 fn check_upload_size(size: u64, locale: &fuzukue_i18n::Locale) -> Result<()> {
     if size > MAX_ATTACHMENT_SIZE {
         let mut args = fuzukue_i18n::FluentArgs::new();
@@ -805,4 +831,32 @@ fn open_local(path: PathBuf) -> Result<()> {
         "Windows could not open the attachment"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT;
+
+    #[test]
+    fn warns_about_claude_path_only_attachments() {
+        let locale = fuzukue_i18n::Locale::JAPANESE;
+        let limit = Some(CLAUDE_IMAGE_LIMIT);
+        let mut file = Attachment {
+            id: "fixture".into(),
+            thread_id: "thread".into(),
+            name: "screen.png".into(),
+            media_type: "image/png".into(),
+            size: CLAUDE_IMAGE_LIMIT,
+            uploaded_at: 0,
+        };
+        assert!(claude_attachment_warning(&file, limit, &locale).is_none());
+        file.size += 1;
+        assert!(claude_attachment_warning(&file, limit, &locale).unwrap().contains("5 MiB"));
+        assert!(claude_attachment_warning(&file, None, &locale).is_none());
+        file.media_type = "image/bmp".into();
+        assert!(claude_attachment_warning(&file, limit, &locale).unwrap().contains("形式"));
+        file.media_type = "text/plain".into();
+        assert!(claude_attachment_warning(&file, limit, &locale).is_none());
+    }
 }

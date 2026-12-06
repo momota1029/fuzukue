@@ -19,6 +19,7 @@ pub(super) struct ChatModels {
     pub(super) model: Option<String>,
     pub(super) default: String,
     pub(super) choices: Option<Vec<String>>,
+    pub(super) claude_image_limit: Option<u64>,
     workers: Vec<WorkerModel>,
 }
 
@@ -35,18 +36,18 @@ impl ChatModels {
         } else {
             Request::GetConversationModel { thread_id }
         };
-        let (model, default, choices) = match connection.exchange(&request).await? {
-            Response::ConversationModelChoices { models, model, default } if catalog => {
-                (model, default, Some(models))
+        let (model, default, choices, claude_image_limit) = match connection.exchange(&request).await? {
+            Response::ConversationModelChoices { models, model, default, claude_image_limit } if catalog => {
+                (model, default, Some(models), claude_image_limit)
             }
-            Response::ConversationModel { model, default } if !catalog => (model, default, None),
+            Response::ConversationModel { model, default } if !catalog => (model, default, None, None),
             response => return Err(unexpected(response)),
         };
         let workers = match connection.exchange(&Request::GetChatModels).await {
             Ok(Response::ChatModels { workers, .. }) => workers,
             _ => Vec::new(),
         };
-        Ok(Self { model, default, choices, workers })
+        Ok(Self { model, default, choices, claude_image_limit, workers })
     }
 }
 
@@ -199,6 +200,7 @@ mod tests {
             assert_eq!(result.current(), "saved");
             assert_eq!(result.default, "front");
             assert!(result.choices.is_none());
+            assert!(result.claude_image_limit.is_none());
             Ok::<_, anyhow::Error>(())
         }).unwrap();
     }
