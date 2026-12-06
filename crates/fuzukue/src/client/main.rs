@@ -413,7 +413,9 @@ impl Client {
     fn worker_answer(&self, draft: &Draft) -> Option<&Pending> {
         let transcript = self.transcript.as_ref()?;
         let target = draft.worker_answer.as_ref()?;
-        transcript.worker_prompts.values().find(|pending| &pending.id == target)
+        transcript.worker_prompts.values()
+            .map(|prompt| &prompt.pending)
+            .find(|pending| &pending.id == target)
     }
 
     fn pending_answer(&self, draft: &Draft) -> Option<&Pending> {
@@ -554,9 +556,9 @@ impl Client {
             .and_then(|transcript| transcript.worker_prompts.get(&index))
         else { return Vec::new() };
         let disabled = self.stream_error.is_some() || self.drafts[thread].action_pending;
-        match prompt.kind {
+        match prompt.pending.kind {
             PromptKind::Question => {
-                let prompt_id = prompt.id.clone();
+                let prompt_id = prompt.pending.id.clone();
                 vec![Button::new(format!("worker-answer-{index}"))
                     .label(self.locale.text("chat-answer"))
                     .ghost()
@@ -570,18 +572,22 @@ impl Client {
                         cx.notify();
                     }))]
             }
-            PromptKind::Approval => [("Approve", true), ("Decline", false)].into_iter().map(|(label, approved)| {
-                let thread = thread.clone();
-                let prompt_id = prompt.id.clone();
-                Button::new(format!("worker-{label}-{index}"))
-                    .label(label)
-                    .ghost()
-                    .xsmall()
-                    .disabled(disabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.approve_prompt(thread.clone(), prompt_id.clone(), approved, window, cx)
-                    }))
-            }).collect(),
+            PromptKind::Approval => [("Approve", true), ("Decline", false)].into_iter()
+                .filter(|(_, approved)| {
+                    prompt.approval_choices.as_ref().is_none_or(|choices| choices.contains(approved))
+                })
+                .map(|(label, approved)| {
+                    let thread = thread.clone();
+                    let prompt_id = prompt.pending.id.clone();
+                    Button::new(format!("worker-{label}-{index}"))
+                        .label(label)
+                        .ghost()
+                        .xsmall()
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.approve_prompt(thread.clone(), prompt_id.clone(), approved, window, cx)
+                        }))
+                }).collect(),
         }
     }
 

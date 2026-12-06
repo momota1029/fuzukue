@@ -6,7 +6,7 @@ use crate::{
     store::{DocumentPublication, Turn, WorkerJob},
 };
 use anyhow::{Context, Result, ensure};
-use fuzukue_server_protocol::{EventBody as Event, PublishedDocuments};
+use fuzukue_server_protocol::{EventBody as Event, PermissionMode, PublishedDocuments};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -346,7 +346,7 @@ async fn follow(
                     }
                     if let Some(prompt) = remote.prompts.front_mut() {
                         let was_sent = prompt.sent;
-                        let next = prompt.respond(server, turn, route, &remote.request, remote_id).await?;
+                        let next = prompt.respond(server, turn, route, &remote.request, remote_id, &job.id).await?;
                         if was_sent != prompt.sent || next.is_some() {
                             save(server, job, remote, &next.into_iter().collect::<Vec<_>>())?;
                         }
@@ -380,7 +380,7 @@ async fn follow(
             "Toryo progress cursor is not contiguous"
         );
         remote.after = Some(cursor);
-        let events = project_event(remote, &frame["event"])?;
+        let events = project_event(remote, &job.id, &frame["event"])?;
         save(server, job, remote, &events)?;
     }
 }
@@ -496,6 +496,10 @@ impl TestOutcome {
     }
 }
 
+fn worker_writable(route_writable: bool, mode: PermissionMode) -> bool {
+    route_writable && mode != PermissionMode::Plan
+}
+
 fn prepare(
     server: &Server,
     turn: &Turn,
@@ -546,13 +550,13 @@ fn prepare(
     let workspace = &route.project_workspace;
     let model = model.as_deref().unwrap_or(&route.project_model);
     let effort = effort.as_ref().or(route.project_effort.as_ref());
-    use fuzukue_server_protocol::PermissionMode;
     let plan = turn.permission_mode == PermissionMode::Plan;
-    let writable = route.writable && !matches!(turn.permission_mode, PermissionMode::Confirm | PermissionMode::Plan);
+    let confirm = turn.permission_mode == PermissionMode::Confirm;
+    let writable = worker_writable(route.writable, turn.permission_mode);
     let approval = if !writable {
         // Toryo cannot approve an escalation from a read-only grant.
         "elicitation_only"
-    } else if turn.permission_mode == PermissionMode::AllowAll {
+    } else if confirm || turn.permission_mode == PermissionMode::AllowAll {
         "untrusted"
     } else {
         "on_request"
@@ -567,6 +571,7 @@ fn prepare(
         "codex_approval":codex.then_some(approval),
         "plan":plan,
         "claude_prompts":!codex,
+        "claude_manual":!codex && writable && confirm,
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":writable && route.allow_network},
     });
     if !turn.attachments.is_empty() {
@@ -633,7 +638,7 @@ fn retry(error: &anyhow::Error) -> bool {
         .is_some_and(|error| matches!(error.kind(), "Unavailable" | "Forbidden" | "Pending"))
 }
 
-fn project_event(remote: &mut Remote, event: &Value) -> Result<Vec<Event>> {
+fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Event>> {
     let details = &event["details"];
     match event["type"].as_str() {
         Some("question") => {
@@ -641,7 +646,7 @@ fn project_event(remote: &mut Remote, event: &Value) -> Result<Vec<Event>> {
             let shown = remote
                 .prompts
                 .is_empty()
-                .then(|| prompt.event(&remote.request));
+                .then(|| prompt.event(&remote.request, job));
             remote.prompts.push_back(prompt);
             Ok(shown.into_iter().collect())
         }
@@ -665,7 +670,7 @@ fn project_event(remote: &mut Remote, event: &Value) -> Result<Vec<Event>> {
                     remote
                         .prompts
                         .front()
-                        .map(|prompt| prompt.event(&remote.request)),
+                        .map(|prompt| prompt.event(&remote.request, job)),
                 );
             }
             Ok(events)
@@ -725,6 +730,14 @@ fn text_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_and_read_only_routes_keep_their_read_only_grants() {
+        for mode in PermissionMode::LEVELS {
+            assert!(!worker_writable(false, mode));
+            assert_eq!(worker_writable(true, mode), mode != PermissionMode::Plan);
+        }
+    }
 
     fn test_item(status: &str, passed: bool, outcome: &str) -> Value {
         let report = json!({

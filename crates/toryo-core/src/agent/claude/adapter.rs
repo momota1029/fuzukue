@@ -274,6 +274,7 @@ impl ClaudeAdapter {
             resume: resume.map(str::to_owned),
             permission_mode: Some(match grant.mode {
                 Mode::ReadOnly => ClaudePermissionMode::Plan,
+                Mode::Writable if request.claude_manual => ClaudePermissionMode::Manual,
                 Mode::Writable => ClaudePermissionMode::AcceptEdits,
             }),
             restricted: !grant.allow_network,
@@ -393,7 +394,10 @@ impl Turn<'_> {
                 self.result.command,
                 process,
                 &frame,
-                stopping.is_none() && launch.permission_mode == Some(ClaudePermissionMode::AcceptEdits),
+                stopping.is_none() && matches!(
+                    launch.permission_mode,
+                    Some(ClaudePermissionMode::Manual | ClaudePermissionMode::AcceptEdits)
+                ),
             ).await? {
                 continue;
             }

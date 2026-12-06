@@ -259,25 +259,24 @@ impl Store {
             ensure!(changed == 1, "Worker job already finished");
             for event in events {
                 match event {
-                    EventBody::Approval { prompt_id, text } if job.auto_approve => {
+                    EventBody::WorkerPrompt { kind: PromptKind::Approval, prompt_id, text, approval_choices, .. }
+                        if job.auto_approve && approval_choices.as_ref().is_none_or(|choices| choices.contains(&true)) =>
+                    {
                         append(tx, &job.thread_id, &EventBody::AutoApproved {
                             text: format!("Worker · {text}"), prompt_id: Some(prompt_id.clone()),
                         })?;
                     }
-                    EventBody::Question { prompt_id, text } | EventBody::Approval { prompt_id, text } => {
-                        let (kind, status) = if matches!(event, EventBody::Question { .. }) {
-                            (PromptKind::Question, "needs_answer")
-                        } else {
-                            (PromptKind::Approval, "needs_approval")
+                    EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
+                        let status = match kind {
+                            PromptKind::Question => "needs_answer",
+                            PromptKind::Approval => "needs_approval",
                         };
-                        let kind_text = prompt_kind_text(&kind);
+                        let kind_text = prompt_kind_text(kind);
                         tx.execute(
                             "INSERT INTO worker_prompts(id, job_id, kind, text) VALUES (?1, ?2, ?3, ?4)",
                             params![prompt_id, job.id, kind_text, text],
                         )?;
-                        append(tx, &job.thread_id, &EventBody::WorkerPrompt {
-                            job_id: job.id.clone(), prompt_id: prompt_id.clone(), kind, text: text.clone(),
-                        })?;
+                        append(tx, &job.thread_id, event)?;
 
                         notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()))?;
                     }
@@ -389,6 +388,22 @@ pub(super) fn decide(
     kind: &PromptKind,
     event: &EventBody,
 ) -> Result<Action> {
+    if let EventBody::ApprovalDecided { approved, .. } = event {
+        let available: bool = tx.query_row(
+            "SELECT NOT EXISTS (
+                SELECT 1 FROM events
+                WHERE thread_id = ?1 AND json_extract(body, '$.type') = 'worker_prompt'
+                  AND json_extract(body, '$.prompt_id') = ?2
+                  AND json_type(body, '$.approval_choices') = 'array'
+                  AND NOT EXISTS (SELECT 1 FROM json_each(body, '$.approval_choices') WHERE value = ?3)
+            )",
+            params![thread, prompt, approved],
+            |row| row.get(0),
+        )?;
+        if !available {
+            return Ok(Action::Conflict);
+        }
+    }
     let changed = tx.execute(
         "UPDATE worker_prompts SET closed = 1 WHERE id = ?1 AND kind = ?2 AND closed = 0
          AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)",
@@ -489,7 +504,8 @@ mod tests {
         db.checkpoint_worker(
             job,
             Some(r#"{"after":4}"#),
-            &[EventBody::Question {
+            &[EventBody::WorkerPrompt {
+                job_id: job.id.clone(), kind: PromptKind::Question, approval_choices: None,
                 prompt_id: "worker-question".into(),
                 text: "Which option?".into(),
             }],
@@ -596,7 +612,7 @@ fn worker_inherits_approval_mode_while_event_turn_uses_current_selection() -> Re
     let path = dir.path().join("permissions.sqlite3");
     let db = Store::open(&path)?;
     let thread = db.create("Permissions")?.id;
-    assert_eq!(db.get(&thread)?.unwrap().permission_mode, PermissionMode::Confirm);
+    assert_eq!(db.get(&thread)?.unwrap().permission_mode, PermissionMode::AcceptEdits);
     assert!(matches!(db.set_permission_mode(&thread, PermissionMode::AllowAll)?, Action::Accepted(_)));
     db.admit(&thread, "message", "Delegate this")?;
     let turn = db.active_turn(&thread)?.unwrap();
@@ -610,11 +626,13 @@ fn worker_inherits_approval_mode_while_event_turn_uses_current_selection() -> Re
     let db = Store::open(&path)?;
     let job = db.active_workers()?.pop().unwrap();
     assert!(job.auto_approve);
-    db.checkpoint_worker(&job, None, &[EventBody::Approval {
+    db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
+        job_id: job.id.clone(), kind: PromptKind::Approval, approval_choices: None,
         prompt_id: "approval".into(), text: "Run command".into(),
     }])?;
     assert!(matches!(db.prompt_decision(&turn, "approval")?, Some(EventBody::AutoApproved { .. })));
-    db.checkpoint_worker(&job, None, &[EventBody::Question {
+    db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
+        job_id: job.id.clone(), kind: PromptKind::Question, approval_choices: None,
         prompt_id: "question".into(), text: "Which option?".into(),
     }])?;
     assert!(db.admit_external_events()?);

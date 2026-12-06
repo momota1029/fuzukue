@@ -62,6 +62,9 @@ pub struct AgentRequest {
     /// Forward Claude Code's native permission and question requests to the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_prompts: bool,
+    /// Use Claude Code's manual permission mode when the job grant is writable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_manual: bool,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
@@ -509,7 +512,7 @@ impl ToryoCore {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
             adapter: AgentAdapter::Codex, model, instruction: String::new(), attachments: Vec::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
-            plan: false, codex_approval: None, claude_prompts: false, fast,
+            plan: false, codex_approval: None, claude_prompts: false, claude_manual: false, fast,
             permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }

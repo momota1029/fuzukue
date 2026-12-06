@@ -88,8 +88,7 @@ pub(crate) fn call(server: &Server, thread: &str, name: &str, args: Value) -> Re
                 ensure!(generation.is_valid(), "Invalid document generation paths or main document");
                 let turn = store.active_turn(thread)?.context("No active desk turn")?;
                 ensure!(
-                    route.writable && !matches!(turn.permission_mode,
-                        fuzukue_server_protocol::PermissionMode::Confirm | fuzukue_server_protocol::PermissionMode::Plan),
+                    super::worker_writable(route.writable, turn.permission_mode),
                     "Document generation requires a writable workspace and permission mode"
                 );
             }

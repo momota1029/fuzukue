@@ -18,6 +18,11 @@ pub(crate) struct Line {
     pub(crate) attachments: Vec<Attachment>,
 }
 
+pub(crate) struct WorkerPrompt {
+    pub(crate) pending: Pending,
+    pub(crate) approval_choices: Option<Vec<bool>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Transcript {
     pub(crate) lines: Vec<Line>,
@@ -29,7 +34,7 @@ pub(crate) struct Transcript {
     locale: Option<Locale>,
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
-    pub(crate) worker_prompts: HashMap<usize, Pending>,
+    pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
     creation_ids: HashSet<String>,
@@ -147,7 +152,7 @@ impl Transcript {
                     self.push(Role::Status, text);
                 }
             }
-            EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
+            EventBody::WorkerPrompt { prompt_id, kind, text, approval_choices, .. } => {
                 let pending = Pending { id: prompt_id, kind };
 
                 let row = self.lines.len();
@@ -157,7 +162,7 @@ impl Transcript {
                 };
                 self.push(Role::Status, format!("{heading}: {text}"));
 
-                self.worker_prompts.insert(row, pending);
+                self.worker_prompts.insert(row, WorkerPrompt { pending, approval_choices });
             }
             EventBody::WorkerAnswered { prompt_id, text } => {
                 self.remove_worker_prompt(&prompt_id);
@@ -219,7 +224,7 @@ impl Transcript {
 
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
         let before = self.worker_prompts.len();
-        self.worker_prompts.retain(|_, prompt| prompt.id != id);
+        self.worker_prompts.retain(|_, prompt| prompt.pending.id != id);
         self.worker_prompts.len() != before
     }
 

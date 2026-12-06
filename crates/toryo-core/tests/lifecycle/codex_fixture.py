@@ -155,12 +155,12 @@ for line in sys.stdin:
                 emit(id=pending, method="item/tool/requestUserInput",
                      params={"threadId": "thread", "turnId": "turn", "itemId": "ask",
                              "isBlocking": True, "questions": [question]})
-            elif text in {"approval", "restricted approval", "file approval"}:
+            elif text in {"approval", "restricted approval", "file approval", "file rejection"}:
                 assert sandbox == ("read-only" if text == "approval" else "workspace-write")
                 pending = text
                 approval = {"threadId": "thread", "turnId": "turn", "itemId": "approval",
                             "startedAtMs": 0}
-                if text == "file approval":
+                if text in {"file approval", "file rejection"}:
                     emit(id=pending, method="item/fileChange/requestApproval", params=approval)
                 else:
                     approval["command"] = "true"
@@ -193,6 +193,9 @@ for line in sys.stdin:
                 assert request["error"]["code"] == -32601
             elif pending == "file approval":
                 assert request["result"] == {"decision": "accept"}
+                pathlib.Path("approved.txt").write_text("approved edit")
+            elif pending == "file rejection":
+                assert request["result"] == {"decision": "decline"}
             else:
                 assert request["result"] == {"decision": "decline"}
             notify("serverRequest/resolved", requestId=pending)

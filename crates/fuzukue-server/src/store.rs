@@ -669,10 +669,11 @@ fn decode_turn(row: TurnRow) -> Result<Turn> {
 }
 
 fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
+    let permission_mode = PermissionMode::default();
     let id = tx.query_row(
-        "INSERT INTO threads(id, title) VALUES ('thread-' || lower(hex(randomblob(16))), ?1)
-         RETURNING id",
-        [title],
+        "INSERT INTO threads(id, title, permission_mode)
+         VALUES ('thread-' || lower(hex(randomblob(16))), ?1, ?2) RETURNING id",
+        params![title, serde_json::to_string(&permission_mode)?],
         |row| row.get(0),
     )?;
     Ok(Thread {
@@ -680,7 +681,7 @@ fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
         title: title.to_owned(),
         active: false,
         pending: None,
-        permission_mode: PermissionMode::default(),
+        permission_mode,
         events: Vec::new(),
     })
 }
@@ -907,6 +908,31 @@ mod tests {
     }
 
     #[test]
+    fn new_threads_default_to_accept_edits_and_saved_modes_survive_reopen() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("permissions.sqlite3");
+        let db = Store::open(&path)?;
+        let default = db.create("Default")?;
+        assert_eq!(default.permission_mode, PermissionMode::AcceptEdits);
+        let mut saved = Vec::new();
+        for mode in PermissionMode::LEVELS {
+            let thread = db.create("Explicit choice")?;
+            db.set_permission_mode(&thread.id, mode)?;
+            saved.push((thread.id, mode));
+        }
+        drop(db);
+
+        let db = Store::open(&path)?;
+        saved.push((default.id, PermissionMode::AcceptEdits));
+        for (id, mode) in saved {
+            assert_eq!(db.get(&id)?.unwrap().permission_mode, mode);
+            db.admit(&id, "post", "Continue")?;
+            assert_eq!(db.active_turn(&id)?.unwrap().permission_mode, mode);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn desk_conversation_settings_survive_reopen_and_replacement() -> Result<()> {
         fn conversation(id: &str) -> Conversation {
             Conversation {
@@ -1068,8 +1094,13 @@ mod tests {
         drop(conn);
 
         let db = Store::open(&path)?;
-        assert_eq!(db.get(&id)?.unwrap().title, "existing");
+        let existing = db.get(&id)?.unwrap();
+        assert_eq!(existing.title, "existing");
+        assert_eq!(existing.permission_mode, PermissionMode::Confirm);
         assert_eq!(db.conversation(&id)?, None);
+        let new = db.create("new after migration")?;
+        assert_eq!(new.permission_mode, PermissionMode::AcceptEdits);
+        assert_eq!(db.get(&new.id)?.unwrap().permission_mode, PermissionMode::AcceptEdits);
         Ok(())
     }
 

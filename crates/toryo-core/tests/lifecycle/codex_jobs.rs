@@ -38,6 +38,7 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         plan: false,
         codex_approval: None,
         claude_prompts: false,
+        claude_manual: false,
         fast: false,
         permissions: grant(Mode::Writable),
     };
@@ -985,6 +986,7 @@ async fn codex_job_refuses_secret_questions_and_respects_native_approval_choices
             false,
         ),
         ("file approval", "item/fileChange/requestApproval", true),
+        ("file rejection", "item/fileChange/requestApproval", false),
     ] {
         input.instruction = instruction.into();
         let job = session
@@ -996,7 +998,7 @@ async fn codex_job_refuses_secret_questions_and_respects_native_approval_choices
         let mut events = session.agent_events(job.clone(), None);
         let (_, question) = question(&mut events).await;
         assert_eq!(question.method, method);
-        if !approve {
+        if instruction == "restricted approval" {
             assert_eq!(
                 session
                     .send_agent_input(
@@ -1022,15 +1024,12 @@ async fn codex_job_refuses_secret_questions_and_respects_native_approval_choices
             )
             .await
             .unwrap();
-        assert_eq!(
-            timeout(WAIT, session.agent_result(job.clone()))
-                .await
-                .unwrap()
-                .unwrap()
-                .job
-                .end,
-            JobEnd::Exit(0)
-        );
+        let result = timeout(WAIT, session.agent_result(job.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.job.end, JobEnd::Exit(0));
+        assert_eq!(result.job.changed, Some(approve));
         assert_eq!(
             session.agent_status(job).await.unwrap().inputs[&response.accepted.input],
             InputDelivery::Delivered

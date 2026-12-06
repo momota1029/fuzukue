@@ -87,7 +87,10 @@ def codex_fixture():
             assert params["sandbox"] in {"read-only", "workspace-write", "danger-full-access"}
             if approval_server is not None:
                 assert approval_server == {"command": "mock-mcp", "enabled": True}
-            assert params["approvalPolicy"] in {"untrusted", "on-request"}
+            assert params["approvalPolicy"] in ("untrusted", "on-request", {"granular": {
+                "mcp_elicitations": True, "rules": False, "sandbox_approval": False,
+                "request_permissions": False, "skill_approval": False,
+            }})
             assert params["approvalsReviewer"] == "user"
             assert Path(params["cwd"]) == Path.cwd()
             assert "RESIDENT-FIXTURE" in params["developerInstructions"]

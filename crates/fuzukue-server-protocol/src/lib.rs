@@ -35,8 +35,8 @@ impl Attachment {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
-    #[default]
     Confirm,
+    #[default]
     AcceptEdits,
     Plan,
     Auto,
@@ -486,6 +486,9 @@ pub enum EventBody {
         prompt_id: String,
         kind: PromptKind,
         text: String,
+        /// When present, only these one-shot approve/decline choices are available.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_choices: Option<Vec<bool>>,
     },
     WorkerAnswered {
         prompt_id: String,
