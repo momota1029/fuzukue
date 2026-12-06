@@ -1397,4 +1397,19 @@ mod dogfood_model_tests {
         assert_eq!(reopened.conversation_model(&first)?, None);
         Ok(())
     }
+
+    #[test]
+    fn dogfood_reference_folder_bookmarks_are_idempotent_and_survive_reopen() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let path = temporary.path().join("conversations.sqlite3");
+        let folder = fuzukue_server_protocol::ReferenceFolder {
+            toryo_id: "fixture".into(), path: "notes/references".into(),
+        };
+        let store = Store::open(&path)?;
+        store.add_reference_folder(&folder)?;
+        store.add_reference_folder(&folder)?;
+        drop(store);
+        assert_eq!(Store::open(&path)?.reference_folders()?, vec![folder]);
+        Ok(())
+    }
 }

@@ -228,7 +228,7 @@ impl Toryo {
                 EnvironmentConnection::Wsl { distro, user, socket } => {
                     let mut command = Command::new("wsl.exe");
                     command.args(["--distribution", distro, "--user", user, "--exec",
-                        "toryo-server", "--bridge", socket]);
+                        &self.bridge, "--bridge", socket]);
                     start_bridge(command, &frame).await
                 }
                 EnvironmentConnection::Address { address, socket } => {

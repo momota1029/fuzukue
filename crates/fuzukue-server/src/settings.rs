@@ -159,7 +159,7 @@ impl Settings {
             Err(error) => return Err(error.into()),
         };
         for environment in added {
-            let route = Self::environment_route(home, &environment)?;
+            let route = settings.environment_route(home, &environment)?;
             ensure!(hosts.insert(environment.name.clone()) && workspaces.insert(environment.name.clone()),
                 "Duplicate development environment");
             settings.added.get_mut().unwrap().push((environment, route));
@@ -205,7 +205,7 @@ impl Settings {
         self.workspaces().into_iter().find(|route| route.host == host)
     }
 
-    pub(crate) fn environment_route(home: &Path, environment: &DevelopmentEnvironment) -> Result<Toryo> {
+    pub(crate) fn environment_route(&self, home: &Path, environment: &DevelopmentEnvironment) -> Result<Toryo> {
         let path = |value: &str| !value.is_empty() && value.len() <= 4096 && !value.contains(['\0', '\r', '\n']);
         let identifier = |value: &str| !value.is_empty() && value.len() <= 128 && value.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
@@ -221,10 +221,16 @@ impl Settings {
                     || matches!(byte, b'.' | b'-' | b'_' | b'@')) && !address.is_empty()
                     && socket.starts_with('/') && path(socket), "Use an SSH host or user@host and an absolute socket path"),
         }
+        let bridge = match &environment.connection {
+            EnvironmentConnection::Wsl { distro, .. } => self.toryo.as_slice().iter()
+                .find(|route| route.distro == *distro && !route.bridge.is_empty())
+                .map_or_else(|| "toryo-server".to_owned(), |route| route.bridge.clone()),
+            _ => String::new(),
+        };
         Ok(Toryo {
             name: Some(environment.name.clone()), host: environment.name.clone(),
             management_directory: None, distro: String::new(), user: String::new(),
-            bridge: String::new(), socket: String::new(), connection: Some(environment.connection.clone()),
+            bridge, socket: String::new(), connection: Some(environment.connection.clone()),
             owner_key_file: home.join(&environment.owner_key_file), stdin_owner_key: None,
             _desk_workspace: None, _desk_snapshot: None, project_workspace: environment.project.clone(),
             project_model: environment.model.clone(), project_adapter: None, project_effort: None,
@@ -539,7 +545,7 @@ owner_key_file = "owner-key"
             owner_key_file: "owner-key".into(),
             connection: EnvironmentConnection::Address { address: "dev@example.invalid".into(), socket: "/var/run/toryo.sock".into() },
         };
-        let route = Settings::environment_route(home.path(), &environment)?;
+        let route = settings.environment_route(home.path(), &environment)?;
         settings.add_environment(home.path(), environment, route)?;
         assert_eq!(settings.workspace(None)?.name(), "original");
         assert_eq!(settings.workspace(Some("added"))?.project_workspace, "another-project");

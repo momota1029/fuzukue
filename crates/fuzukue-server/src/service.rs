@@ -375,7 +375,7 @@ impl Server {
                     send(&mut output, response).await?;
                 }
                 Ok(Request::AddDevelopmentEnvironment { environment }) => {
-                    let response = match Settings::environment_route(&self.home, &environment) {
+                    let response = match self.settings.environment_route(&self.home, &environment) {
                         Ok(route) => match route.agent(serde_json::json!({
                             "op":"list_files", "workspace":route.project_workspace, "relative_path":"",
                         }), "file_entries").await {
