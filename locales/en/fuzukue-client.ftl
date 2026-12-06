@@ -193,6 +193,17 @@ fuzukue-client-claude-image-size = Claude will receive the file path because the
 fuzukue-client-claude-image-format = Claude will receive the file path because this image format is unsupported.
 fuzukue-client-reduce-attachment = Attach smaller PNG
 
+fuzukue-client-sound-test = Test sound
+fuzukue-client-sound-watch = Alert stream
+fuzukue-client-sound-watch-ready = connected
+fuzukue-client-sound-watch-unsupported = unsupported by server
+fuzukue-client-sound-watch-reconnecting = reconnecting
+fuzukue-client-sound-watch-connecting = connecting
+fuzukue-client-sound-events = Alerts received since startup
+fuzukue-client-sound-playing = Requesting playback…
+fuzukue-client-sound-requested = Playback requested. Check whether you heard it.
+fuzukue-client-sound-failed = Playback request failed
+
 fuzukue-client-notification-sounds = Notification sounds
 fuzukue-client-notification-sounds-on = On
 fuzukue-client-notification-sounds-off = Off

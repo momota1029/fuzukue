@@ -250,6 +250,10 @@ impl Client {
             let settings = sounds.read(cx);
             let enabled = settings.enabled;
             let sound_error = settings.error.clone();
+            let watch_status = settings.watch_status;
+            let event_count = settings.event_count;
+            let playback = settings.playback.clone();
+            let test_sounds = sounds.clone();
             let sounds = sounds.clone();
             dialog
                 .title(locale.text("fuzukue-client-global-settings"))
@@ -300,6 +304,34 @@ impl Client {
                                         cx.notify();
                                     });
                                 })))
+                        .child(Button::new("test-notification-sound")
+                            .label(locale.text("fuzukue-client-sound-test"))
+                            .small()
+                            .on_click(move |_, window, cx| {
+                                test_sounds.update(cx, |setting, cx| setting.play(window, cx));
+                            }))
+                        .child(div().text_sm().child(format!("{}: {} · {}: {}",
+                            locale.text("fuzukue-client-sound-watch"),
+                            locale.text(match watch_status {
+                                super::alerts::WatchStatus::Ready => "fuzukue-client-sound-watch-ready",
+                                super::alerts::WatchStatus::Unsupported => "fuzukue-client-sound-watch-unsupported",
+                                super::alerts::WatchStatus::Reconnecting => "fuzukue-client-sound-watch-reconnecting",
+                                super::alerts::WatchStatus::Connecting => "fuzukue-client-sound-watch-connecting",
+                            }),
+                            locale.text("fuzukue-client-sound-events"), event_count)))
+                        .children(playback.map(|status| {
+                            use super::alerts::Playback;
+                            let feedback = div().id("notification-sound-feedback").text_sm();
+                            match status {
+                                #[cfg(target_os = "linux")]
+                                Playback::Playing => feedback.child(locale.text("fuzukue-client-sound-playing")),
+                                Playback::Requested => feedback.child(locale.text("fuzukue-client-sound-requested")),
+                                Playback::Failed(error) => feedback.text_color(cx.theme().danger).child(format!(
+                                    "{}: {error}",
+                                    locale.text("fuzukue-client-sound-failed"),
+                                )),
+                            }
+                        }))
                         .children(sound_error.map(|error| div().text_sm().text_color(cx.theme().danger).child(error)))
                         .child(div().child(locale.text("fuzukue-client-environments")))
                         .children(

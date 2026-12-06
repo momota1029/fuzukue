@@ -153,6 +153,11 @@ impl Runner {
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? != sounds_enabled);
         self.capture(cx, "notification-sounds.png")?;
+        self.click(cx, "test-notification-sound")?;
+        ensure!(self.update(cx, |view, _, cx| {
+            matches!(view.sound_setting.read(cx).playback, Some(super::alerts::Playback::Failed(_)))
+        })?);
+        self.capture(cx, "notification-sound-test.png")?;
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? == sounds_enabled);
         self.capture(cx, "dogfood-global-settings.png")?;

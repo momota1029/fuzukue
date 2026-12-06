@@ -193,6 +193,17 @@ fuzukue-client-claude-image-size = Claude の画像入力上限（{ $limit }）�
 fuzukue-client-claude-image-format = Claude の画像入力に対応しない形式のため、ファイルのパスを渡します。
 fuzukue-client-reduce-attachment = 縮小して添付
 
+fuzukue-client-sound-test = テスト再生
+fuzukue-client-sound-watch = 通知接続
+fuzukue-client-sound-watch-ready = 接続済み
+fuzukue-client-sound-watch-unsupported = サーバー非対応
+fuzukue-client-sound-watch-reconnecting = 再接続中
+fuzukue-client-sound-watch-connecting = 接続処理中
+fuzukue-client-sound-events = 起動後の通知受信数
+fuzukue-client-sound-playing = 再生を要求中…
+fuzukue-client-sound-requested = 再生を要求しました。音が聞こえたか確認してください。
+fuzukue-client-sound-failed = 再生要求に失敗しました
+
 fuzukue-client-notification-sounds = 通知音
 fuzukue-client-notification-sounds-on = オン
 fuzukue-client-notification-sounds-off = オフ
