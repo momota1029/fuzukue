@@ -91,6 +91,10 @@ impl Viewer {
         })
     }
 
+    pub(super) fn figure_source(&self) -> Option<(std::net::SocketAddr, fuzukue_server_protocol::DocumentLocator, Locale)> {
+        self.remote.as_ref().map(|remote| (remote.address, remote.file.locator.clone(), remote.locale))
+    }
+
     pub(super) fn locale(&self) -> Locale {
         self.remote.as_ref().map_or_else(
             || {
@@ -208,7 +212,13 @@ impl Viewer {
             } else {
                 remote.latest = None;
                 remote.revision = Some(snapshot.revision);
+                let fragment = remote.fragment.take();
                 self.replace_source(snapshot.text, window, cx);
+                if self.document.reader().is_some() {
+                    if let Some(fragment) = fragment.filter(|fragment| !fragment.is_empty()) {
+                        self.jump(&fragment, None, window, cx);
+                    }
+                }
             }
         } else if let Content::Pdf { revision, bytes } = content {
             remote.revision = Some(revision);

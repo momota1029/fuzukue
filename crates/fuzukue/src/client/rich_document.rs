@@ -1,4 +1,5 @@
 mod diagram;
+mod figures;
 mod reader;
 mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -16,7 +17,7 @@ use std::{
 use anyhow::Context as _;
 use fuzukue_rich_document::{Document, Element, Part};
 use gpui_kit::{
-    base::{text::TextView, Disableable as _, StyledExt as _},
+    base::{text::TextView, Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         input::{InputEvent, Textarea, TextareaState},
@@ -54,6 +55,7 @@ struct ReturnPoint {
     wide: bool,
     tabs: HashMap<String, String>,
     opened_details: HashSet<usize>,
+    reader_filters: HashSet<String>,
 }
 
 struct Edit {
@@ -115,7 +117,13 @@ pub(super) struct Viewer {
     tabs: HashMap<String, String>,
     opened_details: HashSet<usize>,
     outline_open: bool,
+    outline_focus: Option<gpui_kit::FocusHandle>,
+    reader_settings: reader::Settings,
+    reader_filters: HashSet<String>,
+    figures: HashMap<String, figures::Figure>,
+    zoomed_figure: Option<usize>,
     pending_restore: Option<(Pane, Point<Pixels>)>,
+    origin_offset: Option<Point<Pixels>>,
     pending_jump: Option<usize>,
     return_point: Option<ReturnPoint>,
     focus: Vec<usize>,
@@ -136,6 +144,7 @@ struct Region {
 impl Viewer {
     fn from_source(path: PathBuf, horizontal_inset: Pixels, source: String) -> Self {
         let document = Document::parse(source);
+        let opened_details = reader::default_open(&document);
         Self {
             path,
             horizontal_inset,
@@ -155,9 +164,15 @@ impl Viewer {
             collapsed: false,
             selected: None,
             tabs: HashMap::new(),
-            opened_details: HashSet::new(),
+            opened_details,
             outline_open: false,
+            outline_focus: None,
+            reader_settings: Default::default(),
+            reader_filters: HashSet::new(),
+            figures: HashMap::new(),
+            zoomed_figure: None,
             pending_restore: None,
+            origin_offset: None,
             pending_jump: None,
             return_point: None,
             focus: Vec::new(),
@@ -202,7 +217,7 @@ impl Viewer {
         }
     }
 
-    fn jump(&mut self, id: &str, anchor: usize, window: &Window, cx: &mut Context<Self>) {
+    fn jump(&mut self, id: &str, anchor: Option<usize>, window: &Window, cx: &mut Context<Self>) {
         let Some(target) = self.document.by_id(id) else {
             let mut args = fuzukue_i18n::FluentArgs::new();
             args.set("id", id);
@@ -210,24 +225,31 @@ impl Viewer {
             cx.notify();
             return;
         };
-        let pane = self
-            .geometry
-            .borrow()
-            .blocks
-            .get(&anchor)
-            .map_or(Pane::Body, |entry| entry.0);
-        let wide = self.wide(window);
-        self.return_point = Some(ReturnPoint {
-            pane,
-            offset: self.scroll(pane).offset(),
-            anchor,
-            wide,
-            tabs: self.tabs.clone(),
-            opened_details: self.opened_details.clone(),
-        });
+        if let Some(anchor) = anchor {
+            let pane = self
+                .geometry
+                .borrow()
+                .blocks
+                .get(&anchor)
+                .map_or(Pane::Body, |entry| entry.0);
+            self.return_point = Some(ReturnPoint {
+                pane,
+                offset: self.scroll(pane).offset(),
+                anchor,
+                wide: self.wide(window),
+                tabs: self.tabs.clone(),
+                opened_details: self.opened_details.clone(),
+                reader_filters: self.reader_filters.clone(),
+            });
+        }
         let target_start = target.range.start;
+        if self.document.elements().iter().any(|container| {
+            container.range.contains(&target_start) && !self.reader_matches(container)
+        }) {
+            self.reader_filters.clear();
+        }
         for container in self.document.elements() {
-            if container.name == "details" && container.content_range.contains(&target_start) {
+            if reader::foldable(container) && container.content_range.contains(&target_start) {
                 self.opened_details.insert(container.range.start);
             }
             if let Some(tabs) = self.document.tabs(container) {
@@ -260,6 +282,7 @@ impl Viewer {
         if let Some(previous) = self.return_point.take() {
             self.tabs = previous.tabs;
             self.opened_details = previous.opened_details;
+            self.reader_filters = previous.reader_filters;
             if previous.wide == self.wide(window) {
                 self.pending_restore = Some((previous.pane, previous.offset));
                 self.pending_jump = None;
@@ -277,7 +300,10 @@ impl Viewer {
         self.selected = None;
         self.pending_jump = None;
         self.return_point = None;
-        self.opened_details.clear();
+        self.opened_details = reader::default_open(&self.document);
+        self.reader_filters.clear();
+        self.figures.clear();
+        self.zoomed_figure = None;
         self.focus.clear();
     }
 
@@ -335,6 +361,9 @@ impl Viewer {
 
     fn close_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.origin_task = None;
+        if let Some(offset) = self.origin_offset.take() {
+            self.pending_restore = Some((Pane::Body, offset));
+        }
         match self.origin.take() {
             Some(Origin::Remote(view)) => view.update(cx, |view, cx| view.release_tab(window, cx)),
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -351,6 +380,7 @@ impl Viewer {
             return;
         }
         self.close_origin(window, cx);
+        self.origin_offset = Some(self.body.offset());
         let remote = self.remote.as_ref().unwrap();
         let mut locator = remote.file.locator.clone();
         let address = remote.address;
@@ -359,6 +389,8 @@ impl Viewer {
         let relative = relative.to_owned();
         let fragment = fragment.to_owned();
         let origin = origin.to_owned();
+        let settings = self.reader_settings;
+        let inset = self.horizontal_inset;
         self.notice = None;
         self.origin_task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = async {
@@ -370,8 +402,12 @@ impl Viewer {
                 this.origin_task = None;
                 match result {
                     Ok(file) => {
-                        this.origin = Some(Origin::Remote(Self::read_only_file(address, file, locale,
-                            Some(fragment), window, cx)));
+                        let view = Self::read_only_file(address, file, locale, Some(fragment), window, cx);
+                        view.update(cx, |view, _| {
+                            view.reader_settings = settings;
+                            view.horizontal_inset = inset;
+                        });
+                        this.origin = Some(Origin::Remote(view));
                     }
                     Err(error) => this.notice = Some(format!("{} {origin} ({error})",
                         locale.text("fuzukue-client-original-unavailable"))),
@@ -394,7 +430,10 @@ impl Viewer {
             .markdown_extensions(crate::math_render::extensions().raw_html(false))
             .on_link_click(move |url, _, window, cx| {
                 if let Some(id) = url.strip_prefix('#') {
-                    view.update(cx, |view, cx| view.jump(id, anchor, window, cx))
+                    view.update(cx, |view, cx| view.jump(id, Some(anchor), window, cx))
+                        .ok();
+                } else if let Some(target) = url.strip_prefix("reader:") {
+                    view.update(cx, |view, cx| view.open_reader_target(target, anchor, window, cx))
                         .ok();
                 } else {
                     cx.open_url(url);
@@ -431,12 +470,31 @@ impl Viewer {
     }
 
     fn children(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
-        column().children(
-            self.document
-                .parts(element.content_range.clone(), &element.children)
-                .into_iter()
-                .filter_map(|part| self.part(part, region, Some(element.range.start), cx)),
-        )
+        let mut content = column();
+        let mut anchors = Vec::new();
+        for part in self.document.parts(element.content_range.clone(), &element.children) {
+            if let Part::Element(anchor) = &part {
+                if element.name == "reader" && anchor.name == "views" {
+                    continue;
+                }
+                if anchor.name == "anchor" {
+                    anchors.push(self.element(anchor, region, cx));
+                    continue;
+                }
+                if !self.reader_matches(anchor) {
+                    continue;
+                }
+            }
+            if let Some(child) = self.part(part, region, Some(element.range.start), cx) {
+                content = if anchors.is_empty() {
+                    content.child(child)
+                } else {
+                    content.child(div().flex().flex_col().min_w_0()
+                        .children(anchors.drain(..)).child(child))
+                };
+            }
+        }
+        content.children(anchors)
     }
 
     fn grid(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
@@ -489,6 +547,9 @@ impl Viewer {
     }
 
     fn element(&self, element: &Element, region: Region, cx: &Context<Self>) -> Div {
+        if !self.reader_matches(element) {
+            return div();
+        }
         let key = element.range.start;
         let id = self.block_id(element);
         let selected = id.is_some() && id == self.selected;
@@ -577,6 +638,7 @@ impl Viewer {
                         let button = Button::new(format!("tab-{tab_id}"))
                             .label(attr(tab, "label").unwrap().to_owned())
                             .small()
+                            .selected(tab.id() == active.id())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tabs.insert(container_id.clone(), tab_id.clone());
                                 cx.notify();
@@ -636,6 +698,11 @@ impl Viewer {
             "mechanism" => self.mechanism(element, region, cx),
             "section" => self.reader_section(element, region, cx),
             "details" => self.reader_details(element, region, cx),
+            "figure" => self.reader_figure(element, region, cx),
+            "views" => self.reader_views(element, cx),
+            "filters" => self.reader_filter_controls(element, cx),
+            "tags" => self.reader_tags(element, cx),
+            "anchor" => div(),
             "reader" | "cell" | "materials" => self.children(element, region, cx),
             _ => raw(element.raw(&self.document.source), cx),
         };
@@ -648,9 +715,11 @@ impl Viewer {
     fn sync_layout(&mut self, rendered_jump: Option<usize>, cx: &mut Context<Self>) {
         let geometry = self.geometry.borrow();
         let mut redraw = false;
-        if let Some((pane, offset)) = self.pending_restore.take() {
-            self.scroll(pane).set_offset(offset);
-            redraw = true;
+        if self.origin.is_none() {
+            if let Some((pane, offset)) = self.pending_restore.take() {
+                self.scroll(pane).set_offset(offset);
+                redraw = true;
+            }
         }
         if let Some(key) = rendered_jump.filter(|key| self.pending_jump == Some(*key)) {
             self.pending_jump = None;
@@ -729,11 +798,11 @@ impl Viewer {
             )
     }
 
-    fn content(&self, wide: bool, cx: &Context<Self>) -> Div {
+    fn content(&self, wide: bool, reader_grid: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let mut body = column().p(px(INSET));
         if self.document.reader().is_some() {
-            body = body.w_full().max_w(px(800.)).mx_auto();
+            body = self.reader_body_style(body, cx);
         }
         let mut materials = column().p(px(INSET));
         let mut has_materials = false;
@@ -778,7 +847,7 @@ impl Viewer {
             }
             let region = Region {
                 pane: Pane::Body,
-                wide,
+                wide: if self.document.reader().is_some() { reader_grid } else { wide },
                 grid: None,
                 material: false,
             };
@@ -791,6 +860,9 @@ impl Viewer {
             .min_h_0()
             .h_full()
             .overflow_y_scroll()
+            .when(self.document.reader().is_some(), |body| {
+                body.overflow_x_hidden().restrict_scroll_to_axis()
+            })
             .track_scroll(&self.body)
             .child(body);
         if !wide || !has_materials {
@@ -839,17 +911,23 @@ impl Render for Viewer {
         let viewer = cx.weak_entity();
         let reader = self.document.reader();
         let reader_wide = self.reader_wide(window);
+        if reader.is_some() && !reader_wide && self.outline_focus.is_none() {
+            self.outline_focus = Some(cx.focus_handle());
+        }
+        let reader_grid = window.viewport_size().width - self.horizontal_inset
+            - if reader_wide { px(215.) } else { px(0.) } >= px(700.);
         let header = div()
             .id("rich-reader-header")
             .flex()
             .flex_none()
             .items_center()
             .justify_between()
+            .flex_wrap()
             .gap_2()
             .p_3()
             .border_b_1()
             .border_color(theme.border)
-            .when(reader.is_some() || (self.workspace.is_none() && !self.read_only), |row| {
+            .when(self.origin.is_none() && (reader.is_some() || (self.workspace.is_none() && !self.read_only)), |row| {
                 let title = reader
                     .and_then(|reader| attr(reader, "title"))
                     .filter(|title| !title.trim().is_empty())
@@ -869,10 +947,14 @@ impl Render for Viewer {
             .child(
                 div()
                     .flex()
-                    .flex_none()
+                    .min_w_0()
+                    .flex_wrap()
                     .gap_2()
-                    .when(reader.is_some() && !reader_wide && self.document.reader_sections().next().is_some(), |row| {
+                    .when(reader.is_some() && self.origin.is_none() && !reader_wide && !self.reader_outline().is_empty(), |row| {
                         row.child(self.reader_outline_button(cx))
+                    })
+                    .when(self.origin.is_none() && reader.is_some_and(|reader| attr(reader, "controls") == Some("true")), |row| {
+                        row.children(self.reader_controls(cx))
                     })
                     .when(
                         self.return_point.is_some() && self.origin.is_none(),
@@ -891,7 +973,11 @@ impl Render for Viewer {
                     .when(self.origin.is_some() || self.origin_task.is_some(), |row| {
                         row.child(
                             Button::new("close-original")
-                                .label(self.locale().text("editor-close-original"))
+                                .label(self.locale().text(if reader.is_some() {
+                                    "editor-back-to-reference"
+                                } else {
+                                    "editor-close-original"
+                                }))
                                 .outline()
                                 .small()
                                 .on_click(
@@ -908,11 +994,12 @@ impl Render for Viewer {
             .on_children_prepainted(move |_, window, cx| {
                 let viewer = viewer.clone();
                 let geometry = geometry.clone();
-                window.defer(cx, move |_, cx| {
+                window.defer(cx, move |window, cx| {
                     viewer
                         .update(cx, |this, cx| {
                             if Rc::ptr_eq(&this.geometry, &geometry) {
                                 this.sync_layout(rendered_jump, cx);
+                                this.load_visible_figures(window, cx);
                             }
                         })
                         .ok();
@@ -927,11 +1014,18 @@ impl Render for Viewer {
                 root.child(self.workspace_toolbar(cx))
             })
             .when(
-                reader.is_some()
-                    || (self.workspace.is_none() && !self.read_only)
+                (reader.is_some() && self.origin.is_none())
+                    || (reader.is_none() && self.workspace.is_none() && !self.read_only)
                     || self.return_point.is_some()
                     || self.origin.is_some() || self.origin_task.is_some(),
                 |root| root.child(header),
+            )
+            .when_some(
+                reader.filter(|_| self.origin.is_none()).and_then(|reader| {
+                    reader.children.iter().find(|element| element.name == "views")
+                }),
+                |root, views| root.child(div().px_3().py_2().border_b_1()
+                    .border_color(theme.border).child(self.reader_views(views, cx))),
             );
         for notice in [self.workspace_notice(), self.notice.as_deref()]
             .into_iter()
@@ -1038,7 +1132,7 @@ impl Render for Viewer {
                     .into_any_element(),
             });
         } else {
-            let content = self.content(wide, cx);
+            let content = self.content(wide, reader_grid, cx);
             root = root.child(if reader.is_some() {
                 self.reader_frame(content, reader_wide, cx)
             } else {

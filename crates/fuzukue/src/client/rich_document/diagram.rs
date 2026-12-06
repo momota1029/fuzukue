@@ -211,7 +211,7 @@ impl Viewer {
                         if let Some((_, Some(id))) = links.iter().find(|(edge, source)| {
                             source.is_some() && edge.hit(bounds, event.position())
                         }) {
-                            this.jump(id, key, window, cx);
+                            this.jump(id, Some(key), window, cx);
                         }
                     }
                 }),
@@ -262,7 +262,7 @@ impl Viewer {
                         .ghost()
                         .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.jump(&source, key, window, cx)
+                            this.jump(&source, Some(key), window, cx)
                         })),
                 )
             } else {

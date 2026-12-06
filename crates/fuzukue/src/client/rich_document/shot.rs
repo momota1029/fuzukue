@@ -15,7 +15,12 @@ use crate::{
 };
 
 pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
-    let viewer = Viewer::open(path)?;
+    let corpus = if path.is_dir() {
+        Some(corpus_paths(&path)?)
+    } else {
+        None
+    };
+    let viewer = Viewer::open(corpus.as_ref().map_or(path, |files| files[0].clone()))?;
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
     gpui_kit::platform::linux(WindowingModes::X11)
@@ -34,10 +39,14 @@ pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
                     view,
                     output,
                 };
-                let outcome = match runner.read(cx, |view| view.document.reader().is_some()) {
-                    Ok(true) => runner.verify_reader(cx).await,
-                    Ok(false) => runner.verify(cx).await,
-                    Err(error) => Err(error),
+                let outcome = if let Some(files) = corpus {
+                    runner.capture_corpus(files, cx).await
+                } else {
+                    match runner.read(cx, |view| view.document.reader().is_some()) {
+                        Ok(true) => runner.verify_reader(cx).await,
+                        Ok(false) => runner.verify(cx).await,
+                        Err(error) => Err(error),
+                    }
                 };
                 *completed.borrow_mut() = Some(outcome);
                 cx.update(|cx| cx.quit());
@@ -49,6 +58,21 @@ pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
         .take()
         .context("Capture closed before verification finished")?;
     outcome
+}
+
+fn corpus_paths(dir: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry.path().extension().is_some_and(|ext| ext == "md")
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    ensure!(!paths.is_empty(), "Expected Markdown documents in the reader corpus");
+    Ok(paths)
 }
 
 struct Runner {
@@ -332,6 +356,38 @@ impl Runner {
         Ok(())
     }
 
+    async fn capture_corpus(&self, files: Vec<PathBuf>, cx: &mut AsyncApp) -> Result<()> {
+        for path in files {
+            let source = fs::read(&path)?;
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).context("Invalid corpus file name")?;
+            let viewer = Viewer::open(path.clone())?;
+            ensure!(viewer.document.reader().is_some(), "Expected a reader in {stem}");
+            ensure!(viewer.document.diagnostics.is_empty(), "Reader parse errors in {stem}: {}", viewer.document.diagnostics.len());
+            cx.update_window(self.handle, |_, _, cx| self.view.update(cx, |current, cx| {
+                *current = viewer;
+                cx.notify();
+            }))?;
+
+            for (layout, width) in [("wide", 1440.), ("narrow", 420.)] {
+                cx.update_window(self.handle, |_, window, _| window.resize(size(px(width), px(900.))))?;
+                self.wait(cx, "corpus viewport", |view| {
+                    let actual = view.body.bounds().size.width;
+                    actual > px(0.) && (actual > px(900.)) == (layout == "wide")
+                }).await?;
+                self.wait(cx, "visible corpus figures", |view| {
+                    view.visible_figures().iter().all(|path| matches!(
+                        view.figures.get(path),
+                        Some(super::figures::Figure::Ready(_) | super::figures::Figure::Unavailable)
+                    ))
+                }).await?;
+                capture(cx, self.handle, &self.output.join(format!("{stem}-{layout}.png")))?;
+            }
+
+            ensure!(fs::read(&path)? == source, "Reader modified {stem}");
+        }
+        Ok(())
+    }
+
     async fn verify_reader(&self, cx: &mut AsyncApp) -> Result<()> {
         let (path, disclosure) = self.read(cx, |view| {
             let key = view.document.by_id("proof-details").unwrap().range.start;
@@ -380,18 +436,91 @@ impl Runner {
         }).await?;
 
         cx.update_window(self.handle, |_, window, _| {
-            window.resize(size(px(525.), px(690.)));
+            window.resize(size(px(420.), px(900.)));
         })?;
         self.wait(cx, "narrow reader layout", |view| {
-            view.body.bounds().size.width <= px(525.)
+            view.body.bounds().size.width <= px(420.)
         }).await?;
-        click(cx, self.handle, "rich-reader-outline-toggle")?;
-        self.wait(cx, "compact outline", |view| view.outline_open).await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let focus = self.view.read(cx).outline_focus.clone().unwrap();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+            let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+            window.dispatch_event(PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }), cx);
+            window.dispatch_event(PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }), cx);
+        })?;
+        self.wait(cx, "keyboard opens compact outline", |view| view.outline_open).await?;
         capture(cx, self.handle, &self.output.join("rich-reader-narrow.png"))?;
         click(cx, self.handle, "reader-outline-appendix")?;
         self.wait(cx, "compact outline closes after jump", |view| {
             !view.outline_open && reader_target_visible(view, "appendix")
         }).await?;
+        let returned_focus = cx.update_window(self.handle, |_, window, cx| {
+            self.view.read(cx).outline_focus.as_ref().unwrap().is_focused(window)
+        })?;
+        ensure!(returned_focus, "Compact outline did not restore focus after a jump");
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return before testing the filters", |view| view.body.offset().y == px(0.)).await?;
+        let (filter, clear, view_link) = self.read(cx, |view| {
+            let elements = view.document.elements();
+            let filter = elements.iter().find(|e| attr(e, "tag") == Some("statement")).unwrap();
+            let filters = elements.iter().find(|e| e.name == "filters").unwrap();
+            let sibling = elements.iter().find(|e| attr(e, "target") == Some("reader-linked.md#extra-example")).unwrap();
+            (format!("reader-filter-{}", filter.range.start),
+                format!("reader-filter-clear-{}", filters.range.start),
+                format!("reader-view-{}", sibling.range.start))
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let body = self.view.read(cx).body.clone();
+            let viewport = body.bounds();
+            let button = window.shot_element_bounds(filter.as_str())
+                .context("Long filter label is missing")?;
+            ensure!(button.right() <= viewport.right(), "Long filter button overflows the reading pane");
+            ensure!(button.size.height > px(24.), "Long filter button did not wrap its label");
+            let before = body.offset();
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                position: viewport.center(),
+                delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
+            ensure!(body.offset() == before, "A horizontal gesture moved the reading pane");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        click(cx, self.handle, &filter)?;
+        self.wait(cx, "filter hides the example", |view| {
+            view.reader_filters.contains("statement") && bounds(view, "appendix").is_none()
+        }).await?;
+        click(cx, self.handle, &clear)?;
+        self.wait(cx, "clear restores the example", |view| bounds(view, "appendix").is_some()).await?;
+
+        click(cx, self.handle, "reader-font-size")?;
+        click(cx, self.handle, "reader-width")?;
+        click(cx, self.handle, "reader-paper")?;
+        click(cx, self.handle, "reader-fold-all")?;
+        self.wait(cx, "open all reveals the proof", |view| bounds(view, "expansion").is_some()).await?;
+        click(cx, self.handle, "reader-fold-all")?;
+        self.wait(cx, "close all hides the proof", |view| bounds(view, "expansion").is_none()).await?;
+
+        click(cx, self.handle, &view_link)?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let Some(Origin::Remote(sibling)) = view.origin.as_ref() else {
+                bail!("View link did not open the linked document");
+            };
+            let sibling = sibling.read(cx);
+            ensure!(sibling.selected.as_deref() == Some("extra-example"), "Linked view did not select the fragment");
+            ensure!(bounds(sibling, "extra-example").is_some(), "Linked view did not reveal the fragment");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        click(cx, self.handle, "close-original")?;
+        self.wait(cx, "return to the source document", |view| view.origin.is_none()).await?;
         ensure!(fs::read(path)? == before, "Reader interactions changed the fixture");
         Ok(())
     }

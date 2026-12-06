@@ -1,11 +1,21 @@
-<fuzukue:reader title="Reading the arithmetic mean">
+<fuzukue:reader title="Reading the arithmetic mean" controls="true" typography="serif" paper="warm">
+<fuzukue:views>
+<fuzukue:view label="Arithmetic mean" current="true" />
+<fuzukue:view label="Additional example" target="reader-linked.md#extra-example" />
+</fuzukue:views>
+
 A short guide to the statement, its proof, and an exact example.
 
 <fuzukue:markdown id="proof-link">
 [Follow the algebra in the proof](#expansion)
 </fuzukue:markdown>
 
-<fuzukue:section id="overview" title="1. The statement">
+<fuzukue:filters title="Reading topics">
+<fuzukue:filter tag="statement" label="The general statement about equal distances from the two endpoints to their arithmetic mean" />
+<fuzukue:filter tag="example" label="Example" />
+</fuzukue:filters>
+
+<fuzukue:section id="overview" title="1. The statement" tags="statement">
 For real numbers $a$ and $b$, the distance from each endpoint to their arithmetic mean is the same.
 
 $$
@@ -36,7 +46,7 @@ Both expressions reduce to the same value.
 </fuzukue:details>
 </fuzukue:section>
 
-<fuzukue:section id="appendix" title="3. Worked example">
+<fuzukue:section id="appendix" title="3. Worked example" tags="example">
 For endpoints $2$ and $8$, the mean is $5$. Both distances are $3$.
 
 | Quantity | Value |
