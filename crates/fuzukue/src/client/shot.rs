@@ -858,6 +858,36 @@ impl Runner {
         let file = self.update(cx, |view, _, _| view.drafts[&thread].attachments.inbox[0].id.clone())?;
         self.click(cx, &format!("remove-{file}"))?;
         self.wait(cx, "inbox removal", |view| view.drafts[&thread].attachments.inbox.len() == 1).await?;
+
+        // The resident fixture echoes text, so both clipboard formats can be checked.
+        const CODE: &str = "fn main() {}";
+        const MARKDOWN: &str = "Example\n\n```rust\nfn main() {}\n```";
+        self.click(cx, "inbox")?;
+        let request = Request::PostMessage {
+            thread_id: thread.clone(),
+            client_request_id: "copy-fixture".into(),
+            text: MARKDOWN.into(),
+            attachment_ids: Vec::new(),
+        };
+        ensure!(matches!(wire::command(address, &request).await?, Response::Accepted { .. }));
+        self.wait(cx, "reply with code", |view| {
+            view.transcript.as_ref().is_some_and(|transcript| {
+                !transcript.active && transcript.lines.iter()
+                    .any(|line| line.role == Role::Reply && line.text == MARKDOWN)
+            })
+        }).await?;
+        let reply_index = self.update(cx, |view, _, _| {
+            view.transcript.as_ref().unwrap().lines.iter()
+                .position(|line| line.role == Role::Reply && line.text == MARKDOWN).unwrap()
+        })?;
+        self.click(cx, &format!("copy-reply-{reply_index}"))?;
+        let clipboard = |cx: &mut AsyncApp| {
+            self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        };
+        ensure!(clipboard(cx)?.as_deref() == Some(MARKDOWN), "Reply copy changed the Markdown");
+        self.click(cx, "copy-code")?;
+        ensure!(clipboard(cx)?.as_deref().map(str::trim_end) == Some(CODE), "Code copy included the fence");
+        self.capture(cx, "chat-copy.png")?;
         Ok(())
     }
 

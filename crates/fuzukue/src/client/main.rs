@@ -943,11 +943,34 @@ impl Client {
                     bubble.child(self.message_files(&line.attachments, cx))
                 }),
             ),
-            Role::Reply => div()
-                .child(TextView::markdown(format!("reply-{index}"), text))
-                .children(self.transcript.as_ref()
-                    .and_then(|transcript| transcript.document_edits.get(&index))
-                    .map(|reference| self.proposal_controls(index, reference, cx))),
+            Role::Reply => {
+                let copy_code = self.locale.text("chat-copy-code");
+                let reply = TextView::markdown(format!("reply-{index}"), text.clone())
+                    .code_block_actions(move |block, _, _| {
+                        let code = block.code();
+                        Button::new("copy-code")
+                            .label(copy_code)
+                            .ghost()
+                            .xsmall()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                    fuzukue_view::markdown_code::normalize_code_text(&code).into_owned(),
+                                ));
+                            })
+                    });
+                div()
+                    .child(reply)
+                    .children(self.transcript.as_ref()
+                        .and_then(|transcript| transcript.document_edits.get(&index))
+                        .map(|reference| self.proposal_controls(index, reference, cx)))
+                    .child(Button::new(format!("copy-reply-{index}"))
+                        .label(self.locale.text("chat-copy-message"))
+                        .ghost()
+                        .xsmall()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+                        }))
+            }
             Role::Status | Role::Error => {
                 if let Some(creation) = self.transcript.as_ref()
                     .and_then(|transcript| transcript.document_candidates.get(&index))
