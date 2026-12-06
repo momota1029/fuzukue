@@ -428,6 +428,35 @@ pub struct Event {
     pub body: EventBody,
 }
 
+/// Structured worker reports carried by the backwards-compatible progress event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkerReport {
+    Milestone {
+        job_id: String,
+        event_id: String,
+        message: String,
+        step: Option<u64>,
+        total: Option<u64>,
+    },
+    Outcome {
+        job_id: String,
+        outcome: String,
+        summary: String,
+        #[serde(default)]
+        evidence: Vec<WorkerEvidence>,
+        reason: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerEvidence {
+    pub kind: String,
+    pub id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventBody {
@@ -444,6 +473,8 @@ pub enum EventBody {
     },
     Progress {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker_report: Option<WorkerReport>,
     },
     Question {
         prompt_id: String,
@@ -593,4 +624,48 @@ pub struct ThreadSummary {
     pub id: String,
     pub title: String,
     pub active: bool,
+}
+
+#[cfg(test)]
+mod worker_report_compatibility_tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum OldEvent {
+        Progress { text: String },
+    }
+
+    #[test]
+    fn progress_reports_are_readable_by_old_clients_and_old_frames_by_new_clients() {
+        let event = EventBody::Progress {
+            text: "Working (2/3)".into(),
+            worker_report: Some(WorkerReport::Milestone {
+                job_id: "job-1".into(), event_id: "m1".into(), message: "Working".into(),
+                step: Some(2), total: Some(3),
+            }),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let OldEvent::Progress { text } = serde_json::from_str(&json).unwrap();
+        assert_eq!(text, "Working (2/3)");
+        let outcome = EventBody::Progress {
+            text: "Worker outcome: unreported".into(),
+            worker_report: Some(WorkerReport::Outcome {
+                job_id: "job-1".into(),
+                outcome: "unreported".into(),
+                summary: String::new(),
+                evidence: Vec::new(),
+                reason: None,
+            }),
+        };
+        let json = serde_json::to_string(&outcome).unwrap();
+        let OldEvent::Progress { text } = serde_json::from_str(&json).unwrap();
+        assert_eq!(text, "Worker outcome: unreported");
+        let old = r#"{"type":"progress","text":"Working"}"#;
+        assert!(matches!(serde_json::from_str::<EventBody>(old).unwrap(),
+            EventBody::Progress { worker_report: None, .. }));
+        let future = r#"{"type":"progress","text":"Working","worker_report":{"kind":"future_report","data":true}}"#;
+        assert!(matches!(serde_json::from_str::<EventBody>(future).unwrap(),
+            EventBody::Progress { worker_report: Some(WorkerReport::Unknown), .. }));
+    }
 }

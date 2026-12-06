@@ -125,3 +125,11 @@ fuzukue-client-document-rename-failure = ファイル名を変更できません
 fuzukue-client-document-rename-pending = ファイル名の変更を保留しています。ファイルの操作メニューから再試行してください。
 fuzukue-client-document-rename-unconfirmed = Toryo がファイルの場所を確認できませんでした。名前の変更を再試行してください。それでも確認できない場合は、ワークスペースの状態を照合してください。
 fuzukue-client-document-rename-retry = 名前の変更を再試行
+
+fuzukue-client-outcome-succeeded = ワーカーの結果: 成功
+fuzukue-client-outcome-failed = ワーカーの結果: 失敗
+fuzukue-client-outcome-no-change = ワーカーの結果: 変更なし
+fuzukue-client-outcome-cancelled = ワーカーの結果: キャンセル
+fuzukue-client-outcome-unreported = ワーカーの結果: 報告なし
+fuzukue-client-outcome-needs-user = ワーカーの結果: ユーザーの判断待ち
+fuzukue-client-outcome-unknown = ワーカーの結果: 不明

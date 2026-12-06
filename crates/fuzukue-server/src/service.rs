@@ -47,7 +47,7 @@ struct EventReplay {
 fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
     if !document_events && matches!(event.body, EventBody::DocumentCreated { .. }) {
         // Old subscribers require contiguous cursors and cannot decode new event types.
-        event.body = EventBody::Progress { text: String::new() };
+        event.body = EventBody::Progress { text: String::new(), worker_report: None };
     }
 }
 

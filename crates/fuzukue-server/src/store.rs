@@ -636,6 +636,7 @@ impl Store {
                 id,
                 &EventBody::Progress {
                     text: "Cancellation requested".into(),
+                    worker_report: None,
                 },
             )?;
             tx.execute(
@@ -857,6 +858,7 @@ mod tests {
                 },
                 EventBody::Progress {
                     text: "Working".into(),
+                    worker_report: None,
                 },
             ],
         )?;

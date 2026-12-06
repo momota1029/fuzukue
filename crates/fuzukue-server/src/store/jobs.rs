@@ -76,6 +76,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         }
         append(tx, &thread, &EventBody::Progress {
             text: "This turn was interrupted by the delegation upgrade. Check any existing Toryo job before retrying.".into(),
+            worker_report: None,
         })?;
         append(
             tx,
@@ -296,7 +297,7 @@ impl Store {
                         )?;
                         append(tx, &job.thread_id, event)?;
 
-                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[])?;
+                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
                     }
                     EventBody::PromptClosed { prompt_id } => {
                         tx.execute("UPDATE worker_prompts SET closed = 1 WHERE id = ?1", [prompt_id])?;
@@ -319,6 +320,14 @@ impl Store {
         outcome: Option<&WorkerOutcome>,
     ) -> Result<bool> {
         self.write(|tx| {
+            let remote: Option<String> = tx.query_row(
+                "SELECT remote FROM worker_jobs WHERE id = ?1", [&job.id], |row| row.get(0),
+            )?;
+            let remote = remote.as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()?;
+            let reported_outcome = remote.as_ref()
+                .and_then(|checkpoint| checkpoint["reported_outcome"].as_str());
             let changed = tx.execute(
                 "UPDATE worker_jobs SET outcome = ?2, remote = NULL WHERE id = ?1 AND outcome IS NULL",
                 params![job.id, status],
@@ -343,6 +352,15 @@ impl Store {
             for prompt_id in open {
                 append(tx, &job.thread_id, &EventBody::PromptClosed { prompt_id })?;
             }
+            if reported_outcome.is_none() {
+                append(tx, &job.thread_id, &EventBody::Progress {
+                    text: "Worker outcome: unreported".into(),
+                    worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
+                        job_id: job.id.clone(), outcome: "unreported".into(),
+                        summary: String::new(), evidence: Vec::new(), reason: None,
+                    }),
+                })?;
+            }
             if let Some((host, remote_id)) = result {
                 append(tx, &job.thread_id, &EventBody::ResultLinked {
                     toryo_host: host.into(), job_id: remote_id.into(), result_id: job.id.clone(),
@@ -358,12 +376,18 @@ impl Store {
                 "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
                 [&job.id], |row| row.get(0),
             )?;
-            let text = if unsent == 0 {
+            let mut text = if unsent == 0 {
                 report.to_owned()
             } else {
                 format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
             };
-            notify(tx, job, &job.id, status, &text, None, &completed_todos)?;
+            if reported_outcome.is_none() {
+                text.push_str("\n\nWorker outcome: unreported. The worker did not report an outcome.");
+            }
+            notify(
+                tx, job, &job.id, status, &text, None, &completed_todos,
+                Some(reported_outcome.unwrap_or("unreported")),
+            )?;
             Ok(true)
         })
     }
@@ -467,6 +491,7 @@ fn notify(
     report: &str,
     prompt_id: Option<String>,
     completed_todo_ids: &[i64],
+    worker_outcome: Option<&str>,
 ) -> Result<()> {
     let mut event = serde_json::to_value(EventBody::WorkerEvent {
         job_id: job.id.clone(),
@@ -476,6 +501,9 @@ fn notify(
     })?;
     if !completed_todo_ids.is_empty() {
         event["completed_todo_ids"] = serde_json::to_value(completed_todo_ids)?;
+    }
+    if let Some(outcome) = worker_outcome {
+        event["worker_outcome"] = Value::from(outcome);
     }
     let text = serde_json::to_string(&event)?;
     tx.execute(
@@ -501,6 +529,34 @@ mod tests {
             )?;
             Ok(serde_json::from_str(&text)?)
         })
+    }
+
+    #[test]
+    fn worker_progress_replays_after_cursor_and_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction":"work"}), 1)?;
+        let job = db.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+        let before = db.events_after(&thread, 0)?.last().unwrap().cursor;
+        let event = EventBody::Progress {
+            text: "Checking (2/3)".into(),
+            worker_report: Some(fuzukue_server_protocol::WorkerReport::Milestone {
+                job_id: id, event_id: "m1".into(), message: "Checking".into(), step: Some(2), total: Some(3),
+            }),
+        };
+        db.checkpoint_worker(&job, Some(r#"{"reports":["m1"]}"#), &[event])?;
+        drop(db);
+        let db = Store::open(&path)?;
+        let replay = db.events_after(&thread, before)?;
+        assert_eq!(replay.len(), 1);
+        assert!(matches!(&replay[0].body, EventBody::Progress {
+            worker_report: Some(fuzukue_server_protocol::WorkerReport::Milestone { event_id, .. }), ..
+        } if event_id == "m1"));
+        assert!(db.events_after(&thread, replay[0].cursor)?.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -542,6 +598,8 @@ mod tests {
         assert_eq!(todos[1].state, "doing");
         let notification = completion_notification(&db, &thread, &second)?;
         assert_eq!(notification["completed_todo_ids"], json!([todo]));
+        assert_eq!(notification["worker_outcome"], "unreported");
+        assert!(notification["text"].as_str().unwrap().contains("The worker did not report an outcome."));
         let evidence = todos[0].evidence.as_deref().unwrap();
         for detail in [first.as_str(), second.as_str(), "snapshot-fixture", "Fixed the first part", "Fixed the second part"] {
             assert!(evidence.contains(detail), "Missing {detail} in {evidence}");

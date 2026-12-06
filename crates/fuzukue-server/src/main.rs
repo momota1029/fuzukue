@@ -192,6 +192,7 @@ fn handle(s: &mut State, q: Q) -> R {
                         t,
                         E::Progress {
                             text: "Fixture started".into(),
+                            worker_report: None,
                         },
                     );
                     emit(

@@ -98,7 +98,7 @@ fn failed(server: &Server, turn: &Turn, error: &str) -> Result<()> {
         server,
         turn,
         "failed",
-        vec![Event::Progress { text: error.into() }],
+        vec![Event::Progress { text: error.into(), worker_report: None }],
     )
 }
 

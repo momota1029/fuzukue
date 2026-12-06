@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use fuzukue_i18n::{FluentArgs, Locale};
 
-use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread};
+use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread, WorkerReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -225,8 +225,38 @@ impl Transcript {
                     self.push(Role::Status, String::new());
                 }
             }
-            EventBody::Progress { text } => {
-                self.progress = Some(text.clone());
+            EventBody::Progress { text, worker_report } => {
+                let text = match worker_report {
+                    Some(WorkerReport::Milestone { message, step, total, .. }) => {
+                        match (step, total) {
+                            (Some(step), Some(total)) => format!("{message} ({step}/{total})"),
+                            _ => message,
+                        }
+                    }
+                    Some(WorkerReport::Outcome { outcome, summary, .. }) => {
+                        let key = match outcome.as_str() {
+                            "succeeded" => "fuzukue-client-outcome-succeeded",
+                            "failed" => "fuzukue-client-outcome-failed",
+                            "no_change" => "fuzukue-client-outcome-no-change",
+                            "cancelled" => "fuzukue-client-outcome-cancelled",
+                            "unreported" => "fuzukue-client-outcome-unreported",
+                            "needs_user" => "fuzukue-client-outcome-needs-user",
+                            _ => "fuzukue-client-outcome-unknown",
+                        };
+                        let label = self.locale().text(key);
+                        let line = if summary.is_empty() {
+                            label.to_owned()
+                        } else {
+                            format!("{label} · {summary}")
+                        };
+                        self.push(Role::Status, line.clone());
+                        line
+                    }
+                    Some(WorkerReport::Unknown) | None => {
+                        self.progress = Some(text.clone());
+                        text
+                    }
+                };
                 self.work_details.push((WorkKind::Activity, text));
             }
             EventBody::JobLinked {
@@ -353,6 +383,7 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
             cursor: 3,
             body: EventBody::Progress {
                 text: "working".into(),
+                worker_report: None,
             },
         },
         Event {
@@ -399,7 +430,7 @@ fn progress_replaces_previous_status_and_failure_remains_in_history() {
     for (cursor, text) in [(1, "Queued"), (2, "Running"), (3, "Workspace closed")] {
         transcript.apply(Event {
             cursor,
-            body: EventBody::Progress { text: text.into() },
+            body: EventBody::Progress { text: text.into(), worker_report: None },
         });
         assert_eq!(transcript.progress.as_deref(), Some(text));
         assert!(transcript.lines.is_empty());
@@ -431,4 +462,75 @@ fn automatic_commands_are_counted_in_chat_and_readable_in_work() {
     assert_eq!(transcript.lines[0].text, "Auto-approved (2)");
     assert_eq!(transcript.work_details[0].1, "cargo test --locked");
     assert_eq!(transcript.work_details[1].1, "git status --short");
+}
+
+#[cfg(test)]
+#[test]
+fn worker_milestones_render_progress_with_both_counts_when_available() {
+    let mut transcript = Transcript::default();
+    for (cursor, total, expected) in [(1, None, "Checking"), (2, Some(3), "Checking (2/3)")] {
+        transcript.apply(Event {
+            cursor,
+            body: EventBody::Progress {
+                text: String::new(),
+                worker_report: Some(WorkerReport::Milestone {
+                    job_id: "job".into(),
+                    event_id: cursor.to_string(),
+                    message: "Checking".into(),
+                    step: Some(2),
+                    total,
+                }),
+            },
+        });
+        assert!(transcript.progress.is_none());
+        assert_eq!(transcript.work_details.last().unwrap().1, expected);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_outcomes_render_localized_status_and_dedupe_replay() {
+    let english = Locale::supported("en").unwrap();
+    for locale in [english, Locale::JAPANESE] {
+        for (outcome, key) in [
+            ("succeeded", "fuzukue-client-outcome-succeeded"),
+            ("failed", "fuzukue-client-outcome-failed"),
+            ("no_change", "fuzukue-client-outcome-no-change"),
+            ("cancelled", "fuzukue-client-outcome-cancelled"),
+            ("unreported", "fuzukue-client-outcome-unreported"),
+            ("needs_user", "fuzukue-client-outcome-needs-user"),
+            ("future_outcome", "fuzukue-client-outcome-unknown"),
+        ] {
+            let mut transcript = Transcript { locale: Some(locale), ..Transcript::default() };
+            let summary = if outcome == "unreported" { "" } else { "Details" };
+            let event = Event {
+                cursor: 1,
+                body: EventBody::Progress {
+                    text: String::new(),
+                    worker_report: Some(WorkerReport::Outcome {
+                        job_id: "job".into(),
+                        outcome: outcome.into(),
+                        summary: summary.into(),
+                        evidence: Vec::new(),
+                        reason: None,
+                    }),
+                },
+            };
+            transcript.apply(event.clone());
+            transcript.apply(event);
+            let label = locale.text(key);
+            assert_ne!(english.text(key), Locale::JAPANESE.text(key));
+            let expected = if summary.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} · {summary}")
+            };
+            assert_eq!(transcript.lines.len(), 1);
+            assert_eq!(transcript.lines[0].text, expected);
+            assert!(matches!(
+                transcript.work_details.as_slice(),
+                [(WorkKind::Activity, detail)] if detail == &expected
+            ));
+        }
+    }
 }

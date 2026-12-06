@@ -125,3 +125,11 @@ fuzukue-client-document-rename-failure = Could not rename the file.
 fuzukue-client-document-rename-pending = Rename pending. Open the file’s actions to retry this rename.
 fuzukue-client-document-rename-unconfirmed = Toryo could not confirm the file’s location. Retry this rename. If it remains unconfirmed, reconcile the workspace.
 fuzukue-client-document-rename-retry = Retry rename
+
+fuzukue-client-outcome-succeeded = Worker outcome: Succeeded
+fuzukue-client-outcome-failed = Worker outcome: Failed
+fuzukue-client-outcome-no-change = Worker outcome: No change
+fuzukue-client-outcome-cancelled = Worker outcome: Cancelled
+fuzukue-client-outcome-unreported = Worker outcome: Unreported
+fuzukue-client-outcome-needs-user = Worker outcome: Needs user
+fuzukue-client-outcome-unknown = Worker outcome: Unknown

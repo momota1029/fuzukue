@@ -70,6 +70,7 @@ pub(super) fn tool_line(server: &Server, turn: &Turn, name: &str) -> Result<()> 
             None,
             &[EventBody::Progress {
                 text: format!("{name} · fuzukue"),
+                worker_report: None,
             }],
         )?;
     }

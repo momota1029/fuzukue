@@ -438,11 +438,15 @@ async fn editor_tab_close_keeps_work_and_delivers_report_across_reopen() -> Resu
         ],
     )?;
     let mut kinds = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..7 {
         let event = frame(&mut report)
             .await?
             .context("Reporting connection closed")?["event"]
             .clone();
+        if event["type"] == "progress" {
+            assert_eq!(event["worker_report"]["job_id"], worker);
+            assert_eq!(event["worker_report"]["outcome"], "unreported");
+        }
         if event["type"] == "result_linked" {
             assert_eq!(event["result_id"], worker);
         }
@@ -455,6 +459,7 @@ async fn editor_tab_close_keeps_work_and_delivers_report_across_reopen() -> Resu
         kinds,
         [
             "turn_finished",
+            "progress",
             "result_linked",
             "worker_status",
             "worker_event",
@@ -472,10 +477,14 @@ async fn editor_tab_close_keeps_work_and_delivers_report_across_reopen() -> Resu
         json!({"op": "subscribe", "thread_id": thread, "after": 3}),
     )
     .await?;
-    assert_eq!(
-        frame(&mut replay).await?.unwrap()["event"]["result_id"],
-        worker
-    );
+    let outcome = frame(&mut replay).await?.unwrap()["event"].clone();
+    assert_eq!(outcome["worker_report"]["outcome"], "unreported");
+    assert_eq!(outcome["worker_report"]["job_id"], worker);
+    let mut resumed = connection(
+        &restarted,
+        json!({"op":"subscribe","thread_id":thread,"after":outcome["cursor"]}),
+    ).await?;
+    assert_eq!(frame(&mut resumed).await?.unwrap()["event"]["result_id"], worker);
     Ok(())
 }
 
@@ -643,8 +652,12 @@ async fn document_creation_replays_once_and_tab_open_receipt_survives_explicit_c
     let mut stream = connection(&server, json!({
         "op":"subscribe_editor_tab_with_document_events","tab":chat_tab,"thread_id":thread,"after":cursor
     })).await?;
+    let outcome = frame(&mut stream).await?.unwrap()["event"].clone();
+    assert_eq!(outcome["worker_report"]["outcome"], "unreported");
     assert_eq!(frame(&mut stream).await?.unwrap()["event"], *creation);
-    let mut legacy = connection(&server, json!({"op":"subscribe","thread_id":thread,"after":cursor})).await?;
+    let mut legacy = connection(&server, json!({
+        "op":"subscribe","thread_id":thread,"after":outcome["cursor"]
+    })).await?;
     let legacy_event = &frame(&mut legacy).await?.unwrap()["event"];
     assert_eq!(legacy_event["cursor"], creation["cursor"]);
     assert_eq!(legacy_event["type"], "progress");
@@ -705,8 +718,12 @@ async fn document_creation_worker_resumes_publication_after_the_bridge_disconnec
 printf '%s\n' '{"type":"authenticated"}'
 IFS= read -r request
 case "$request" in
-    *'"op":"events"'*) printf '%s\n' '{"type":"end"}' ;;
-    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"outcome":"changed","job":{"end":{"Exit":0},"changed":true,"output":{"Snapshot":{"version":{"id":"snapshot-fixture"}}}}}}' ;;
+    *'"op":"events"'*)
+        while [ ! -e "$2.live" ]; do sleep 0.05; done
+        printf '%s\n' '{"type":"end"}'
+        ;;
+    *'"op":"status"'*) printf '%s\n' '{"type":"agent_status","value":{"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}]}}}' ;;
+    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"outcome":"changed","job":{"end":{"Exit":0},"changed":true,"output":{"Snapshot":{"version":{"id":"snapshot-fixture"}}},"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}],"outcome":{"outcome":"succeeded","summary":"Draft checked","evidence":[{"kind":"artifact","id":"generated.md"}]}}}}}' ;;
     *'"op":"publish_documents"'*'"job":"agent-fixture"'*|*'"job":"agent-fixture"'*'"op":"publish_documents"'*)
         if [ ! -e "$2" ]; then
             touch "$2"
@@ -738,11 +755,32 @@ esac
         "job":"agent-fixture","after":null,"output":"Draft prepared",
     }).to_string()), &[])?;
     let job = server.store.active_workers()?.pop().context("Missing remote worker")?;
-    assert!(jobs::run_worker(&server, &job).await.is_err());
+    let server = Arc::new(server);
+    let after = server.store.last_cursor(&thread)?.unwrap();
+    let mut subscriber = connection(&server, json!({
+        "op":"subscribe", "thread_id":thread, "after":after,
+    })).await?;
+    let wait_for_milestone = async {
+        let event = frame(&mut subscriber).await?.context("Missing live milestone")?;
+        assert_eq!(event["event"]["text"], "Checking draft (2/3)");
+        assert_eq!(event["event"]["worker_report"]["job_id"], job.id);
+        assert_eq!(event["event"]["worker_report"]["event_id"], "draft");
+        fs::write(interrupted.with_extension("live"), "")?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (worker, live) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        async { tokio::join!(jobs::run_worker(&server, &job), wait_for_milestone) },
+    ).await?;
+    live?;
+    assert!(worker.is_err());
     assert!(interrupted.exists());
     let state = server.store.active_workers()?.pop().context("Missing interrupted worker")?;
     let checkpoint: Value = serde_json::from_str(state.remote.as_deref().unwrap())?;
-    assert_eq!(checkpoint["publication_report"], "Draft prepared");
+    let report = checkpoint["publication_report"].as_str().unwrap();
+    assert!(report.starts_with("Draft prepared"));
+    assert!(report.contains("Draft checked"));
+    assert_eq!(checkpoint["reported_outcome"], "succeeded");
     assert_eq!(server.store.todo_list(&thread, true)?[0].state, "doing");
     drop(server);
 
@@ -753,6 +791,23 @@ esac
     assert_eq!(todos[0].state, "done");
     assert!(todos[0].evidence.as_deref().unwrap().contains("snapshot-fixture"));
     let history = server.store.get(&thread)?.context("Missing conversation history")?;
+    let reports = history.events.iter().filter_map(|event| match &event.body {
+        EventBody::Progress { worker_report: Some(report), .. } => Some(report),
+        _ => None,
+    }).map(serde_json::to_value).collect::<serde_json::Result<Vec<_>>>()?;
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[0]["kind"], "milestone");
+    assert_eq!(reports[1]["job_id"], job.id);
+    assert_eq!(reports[1]["outcome"], "succeeded");
+    assert_eq!(reports[1]["summary"], "Draft checked");
+    assert_eq!(reports[1]["evidence"], json!([{"kind":"artifact","id":"generated.md"}]));
+    let origin = server.store.active_turn(&thread)?.context("Missing origin turn")?;
+    server.checkpoint(&origin, None, None, &[completed()])?;
+    assert!(server.store.admit_external_events()?);
+    let digest = server.store.active_turn(&thread)?.context("Missing worker digest")?;
+    let digest: Value = serde_json::from_str(&digest.text)?;
+    assert_eq!(digest["worker_outcome"], "succeeded");
+    assert!(digest["text"].as_str().unwrap().contains("Draft checked"));
     let [creation] = history.events.iter().filter_map(|event| match &event.body {
         EventBody::DocumentCreated { creation } => Some(creation),
         _ => None,
