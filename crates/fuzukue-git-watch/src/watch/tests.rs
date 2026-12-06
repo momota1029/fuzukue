@@ -242,41 +242,11 @@ async fn pause_delete_and_fetch_failure_preserve_expected_state() -> Result<()> 
     Ok(())
 }
 
-#[tokio::test]
-async fn push_refuses_a_moved_base_and_advances_only_the_configured_branch() -> Result<()> {
-    let fixture = Fixture::new();
-    fixture.write("README", "Base");
-    let base = fixture.commit();
-    fixture.publish();
-    fixture.write("README", "Intermediate");
-    let intermediate = fixture.commit();
-    fixture.write("README", "Target");
-    let target = fixture.commit();
-    let integration: push::Integration = toml::from_str(&format!(
-        "repo = '{}'\ndestination = '{}'\nbranch = 'reports'",
-        fixture.source.display(),
-        fixture.remote.display()
-    ))?;
-    let plan = integration.plan(&target).await?;
-    assert!(plan.message().contains(&format!("{base}..{target}")));
-    git_fixture(
-        &fixture.source,
-        &[
-            "push",
-            fixture.remote.to_str().unwrap(),
-            &format!("{intermediate}:refs/heads/reports"),
-        ],
-    );
-    assert!(plan.push().await.is_err());
-    assert_eq!(
-        git_fixture(&fixture.remote, &["rev-parse", "reports"]),
-        intermediate
-    );
-    assert!(integration.plan(&base).await.is_err());
-    integration.plan(&target).await?.push().await?;
-    assert_eq!(
-        git_fixture(&fixture.remote, &["show-ref"]),
-        format!("{target} refs/heads/reports")
-    );
+#[test]
+fn legacy_integration_config_still_supplies_the_status_branch() -> Result<()> {
+    let integration: push::Integration = toml::from_str(
+        "repo = '/example/source'\ndestination = '/example/remote'\nbranch = 'reports'",
+    )?;
+    assert_eq!(integration.branch, "reports");
     Ok(())
 }

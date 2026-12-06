@@ -271,6 +271,8 @@ pub struct AgentResult {
     /// Actual outcome from the job's configured test endpoint.
     #[serde(default)]
     pub configured_test: Option<Box<BuildReport>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_bundle: Option<ResultBundle>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -319,6 +321,10 @@ pub(crate) struct AgentEntry {
 }
 
 impl AgentEntry {
+    pub(crate) fn test_network(&self) -> bool {
+        self.permissions.permissions.allow_network
+    }
+
     pub(crate) fn new(request: AgentRequest, model: String) -> Self {
         let mut entry = Self {
             permissions: AgentPermissionRevision {
@@ -1001,6 +1007,8 @@ impl ToryoCore {
             requested: saved.request.clone(),
             commands: saved.commands.clone(),
             configured_test: saved.configured_test.clone(),
+            result_bundle: runtime.state.integrations.values().find(|item| item.job == *job)
+                .and_then(|item| item.report.bundle.clone()),
         })
     }
 }

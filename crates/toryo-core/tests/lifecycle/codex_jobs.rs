@@ -1523,3 +1523,146 @@ fn named_model_is_resolved_and_pinned_at_submission() {
     });
     core.shutdown().unwrap();
 }
+
+
+async fn wait_for_integration(
+    core: &ToryoCore,
+    job: &JobId,
+    config: &IntegrationConfig,
+    ready: impl Fn(&IntegrationReport) -> bool,
+) -> IntegrationReport {
+    timeout(WAIT, async {
+        loop {
+            let report = core.integration(&owner(), job, config.clone(), 0).unwrap();
+            if ready(&report) {
+                return report;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap()
+}
+
+#[tokio::test]
+async fn integration_bundle_survives_restart_and_main_race_then_cleans_up() {
+    exercise_managed_integration(RunOutcome::Exit(0), IntegrationState::Promoted).await;
+}
+
+#[tokio::test]
+async fn integration_failed_tests_keep_bundle_and_leave_main_unchanged() {
+    exercise_managed_integration(RunOutcome::Exit(1), IntegrationState::TestsFailed).await;
+}
+
+async fn exercise_managed_integration(test_result: RunOutcome, expected: IntegrationState) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let management = temp.path().join("management");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "-f", "staging", "HEAD"]);
+    super::git(&root, &["branch", "-M", "main"]);
+    super::git(&root, &["switch", "--detach"]);
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "report integration result".into();
+    let job = session.submit_agent("managed-result".into(), input.clone()).await.unwrap().accepted.id;
+    let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0));
+    assert_eq!(result.job.worker_reports.outcome.unwrap().outcome, WorkerOutcomeKind::Succeeded);
+
+    // A second result reaches the same queue while the first one waits for restart.
+    let later = session.submit_agent("later-result".into(), input).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(later.clone())).await.unwrap().unwrap();
+
+    let config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        branch: Some("staging".into()),
+        protected_paths: vec![],
+    };
+    let protected = IntegrationConfig { protected_paths: vec!["candidate.txt".into()], ..config.clone() };
+    core.close_workspace(&owner(), &"close-managed".into(), &ws).unwrap();
+    let queued = core.integration(&owner(), &job, config.clone(), 0).unwrap();
+    assert_eq!(queued.state, IntegrationState::Pending);
+    let later_queued = core.integration(&owner(), &later, protected.clone(), 0).unwrap();
+    assert_ne!(later_queued.id, queued.id);
+    let bundle = queued.bundle.unwrap();
+    let publication = core.agent_git_result(&owner(), &job).unwrap();
+    let directory = publication.reference.split('/').nth(3).unwrap();
+    let artifact = management.join("jobs").join(directory).join("result.bundle");
+    assert!(artifact.is_file());
+    assert!(bundle.id.starts_with("sha256:"));
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&management);
+    open(&core, &ws, "reopen-managed");
+    assert_eq!(core.integration(&owner(), &later, protected.clone(), 1).unwrap().events.len(), 0);
+    let first = builds.recv_timeout(WAIT).unwrap();
+    assert_eq!(first.job, job);
+    assert_eq!(first.input, "original");
+    assert_eq!(core.integration(&owner(), &job, config.clone(), 1).unwrap().id, queued.id);
+    assert!(builds.try_recv().is_err());
+
+    fs::write(root.join("source.txt"), "external change").unwrap();
+    super::git(&root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qam", "advance main concurrently"]);
+    super::git(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+    first.finish.send(RunOutcome::Exit(0)).unwrap();
+    let stale = wait_for_integration(&core, &job, &config, |report| {
+        report.events.iter().any(|event| event.outcome.as_deref() == Some("tests_passed"))
+    }).await;
+    assert_eq!(stale.state, IntegrationState::Pending);
+    super::git(&root, &["diff", "--exit-code", "HEAD", "main"]);
+    let second = builds.recv_timeout(WAIT).unwrap();
+    assert_eq!(second.input, "external change");
+    second.finish.send(test_result).unwrap();
+    let done = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(done.state, expected);
+    let terminal = done.events.last().unwrap();
+    assert_eq!(terminal.attempt, 2);
+    assert_eq!(terminal.bundle_id.as_ref(), Some(&bundle.id));
+    assert!(management.join(terminal.test_log.as_ref().unwrap()).join("stdout").is_file());
+    if expected == IntegrationState::Promoted {
+        assert!(!artifact.exists());
+        super::git(&root, &["merge-base", "--is-ancestor", "HEAD", "main"]);
+        super::git(&root, &["merge-base", "--is-ancestor", &publication.commit.0, "main"]);
+        super::git(&root, &["diff", "--exit-code", "main", "staging"]);
+    } else {
+        assert!(artifact.is_file());
+        super::git(&root, &["bundle", "verify", artifact.to_str().unwrap()]);
+        super::git(&root, &["cat-file", "-e", &publication.reference]);
+        super::git(&root, &["diff", "--exit-code", "HEAD", "main"]);
+        super::git(&root, &["diff", "--exit-code", &bundle.base.0, "staging"]);
+    }
+    let stopped = wait_for_integration(&core, &later, &protected, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(stopped.state, IntegrationState::NeedsUser);
+    assert_eq!(stopped.events.last().unwrap().summary, "Candidate changes a protected path.");
+    assert!(builds.try_recv().is_err());
+    let duplicate = core.integration(&owner(), &job, config.clone(), terminal.cursor).unwrap();
+    assert_eq!(duplicate.id, done.id);
+    assert!(duplicate.events.is_empty());
+    core.shutdown().unwrap();
+    drop(core);
+
+    if expected == IntegrationState::Promoted {
+        // Simulate a crash after Git committed the refs and before Toryo saved
+        // the terminal outcome. Another writer has since moved main again.
+        let state_file = management.join("state.json");
+        let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&state_file).unwrap()).unwrap();
+        let report = &mut state["integrations"][&done.id]["report"];
+        report["state"] = "pending".into();
+        report["events"].as_array_mut().unwrap().retain(|event| {
+            !matches!(event["outcome"].as_str(), Some("integrated" | "promoted"))
+        });
+        fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
+        super::git(&root, &["switch", "--detach", "main"]);
+        super::git(&root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "advance after promotion"]);
+        super::git(&root, &["update-ref", "refs/heads/main", "HEAD"]);
+        let (core, builds) = super::core(&management);
+        open(&core, &ws, "recover-promotion");
+        let recovered = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+        assert_eq!(recovered, done);
+        assert!(builds.try_recv().is_err());
+        assert!(!artifact.exists());
+        super::git(&root, &["diff", "--exit-code", "HEAD", "main"]);
+        core.shutdown().unwrap();
+    }
+}

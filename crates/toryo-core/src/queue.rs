@@ -374,7 +374,7 @@ impl ToryoCore {
     }
 }
 
-fn tip(root: &Path, reference: &str) -> Result<CommitId, Error> {
+pub(crate) fn tip(root: &Path, reference: &str) -> Result<CommitId, Error> {
     if git::command(root)
         .args(["symbolic-ref", "-q", reference])
         .output()?
@@ -386,7 +386,7 @@ fn tip(root: &Path, reference: &str) -> Result<CommitId, Error> {
     oid(git::command(root).args(["rev-parse", "--verify", reference])).map(CommitId)
 }
 
-fn checked_out(root: &Path, reference: &str) -> Result<bool, Error> {
+pub(crate) fn checked_out(root: &Path, reference: &str) -> Result<bool, Error> {
     let trees = checked(git::command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
     let branch = format!("branch {reference}");
     Ok(trees

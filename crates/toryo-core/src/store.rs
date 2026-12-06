@@ -125,6 +125,10 @@ pub(crate) struct State {
     sequence: u64,
     #[serde(default)]
     pub(crate) queue: BTreeMap<String, QueueItem>,
+    #[serde(default)]
+    pub(crate) integrations: BTreeMap<String, crate::integration::Integration>,
+    #[serde(default)]
+    pub(crate) pushes: BTreeMap<ActorId, BTreeMap<RequestId, crate::push::PushRecord>>,
     pub(crate) workspaces: BTreeMap<WorkspaceId, WorkspaceEntry>,
     pub(crate) versions: BTreeMap<SnapshotId, Observed>,
     pub(crate) jobs: BTreeMap<JobId, JobEntry>,

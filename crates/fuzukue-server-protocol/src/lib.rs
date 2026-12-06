@@ -449,8 +449,34 @@ pub enum WorkerReport {
         evidence: Vec<WorkerEvidence>,
         reason: Option<String>,
     },
+    Integration {
+        job_id: String,
+        event: IntegrationEvent,
+    },
+    Push {
+        outcome: serde_json::Value,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+pub struct IntegrationEvent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub event_id: String,
+    pub cursor: u64,
+    pub integration_id: String,
+    pub job_id: String,
+    pub attempt: u64,
+    pub outcome: Option<String>,
+    pub summary: String,
+    pub base: Option<String>,
+    pub candidate: Option<String>,
+    pub result: Option<String>,
+    pub test_log: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

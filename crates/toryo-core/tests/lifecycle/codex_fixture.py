@@ -188,6 +188,17 @@ for line in sys.stdin:
                     assert sandbox == "workspace-write" and scoped
                     pathlib.Path("recovery-evidence").write_text("interrupted work")
                 notify("item/agentMessage/delta", turnId="turn", delta="waiting")
+            elif text == "report integration result":
+                import urllib.request
+                pathlib.Path("candidate.txt").write_text("worker change")
+                headers = servers["toryo"]["http_headers"] | {"Content-Type": "application/json"}
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "report_outcome", "arguments": {
+                        "request_id": "outcome", "outcome": "succeeded", "summary": "Fixture complete",
+                        "evidence": [{"kind": "file", "id": "candidate.txt"}]}}}).encode()
+                with urllib.request.urlopen(urllib.request.Request(servers["toryo"]["url"], body, headers)) as response:
+                    assert not json.load(response)["result"].get("isError")
+                complete()
             else:
                 notify("item/agentMessage/delta", turnId="turn", delta=text)
                 complete()

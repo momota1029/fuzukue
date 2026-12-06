@@ -17,6 +17,7 @@ pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
+    Integration { job: JobId, config: crate::IntegrationConfig, #[serde(default)] after: u64 },
     Repair { item: String },
     IntegrateNext { workspace: crate::WorkspaceId, target: String },
     CheckSettings {
@@ -139,6 +140,10 @@ pub(super) async fn serve(
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await
             .map(Response::GitResult),
+        AgentCall::Integration { job, config, after } => session
+            .call(move |core, actor| core.integration(actor, &job, config, after))
+            .await
+            .map(Response::Integration),
         AgentCall::Repair { item } => session
             .call(move |core, actor| core.repair(actor, &item))
             .await

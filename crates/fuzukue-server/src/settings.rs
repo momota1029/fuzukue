@@ -103,6 +103,9 @@ pub struct Toryo {
     #[serde(default)]
     pub writable: bool,
     pub test: Option<ProjectTest>,
+    pub integration_branch: Option<String>,
+    #[serde(default)]
+    pub protected_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

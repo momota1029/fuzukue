@@ -3,31 +3,20 @@
 use crate::{push, store::Store, watch::Config};
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex as StdMutex,
-    },
+    sync::Arc,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter, Stdout},
     net::TcpStream,
-    sync::{oneshot, Mutex},
+    sync::Mutex,
     task::JoinSet,
 };
 
-#[derive(Default)]
-struct Approvals {
-    sequence: AtomicU64,
-    pending: StdMutex<HashMap<u64, oneshot::Sender<Value>>>,
-}
-
 struct Client {
     output: Mutex<BufWriter<Stdout>>,
-    approvals: Approvals,
 }
 
 impl Client {
@@ -39,59 +28,25 @@ impl Client {
         output.flush().await?;
         Ok(())
     }
-
-    async fn confirm(&self, message: String) -> Result<bool> {
-        let id = self.approvals.sequence.fetch_add(1, Ordering::Relaxed);
-        if let Ok(url) = std::env::var("FUZUKUE_GIT_WATCH_APPROVAL_URL") {
-            return desk_confirm(&url, id, &message).await;
-        }
-        let (send, receive) = oneshot::channel();
-        self.approvals.pending.lock().unwrap().insert(id, send);
-        let result = self
-            .send(json!({
-                "jsonrpc": "2.0", "id": id, "method": "elicitation/create",
-                "params": {
-                    "mode": "form", "message": message,
-                    "requestedSchema": {"type": "object", "properties": {}}
-                }
-            }))
-            .await;
-        if let Err(error) = result {
-            self.approvals.pending.lock().unwrap().remove(&id);
-            return Err(error);
-        }
-        let response = receive
-            .await
-            .context("The client disconnected while awaiting approval")?;
-        anyhow::ensure!(
-            response.get("error").is_none(),
-            "The client could not request approval"
-        );
-        Ok(response["result"]["action"] == "accept")
-    }
-
-    fn decision(&self, id: &Value, frame: Value) {
-        if let Some(waiting) = id
-            .as_u64()
-            .and_then(|id| self.approvals.pending.lock().unwrap().remove(&id))
-        {
-            let _ = waiting.send(frame);
-        }
-    }
 }
 
 // Claude's stdio tool uses the same scoped desk endpoint as its other MCP calls.
-async fn desk_confirm(url: &str, id: u64, message: &str) -> Result<bool> {
-    let (port, path) = url.strip_prefix("http://127.0.0.1:")
+async fn desk_push(args: Value) -> Result<String> {
+    let url = std::env::var("FUZUKUE_GIT_WATCH_APPROVAL_URL")
+        .context("Use the front desk push tool when Git Watch has no scoped server connection")?;
+    let (port, path) = url
+        .strip_prefix("http://127.0.0.1:")
         .and_then(|url| url.split_once('/'))
         .context("Invalid local desk approval endpoint")?;
     let port: u16 = port.parse()?;
     let auth = std::env::var("FUZUKUE_GIT_WATCH_APPROVAL_AUTH")
         .context("The desk approval connection needs its authorization header")?;
-    anyhow::ensure!(!auth.contains(['\r', '\n']) && !path.contains(['\r', '\n']),
-        "Invalid desk approval connection");
+    anyhow::ensure!(
+        !auth.contains(['\r', '\n']) && !path.contains(['\r', '\n']),
+        "Invalid desk approval connection"
+    );
     let body = serde_json::to_vec(&json!({
-        "jsonrpc":"2.0","id":id,"method":"fuzukue/approval","params":{"message":message}
+        "jsonrpc":"2.0","id":1,"method":"fuzukue/push","params":args
     }))?;
     let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     let headers = format!(
@@ -103,17 +58,26 @@ async fn desk_confirm(url: &str, id: u64, message: &str) -> Result<bool> {
     let mut bytes = Vec::new();
     stream.take(64 * 1024).read_to_end(&mut bytes).await?;
     let response = std::str::from_utf8(&bytes)?;
-    let (headers, body) = response.split_once("\r\n\r\n").context("Incomplete desk approval response")?;
-    anyhow::ensure!(headers.starts_with("HTTP/1.1 200 "), "The desk could not request approval");
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .context("Incomplete desk approval response")?;
+    anyhow::ensure!(
+        headers.starts_with("HTTP/1.1 200 "),
+        "The desk could not request approval"
+    );
     let response: Value = serde_json::from_str(body)?;
-    Ok(response["result"]["action"] == "accept")
+    let result = response.get("result").context("Missing push outcome")?;
+    if let Some(error) = result["error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    anyhow::ensure!(result["status"].is_string(), "Missing push status");
+    Ok(result.to_string())
 }
 
 pub(crate) async fn serve(root: PathBuf) -> Result<()> {
     Store::open(&root)?;
     let client = Arc::new(Client {
         output: Mutex::new(BufWriter::new(tokio::io::stdout())),
-        approvals: Approvals::default(),
     });
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut tasks = JoinSet::new();
@@ -154,7 +118,7 @@ pub(crate) async fn serve(root: PathBuf) -> Result<()> {
                 let client = Arc::clone(&client);
                 let root = root.clone();
                 tasks.spawn(async move {
-                    let result = match call_tool(&root, &client, &frame["params"]).await {
+                    let result = match call_tool(&root, &frame["params"]).await {
                         Ok(data) => tool_text(&data, false),
                         Err(error) => tool_text(&format!("{error:#}"), true),
                     };
@@ -166,10 +130,7 @@ pub(crate) async fn serve(root: PathBuf) -> Result<()> {
                 client.send(error(&id, -32601, "Method not found")).await?;
                 continue;
             }
-            None => {
-                client.decision(&id, frame);
-                continue;
-            }
+            None => continue,
         };
         client.send(reply(id, response)).await?;
     }
@@ -220,9 +181,9 @@ fn tools() -> Value {
         },
         {
             "name": "push",
-            "description": "Push one full commit SHA to the configured integration branch after showing the exact range and asking the user to approve. Reports the outcome.",
+            "description": "Request front desk approval for Toryo to push one full commit SHA to a named remote and branch.",
             "annotations": {"destructiveHint": true, "openWorldHint": true},
-            "inputSchema": object(json!({"commit": text}), &["commit"])
+            "inputSchema": object(json!({"workspace": text, "remote": text, "branch": text, "commit": text}), &["workspace", "remote", "branch", "commit"])
         }
     ]})
 }
@@ -244,13 +205,7 @@ struct Pause {
     paused: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Push {
-    commit: String,
-}
-
-async fn call_tool(root: &Path, client: &Client, params: &Value) -> Result<String> {
+async fn call_tool(root: &Path, params: &Value) -> Result<String> {
     let args = params["arguments"].clone();
     match params["name"].as_str() {
         Some("watch_status") => Ok(serde_json::to_string(&json!({
@@ -277,14 +232,11 @@ async fn call_tool(root: &Path, client: &Client, params: &Value) -> Result<Strin
             Ok(format!("Deleted watch {}.", args.name))
         }
         Some("push") => {
-            let args: Push = serde_json::from_value(args)?;
-            let integration =
-                push::integration(root)?.context("No integration branch is configured")?;
-            let plan = integration.plan(&args.commit).await?;
-            if !client.confirm(plan.message()).await? {
-                return Ok("The integration push was declined.".into());
-            }
-            plan.push().await
+            anyhow::ensure!(
+                args["workspace"].is_string(),
+                "Specify a Toryo workspace for this push"
+            );
+            desk_push(args).await
         }
         _ => anyhow::bail!("Unknown tool"),
     }

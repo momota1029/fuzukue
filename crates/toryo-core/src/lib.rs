@@ -15,6 +15,10 @@ mod documents;
 mod git;
 mod git_result;
 mod interrupted;
+mod integration;
+mod push;
+pub use integration::{IntegrationConfig, IntegrationReport, IntegrationState, ResultBundle};
+pub use push::{PushCommand, PushOutcome};
 mod jobs;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -121,6 +125,7 @@ struct Runtime {
     state: State,
     active: BTreeMap<JobId, StopToken>,
     integrating: BTreeMap<(WorkspaceId, String), StopToken>,
+    active_pushes: std::collections::BTreeSet<(ActorId, RequestId)>,
     agent_mcp: BTreeMap<JobId, AgentMcpConnection>,
     agent_models: AgentModels,
     resuming_conversations: BTreeMap<JobId, (AgentAdapter, String)>,
@@ -256,6 +261,7 @@ impl ToryoCore {
                 state,
                 active: BTreeMap::new(),
                 integrating: BTreeMap::new(),
+                active_pushes: std::collections::BTreeSet::new(),
                 agent_mcp: BTreeMap::new(),
                 agent_models: AgentModels::default(),
                 resuming_conversations: BTreeMap::new(),

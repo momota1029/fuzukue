@@ -49,6 +49,7 @@ pub enum Request {
         owner_key: String,
         command: Box<Request>,
     },
+    Push { push: crate::PushCommand },
     RegisterWorkspace {
         request: RequestId,
         #[serde(with = "crate::paths")]
@@ -151,6 +152,8 @@ pub enum Response {
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
     DocumentRenamed,
     Queue(Vec<crate::QueueItem>),
+    Integration(crate::IntegrationReport),
+    PushOutcome(crate::PushOutcome),
     GitResult(crate::GitResult),
     AgentSubmission(Option<Receipt<Job>>),
     AgentInput(Receipt<AgentInputReceipt>),
@@ -253,7 +256,7 @@ async fn serve_connection(
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
-    let local = Hello::local(&[negotiation::DURABLE_REPLAY]);
+    let local = Hello::local(&[negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE]);
     // Version 1 reads the authentication tag and ignores extra greeting fields.
     send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;
 
@@ -364,7 +367,8 @@ async fn serve_request(
             if owner.is_none()
                 && !matches!(
                     request,
-                    Request::ReadSavedFile { .. }
+                    Request::Push { .. }
+                        | Request::ReadSavedFile { .. }
                         | Request::WriteDocument { .. }
                         | Request::RenameDocument { .. }
                 ) => request,
@@ -380,6 +384,10 @@ async fn serve_request(
         {
             Err(Error::Forbidden)
         }
+        Request::Push { push } => session
+            .call(move |core, actor| core.approved_push(actor, push))
+            .await
+            .map(Response::PushOutcome),
         Request::RegisterWorkspace {
             request,
             root,

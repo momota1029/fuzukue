@@ -3,7 +3,7 @@
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
-    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, UPDATE_REQUIRED,
+    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, INTEGRATION_QUEUE, UPDATE_REQUIRED,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,6 +16,17 @@ use tokio::{
 
 const MAX_FRAME: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(45);
+
+#[derive(Debug)]
+pub(crate) struct MissingIntegrationCapability;
+
+impl fmt::Display for MissingIntegrationCapability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("This Toryo does not support the integration queue or approved push")
+    }
+}
+
+impl std::error::Error for MissingIntegrationCapability {}
 
 #[derive(Deserialize)]
 pub struct Reply {
@@ -74,6 +85,7 @@ impl Session {
         mut writer: impl AsyncWrite + Unpin + Send + 'static,
         child: Option<Child>,
         frame: &[u8],
+        require_integration: bool,
     ) -> Result<Self> {
         let mut output = BufReader::new(Box::new(reader) as Box<dyn AsyncRead + Unpin + Send>);
         let greeting = read(&mut output).await?;
@@ -82,8 +94,9 @@ impl Session {
             "Expected Toryo authentication greeting"
         );
         let mut durable_replay = false;
+        let mut integration = false;
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY]);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE]);
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -102,6 +115,10 @@ impl Session {
                 "Invalid Toryo handshake"
             );
             durable_replay = ack.supports(DURABLE_REPLAY);
+            integration = ack.supports(INTEGRATION_QUEUE);
+        }
+        if require_integration && !integration {
+            return Err(MissingIntegrationCapability.into());
         }
         writer.write_all(frame).await?;
         writer.flush().await?;
@@ -201,6 +218,7 @@ impl Toryo {
             from_file.trim_start_matches('\u{feff}').trim()
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
+        let require_integration = matches!(call["op"].as_str(), Some("integration" | "push"));
         let request = match scope {
             "agent" => json!({"op":"agent", "owner_key":key, "call":call}),
             _ => json!({"op":"owner_command", "owner_key":key, "command":call}),
@@ -217,7 +235,7 @@ impl Toryo {
             use toryo_core::local::{connect_pipe, discover_pipe};
             let path = discover_pipe(directory)?;
             let (reader, writer) = tokio::io::split(connect_pipe(&path).await?);
-            return Session::start(reader, writer, None, &frame).await;
+            return Session::start(reader, writer, None, &frame, require_integration).await;
         }
 
         #[cfg(windows)]
@@ -247,13 +265,30 @@ impl Toryo {
             .context("Start the Toryo bridge")?;
         let output = child.stdout.take().expect("piped stdout");
         let input = child.stdin.take().expect("piped stdin");
-        Session::start(output, input, Some(child), &frame).await
+        Session::start(output, input, Some(child), &frame, require_integration).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn integration_capability_is_required_before_sending_a_push() -> Result<()> {
+        let (bridge, peer) = tokio::io::duplex(1024);
+        let (input, output) = tokio::io::split(bridge);
+        let previous = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            peer.get_mut().write_all(b"{\"type\":\"authenticated\"}\n").await?;
+            let mut request = String::new();
+            assert_eq!(peer.read_line(&mut request).await?, 0);
+            Ok::<_, std::io::Error>(())
+        });
+        let result = Session::start(input, output, None, b"{\"op\":\"push\"}\n", true).await;
+        assert!(matches!(result, Err(error) if error.is::<MissingIntegrationCapability>()));
+        timeout(Duration::from_secs(3), previous).await???;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn previous_toryo_greeting_keeps_the_bridge_on_the_legacy_wire() -> Result<()> {
@@ -278,6 +313,7 @@ mod tests {
             output,
             None,
             b"{\"op\":\"status\",\"job\":\"fixture\"}\n",
+            false,
         )
         .await?;
         session.acknowledge(1).await?;

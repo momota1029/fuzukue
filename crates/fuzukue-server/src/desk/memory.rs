@@ -138,15 +138,12 @@ async fn handle(
         Some("tools/list") => json!({"tools":tools().into_iter().filter(|tool|
             allowed(tool) || (completion.is_some() && tool["name"] == "todo_set_state")
         ).collect::<Vec<_>>()}),
-        Some("fuzukue/approval") => {
+        Some("fuzukue/approval") => json!({"action":"decline"}),
+        Some("fuzukue/push") => {
             let Some(turn) = turn else { return StatusCode::CONFLICT.into_response() };
-            let Some(message) = input["params"]["message"].as_str() else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let prompt_id = format!("git-watch-{}-{id}", turn.cursor);
-            match super::ask_approval(&server, &turn, &prompt_id, message.to_owned()).await {
-                Ok(action) => json!({"action":action}),
-                Err(_) => return StatusCode::CONFLICT.into_response(),
+            match jobs::tools::push(&server, &turn, input["params"].clone()).await {
+                Ok(outcome) => outcome,
+                Err(error) => json!({"error": error.to_string()}),
             }
         }
         Some("tools/call") => {
@@ -164,6 +161,11 @@ async fn handle(
                     (Some(turn), Some(question)) if !question.trim().is_empty() && question.len() <= 65536 =>
                         server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
                     _ => Err(anyhow::anyhow!("Supply a question of 1 to 65536 bytes during an active turn")),
+                }
+            } else if name == "push" {
+                match turn.as_ref() {
+                    Some(turn) => jobs::tools::push(&server, turn, args).await,
+                    None => Err(anyhow::anyhow!("Push requires an active turn")),
                 }
             } else if name.starts_with("memory_") {
                 call(&server, name, args)

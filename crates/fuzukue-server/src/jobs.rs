@@ -235,6 +235,9 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
     let remote_id = remote.job.clone().context("Missing Toryo job")?;
     let spec: Delegate = serde_json::from_str(&job.spec)?;
     let result_link = Some((&route.host[..], &remote_id[..]));
+    if remote.integration.is_some() {
+        return integrate(server, job, &mut remote, route, &remote_id).await;
+    }
     if remote.publication_report.is_none() {
         follow(server, &turn, job, &mut remote, route, &remote_id).await?;
         let result = route
@@ -245,6 +248,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
         if !events.is_empty() {
             save(server, job, &remote, &events)?;
         }
+        let worker_output = if remote.output.is_empty() { &remote.draft } else { &remote.output }.clone();
         let (status, mut report) = result_report(&mut remote, &result);
         let reported = &result["job"]["worker_reports"]["outcome"];
         if reported.is_null() {
@@ -254,6 +258,30 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
             if reported["outcome"] == "unreported" {
                 report.push_str("\nThe worker did not report an outcome.");
             }
+        }
+        if spec.generation.is_none()
+            && remote.input["permissions"]["mode"] == "Writable"
+            && result["job"]["end"] == json!({"Exit":0})
+            && result["job"]["changed"] == true
+            && reported["outcome"] == "succeeded"
+            && !server.store.worker_cancelled(&job.id)?
+        {
+            remote.integration = Some(PendingIntegration {
+                config: toryo_core::IntegrationConfig {
+                    test: remote.test.as_ref().map(|test| toryo_core::TestSpec {
+                        argv: test.argv.clone(),
+                        timeout: test.timeout,
+                    }),
+                    branch: route.integration_branch.clone(),
+                    protected_paths: route.protected_paths.clone(),
+                },
+                after: 0,
+                report: format!("{worker_output}\n\nWorker-reported outcome: {reported}"),
+                legacy_failure: (status != "completed").then_some(report),
+                outcome,
+            });
+            save(server, job, &remote, &[])?;
+            return integrate(server, job, &mut remote, route, &remote_id).await;
         }
         if status != "completed" || spec.generation.is_none() {
             return complete(server, job, status, &report, result_link, None, outcome.as_ref());
@@ -286,6 +314,67 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
     );
     let status = if receipt.paths.is_empty() { "failed" } else { "completed" };
     complete(server, job, status, &report, result_link, Some(publication), remote.publication_outcome.as_ref())
+}
+
+async fn integrate(
+    server: &Server,
+    job: &WorkerJob,
+    remote: &mut Remote,
+    route: &Toryo,
+    remote_id: &str,
+) -> Result<()> {
+    use fuzukue_server_protocol::WorkerReport;
+    use toryo_core::{IntegrationReport, IntegrationState};
+
+    let link = Some((&route.host[..], remote_id));
+    loop {
+        let pending = remote.integration.as_mut().context("Missing integration checkpoint")?;
+        let response = route.agent(
+            json!({"op":"integration","job":remote_id,"config":pending.config,"after":pending.after}),
+            "integration",
+        ).await;
+        let receipt: IntegrationReport = match response {
+            Ok(value) => serde_json::from_value(value)?,
+            Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>() && pending.after == 0 => {
+                let (status, report) = pending.legacy_failure.as_deref()
+                    .map_or(("completed", pending.report.as_str()), |report| ("failed", report));
+                return complete(server, job, status, report, link, None, pending.outcome.as_ref());
+            }
+            Err(error) => return Err(error),
+        };
+        let mut events = Vec::new();
+        let mut finished = None;
+        for event in receipt.events {
+            ensure!(
+                event.cursor == pending.after + 1 && event.integration_id == receipt.id && event.job_id == remote_id,
+                "Invalid Toryo integration event"
+            );
+            pending.after = event.cursor;
+            if matches!(event.outcome.as_deref(), Some("promoted" | "tests_failed" | "conflict" | "needs_user")) {
+                finished = Some(event.summary.clone());
+            }
+            events.push(Event::Progress {
+                text: event.summary.clone(),
+                worker_report: Some(WorkerReport::Integration { job_id: job.id.clone(), event }),
+            });
+        }
+        if !events.is_empty() {
+            save(server, job, remote, &events)?;
+        }
+        let pending = remote.integration.as_ref().expect("integration checkpoint");
+        if receipt.state != IntegrationState::Pending && (finished.is_some() || events.is_empty()) {
+            let (status, summary) = match receipt.state {
+                IntegrationState::Promoted => ("completed", "Toryo promoted the tested candidate to local main."),
+                IntegrationState::Conflict => ("failed", "Toryo retained the bundle after a merge conflict."),
+                IntegrationState::TestsFailed => ("failed", "Toryo retained the bundle after the configured integration tests failed."),
+                IntegrationState::NeedsUser => ("failed", "Toryo stopped integration for user review."),
+                IntegrationState::Pending => unreachable!(),
+            };
+            let report = format!("{summary}\n{}\n\n{}", finished.unwrap_or_default(), pending.report);
+            return complete(server, job, status, &report, link, None, pending.outcome.as_ref());
+        }
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
 }
 
 fn report_events(
@@ -600,6 +689,17 @@ struct Remote {
     report_ids: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reported_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    integration: Option<PendingIntegration>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PendingIntegration {
+    config: toryo_core::IntegrationConfig,
+    after: u64,
+    report: String,
+    outcome: Option<WorkerOutcome>,
+    legacy_failure: Option<String>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
@@ -749,6 +849,7 @@ fn prepare(
         publication_outcome: None,
         report_ids: BTreeSet::new(),
         reported_outcome: None,
+        integration: None,
     })
 }
 

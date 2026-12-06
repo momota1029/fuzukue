@@ -4,6 +4,7 @@ use crate::store::Turn;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +64,81 @@ impl CompletionNotice {
         matches!(args["state"].as_str(), Some("todo" | "doing"))
             && args["id"].as_i64().is_some_and(|id| self.completed_todo_ids.contains(&id))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Push {
+    workspace: Option<String>,
+    remote: String,
+    branch: String,
+    commit: String,
+}
+
+pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Value> {
+    use fuzukue_server_protocol::{EventBody, PermissionMode, WorkerReport};
+    ensure!(
+        turn.source() == "user" && turn.permission_mode != PermissionMode::Plan,
+        "A push requires approval in a user-initiated turn"
+    );
+    let args: Push = serde_json::from_value(args)?;
+    let route = server.settings.workspace(args.workspace.as_deref())?;
+    let mut push = toryo_core::PushCommand {
+        request_id: "pending".into(),
+        workspace: toryo_core::WorkspaceId(route.project_workspace.clone()),
+        remote: args.remote,
+        branch: args.branch,
+        commit: toryo_core::CommitId(args.commit.to_ascii_lowercase()),
+        force: false,
+    };
+    ensure!(push.valid(), "Supply a remote name, branch name, and full commit SHA");
+    let identity = serde_json::to_vec(&(&turn.thread_id, turn.cursor, &route.host, &push))?;
+    let request_id = format!("push-{:x}", Sha256::digest(identity));
+    push.request_id = toryo_core::RequestId(request_id.clone());
+    let history = server.store.get(&turn.thread_id)?.context("Missing active thread")?;
+    if let Some(outcome) = history.events.iter().find_map(|event| match &event.body {
+        EventBody::Progress { worker_report: Some(WorkerReport::Push { outcome }), .. }
+            if outcome["request_id"] == request_id => Some(outcome.clone()),
+        _ => None,
+    }) {
+        return Ok(outcome);
+    }
+    let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
+        Some(decision)
+    } else {
+        let event = EventBody::Approval {
+            prompt_id: request_id.clone(),
+            text: format!(
+                "Push commit {} from {} to {} / refs/heads/{}",
+                push.commit.0, route.name(), push.remote, push.branch,
+            ),
+        };
+        crate::desk::ask(server, turn, &request_id, event).await?
+    };
+    if !matches!(decision, Some(EventBody::ApprovalDecided { approved: true, .. }))
+        || server.store.cancel_requested(turn)?
+    {
+        return Ok(json!({"status":"declined"}));
+    }
+
+    let value = loop {
+        let response = route.command(json!({"op":"push", "push":push}), "push_outcome").await;
+        if response.as_ref().err().and_then(|error| error.downcast_ref::<crate::bridge::RemoteError>())
+            .is_some_and(|error| error.kind() == "Pending")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
+        break response?;
+    };
+    let outcome: toryo_core::PushOutcome = serde_json::from_value(value.clone())?;
+    ensure!(outcome.request_id == push.request_id, "Invalid Toryo push receipt");
+    let work = server.store.active_turn(&turn.thread_id)?.context("Missing active turn")?.work;
+    server.checkpoint(turn, work.as_ref(), None, &[EventBody::Progress {
+        text: format!("Git push {} for {}", outcome.status, outcome.remote_ref),
+        worker_report: Some(WorkerReport::Push { outcome: value.clone() }),
+    }])?;
+    Ok(value)
 }
 
 pub(crate) fn call(
@@ -200,11 +276,12 @@ pub(crate) fn definitions() -> Vec<Value> {
         json!({
             "name":name, "description":description,
             "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-            "annotations":{"readOnlyHint":read_only,"destructiveHint":name == "cancel_job","openWorldHint":false}
+            "annotations":{"readOnlyHint":read_only,"destructiveHint":matches!(name, "cancel_job" | "push"),"openWorldHint":name == "push"}
         })
     };
     vec![
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
+        tool("push", "Request explicit user approval to push one full commit SHA through Toryo. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),
         tool("todo_edit", "Edit a TODO in this thread.", json!({"id":{"type":"integer"},"text":string}), &["id","text"], false),

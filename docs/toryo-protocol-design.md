@@ -114,3 +114,9 @@ push はユーザーの approval card/decision 後に server が toryo へ送る
 - event/log の保持期間と容量上限（期間は30日を提案）。
 - protected paths の管理主体と停止後の解除権限、revert UX、promoted / push 通知文言。
 - test command の移植性と、worker/thread を再利用できないときの runtime。
+
+## ステップ3の設定と運用
+
+書き込み可能な server の Toryo project route で、変更のある job が `succeeded` を報告すると、server は結果を統合キューに送る。候補のテストには route の `test.argv` と `test.timeout`（ミリ秒）を使う。`integration_branch` は任意のローカル staging branch、`protected_paths` はリポジトリ相対のファイル名またはディレクトリ名の配列である。昇格先の `main` と staging branch は別の worktree を含めて checkout されていない状態で用意する。Toryo を再起動した場合、ワークスペースを開くと保留中の統合から再開する。
+
+front desk の `push` は workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。Git Watch の `push` も、server に接続できる場合は同じ承認経路に渡す。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。

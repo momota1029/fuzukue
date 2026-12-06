@@ -175,7 +175,7 @@ async fn ask_fields(
 }
 
 /// Keep the card in conversation history while the native tool awaits a decision.
-async fn ask(
+pub(super) async fn ask(
     server: &Server, turn: &Turn, prompt_id: &str, event: EventBody,
 ) -> Result<Option<EventBody>> {
     let mut changed = server.subscribe_changes();

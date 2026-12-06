@@ -355,10 +355,13 @@ impl ToryoCore {
                     stop.request(StopReason::Close);
                 }
             }
-            while runtime
-                .active
-                .keys()
-                .any(|job| runtime.state.jobs[job].job.ws == *id)
+            for ((workspace, _), stop) in &runtime.integrating {
+                if workspace == id {
+                    stop.request(StopReason::Close);
+                }
+            }
+            while runtime.active.keys().any(|job| runtime.state.jobs[job].job.ws == *id)
+                || runtime.integrating.keys().any(|(workspace, _)| workspace == id)
             {
                 runtime = self
                     .inner
@@ -423,6 +426,8 @@ impl ToryoCore {
         }
         if opening && final_state == WorkspaceState::Open {
             self.inner.dispatch(&mut runtime);
+            drop(runtime);
+            let _ = self.kick_integration(actor, id);
         }
         Ok(receipt.workspace())
     }

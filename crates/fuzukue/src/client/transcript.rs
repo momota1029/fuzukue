@@ -252,7 +252,7 @@ impl Transcript {
                         self.push(Role::Status, line.clone());
                         line
                     }
-                    Some(WorkerReport::Unknown) | None => {
+                    Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
                         self.progress = Some(text.clone());
                         text
                     }

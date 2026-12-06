@@ -16,5 +16,6 @@ rusqlite = { version = "0.38", features = ["bundled"] }
 fuzukue-server-protocol = { path = "../fuzukue-server-protocol" }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 
 toryo-core = { path = "../toryo-core" }
