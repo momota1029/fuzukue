@@ -19,7 +19,7 @@ use tokio::{
 use crate::store::{Delivery, Store};
 
 const USAGE: &str =
-    "Usage: fuzukue-git-watch run --state DIR --port PORT | fuzukue-git-watch mcp --state DIR";
+    "Usage: fuzukue-git-watch run --state DIR (--port PORT | --address IP:PORT) | fuzukue-git-watch mcp --state DIR";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -34,26 +34,28 @@ async fn main() -> Result<()> {
     if action == "mcp" && args.next().is_none() {
         return mcp::serve(root).await;
     }
-    if action == "run" && args.next().is_some_and(|flag| flag == "--port") {
-        let port = args
-            .next()
-            .context(USAGE)?
-            .into_string()
-            .ok()
-            .and_then(|value| value.parse::<u16>().ok())
-            .context(USAGE)?;
-        ensure!(port != 0 && args.next().is_none(), "{USAGE}");
-        return run(&root, port).await;
+    if action == "run" {
+        let flag = args.next().context(USAGE)?;
+        let value = args.next().context(USAGE)?.into_string().map_err(|_| anyhow::anyhow!(USAGE))?;
+        let address: std::net::SocketAddr = if flag == "--port" {
+            (std::net::Ipv4Addr::LOCALHOST, value.parse::<u16>().context(USAGE)?).into()
+        } else if flag == "--address" {
+            value.parse().context(USAGE)?
+        } else {
+            bail!("{USAGE}");
+        };
+        ensure!(address.port() != 0 && args.next().is_none(), "{USAGE}");
+        return run(&root, address).await;
     }
     bail!("{USAGE}")
 }
 
-async fn run(root: &Path, port: u16) -> Result<()> {
+async fn run(root: &Path, address: std::net::SocketAddr) -> Result<()> {
     let poll_store = Store::open(root)?;
     let delivery_store = Store::open(root)?;
     tokio::select! {
         result = poll(poll_store) => result,
-        result = deliver(delivery_store, port) => result,
+        result = deliver(delivery_store, address) => result,
         result = tokio::signal::ctrl_c() => Ok(result?),
     }
 }
@@ -77,7 +79,7 @@ async fn poll(mut store: Store) -> Result<()> {
     }
 }
 
-async fn deliver(store: Store, port: u16) -> Result<()> {
+async fn deliver(store: Store, address: std::net::SocketAddr) -> Result<()> {
     let mut clock = interval(Duration::from_secs(2));
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut failures = HashSet::new();
@@ -88,7 +90,7 @@ async fn deliver(store: Store, port: u16) -> Result<()> {
             if blocked.contains(&event.watch) || !store.sendable(&event)? {
                 continue;
             }
-            match timeout(Duration::from_secs(3), send(port, &event)).await {
+            match timeout(Duration::from_secs(3), send(address, &event)).await {
                 Ok(Ok(())) => {
                     store.delivered(&event)?;
                     failures.remove(&event.watch);
@@ -111,8 +113,8 @@ async fn deliver(store: Store, port: u16) -> Result<()> {
     }
 }
 
-async fn send(port: u16, event: &Delivery) -> Result<()> {
-    let mut stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+async fn send(address: std::net::SocketAddr, event: &Delivery) -> Result<()> {
+    let mut stream = TcpStream::connect(address).await?;
     let mut request = serde_json::to_vec(&Request::ExternalEvent {
         thread_id: event.thread.clone(),
         idempotency_key: format!("git-watch:{}", event.key),

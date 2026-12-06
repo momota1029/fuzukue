@@ -2,13 +2,15 @@
 # shell, so the supervisor and server run in the user's normal Windows session.
 param(
     [switch]$InstallShortcut,
+    [switch]$Tailscale,
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood')
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($Root)
 $port = 49964
-$address = "127.0.0.1:$port"
+$listenAddress = if ($Tailscale) { '100.94.101.24' } else { '127.0.0.1' }
+$address = "${listenAddress}:$port"
 $bin = Join-Path $root 'bin'
 $clientExe = Join-Path $bin 'fuzukue-client.exe'
 $serverExe = Join-Path $bin 'fuzukue-server.exe'
@@ -37,7 +39,7 @@ function Open-Lock([string]$Path) {
 function Invoke-Dogfood([hashtable]$Request) {
     $tcp = [Net.Sockets.TcpClient]::new()
     try {
-        if (!$tcp.ConnectAsync('127.0.0.1', $port).Wait(1000)) {
+        if (!$tcp.ConnectAsync($listenAddress, $port).Wait(1000)) {
             throw 'The Dogfood server did not accept the connection.'
         }
         $stream = $tcp.GetStream()
@@ -88,7 +90,7 @@ public static class DogfoodProcessImage {
 }
 
 function Get-ReadyServer {
-    $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    $listeners = @(Get-NetTCPConnection -LocalAddress $listenAddress -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
     if (!$listeners.Count) { throw "Waiting for fuzukue-server on $address." }
     $server = Get-Process -Id $listeners[0].OwningProcess
     $expected = if ($managed) {
@@ -127,6 +129,7 @@ if ($InstallShortcut) {
     $link = $shell.CreateShortcut($linkPath)
     $link.TargetPath = $powerShell
     $link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}"' -f $launcher, $root
+    if ($Tailscale) { $link.Arguments += ' -Tailscale' }
     $link.WorkingDirectory = $root
     $link.IconLocation = "$clientExe,0"
     $link.Description = 'Open Fuzukue Dogfood'
@@ -154,6 +157,7 @@ try {
             $available.Dispose()
             if (!$started) {
                 $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -EnableGitWatch -DeskAdapter claude' -f $supervisor, $root
+                if ($Tailscale) { $arguments += ' -Tailscale' }
                 if (!$managed) { $arguments += ' -NoClient' }
                 $started = Start-Process $powerShell -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $root 'start-menu-supervisor.log') -RedirectStandardError (Join-Path $root 'start-menu-supervisor.err')
                 Write-LaunchLog "Requested Dogfood supervisor PID $($started.Id)."

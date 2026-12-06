@@ -12,6 +12,8 @@ use std::{
 pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_listen_address", deserialize_with = "deserialize_listen_address")]
+    pub listen_address: std::net::Ipv4Addr,
     pub models: Models,
     #[serde(default)]
     pub desk: DeskSettings,
@@ -31,6 +33,21 @@ fn default_active_jobs() -> u32 {
 
 fn default_port() -> u16 {
     7878
+}
+
+fn default_listen_address() -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::LOCALHOST
+}
+
+fn deserialize_listen_address<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<std::net::Ipv4Addr, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    let address: std::net::Ipv4Addr = value.parse().map_err(serde::de::Error::custom)?;
+    let octets = address.octets();
+    if address == std::net::Ipv4Addr::LOCALHOST || (octets[0] == 100 && (64..=127).contains(&octets[1])) {
+        Ok(address)
+    } else {
+        Err(serde::de::Error::custom("listen_address must be 127.0.0.1 or in 100.64.0.0/10"))
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -489,6 +506,24 @@ fn snapshot_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listen_address_validation() {
+        #[derive(Deserialize)]
+        struct Config {
+            #[serde(default = "default_listen_address", deserialize_with = "deserialize_listen_address")]
+            listen_address: std::net::Ipv4Addr,
+        }
+        let default: Config = toml::from_str("").unwrap();
+        assert_eq!(default.listen_address, std::net::Ipv4Addr::LOCALHOST);
+        for address in ["127.0.0.1", "100.64.0.0", "100.94.101.24", "100.127.255.255"] {
+            let config: Config = toml::from_str(&format!("listen_address = '{address}'")).unwrap();
+            assert_eq!(config.listen_address.to_string(), address);
+        }
+        for address in ["", "0.0.0.0", "::", "127.0.0.2", "100.63.255.255", "100.128.0.0", "192.168.1.1", "localhost"] {
+            assert!(toml::from_str::<Config>(&format!("listen_address = '{address}'")).is_err(), "{address}");
+        }
+    }
 
     #[test]
     fn workspace_selection_is_explicit_with_two_hosts_and_keeps_legacy_routes() -> Result<()> {

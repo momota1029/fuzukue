@@ -116,7 +116,7 @@ pub fn run() -> Result<()> {
 impl Server {
     async fn serve(self: Arc<Self>) -> Result<()> {
         let listener =
-            TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, self.settings.port)).await?;
+            TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
         let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
         let requests = Arc::new(RwLock::new(false));

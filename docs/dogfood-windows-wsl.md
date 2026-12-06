@@ -99,3 +99,23 @@ Git 監視を使う起動では `dogfood-windows.ps1 -EnableGitWatch` を指定�
 永続状態については [dot 監督の運用](dot-supervision.md#git-監視の設定) を参照してください。
 
 デバッグビルドでは GPUI が起動時にシェーダーをコンパイルします。ビルド時のソースディレクトリにある `vendor/gpui-pre-windows/src/shaders.hlsl` と `alpha_correction.hlsl` は元のパスに残します。クライアントの起動エラーは `client.err` に記録されます。
+
+
+## Tailscale アドレスで待ち受ける
+
+server、Git watcher、クライアント、および Windows の起動スクリプトをこの機能に対応する版へ更新した後、Windows 機の Tailscale IPv4 アドレスが `100.94.101.24` であることを確認します。通常権限の PowerShell で、このリポジトリから次を実行すると、直接待ち受け用のスタートメニューショートカットを作成できます。
+
+```powershell
+Copy-Item .\scripts\dogfood-windows.ps1 "$env:LOCALAPPDATA\Fuzukue-Dogfood\dogfood-windows.ps1"
+.\scripts\start-dogfood-windows.ps1 -InstallShortcut -Tailscale
+```
+
+既存の Dogfood セッションを停止してからショートカットを起動します。server、接続確認、Git watcher、同じ PC のクライアントは `100.94.101.24:49964` を使用します。管理者権限の portproxy は必要ありません。別の Tailscale 接続済み PC からは、その PC にあるクライアントを次のように起動します。
+
+```powershell
+& 'C:\path\to\fuzukue-client.exe' '100.94.101.24:49964'
+```
+
+パスはクライアントの配置に合わせて指定します。Tailscale 接続と Windows 側の受信設定が接続を許可している必要があります。この接続にはアプリケーション認証がなく、到達可能な接続元の管理は Tailscale の設定に委ねます。
+
+通常の server 設定では `listen_address = "100.94.101.24"` のように IPv4 アドレスを指定できます。省略時は `127.0.0.1` です。指定できるのは `127.0.0.1` と `100.64.0.0/10` のみです。Windows テンプレートの `-Tailscale` は上記の固定アドレス用です。
