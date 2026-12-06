@@ -711,13 +711,12 @@ approval_mode = "approve"
     if ($EnableGitWatch) {
         $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --address {1}:{2}' -f $watchState, $listenAddress, $port) git-watch $root
     }
-<<<<<<< HEAD
     if (!$NoClient) { $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root }
-    Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
-=======
-    if (!$NoClient) { $client = Start-LoggedProcess $clientExe "127.0.0.1:$port" client $root }
-    Write-Host "fuzukue dogfood is running on 127.0.0.1:$port."
->>>>>>> feature/remote-operation
+    if ($KeepToryo) {
+        Write-Host "fuzukue dogfood is running on ${listenAddress}:$port."
+    } else {
+        Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
+    }
     $draining = $false
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {

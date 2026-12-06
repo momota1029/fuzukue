@@ -186,7 +186,6 @@ fuzukue-client-theme = 外観
 fuzukue-client-theme-light = ライト
 fuzukue-client-theme-dark = ダーク
 fuzukue-client-environments = 開発環境
-fuzukue-client-github-unavailable = GitHub リポジトリが設定されていません
 fuzukue-client-use-default-model = 既定値を使う（{ $model }）
 fuzukue-client-models-loading = モデル設定を読み込み中…
 
