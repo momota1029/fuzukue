@@ -171,6 +171,50 @@ impl Runner {
         self.wait(cx, "open work pane", |view| view.work_visible).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
+        let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
+        self.update(cx, |view, _, cx| {
+            view.open_work = serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>()});
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let started = Instant::now();
+            window.draw(cx).clear(cx);
+            eprintln!("work-pane synthetic 5000 jobs draw: {:?}", started.elapsed());
+            ensure!(window.shot_element_bounds("work-item-4950").is_some(), "newest page should render");
+            ensure!(window.shot_element_bounds("work-item-0").is_none(), "older pages must not render");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-work-large.png")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let position = window.shot_element_bounds("work-scroll").unwrap().center();
+            let started = Instant::now();
+            window.dispatch_event(PlatformInput::MouseMove(gpui_kit::MouseMoveEvent { position, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position, delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-10000.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
+            eprintln!("work-pane synthetic scroll and draw: {:?}", started.elapsed());
+        })?;
+        self.capture(cx, "fuzukue-client-work-large-scrolled.png")?;
+        self.click(cx, "work-items-older")?;
+        ensure!(self.update(cx, |view, _, _| view.work_items_page)? == 1, "older button must change page");
+        self.click(cx, "work-items-newer")?;
+        ensure!(self.update(cx, |view, _, _| view.work_items_page)? == 0, "newer button must return to latest page");
+        self.update(cx, |view, _, cx| { view.work_items_page = 99; cx.notify(); })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds("work-scroll").unwrap().center();
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position, delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(10000.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("work-item-0").is_some(), "oldest page should remain accessible");
+            ensure!(window.shot_element_bounds("work-item-4999").is_none(), "newest page must be unmounted");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| { view.open_work = saved_work; view.work_items_page = 0; cx.notify(); })?;
         let wide = self.update(cx, |_, window, _| window.viewport_size())?;
         self.update(cx, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(690.))))?;
         let resize_started = Instant::now();

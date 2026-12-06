@@ -100,6 +100,8 @@ struct Client {
     open_work: serde_json::Value,
     work_visible: bool,
     work_selection: Option<work_pane::WorkSelection>,
+    work_items_page: usize,
+    work_details_page: usize,
     chat_settings_open: bool,
     chat_models: Option<(String, Vec<fuzukue_server_protocol::WorkerModel>)>,
     chat_models_loading: bool,
@@ -154,6 +156,8 @@ impl Client {
             open_work: serde_json::Value::Null,
             work_visible: false,
             work_selection: None,
+            work_items_page: 0,
+            work_details_page: 0,
             chat_settings_open: false,
             chat_models: None,
             chat_models_loading: false,
@@ -239,6 +243,8 @@ impl Client {
         self.open_work = serde_json::Value::Null;
         self.work_visible = false;
         self.work_selection = None;
+        self.work_items_page = 0;
+        self.work_details_page = 0;
         self.chat_settings_open = false;
         self.selected = None;
         self.selected_opening = None;
@@ -277,6 +283,8 @@ impl Client {
         self.open_work = serde_json::Value::Null;
         self.work_visible = false;
         self.work_selection = None;
+        self.work_items_page = 0;
+        self.work_details_page = 0;
         self.chat_settings_open = false;
         let work_id = id.clone();
         let work_tab = opening.clone();
