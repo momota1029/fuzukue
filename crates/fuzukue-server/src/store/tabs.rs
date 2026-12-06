@@ -392,6 +392,19 @@ impl Store {
         })
     }
 
+    pub(crate) fn search_memos(&self, query: &str) -> Result<Vec<Memo>> {
+        anyhow::ensure!(query.len() <= 512, "Memo search is limited to 512 bytes");
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, substr(text, 1, 600), revision FROM memos
+                 WHERE trim(text) <> '' AND instr(lower(text), lower(?1)) > 0
+                 ORDER BY rowid DESC LIMIT 20",
+            )?;
+            let rows = stmt.query_map([query.trim()], memo_row)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub(crate) fn list_memos(&self) -> Result<Vec<Memo>> {
         self.read(|conn| {
             let mut stmt =
