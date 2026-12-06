@@ -1,3 +1,4 @@
+use crate::WorkerReports;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -301,6 +302,9 @@ pub struct JobResult {
     /// Launch controls and process termination evidence when the supervisor recorded a start.
     #[serde(default)]
     pub execution: Option<ExecutionPolicy>,
+    /// Worker reports for this job attempt, separate from the process end.
+    #[serde(default, skip_serializing_if = "WorkerReports::is_empty")]
+    pub worker_reports: WorkerReports,
     pub expires_at: Time,
 }
 

@@ -1,4 +1,4 @@
-//! Single-job, single-tool MCP endpoint. The submitted argv is fixed by the owner.
+//! Job-scoped worker reports and optional owner-selected tests.
 #[cfg(all(windows, test))]
 mod windows_tests;
 
@@ -16,6 +16,12 @@ use rand::Rng;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+pub(crate) const REPORT_INSTRUCTIONS: &str = "Call report_milestone at meaningful milestones. \
+Call report_outcome exactly once when you finish the job, before your final response, including \
+when no changes were needed (no_change) or work failed (failed, with a reason). Use a unique \
+request_id for each report and reuse it if you retry that report. Give a short summary and an \
+evidence list of {kind, id} references, or an empty list when no evidence is available.";
+
 #[derive(Clone)]
 struct BuildTool {
     inner: Arc<Inner>,
@@ -23,11 +29,19 @@ struct BuildTool {
     test: TestSpec,
     stop: StopToken,
     allow_network: bool,
+}
+
+#[derive(Clone)]
+struct WorkerTools {
+    inner: Arc<Inner>,
+    job: JobId,
+    build: Option<BuildTool>,
     bearer: String,
 }
 
 pub(crate) struct Server {
     pub connection: AgentMcpConnection,
+    pub tools: Vec<String>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -41,7 +55,7 @@ impl Server {
     pub(crate) async fn bind(
         run: &AgentRun<'_>,
         command: &AgentCommand,
-        test: &TestSpec,
+        test: Option<&TestSpec>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .await
@@ -55,12 +69,21 @@ impl Server {
             rand::thread_rng().gen::<u128>(),
             rand::thread_rng().gen::<u128>()
         );
-        let state = BuildTool {
+        let build = test.map(|test| BuildTool {
             inner: run.inner.clone(),
             entry: run.entry.clone(),
             test: test.clone(),
             stop: run.stop.clone(),
             allow_network: command.grant.permissions.allow_network,
+        });
+        let tools = tool_catalog(build.is_some())
+            .into_iter()
+            .map(|tool| tool["name"].as_str().expect("tool name").to_owned())
+            .collect();
+        let state = WorkerTools {
+            inner: run.inner.clone(),
+            job: run.entry.job.id.clone(),
+            build,
             bearer: bearer.clone(),
         };
         let app = Router::new().route("/mcp", post(handle)).with_state(state);
@@ -69,13 +92,46 @@ impl Server {
         });
         Ok(Self {
             connection: AgentMcpConnection { url, bearer },
+            tools,
             task,
         })
     }
 }
 
+fn tool_catalog(shared_tests: bool) -> Vec<Value> {
+    let mut tools = vec![
+        json!({
+            "name":"report_milestone",
+            "description":"Record a meaningful milestone for this job attempt. Supply both step and total or omit both.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["request_id","message"],"properties":{
+                    "request_id":{"type":"string","minLength":1},"message":{"type":"string","minLength":1},
+                    "step":{"type":"integer","minimum":0},"total":{"type":"integer","minimum":0}
+                }}
+        }),
+        json!({
+            "name":"report_outcome",
+            "description":"Record the final outcome for this job attempt. Failed requires a reason.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["request_id","outcome","summary","evidence"],"properties":{
+                    "request_id":{"type":"string","minLength":1},
+                    "outcome":{"type":"string","enum":["succeeded","failed","no_change","cancelled"]},
+                    "summary":{"type":"string","minLength":1},"reason":{"type":"string"},
+                    "evidence":{"type":"array","items":{"type":"object","additionalProperties":false,
+                        "required":["kind","id"],"properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1}}}}
+                }}
+        }),
+    ];
+    if shared_tests {
+        tools.push(json!({"name":"run_tests",
+            "description":"Run the owner-selected tests on a copy of this job's current files in the shared build environment.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    }
+    tools
+}
+
 async fn handle(
-    State(tool): State<BuildTool>,
+    State(tools): State<WorkerTools>,
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Response {
@@ -83,50 +139,72 @@ async fn handle(
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        != Some(&tool.bearer)
+        != Some(&tools.bearer)
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let Some(id) = input.get("id") else {
         return StatusCode::ACCEPTED.into_response();
     };
-    let result = match input["method"].as_str() {
-        Some("initialize") => json!({
+    let result = match (input["method"].as_str(), input["params"]["name"].as_str()) {
+        (Some("initialize"), _) => json!({
             "protocolVersion":input["params"]["protocolVersion"], "capabilities":{"tools":{}},
             "serverInfo":{"name":"toryo","version":env!("CARGO_PKG_VERSION")}
         }),
-        Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":[{"name":"run_tests",
-            "description":"Run the owner-selected tests on a copy of this job's current files in the shared build environment.",
-            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}]}),
-        Some("tools/call") if input["params"]["name"] == "run_tests" => {
-            let inner = tool.inner.clone();
-            let job = tool.entry.job.id.clone();
-            let report = tokio::task::spawn_blocking(move || {
-                let dir = tool.inner.store.job(&tool.entry);
-                tool.inner.test_tree(&tool.entry, &dir.join("work"), &dir.join("tests"), &tool.test, &tool.stop, tool.allow_network)
-            }).await;
-            let (failed, message) = match report {
-                Ok(Ok(report)) => {
-                    let result = (!report.passed, json!(report).to_string());
-                    match inner.record_configured_test(&job, Some(report)) {
-                        Ok(()) => result,
-                        Err(error) => (true, error.to_string()),
-                    }
-                }
-                error => {
-                    let _ = inner.record_configured_test(&job, None);
-                    let message = match error {
-                        Ok(Err(error)) => error.to_string(),
-                        Err(error) => error.to_string(),
-                        Ok(Ok(_)) => unreachable!("build report handled above"),
-                    };
-                    (true, message)
-                }
+        (Some("ping"), _) => json!({}),
+        (Some("tools/list"), _) => json!({"tools":tool_catalog(tools.build.is_some())}),
+        (Some("tools/call"), Some(name @ ("report_milestone" | "report_outcome"))) => {
+            let report = tools.inner.record_worker_report(
+                &tools.job,
+                name,
+                &input["params"]["arguments"],
+            );
+            let (failed, content) = match report {
+                Ok(()) => (false, json!({"accepted":true})),
+                Err(error) => (true, json!({"code":error.code(),"message":error.to_string()})),
             };
-            json!({"content":[{"type":"text","text":message}],"isError":failed})
+            json!({"content":[{"type":"text","text":content.to_string()}],"isError":failed})
         }
-        _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown MCP operation"}})).into_response()
+        (Some("tools/call"), Some("run_tests")) if tools.build.is_some() => {
+            run_tests(tools.build.expect("run_tests is enabled")).await
+        }
+        _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown MCP operation"}})).into_response(),
     };
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}
+
+async fn run_tests(tool: BuildTool) -> Value {
+    let inner = tool.inner.clone();
+    let job = tool.entry.job.id.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let dir = tool.inner.store.job(&tool.entry);
+        tool.inner.test_tree(
+            &tool.entry,
+            &dir.join("work"),
+            &dir.join("tests"),
+            &tool.test,
+            &tool.stop,
+            tool.allow_network,
+        )
+    })
+    .await;
+    let (failed, message) = match report {
+        Ok(Ok(report)) => {
+            let result = (!report.passed, json!(report).to_string());
+            match inner.record_configured_test(&job, Some(report)) {
+                Ok(()) => result,
+                Err(error) => (true, error.to_string()),
+            }
+        }
+        error => {
+            let _ = inner.record_configured_test(&job, None);
+            let message = match error {
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => error.to_string(),
+                Ok(Ok(_)) => unreachable!("build report handled above"),
+            };
+            (true, message)
+        }
+    };
+    json!({"content":[{"type":"text","text":message}],"isError":failed})
 }

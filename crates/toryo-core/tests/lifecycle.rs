@@ -1280,6 +1280,7 @@ fn restart_preserves_receipts_and_results_and_quarantines_uncertain_work() {
     );
     assert!(events.try_recv().is_err());
     let unresolved = result(&service, &unknown.id);
+    assert_eq!(unresolved.worker_reports.outcome.as_ref().unwrap().outcome, WorkerOutcomeKind::Unreported);
     let work = job_dir(&management, &unknown.id).join("work");
     let quarantined = service.list_slots(&owner(), &queued.ws).unwrap()[0].clone();
     drop(service);

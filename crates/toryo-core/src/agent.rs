@@ -255,6 +255,9 @@ pub struct AgentStatus {
     pub running_permissions: Option<AgentPermissionRevision>,
     pub questions: Vec<AgentQuestion>,
     pub inputs: BTreeMap<AgentInputId, InputDelivery>,
+    /// Current durable reports for this job attempt.
+    #[serde(default, skip_serializing_if = "WorkerReports::is_empty")]
+    pub worker_reports: WorkerReports,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -777,6 +780,7 @@ impl ToryoCore {
                 boot_id: None,
                 policy: None,
                 result: None,
+                worker_reports: Default::default(),
                 progress: Vec::new(),
             },
         );
@@ -964,6 +968,7 @@ impl ToryoCore {
             running_command: saved.active.map(|(command, _)| command),
             running_permissions: saved.active.map(|(_, permissions)| permissions),
             questions: saved.questions.values().cloned().collect(),
+            worker_reports: entry.worker_reports(),
             inputs: saved
                 .inputs
                 .iter()
@@ -988,7 +993,10 @@ impl ToryoCore {
             return Err(Error::ResultExpired);
         }
         Ok(AgentResult {
-            job: result.clone(),
+            job: JobResult {
+                worker_reports: entry.worker_reports(),
+                ..result.clone()
+            },
             outcome: Some(AgentOutcome::from_job(result)),
             requested: saved.request.clone(),
             commands: saved.commands.clone(),

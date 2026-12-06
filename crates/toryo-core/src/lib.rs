@@ -36,6 +36,8 @@ mod skills;
 mod shared_build;
 #[cfg(any(unix, windows))]
 mod build_mcp;
+mod worker_reports;
+pub use worker_reports::{MilestoneReport, OutcomeEvidence, WorkerOutcome, WorkerOutcomeKind, WorkerReports};
 pub use shared_build::{BuildReport, TestSpec, WindowsTestCapabilities, WindowsTestRunner};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup_probe;

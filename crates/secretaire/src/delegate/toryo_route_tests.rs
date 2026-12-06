@@ -102,6 +102,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     permissions: toryo_core::AgentPermissions { mode: toryo_core::Mode::ReadOnly, allow_network: false },
                 },
                 running_command: None, running_permissions: None, questions: Vec::new(), inputs: Default::default(),
+                worker_reports: Default::default(),
             }),
             AgentCall::Events { after, .. } => {
                 let n = after.map_or(0, |cursor| cursor.0);
@@ -168,6 +169,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     end: if fake.cancelled.load(Ordering::Acquire) && !fake.complete_on_cancel.load(Ordering::Acquire) { JobEnd::Cancelled } else { JobEnd::Exit(0) },
                     output: SavedOutput::None, artifacts: Vec::new(), changed: None, execution: None,
                     expires_at: Time(u64::MAX),
+                    worker_reports: Default::default(),
                 },
                 outcome: None,
                 requested: fake.input.lock().unwrap().clone().context("missing fake input")?,

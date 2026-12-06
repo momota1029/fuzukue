@@ -181,6 +181,7 @@ impl ToryoCore {
                 boot_id: None,
                 policy: Some(execution.policy),
                 result: None,
+                worker_reports: Default::default(),
                 progress: Vec::new(),
             },
         );
@@ -226,16 +227,13 @@ impl ToryoCore {
     /// Retrieve a terminal result after its output and log references are committed.
     pub fn get_job_result(&self, actor: &ActorId, job: &JobId) -> Result<JobResult, Error> {
         let runtime = self.inner.lock()?;
-        let result = runtime
-            .state
-            .job(actor, job)?
-            .result
-            .as_ref()
-            .ok_or(Error::Pending)?;
+        let entry = runtime.state.job(actor, job)?;
+        let result = entry.result.as_ref().ok_or(Error::Pending)?;
         if result.expires_at.0 <= now().0 {
             return Err(Error::ResultExpired);
         }
         let mut result = result.clone();
+        result.worker_reports = entry.worker_reports();
         if let Some(execution) = &mut result.execution {
             // Older stored reports combined containment and termination in one control.
             execution.record_process_tree_result(result.end);
@@ -1049,6 +1047,7 @@ fn terminal(
     if let Some(agent) = &mut entry.agent {
         agent.finish(end);
     }
+    entry.worker_reports.finish(end, entry.job.state);
     entry.job.state = match end {
         JobEnd::Exit(0) => JobState::Succeeded,
         JobEnd::Cancelled => JobState::Cancelled,
@@ -1063,6 +1062,7 @@ fn terminal(
         artifacts,
         changed: None,
         execution: None,
+        worker_reports: Default::default(),
         expires_at,
     });
 }

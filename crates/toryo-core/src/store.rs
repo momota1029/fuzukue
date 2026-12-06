@@ -314,6 +314,8 @@ pub(crate) struct JobEntry {
     #[serde(default)]
     pub(crate) policy: Option<ExecutionPolicy>,
     pub(crate) result: Option<JobResult>,
+    #[serde(default, skip_serializing_if = "crate::worker_reports::Journal::is_empty")]
+    pub(crate) worker_reports: crate::worker_reports::Journal,
     /// Committed status and assigned slot in cursor order, including the terminal state.
     #[serde(default)]
     pub(crate) progress: Vec<(JobState, Option<SlotRef>)>,
@@ -398,6 +400,7 @@ mod compatibility_tests {
             boot_id: None,
             policy: None,
             result: None,
+            worker_reports: Default::default(),
             progress: Vec::new(),
         };
         let mut state = State::default();

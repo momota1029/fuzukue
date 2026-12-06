@@ -70,10 +70,15 @@ async fn invoke(tool: BuildTool) -> BuildReport {
     let mut headers = HeaderMap::new();
     headers.insert(
         "authorization",
-        format!("Bearer {}", tool.bearer).parse().unwrap(),
+        "Bearer test-only".parse().unwrap(),
     );
     let response = handle(
-        State(tool),
+        State(WorkerTools {
+            inner: tool.inner.clone(),
+            job: tool.entry.job.id.clone(),
+            build: Some(tool),
+            bearer: "test-only".into(),
+        }),
         headers,
         Json(json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -150,6 +155,7 @@ async fn native_codex_runs_configured_cargo_checks_and_tests() {
         boot_id: None,
         policy: None,
         result: None,
+        worker_reports: Default::default(),
         progress: vec![],
     };
     let work = core.inner.store.job(&entry).join("work");
@@ -165,7 +171,6 @@ async fn native_codex_runs_configured_cargo_checks_and_tests() {
         test,
         stop: StopToken::default(),
         allow_network: false,
-        bearer: "test-only".into(),
     };
     for (verb, input, expected) in [
         ("check", "#[test] fn fixture() { assert_eq!(2+2, 4); }", 0),

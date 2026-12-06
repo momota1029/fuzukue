@@ -214,23 +214,14 @@ impl ClaudeAdapter {
             .agent
             .as_ref()
             .and_then(|agent| agent.shared_test.as_ref());
-        let shared = if let Some(test) = test {
-            Some(
-                crate::build_mcp::Server::bind(run, command, test)
-                    .await
-                    .map_err(start_failure)?,
-            )
-        } else {
-            None
-        };
-        let builtin = ["run_tests".to_owned()];
-        let (mcp, tools, approved) = if let Some(server) = &shared {
-            (
-                Some(server.connection.clone()),
-                builtin.as_slice(),
-                builtin.as_slice(),
-            )
-        } else if let Some(tools) = &request.mcp_tools {
+        let worker = crate::build_mcp::Server::bind(run, command, test)
+            .await
+            .map_err(start_failure)?;
+        let mut extra_mcp_servers = serde_json::Map::new();
+        let mut extra_mcp_env = std::collections::BTreeMap::new();
+        let mut tools = Vec::new();
+        let mut approved = Vec::new();
+        let (mcp, worker_name) = if let Some(scoped_tools) = &request.mcp_tools {
             let connection = run
                 .inner
                 .lock()
@@ -239,17 +230,25 @@ impl ClaudeAdapter {
                 .get(&run.entry.job.id)
                 .cloned()
                 .ok_or_else(|| start_failure("Scoped MCP connection is unavailable".into()))?;
-            (
-                Some(connection),
-                tools.as_slice(),
-                request.mcp_auto_approve.as_slice(),
-            )
+            tools.extend(scoped_tools.iter().map(|tool| format!("mcp__toryo__{tool}")));
+            approved.extend(request.mcp_auto_approve.iter().map(|tool| format!("mcp__toryo__{tool}")));
+            extra_mcp_servers.insert("toryo_reports".into(), serde_json::json!({
+                "type":"http","alwaysLoad":true,"url":"${TORYO_REPORTS_MCP_URL}",
+                "headers":{"Authorization":"${TORYO_REPORTS_MCP_AUTH}"}
+            }));
+            extra_mcp_env.insert("TORYO_REPORTS_MCP_URL".into(), worker.connection.url.clone());
+            extra_mcp_env.insert("TORYO_REPORTS_MCP_AUTH".into(), format!("Bearer {}", worker.connection.bearer));
+            (connection, "toryo_reports")
         } else {
-            (None, &[][..], &[][..])
+            (worker.connection.clone(), "toryo")
         };
+        let builtin = worker.tools.iter().map(|tool| format!("mcp__{worker_name}__{tool}"));
+        tools.extend(builtin.clone());
+        approved.extend(builtin);
         let instructions = [
             run.investigation,
-            shared.as_ref().map(|_| {
+            Some(crate::build_mcp::REPORT_INSTRUCTIONS),
+            test.map(|_| {
                 "Use mcp__toryo__run_tests to run the owner-selected tests on your current changes."
             }),
             request.developer_instructions.as_deref(),
@@ -259,15 +258,10 @@ impl ClaudeAdapter {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let prompt = if instructions.is_empty() {
-            None
-        } else {
-            let mut file = tempfile::NamedTempFile::new_in(run.inner.store.job(run.entry))
-                .map_err(|error| start_failure(error.to_string()))?;
-            file.write_all(instructions.as_bytes())
-                .map_err(|error| start_failure(error.to_string()))?;
-            Some(file)
-        };
+        let mut prompt = tempfile::NamedTempFile::new_in(run.inner.store.job(run.entry))
+            .map_err(|error| start_failure(error.to_string()))?;
+        prompt.write_all(instructions.as_bytes())
+            .map_err(|error| start_failure(error.to_string()))?;
         let grant = command.grant.permissions;
         let launch = ClaudeLaunch {
             model: model.to_owned(),
@@ -281,12 +275,11 @@ impl ClaudeAdapter {
             unattended: !request.claude_prompts,
             prompt_on_stdio: request.claude_prompts,
             effort: request.effort.clone(),
-            mcp,
-            allowed_mcp_tools: approved
-                .iter()
-                .map(|tool| format!("mcp__toryo__{tool}"))
-                .collect(),
-            system_prompt_file: prompt.as_ref().map(|file| file.path().to_owned()),
+            mcp: Some(mcp),
+            extra_mcp_servers,
+            extra_mcp_env,
+            allowed_mcp_tools: approved,
+            system_prompt_file: Some(prompt.path().to_owned()),
             ..Default::default()
         };
         let mut process = ClaudeProcess::start(&self.executable, cwd, &launch)
@@ -322,7 +315,7 @@ impl ClaudeAdapter {
                     .await
                     .map_err(start_failure)?;
             }
-            turn.follow(run, &mut process, &launch, tools).await
+            turn.follow(run, &mut process, &launch, &tools).await
         }
         .await;
         let cleanup = if matches!(result, Err((JobEnd::StartFailed | JobEnd::Unknown, _)))
@@ -510,14 +503,18 @@ fn verify_launch(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if launch.mcp.is_none() {
-        if !servers.is_empty() {
-            return Err("Claude initialized with an ungranted MCP server".into());
-        }
-        return Ok(());
+    let mut expected: std::collections::BTreeSet<_> =
+        launch.extra_mcp_servers.keys().map(String::as_str).collect();
+    if launch.mcp.is_some() {
+        expected.insert(launch.mcp_name.unwrap_or("toryo"));
     }
-    if servers.len() != 1 || servers[0]["name"] != "toryo" || servers[0]["status"] != "connected" {
-        return Err("Claude did not connect exclusively to the job's MCP server".into());
+    if servers.len() != expected.len()
+        || servers.iter().any(|server| {
+            server["status"] != "connected"
+                || !server["name"].as_str().is_some_and(|name| expected.remove(name))
+        })
+    {
+        return Err("Claude did not connect exclusively to the job's MCP servers".into());
     }
     let actual: std::collections::BTreeSet<_> = frame["tools"]
         .as_array()
@@ -528,7 +525,7 @@ fn verify_launch(
     if actual.len() != tools.len()
         || tools
             .iter()
-            .any(|name| !actual.contains(format!("mcp__toryo__{name}").as_str()))
+            .any(|name| !actual.contains(name.as_str()))
     {
         return Err("Claude MCP tools did not match the job's grants".into());
     }

@@ -366,11 +366,24 @@ async fn execute_turn(
     developer_instructions: Option<&str>,
     disabled_mcp: &serde_json::Map<String, Value>,
 ) -> Result<JobEnd, Failure> {
-    let shared = if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
-        Some(crate::build_mcp::Server::bind(run, command, test).await.map_err(Failure::Startup)?)
+    let test = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref());
+    let worker = crate::build_mcp::Server::bind(run, command, test)
+        .await
+        .map_err(Failure::Startup)?;
+    let (request, _) = run.settings();
+    let scoped = if let Some(tools) = &request.mcp_tools {
+        let connection = run.inner.lock()
+            .map_err(|_| Failure::Startup("Toryo runtime unavailable".into()))?
+            .agent_mcp.get(&run.entry.job.id).cloned()
+            .ok_or_else(|| Failure::Startup("Scoped MCP connection is unavailable".into()))?;
+        Some((connection, tools))
     } else {
         None
     };
+    let mut mcp = vec![("toryo", &worker.connection, &worker.tools, &worker.tools)];
+    if let Some((connection, tools)) = &scoped {
+        mcp.push(("fuzukue", connection, tools, &request.mcp_auto_approve));
+    }
     let plan = async {
         rpc.initialize().await?;
         let (request, expected) = run.settings();
@@ -385,19 +398,6 @@ async fn execute_turn(
         let cwd = cwd
             .to_str()
             .ok_or("Codex requires a Unicode working directory")?;
-        let builtin = vec!["run_tests".to_owned()];
-        let (server_name, tools, approved_tools) = if shared.is_some() {
-            ("toryo", Some(&builtin), &builtin)
-        } else {
-            ("fuzukue", request.mcp_tools.as_ref(), &request.mcp_auto_approve)
-        };
-        let connection = if let Some(server) = &shared {
-            Some(server.connection.clone())
-        } else if request.mcp_tools.is_some() {
-            Some(run.inner.lock().map_err(|_| "Toryo runtime unavailable")?
-                .agent_mcp.get(&run.entry.job.id).cloned()
-                .ok_or("Scoped MCP connection is unavailable")?)
-        } else { None };
         let grant = command.grant.permissions;
         let sandbox = match grant.mode {
             Mode::ReadOnly => "read-only",
@@ -416,7 +416,7 @@ async fn execute_turn(
         if run.provider() == ModelProvider::Openrouter {
             params["modelProvider"] = json!("openrouter");
         }
-        if let (Some(connection), Some(tools)) = (connection.as_ref(), tools) {
+        for &(server_name, connection, tools, approved_tools) in &mcp {
             let approved: serde_json::Map<String, Value> = approved_tools.iter()
                 .map(|name| (name.clone(), json!({"approval_mode":"approve"}))).collect();
             params["config"]["mcp_servers"][server_name] = json!({
@@ -425,13 +425,14 @@ async fn execute_turn(
                 "enabled_tools": tools,
                 "tools": approved
             });
-            if let Some(test) = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref()) {
-                params["config"]["mcp_servers"][server_name]["tool_timeout_sec"] = json!(test.timeout / 1000 + 600);
-            }
+        }
+        if let Some(test) = test {
+            params["config"]["mcp_servers"]["toryo"]["tool_timeout_sec"] = json!(test.timeout / 1000 + 600);
         }
         let instructions = [
             run.investigation,
-            shared.as_ref().map(|_| "Use the Toryo run_tests MCP tool for builds and tests. It tests your current changes in the shared build environment."),
+            Some(crate::build_mcp::REPORT_INSTRUCTIONS),
+            test.map(|_| "Use the Toryo run_tests MCP tool for builds and tests. It tests your current changes in the shared build environment."),
             developer_instructions,
             request.developer_instructions.as_deref(),
         ]
@@ -440,9 +441,7 @@ async fn execute_turn(
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        if !instructions.is_empty() {
-            params["developerInstructions"] = json!(instructions);
-        }
+        params["developerInstructions"] = json!(instructions);
         let resume_id = recovery.map(|(_, id)| id).or(thread.as_deref());
         let opened = if let Some(id) = resume_id {
             params["threadId"] = json!(id);
@@ -469,9 +468,9 @@ async fn execute_turn(
             .filter(|id| !id.is_empty())
             .ok_or("Codex omitted the thread ID")?
             .to_owned();
-        Ok::<_, String>((id, model, server_name, tools.cloned(), connection))
+        Ok::<_, String>((id, model))
     };
-    let (thread_id, model, server_name, tools, connection) = plan.await.map_err(|error| {
+    let (thread_id, model) = plan.await.map_err(|error| {
         if run.stop.reason().is_some() {
             Failure::Stopped
         } else {
@@ -506,7 +505,7 @@ async fn execute_turn(
         if cfg!(windows) && disabled_mcp.is_empty() {
             let disabled: serde_json::Map<_, _> = listed.iter().filter_map(|server| {
                 let name = server["name"].as_str()?;
-                let granted = tools.is_some() && name == server_name;
+                let granted = mcp.iter().any(|(allowed, ..)| *allowed == name);
                 if granted || !server["pluginId"].is_null() || !server["environmentId"].is_null() {
                     return None;
                 }
@@ -517,28 +516,25 @@ async fn execute_turn(
             }
         }
         let mismatch = "Codex has MCP servers or tools outside the Toryo job's grants";
-        match tools {
-            None if listed.is_empty() => {}
-            Some(tools) if listed.len() == 1 => {
-                let server = listed[0];
-                let origin_matches = connection.as_ref()
-                    .and_then(|connection| url::Url::parse(&connection.url).ok())
-                    .is_some_and(|url| server["httpOrigin"] == url.origin().ascii_serialization());
-                if server["name"] != server_name || !origin_matches
-                    || !server["pluginId"].is_null() || !server["environmentId"].is_null()
-                {
-                    return Err(format!("{mismatch}: server identity or origin did not match"));
-                }
-                if !server["toolsError"].is_null() {
-                    return Err("Codex could not discover tools on the job's MCP server".into());
-                }
-                if !server["tools"].as_object().is_some_and(|actual|
-                    actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name)))
-                {
-                    return Err(format!("{mismatch}: the tool catalog did not match"));
-                }
+        if listed.len() != mcp.len() {
+            return Err(format!("{mismatch}: unexpected server count ({})", listed.len()));
+        }
+        for &(name, connection, tools, _) in &mcp {
+            let server = listed.iter().find(|server| server["name"] == name)
+                .ok_or_else(|| format!("{mismatch}: missing server {name}"))?;
+            let origin_matches = url::Url::parse(&connection.url).ok()
+                .is_some_and(|url| server["httpOrigin"] == url.origin().ascii_serialization());
+            if !origin_matches || !server["pluginId"].is_null() || !server["environmentId"].is_null() {
+                return Err(format!("{mismatch}: server identity or origin did not match"));
             }
-            _ => return Err(format!("{mismatch}: unexpected server count ({})", listed.len())),
+            if !server["toolsError"].is_null() {
+                return Err("Codex could not discover tools on the job's MCP server".into());
+            }
+            if !server["tools"].as_object().is_some_and(|actual|
+                actual.len() == tools.len() && tools.iter().all(|name| actual.contains_key(name)))
+            {
+                return Err(format!("{mismatch}: the tool catalog did not match"));
+            }
         }
         Ok(None)
     };

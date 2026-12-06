@@ -71,7 +71,7 @@ async fn claude_named_submission_dispatches_without_codex() {
 case "$*" in *"--model fixture-haiku"*"--permission-mode acceptEdits"*"--permission-prompts none"*"--restricted"*) ;; *) exit 42 ;; esac
 IFS= read -r prompt
 case "$prompt" in *"test dispatch"*) ;; *) exit 43 ;; esac
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku"}' '{"type":"result","subtype":"success","is_error":false}'
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku","mcp_servers":[{"name":"toryo","status":"connected"}],"tools":["mcp__toryo__report_milestone","mcp__toryo__report_outcome"]}' '{"type":"result","subtype":"success","is_error":false}'
 "#,
     );
     let (core, input) = setup(root.path(), adapter);
@@ -102,6 +102,7 @@ printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46b
         .unwrap();
     assert_eq!(core.agent_model(&owner(), &job.id).unwrap(), model);
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
+    assert_eq!(result.job.worker_reports.outcome.unwrap().outcome, WorkerOutcomeKind::Unreported);
 }
 
 #[tokio::test]
@@ -126,7 +127,8 @@ assert "--permission-prompts" not in sys.argv
 assert sys.argv[sys.argv.index("--permission-mode")+1] == "manual"
 sys.stdin.readline()
 send(type="system", subtype="init", session_id="eeb6b97c-dd30-46be-8ac4-cd22f4075768",
-     model="fixture-haiku", permissionMode="manual")
+     model="fixture-haiku", permissionMode="manual", mcp_servers=[dict(name='toryo', status='connected')],
+         tools=['mcp__toryo__report_milestone', 'mcp__toryo__report_outcome'])
 answer = request("q", "AskUserQuestion", {"questions":[{"question":"Which color?"}]})
 assert answer["updatedInput"]["answers"] == {"Which color?":"green"}
 edit = {"file_path": "fixture.txt", "content": "approved"}
@@ -190,7 +192,7 @@ set -eu
 session=eeb6b97c-dd30-46be-8ac4-cd22f4075768
 case "$*" in *--continue*) exit 41 ;; esac
 IFS= read -r prompt
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku"}'
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku","mcp_servers":[{"name":"toryo","status":"connected"}],"tools":["mcp__toryo__report_milestone","mcp__toryo__report_outcome"]}'
 case "$prompt" in
     *"test dispatch"*)
         case "$*" in *--resume*) exit 42 ;; esac
@@ -326,7 +328,9 @@ def stop(*_):
 
 signal.signal(signal.SIGINT, stop)
 sys.stdin.readline()
-send(type='system', subtype='init', session_id='eeb6b97c-dd30-46be-8ac4-cd22f4075768')
+send(type='system', subtype='init', session_id='eeb6b97c-dd30-46be-8ac4-cd22f4075768',
+     mcp_servers=[dict(name='toryo', status='connected')],
+         tools=['mcp__toryo__report_milestone', 'mcp__toryo__report_outcome'])
 send(type='assistant', message={'content':[{'type':'text','text':'ready'}]})
 signal.pause()
 "#,
@@ -362,6 +366,7 @@ signal.pause()
         .unwrap()
         .unwrap();
     assert_eq!(result.job.end, JobEnd::Cancelled);
+    assert_eq!(result.job.worker_reports.outcome.unwrap().outcome, WorkerOutcomeKind::Cancelled);
     assert_eq!(result.commands.len(), 1);
     assert_eq!(result.commands[0].end, JobEnd::Cancelled);
     assert!(matches!(
@@ -413,7 +418,9 @@ import urllib.request
 
 args = sys.argv[1:]
 assert '--strict-mcp-config' in args
-assert args[args.index('--allowedTools') + 1] == 'mcp__toryo__run_tests'
+names = ['report_milestone', 'report_outcome', 'run_tests']
+qualified = ['mcp__toryo__' + name for name in names]
+assert args[args.index('--allowedTools') + 1].split(',') == qualified
 config = json.loads(args[args.index('--mcp-config') + 1])
 assert list(config['mcpServers']) == ['toryo']
 assert config['mcpServers']['toryo']['url'] == r'${TORYO_CLAUDE_MCP_URL}'
@@ -421,6 +428,7 @@ assert config['mcpServers']['toryo']['headers']['Authorization'] == r'${TORYO_CL
 instructions = Path(args[args.index('--append-system-prompt-file') + 1]).read_text()
 assert 'Treat this as a synthetic job.' in instructions
 assert 'mcp__toryo__run_tests' in instructions
+assert 'Call report_outcome exactly once' in instructions
 content = json.loads(sys.stdin.readline())['message']['content']
 assert content[0]['text'].endswith('Pinned synthetic skill.')
 assert content[1] == {'type': 'text', 'text': 'test dispatch'}
@@ -435,14 +443,32 @@ def invoke(method, params=None):
         return json.load(resp)['result']
 
 assert invoke('initialize', {'protocolVersion': '2025-03-26'})['serverInfo']['name'] == 'toryo'
-assert [tool['name'] for tool in invoke('tools/list')['tools']] == ['run_tests']
+assert [tool['name'] for tool in invoke('tools/list')['tools']] == names
+def call(name, arguments):
+    reply = invoke('tools/call', {'name': name, 'arguments': arguments})
+    return reply['isError'], json.loads(reply['content'][0]['text'])
+
+milestone = dict(request_id='m1', message='Testing changes', step=0, total=1)
+assert call('report_milestone', {**milestone, 'step': 2})[1]['code'] == 'invalid_arguments'
+assert call('report_milestone', milestone) == (False, {'accepted': True})
+assert call('report_milestone', milestone) == (False, {'accepted': True})
+assert call('report_milestone', {**milestone, 'message': 'different'})[1]['code'] == 'idempotency_conflict'
 print(json.dumps(dict(type='system', subtype='init',
     session_id='eeb6b97c-dd30-46be-8ac4-cd22f4075768', permissionMode='acceptEdits',
-    mcp_servers=[dict(name='toryo', status='connected')], tools=['mcp__toryo__run_tests'])), flush=True)
+    mcp_servers=[dict(name='toryo', status='connected')], tools=qualified)), flush=True)
 Path('source.txt').write_text('edited by Claude')
 report = invoke('tools/call', {'name': 'run_tests', 'arguments': {}})
 assert not report['isError']
 assert json.loads(report['content'][0]['text'])['passed']
+outcome = dict(request_id='o1', outcome='succeeded', summary='Changes tested', evidence=[dict(kind='test', id='owner-test')])
+assert call('report_outcome', {**outcome, 'outcome': 'unknown'})[1]['code'] == 'invalid_arguments'
+assert call('report_outcome', {**outcome, 'outcome': 'failed'})[1]['code'] == 'invalid_arguments'
+assert call('report_outcome', outcome) == (False, {'accepted': True})
+assert call('report_outcome', outcome) == (False, {'accepted': True})
+assert call('report_outcome', {**outcome, 'summary': 'different'})[1]['code'] == 'idempotency_conflict'
+assert call('report_outcome', {**outcome, 'request_id': 'o2', 'summary': 'different'})[1]['code'] == 'outcome_already_reported'
+assert call('report_outcome', {**outcome, 'request_id': 'o2'}) == (False, {'accepted': True})
+assert call('report_milestone', {**milestone, 'request_id': 'o2'})[1]['code'] == 'idempotency_conflict'
 print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=True)
 "#,
     );
@@ -470,21 +496,45 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
         .expect("run_tests reached the shared runner");
     assert_eq!(build.job, job);
     assert_eq!(build.input, "edited by Claude");
+    let mut local = LocalServer::bind(core.clone(), owner()).unwrap();
+    let endpoint = Endpoint::Unix(local.socket_path().to_owned());
+    let key = local.enable_agent_access().unwrap().to_owned();
+    let local = tokio::spawn(local.serve());
+    let Response::AgentStatus(status) = endpoint
+        .agent_call(&key, AgentCall::Status { job: job.clone() })
+        .await
+        .unwrap() else { panic!("expected agent status") };
+    assert_eq!(status.worker_reports.milestones.len(), 1);
+    assert_eq!(status.worker_reports.milestones[0].request_id, RequestId::from("m1"));
+    assert!(status.worker_reports.outcome.is_none());
     build.finish.send(RunOutcome::Exit(0)).unwrap();
     let session = CommandSession::new(core.clone(), owner());
     let result = tokio::time::timeout(WAIT, session.agent_result(job.clone()))
         .await
         .unwrap()
         .unwrap();
+    let Response::AgentResult(local_result) = endpoint
+        .agent_call(&key, AgentCall::Result { job: job.clone() })
+        .await
+        .unwrap() else { panic!("expected agent result") };
+    assert_eq!(local_result, result);
+    local.abort();
+    let _ = local.await;
     assert_eq!(result.job.end, JobEnd::Exit(0), "{result:?}");
     assert!(result.configured_test.as_ref().is_some_and(|report| report.passed));
+    let reports = result.job.worker_reports;
+    assert_eq!(reports.milestones, status.worker_reports.milestones);
+    let outcome = reports.outcome.as_ref().unwrap();
+    assert_eq!(outcome.outcome, WorkerOutcomeKind::Succeeded);
+    assert_eq!(outcome.evidence[0].id, "owner-test");
     let published = core.agent_git_result(&owner(), &job).unwrap();
     git(&root.path().join("workspace"), &["branch", "trial"]);
     let item = core.enqueue(&owner(), &job, "trial".into(), test).unwrap();
     assert_eq!(item.candidate, published.commit);
     assert_eq!(item.status, QueueStatus::Pending);
+    let integration_core = core.clone();
     let integration =
-        tokio::task::spawn_blocking(move || core.integrate_next(&owner(), &workspace, "trial"));
+        tokio::task::spawn_blocking(move || integration_core.integrate_next(&owner(), &workspace, "trial"));
     let build = receive.recv_timeout(WAIT).expect("queue reran the tests");
     assert_eq!(build.input, "edited by Claude");
     build.finish.send(RunOutcome::Exit(0)).unwrap();
@@ -492,6 +542,12 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
     assert_eq!(item.status, QueueStatus::Promoted);
     assert!(item.attempts[0].test.as_ref().unwrap().passed);
     drop(session);
+    core.shutdown().unwrap();
+    drop(core);
+    let reopened = ToryoCore::open(root.path().join("management")).unwrap();
+    assert_eq!(reopened.get_job_result(&owner(), &job).unwrap().worker_reports, reports);
+    reopened.shutdown().unwrap();
+    drop(reopened);
 
     // The registered clone retains both the publication and the integration
     // commit after the job's managed copy and build artifacts are removed.
@@ -515,7 +571,7 @@ case "$*" in
 esac
 test "$TORYO_CLAUDE_MCP_AUTH" = "Bearer synthetic-connection-secret"
 IFS= read -r prompt
-printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","mcp_servers":[{"name":"toryo","status":"connected"}],"tools":["mcp__toryo__read_one","mcp__toryo__unexpected"]}'
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","mcp_servers":[{"name":"toryo","status":"connected"},{"name":"toryo_reports","status":"connected"}],"tools":["mcp__toryo__read_one","mcp__toryo_reports__report_milestone","mcp__toryo_reports__report_outcome","mcp__toryo__unexpected"]}'
 "#,
     );
     let (core, mut input) = setup(root.path(), adapter);
@@ -578,7 +634,9 @@ if prompt == 'test dispatch':
     assert '--resume' not in args
     signal.signal(signal.SIGINT, stop)
     Path('source.txt').write_text('interrupted edit')
-    send(type='system', subtype='init', session_id=original)
+    send(type='system', subtype='init', session_id=original,
+         mcp_servers=[dict(name='toryo', status='connected')],
+         tools=['mcp__toryo__report_milestone', 'mcp__toryo__report_outcome'])
     send(type='assistant', message={'content':[{'type':'text','text':'ready'}]})
     signal.pause()
 else:
@@ -598,7 +656,9 @@ else:
     else:
         assert (fixture / 'resume-attempted').exists()
         session = fresh
-    send(type='system', subtype='init', session_id=session)
+    send(type='system', subtype='init', session_id=session,
+         mcp_servers=[dict(name='toryo', status='connected')],
+         tools=['mcp__toryo__report_milestone', 'mcp__toryo__report_outcome'])
     send(type='result', subtype='success', is_error=False)
 "#,
         );

@@ -70,16 +70,22 @@ for line in sys.stdin:
             assert params["approvalPolicy"] == approval
             sandbox = params["sandbox"]
             servers = params["config"].get("mcp_servers", {})
-            scoped = bool(servers)
+            scoped = "fuzukue" in servers
+            assert set(servers) == ({"toryo", "fuzukue"} if scoped else {"toryo"})
+            report_tools = ["report_milestone", "report_outcome"]
+            assert servers["toryo"]["enabled_tools"] == report_tools
+            assert servers["toryo"]["tools"] == {name: {"approval_mode": "approve"} for name in report_tools}
+            report_origin = servers["toryo"]["url"].removesuffix("/mcp")
             if scoped:
-                assert servers == {"fuzukue": {
+                assert servers["fuzukue"] == {
                     "url": servers["fuzukue"]["url"],
                     "http_headers": {"Authorization": "Bearer fixture-secret"},
                     "enabled_tools": ["fs_read"],
                     "tools": {"fs_read": {"approval_mode": "approve"}},
-                }}
+                }
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
+            assert "Call report_outcome exactly once" in instructions
             expected_instructions = "Toryo fixture host instruction"
             if scoped:
                 scoped_rules = {"untrusted": "Untrusted scoped job rules",
@@ -89,7 +95,7 @@ for line in sys.stdin:
                 assert instructions.startswith("Before starting your task, investigate")
                 assert "Retained changed copy from agent-" in instructions
                 assert sandbox == "read-only"
-                assert params["config"]["mcp_servers"] == {}
+                assert not scoped
                 assert not pathlib.Path("recovery-evidence").exists()
                 if instructions.endswith("Available recovery conversation"):
                     assert request["method"] == "thread/resume" and params["excludeTurns"] is True
@@ -99,7 +105,9 @@ for line in sys.stdin:
                 else:
                     thread_id = "fresh-thread"
             else:
-                assert instructions == expected_instructions
+                report_instruction, host_instructions = instructions.split("\n\n", 1)
+                assert report_instruction.startswith("Call report_milestone")
+                assert host_instructions == expected_instructions
             fast_models = {"fixture-fast", "fast-bad-echo"}
             expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
@@ -115,7 +123,10 @@ for line in sys.stdin:
                    serviceTier=acknowledged_tier, approvalPolicy=approval,
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
-            result(request, data=[{"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}}] if scoped else [], nextCursor=None)
+            data = [{"name": "toryo", "httpOrigin": report_origin, "tools": {name: {} for name in report_tools}}]
+            if scoped:
+                data.append({"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}})
+            result(request, data=data, nextCursor=None)
         case "turn/start":
             assert params["threadId"] == thread_id
             assert all(item["type"] == "text" for item in params["input"])
