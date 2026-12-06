@@ -70,7 +70,7 @@ impl Client {
                     .child(title_icon(
                         "title-settings",
                         self.locale.text("fuzukue-client-global-settings"),
-                        Icon::default().path("icons/sun.svg"),
+                        Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/settings.svg")),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.global_settings(window, cx))))))
     }
