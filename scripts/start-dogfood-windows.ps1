@@ -108,7 +108,7 @@ try {
         if ($available) {
             $available.Dispose()
             if (!$started) {
-                $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -NoClient -EnableGitWatch' -f $supervisor, $root
+                $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Root "{1}" -NoClient -EnableGitWatch -DeskAdapter claude' -f $supervisor, $root
                 $started = Start-Process $powerShell -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $root 'start-menu-supervisor.log') -RedirectStandardError (Join-Path $root 'start-menu-supervisor.err')
                 Write-LaunchLog "Requested Dogfood supervisor PID $($started.Id)."
             } elseif ($started.HasExited) {

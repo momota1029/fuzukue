@@ -13,6 +13,10 @@ param(
     [string]$Model = 'gpt-6.2-sol',
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$WindowsModel = $Model,
+    [ValidateSet('codex', 'claude')]
+    [string]$DeskAdapter = 'codex',
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
+    [string]$FrontModel,
     [ValidateRange(1024, 65535)]
     [int]$Port = 49964,
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
@@ -26,6 +30,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$DeskAdapter = $DeskAdapter.ToLowerInvariant()
+if (!$FrontModel) { $FrontModel = if ($DeskAdapter -eq 'claude') { 'sonnet' } else { $Model } }
+if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER_CLAUDE) {
+    $claude = Join-Path $env:USERPROFILE '.local\bin\claude.exe'
+    if (Test-Path -LiteralPath $claude -PathType Leaf) {
+        $env:FUZUKUE_SERVER_CLAUDE = $claude
+    } else {
+        $onPath = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (!$onPath) { throw "Claude Code was not found. Set FUZUKUE_SERVER_CLAUDE to its executable path." }
+        $env:FUZUKUE_SERVER_CLAUDE = $onPath.Source
+    }
+}
 $root = [IO.Path]::GetFullPath($root)
 $defaultRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 $approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $defaultRoot)
@@ -368,8 +384,11 @@ timeout = $($test.timeout)
 port = $port
 default_workspace = "$default"
 
+[desk]
+adapter = "$DeskAdapter"
+
 [models]
-front = "$Model"
+front = "$FrontModel"
 front_effort = "low"
 command = "$Model"
 
