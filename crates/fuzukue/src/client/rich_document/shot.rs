@@ -34,7 +34,12 @@ pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
                     view,
                     output,
                 };
-                *completed.borrow_mut() = Some(runner.verify(cx).await);
+                let outcome = match runner.read(cx, |view| view.document.reader().is_some()) {
+                    Ok(true) => runner.verify_reader(cx).await,
+                    Ok(false) => runner.verify(cx).await,
+                    Err(error) => Err(error),
+                };
+                *completed.borrow_mut() = Some(outcome);
                 cx.update(|cx| cx.quit());
             })
             .detach();
@@ -327,6 +332,70 @@ impl Runner {
         Ok(())
     }
 
+    async fn verify_reader(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (path, disclosure) = self.read(cx, |view| {
+            let key = view.document.by_id("proof-details").unwrap().range.start;
+            (view.path.clone(), format!("reader-details-{key}"))
+        })?;
+        let before = fs::read(&path)?;
+        ensure!(self.read(cx, |view| !view.is_editable_text())?, "Reader permits editing");
+        self.wait(cx, "reader body and collapsed proof", |view| {
+            bounds(view, "overview").is_some() && bounds(view, "expansion").is_none()
+        }).await?;
+        capture(cx, self.handle, &self.output.join("rich-reader-wide.png"))?;
+
+        click(cx, self.handle, "reader-outline-proof")?;
+        self.wait(cx, "outline jump to proof", |view| {
+            reader_target_visible(view, "proof") && view.body.offset().y < px(0.)
+        })
+        .await?;
+        click(cx, self.handle, &disclosure)?;
+        self.wait(cx, "expanded proof", |view| bounds(view, "expansion").is_some())
+            .await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("edit-expansion").is_none(), "Reader exposed a block editor");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        capture(cx, self.handle, &self.output.join("rich-reader-proof.png"))?;
+        click(cx, self.handle, &disclosure)?;
+        self.wait(cx, "collapsed proof", |view| bounds(view, "expansion").is_none())
+            .await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return to start", |view| view.body.offset().y == px(0.)).await?;
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let link = view.document.by_id("proof-link").unwrap();
+            let text = view.geometry.borrow().blocks[&link.content_range.start].1;
+            click_at(window, cx, text.origin + point(px(28.), px(9.)));
+        })?;
+        self.wait(cx, "link reveals a hidden proof step", |view| {
+            reader_target_visible(view, "expansion")
+        }).await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return restores disclosure and scroll", |view| {
+            bounds(view, "expansion").is_none() && view.body.offset().y == px(0.)
+        }).await?;
+
+        cx.update_window(self.handle, |_, window, _| {
+            window.resize(size(px(525.), px(690.)));
+        })?;
+        self.wait(cx, "narrow reader layout", |view| {
+            view.body.bounds().size.width <= px(525.)
+        }).await?;
+        click(cx, self.handle, "rich-reader-outline-toggle")?;
+        self.wait(cx, "compact outline", |view| view.outline_open).await?;
+        capture(cx, self.handle, &self.output.join("rich-reader-narrow.png"))?;
+        click(cx, self.handle, "reader-outline-appendix")?;
+        self.wait(cx, "compact outline closes after jump", |view| {
+            !view.outline_open && reader_target_visible(view, "appendix")
+        }).await?;
+        ensure!(fs::read(path)? == before, "Reader interactions changed the fixture");
+        Ok(())
+    }
+
     async fn enter_edit(&self, cx: &mut AsyncApp, before: &str, after: &str) -> Result<()> {
         click(cx, self.handle, "edit-intro")?;
         self.wait(cx, "intro editor", |view| view.edit.is_some())
@@ -499,6 +568,15 @@ fn bounds(view: &Viewer, id: &str) -> Option<(Pane, gpui_kit::Bounds<gpui_kit::P
         .blocks
         .get(&element.range.start)
         .copied()
+}
+
+fn reader_target_visible(view: &Viewer, id: &str) -> bool {
+    view.pending_jump.is_none()
+        && view.selected.as_deref() == Some(id)
+        && bounds(view, id).is_some_and(|(pane, target)| {
+            let viewport = view.scroll(pane).bounds();
+            target.top() >= viewport.top() && target.top() < viewport.bottom()
+        })
 }
 
 fn target_visible(view: &Viewer, pane: Pane) -> bool {

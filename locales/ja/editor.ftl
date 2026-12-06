@@ -124,3 +124,10 @@ editor-unsupported = 非対応
 editor-unverified = 未確認
 editor-discard-unsaved-document = { $name } の未保存の変更を破棄する？
 editor-discard-unsaved-window = 未保存の変更を破棄してウィンドウを閉じる？
+
+editor-reader-contents = 目次
+editor-reader-details = 詳細
+editor-reader-show = 開く
+editor-reader-hide = 閉じる
+editor-reference-missing = 参照先 #{ $id } が見つからないか、複数あります
+editor-reference-hidden = 参照先を表示できません

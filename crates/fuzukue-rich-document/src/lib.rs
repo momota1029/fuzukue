@@ -44,6 +44,9 @@ impl Element {
                 | "materials"
                 | "tabs"
                 | "tab"
+                | "reader"
+                | "section"
+                | "details"
         )
     }
 }
@@ -336,6 +339,26 @@ impl Document {
         walk(&self.elements, &mut out);
         out
     }
+    /// A top-level reader element opts the document into the reading layout.
+    pub fn reader(&self) -> Option<&Element> {
+        self.elements.iter().find(|element| element.name == "reader")
+    }
+
+    /// Direct sections with a title and an unambiguous anchor, in reading order.
+    pub fn reader_sections(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.reader()
+            .into_iter()
+            .flat_map(|reader| &reader.children)
+            .filter_map(|section| {
+                if section.name != "section" {
+                    return None;
+                }
+                let id = section.id().filter(|id| !id.trim().is_empty())?;
+                let title = section.attributes.get("title")?.trim();
+                (!title.is_empty() && self.by_id(id).is_some()).then_some((id, title))
+            })
+    }
+
     pub fn by_id(&self, id: &str) -> Option<&Element> {
         let mut matches = self.elements().into_iter().filter(|e| e.id() == Some(id));
         let result = matches.next()?;
@@ -568,6 +591,46 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_outline_lists_direct_sections_with_unique_anchors() {
+        let document = Document::parse(
+            r#"<fuzukue:reader title="Paper">
+<fuzukue:section id="overview" title="Overview">
+[Proof](#proof)
+<fuzukue:details id="proof" title="Proof">
+<fuzukue:markdown id="calculation">
+An inline formula is $x^2$.
+</fuzukue:markdown>
+</fuzukue:details>
+</fuzukue:section>
+<fuzukue:section id="notes" title="Notes" />
+<fuzukue:section id="notes" title="Duplicate" />
+<fuzukue:section id="blank" title=" " />
+<fuzukue:section id="appendix" title="Appendix" />
+</fuzukue:reader>"#,
+        );
+
+        assert_eq!(
+            document.reader_sections().collect::<Vec<_>>(),
+            [("overview", "Overview"), ("appendix", "Appendix")]
+        );
+        assert!(document.missing_references().is_empty());
+        let proof = document.by_id("proof").unwrap();
+        let calculation = document.by_id("calculation").unwrap();
+        assert!(proof.content_range.contains(&calculation.range.start));
+    }
+
+    #[test]
+    fn reader_layout_requires_a_top_level_marker() {
+        let document = Document::parse(
+            r#"<fuzukue:markdown id="legacy">
+<fuzukue:reader title="Nested" />
+</fuzukue:markdown>"#,
+        );
+        assert!(document.reader().is_none());
+        assert_eq!(document.reader_sections().count(), 0);
+    }
 
     #[test]
     fn tabs_preserve_nested_content_and_allow_block_replacement() {

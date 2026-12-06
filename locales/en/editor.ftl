@@ -130,3 +130,10 @@ editor-unsupported = Unsupported
 editor-unverified = Unverified
 editor-discard-unsaved-document = Discard unsaved changes to { $name }?
 editor-discard-unsaved-window = Discard unsaved changes and close the window?
+
+editor-reader-contents = Contents
+editor-reader-details = Details
+editor-reader-show = Show
+editor-reader-hide = Hide
+editor-reference-missing = Reference #{ $id } is missing or ambiguous
+editor-reference-hidden = The referenced element has no visible location

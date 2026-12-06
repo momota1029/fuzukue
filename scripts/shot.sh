@@ -12,6 +12,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client-restart [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
     echo "       scripts/shot.sh --rich-document [out-dir]" >&2
+    echo "       scripts/shot.sh --rich-document-reader [out-dir]" >&2
     exit 2
 }
 
@@ -65,6 +66,13 @@ while [[ $# -gt 0 ]]; do
             shift
             break
             ;;
+        --rich-document-reader)
+            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=rich-document
+            reader_fixture=true
+            shift
+            break
+            ;;
         --fuzukue-client | --rich-document)
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=${1#--}
@@ -93,6 +101,7 @@ done
 if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     [[ $# -le 1 ]] || usage
     stem=$mode
+    if [[ ${reader_fixture:-false} == true ]]; then stem=rich-document-reader; fi
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
     if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
     if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
@@ -409,7 +418,10 @@ fi
     capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp"
         sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display
         "$client")
-    if [[ $mode == rich-document ]]; then
+    if [[ ${reader_fixture:-false} == true ]]; then
+        cp "$root/tests/shots/fixtures/rich-document-reader.md" "$run/document.md"
+        capture+=(--headless-document "$run/document.md" "$out")
+    elif [[ $mode == rich-document ]]; then
         copy_fixture "$root/examples/rich-document" "$run/document"
         # Leave room to scroll the sticky grid entirely past the viewport.
         for _ in {1..40}; do printf '\nAdditional fixture paragraph.\n' >> "$run/document/drug-a.md"; done

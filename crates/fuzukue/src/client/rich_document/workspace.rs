@@ -213,6 +213,12 @@ impl Viewer {
         self.load_reference(window, cx);
     }
 
+    pub(super) fn close_source_editor(&mut self) {
+        if let Some(workspace) = &mut self.workspace {
+            workspace.source = None;
+        }
+    }
+
     pub(super) fn restore_source_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_editable_text()
             && self.workspace.as_ref().is_some_and(|workspace| {
@@ -292,6 +298,9 @@ impl Viewer {
                 focus.focus(window, cx);
             }
         }
+        if self.reading_only() {
+            self.close_source_editor();
+        }
         let workspace = self.workspace.as_mut().unwrap();
         workspace.settings.source = workspace.source.is_some();
         workspace.persist();
@@ -306,6 +315,9 @@ impl Viewer {
         }
         if let Some(input) = self.workspace.as_ref().and_then(Workspace::source_input) {
             self.apply_source(input.read(cx).value().to_string());
+        }
+        if self.reading_only() {
+            self.close_source_editor();
         }
         if self.source_is_dirty(cx) {
             self.save_text(

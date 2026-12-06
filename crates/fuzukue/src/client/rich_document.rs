@@ -1,11 +1,16 @@
 mod diagram;
+mod reader;
 mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
 mod workspace;
 
 use std::{
-    cell::RefCell, collections::HashMap, ops::Range, path::PathBuf, rc::Rc,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    path::PathBuf,
+    rc::Rc,
 };
 
 use anyhow::Context as _;
@@ -20,7 +25,7 @@ use gpui_kit::{
     div,
     prelude::*,
     px, rgb, App, Bounds, Context, Div, Entity, Focusable as _, Hsla, MouseButton, Pixels, Point,
-    ScrollHandle, Task, Window,
+    Role, ScrollHandle, Task, Window,
 };
 
 use self::{diagram::Drag, workspace::Workspace};
@@ -48,6 +53,7 @@ struct ReturnPoint {
     anchor: usize,
     wide: bool,
     tabs: HashMap<String, String>,
+    opened_details: HashSet<usize>,
 }
 
 struct Edit {
@@ -107,6 +113,8 @@ pub(super) struct Viewer {
     collapsed: bool,
     selected: Option<String>,
     tabs: HashMap<String, String>,
+    opened_details: HashSet<usize>,
+    outline_open: bool,
     pending_restore: Option<(Pane, Point<Pixels>)>,
     pending_jump: Option<usize>,
     return_point: Option<ReturnPoint>,
@@ -147,6 +155,8 @@ impl Viewer {
             collapsed: false,
             selected: None,
             tabs: HashMap::new(),
+            opened_details: HashSet::new(),
+            outline_open: false,
             pending_restore: None,
             pending_jump: None,
             return_point: None,
@@ -194,7 +204,9 @@ impl Viewer {
 
     fn jump(&mut self, id: &str, anchor: usize, window: &Window, cx: &mut Context<Self>) {
         let Some(target) = self.document.by_id(id) else {
-            self.notice = Some(format!("Reference #{id} is missing or ambiguous"));
+            let mut args = fuzukue_i18n::FluentArgs::new();
+            args.set("id", id);
+            self.notice = Some(self.locale().format("editor-reference-missing", &args));
             cx.notify();
             return;
         };
@@ -211,9 +223,13 @@ impl Viewer {
             anchor,
             wide,
             tabs: self.tabs.clone(),
+            opened_details: self.opened_details.clone(),
         });
         let target_start = target.range.start;
         for container in self.document.elements() {
+            if container.name == "details" && container.content_range.contains(&target_start) {
+                self.opened_details.insert(container.range.start);
+            }
             if let Some(tabs) = self.document.tabs(container) {
                 if let Some(tab) = tabs.iter().find(|tab| tab.range.contains(&target_start)) {
                     self.tabs.insert(
@@ -243,6 +259,7 @@ impl Viewer {
     fn back(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.return_point.take() {
             self.tabs = previous.tabs;
+            self.opened_details = previous.opened_details;
             if previous.wide == self.wide(window) {
                 self.pending_restore = Some((previous.pane, previous.offset));
                 self.pending_jump = None;
@@ -260,11 +277,12 @@ impl Viewer {
         self.selected = None;
         self.pending_jump = None;
         self.return_point = None;
+        self.opened_details.clear();
         self.focus.clear();
     }
 
     fn edit_block(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving() {
+        if self.reading_only() || self.saving() {
             return;
         }
         let Some(element) = self.document.by_id(id) else {
@@ -527,7 +545,7 @@ impl Viewer {
                             ),
                         );
                 }
-                if let Some(id) = id.filter(|_| !self.read_only) {
+                if let Some(id) = id.filter(|_| !self.reading_only()) {
                     body = body.child(
                         div().flex().justify_end().child(
                             Button::new(format!("edit-{id}"))
@@ -616,7 +634,9 @@ impl Viewer {
                 }
             }
             "mechanism" => self.mechanism(element, region, cx),
-            "cell" | "materials" => self.children(element, region, cx),
+            "section" => self.reader_section(element, region, cx),
+            "details" => self.reader_details(element, region, cx),
+            "reader" | "cell" | "materials" => self.children(element, region, cx),
             _ => raw(element.raw(&self.document.source), cx),
         };
         if selected {
@@ -642,7 +662,7 @@ impl Viewer {
                 scroll.set_offset(offset);
                 redraw = true;
             } else {
-                self.notice = Some("The referenced element has no visible location".into());
+                self.notice = Some(self.locale().text("editor-reference-hidden").into());
                 redraw = true;
             }
         }
@@ -712,6 +732,9 @@ impl Viewer {
     fn content(&self, wide: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let mut body = column().p(px(INSET));
+        if self.document.reader().is_some() {
+            body = body.w_full().max_w(px(800.)).mx_auto();
+        }
         let mut materials = column().p(px(INSET));
         let mut has_materials = false;
 
@@ -771,7 +794,7 @@ impl Viewer {
             .track_scroll(&self.body)
             .child(body);
         if !wide || !has_materials {
-            return div().flex().flex_1().min_h_0().child(body);
+            return div().flex().flex_1().min_h_0().min_w_0().child(body);
         }
         let materials = div()
             .flex()
@@ -798,7 +821,7 @@ impl Viewer {
                     .child(materials),
             );
         let divider = div().w(px(1.)).h_full().bg(theme.border);
-        let row = div().flex().flex_1().min_h_0();
+        let row = div().flex().flex_1().min_h_0().min_w_0();
         if self.swapped {
             row.child(materials).child(divider).child(body)
         } else {
@@ -814,22 +837,43 @@ impl Render for Viewer {
         let theme = cx.theme();
         let file_name = super::tabs::file_name(&self.path);
         let viewer = cx.weak_entity();
+        let reader = self.document.reader();
+        let reader_wide = self.reader_wide(window);
         let header = div()
+            .id("rich-reader-header")
             .flex()
+            .flex_none()
             .items_center()
             .justify_between()
             .gap_2()
             .p_3()
             .border_b_1()
             .border_color(theme.border)
-            .when(self.workspace.is_none() && !self.read_only, |row| {
-                row.child(div().font_semibold().overflow_hidden().child(file_name))
+            .when(reader.is_some() || (self.workspace.is_none() && !self.read_only), |row| {
+                let title = reader
+                    .and_then(|reader| attr(reader, "title"))
+                    .filter(|title| !title.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or(file_name);
+                row.child(
+                    div()
+                        .id("rich-document-title")
+                        .role(Role::Heading)
+                        .aria_level(1)
+                        .min_w_0()
+                        .truncate()
+                        .font_semibold()
+                        .child(title),
+                )
             })
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .gap_2()
+                    .when(reader.is_some() && !reader_wide && self.document.reader_sections().next().is_some(), |row| {
+                        row.child(self.reader_outline_button(cx))
+                    })
                     .when(
                         self.return_point.is_some() && self.origin.is_none(),
                         |row| {
@@ -883,7 +927,8 @@ impl Render for Viewer {
                 root.child(self.workspace_toolbar(cx))
             })
             .when(
-                (self.workspace.is_none() && !self.read_only)
+                reader.is_some()
+                    || (self.workspace.is_none() && !self.read_only)
                     || self.return_point.is_some()
                     || self.origin.is_some() || self.origin_task.is_some(),
                 |root| root.child(header),
@@ -993,7 +1038,12 @@ impl Render for Viewer {
                     .into_any_element(),
             });
         } else {
-            root = root.child(self.content(wide, cx));
+            let content = self.content(wide, cx);
+            root = root.child(if reader.is_some() {
+                self.reader_frame(content, reader_wide, cx)
+            } else {
+                content
+            });
         }
 
         let document = root
