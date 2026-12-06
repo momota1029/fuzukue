@@ -500,9 +500,13 @@ impl Runner {
             view.selected.as_deref() == Some(&delegated)
                 && view.transcript.as_ref().is_some_and(|t| {
                     !t.active && t.lines.iter().any(|line| line.text.ends_with(" · Running"))
+                        && t.work_details.iter().any(|(_, text)| text == "Checking the example (2/3)")
                 })
         }).await?;
         self.capture(cx, "fuzukue-client-job-running.png")?;
+        self.click(cx, "work-toggle")?;
+        self.wait(cx, "work pane with milestone", |view| view.work_visible).await?;
+        self.capture(cx, "fuzukue-client-worker-milestone.png")?;
         self.update(cx, |view, window, cx| {
             view.drafts[&delegated].input.update(cx, |input, cx| {
                 input.set_value("Any progress?", window, cx);
@@ -513,9 +517,12 @@ impl Runner {
             view.transcript.as_ref().is_some_and(|t| {
                 !t.active
                     && t.lines.iter().any(|line| line.text.ends_with(" · Completed"))
-                    && t.lines.last().is_some_and(|line| line.text == "The worker finished reviewing the example.")
+                    && t.lines.last().is_some_and(|line| line.text == "The review has no reported outcome.")
+                    && t.work_details.iter().any(|(_, text)| text.as_str() == view.locale.text("fuzukue-client-outcome-unreported"))
             })
         }).await?;
+        self.capture(cx, "fuzukue-client-worker-outcome.png")?;
+        self.click(cx, "work-close")?;
         self.capture(cx, "fuzukue-client-job-completed.png")?;
         self.click(cx, "chat-settings")?;
         self.wait(cx, "configured chat models", |view| view.chat_settings_open

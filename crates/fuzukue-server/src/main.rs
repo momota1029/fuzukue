@@ -308,7 +308,28 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
     let reply = if starting { "I queued the review." } else { "The review is running." };
     emit(thread, E::ReplyDelta { text: reply.into(), document_edit: None });
     emit(thread, E::TurnFinished { outcome: "completed".into() });
-    if !starting {
+    if starting {
+        emit(thread, E::Progress {
+            text: "Checking the example (2/3)".into(),
+            worker_report: Some(fuzukue_server_protocol::WorkerReport::Milestone {
+                job_id: JOB.into(),
+                event_id: "fixture-milestone".into(),
+                message: "Checking the example".into(),
+                step: Some(2),
+                total: Some(3),
+            }),
+        });
+    } else {
+        emit(thread, E::Progress {
+            text: "Worker outcome: unreported".into(),
+            worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
+                job_id: JOB.into(),
+                outcome: "unreported".into(),
+                summary: String::new(),
+                evidence: Vec::new(),
+                reason: None,
+            }),
+        });
         emit(thread, E::WorkerStatus {
             job_id: JOB.into(), workspace: "sample".into(), status: "completed".into(),
         });
@@ -316,9 +337,9 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
             toryo_host: "fixture".into(), job_id: JOB.into(), result_id: "fixture-result".into(),
         });
         emit(thread, E::WorkerEvent {
-            job_id: JOB.into(), status: "completed".into(), text: "Review finished.".into(), prompt_id: None,
+            job_id: JOB.into(), status: "completed".into(), text: "Worker outcome: unreported.".into(), prompt_id: None,
         });
-        emit(thread, E::ReplyDelta { text: "The worker finished reviewing the example.".into(), document_edit: None });
+        emit(thread, E::ReplyDelta { text: "The review has no reported outcome.".into(), document_edit: None });
         emit(thread, E::TurnFinished { outcome: "completed".into() });
     }
     thread.active = false;
