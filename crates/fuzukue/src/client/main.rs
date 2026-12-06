@@ -616,7 +616,7 @@ impl Client {
         }
         let text = draft.input.read(cx).value().to_string();
         let Some(attachment_ids) = draft.attachments.pending.iter()
-            .map(|file| file.stored.as_ref().map(|stored| stored.id.clone()))
+            .map(|file| file.ready_attachment().map(|stored| stored.id.clone()))
             .collect::<Option<Vec<_>>>() else { return };
         if text.trim().is_empty() && attachment_ids.is_empty() {
             return;
@@ -1146,7 +1146,7 @@ impl Client {
                 let answering_worker = self.worker_answer(draft).is_some();
                 let has_text = !input.read(cx).value().trim().is_empty();
                 let files = &draft.attachments.pending;
-                let ready = files.iter().all(|file| file.stored.is_some());
+                let ready = files.iter().all(|file| file.ready_attachment().is_some());
                 let enabled = self.can_send(draft) && if answering {
                     has_text
                 } else {

@@ -888,6 +888,28 @@ impl Runner {
         self.click(cx, "copy-code")?;
         ensure!(clipboard(cx)?.as_deref().map(str::trim_end) == Some(CODE), "Code copy included the fence");
         self.capture(cx, "chat-copy.png")?;
+
+        let source = oversized_dir.path().join("large-screen.png");
+        image.save(&source)?;
+        let original_len = fuzukue_server_protocol::MAX_ATTACHMENT_SIZE + 1024;
+        std::fs::OpenOptions::new().write(true).open(&source)?.set_len(original_len)?;
+        self.update(cx, |view, _, cx| view.queue_paths(thread.clone(), vec![source.clone()], cx))?;
+        self.wait(cx, "large PNG exceeds the original upload limit", |view| {
+            view.drafts[&thread].attachments.pending.last()
+                .is_some_and(|file| file.error.as_deref().is_some_and(|error| error.contains("50 MiB")))
+        }).await?;
+        let token = self.update(cx, |view, _, _| view.drafts[&thread].attachments.pending.last().unwrap().token)?;
+        self.click(cx, &format!("reduce-attachment-{token}"))?;
+        self.wait(cx, "reduced PNG attached", |view| {
+            view.drafts[&thread].attachments.pending.last()
+                .and_then(|file| file.ready_attachment())
+                .is_some_and(|file| file.name == "large-screen-reduced.png"
+                    && file.media_type == "image/png"
+                    && file.size <= fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT)
+        }).await?;
+        ensure!(std::fs::metadata(&source)?.len() == original_len, "Image reduction modified the source");
+        smol::Timer::after(Duration::from_millis(180)).await;
+        self.capture(cx, "attachments-reduced.png")?;
         Ok(())
     }
 

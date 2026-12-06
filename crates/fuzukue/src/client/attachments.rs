@@ -37,6 +37,21 @@ pub(super) struct PendingFile {
     thumbnail: Option<Arc<Image>>,
     source: Source,
     pub(super) error: Option<String>,
+    uploading: bool,
+    reduced_dimensions: Option<(u32, u32)>,
+}
+
+impl PendingFile {
+    pub(super) fn ready_attachment(&self) -> Option<&Attachment> {
+        self.stored.as_ref().filter(|_| !self.uploading)
+    }
+
+    fn can_reduce(&self) -> bool {
+        !self.uploading && self.source.can_reduce() && match &self.stored {
+            Some(file) => file.size > fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT,
+            None => self.error.is_some(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -46,6 +61,15 @@ enum Source {
 }
 
 impl Source {
+    fn can_reduce(&self) -> bool {
+        match self {
+            Self::Clipboard(_) => true,
+            Self::Path(path) => path.extension().and_then(|ext| ext.to_str())
+                .and_then(image::ImageFormat::from_extension)
+                .is_some_and(|format| matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::Bmp)),
+        }
+    }
+
     fn name(&self) -> String {
         match self {
             Self::Path(path) => path
@@ -153,6 +177,8 @@ impl Client {
                     thumbnail: None,
                     source: source.clone(),
                     error: None,
+                    uploading: true,
+                    reduced_dimensions: None,
                 });
                 (token, name, source)
             })
@@ -164,10 +190,10 @@ impl Client {
             cx.notify();
             return;
         }
-        self.upload_files(thread, queued, cx);
+        self.upload_files(thread, queued, false, cx);
     }
 
-    fn retry_file(&mut self, thread: String, token: u128, cx: &mut Context<Self>) {
+    fn retry_file(&mut self, thread: String, token: u128, reduce: bool, cx: &mut Context<Self>) {
         let draft = self.drafts.get_mut(&thread).expect("attachment draft");
         if draft.post.as_ref().is_some_and(|post| post.sending) {
             return;
@@ -175,43 +201,52 @@ impl Client {
         let Some(file) = draft.attachments.pending.iter_mut().find(|file| file.token == token) else {
             return;
         };
-        if file.error.take().is_none() {
+        let allowed = if reduce {
+            file.can_reduce()
+        } else {
+            !file.uploading && file.stored.is_none() && file.error.is_some()
+        };
+        if !allowed {
             return;
         }
+        file.error = None;
+        file.uploading = true;
         let queued = vec![(token, file.name.clone(), file.source.clone())];
-        self.upload_files(thread, queued, cx);
+        self.upload_files(thread, queued, reduce, cx);
     }
 
     fn upload_files(
         &mut self,
         thread: String,
         queued: Vec<(u128, String, Source)>,
+        reduce: bool,
         cx: &mut Context<Self>,
     ) {
         let address = self.address;
         let locale = self.locale.clone();
         cx.spawn(async move |view, cx| {
             for (token, name, source) in queued {
-                let result = send_file(address, &thread, name, source, &locale).await;
+                let result = if reduce {
+                    send_reduced_image(address, &thread, &name, source).await
+                } else {
+                    send_file(address, &thread, name, source, &locale).await
+                        .map(|(stored, thumbnail)| (stored, thumbnail, None))
+                };
                 let _ = view.update(cx, |this, cx| {
                     let draft = this.drafts.get_mut(&thread).expect("attachment draft");
-                    let pending = &mut draft.attachments.pending;
-                    match result {
-                        Ok((stored, thumbnail)) => {
-                            if let Some(image) = &thumbnail {
-                                this.attachment_images
-                                    .insert(stored.id.clone(), Some(Arc::clone(image)));
-                            }
-                            if let Some(file) = pending.iter_mut().find(|file| file.token == token)
-                            {
+                    if let Some(file) = draft.attachments.pending.iter_mut().find(|file| file.token == token) {
+                        file.uploading = false;
+                        match result {
+                            Ok((stored, thumbnail, dimensions)) => {
+                                if let Some(image) = &thumbnail {
+                                    this.attachment_images
+                                        .insert(stored.id.clone(), Some(Arc::clone(image)));
+                                }
                                 file.stored = Some(stored);
                                 file.thumbnail = thumbnail;
+                                file.reduced_dimensions = dimensions;
                             }
-                        }
-                        Err(error) => {
-                            if let Some(file) = pending.iter_mut().find(|file| file.token == token) {
-                                file.error = Some(format!("{error:#}"));
-                            }
+                            Err(error) => file.error = Some(format!("{error:#}")),
                         }
                     }
                     if this.right_area == Some(super::RightArea::Inbox) && this.selected.as_deref() == Some(&thread) {
@@ -399,12 +434,14 @@ impl Client {
         let border = cx.theme().border;
         let danger = cx.theme().danger;
         let retry = self.locale.text("fuzukue-client-retry-attachment");
+        let reduce = self.locale.text("fuzukue-client-reduce-attachment");
         h_flex()
             .gap_2()
             .flex_wrap()
             .children(draft.attachments.pending.iter().map(|file| {
                 let thread = thread.to_owned();
                 let retry_thread = thread.clone();
+                let reduce_thread = thread.clone();
                 let token = file.token;
                 let claude_limit = self.chat_models.as_ref()
                     .and_then(|models| models.as_ref().ok()?.claude_image_limit);
@@ -424,23 +461,36 @@ impl Client {
                             .max_w(px(170.))
                             .truncate()
                             .text_sm()
-                            .child(file.name.clone()),
+                            .child(file.stored.as_ref().map_or_else(|| file.name.clone(), |stored| stored.name.clone())),
                     )
-                    .when(file.stored.is_none() && file.error.is_none(), |row| {
+                    .children(file.reduced_dimensions.zip(file.stored.as_ref()).map(|((width, height), stored)| {
+                        div().text_xs().child(format!("{width} × {height} · {}", size_label(stored.size)))
+                    }))
+                    .when(file.uploading, |row| {
                         row.child(div().text_xs().child(uploading))
                     })
                     .children(file.error.as_ref().map(|error| {
                         div().max_w(px(300.)).text_xs().text_color(danger).child(error.clone())
                     }))
                     .children(warning.map(|warning| div().max_w(px(300.)).text_xs().child(warning)))
-                    .when(file.error.is_some(), |row| row.child(
+                    .when(file.error.is_some() && file.stored.is_none(), |row| row.child(
                         Button::new(format!("retry-attachment-{token}"))
                             .label(retry)
                             .ghost()
                             .xsmall()
                             .disabled(locked)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.retry_file(retry_thread.clone(), token, cx);
+                                this.retry_file(retry_thread.clone(), token, false, cx);
+                            })),
+                    ))
+                    .when(file.can_reduce(), |row| row.child(
+                        Button::new(format!("reduce-attachment-{token}"))
+                            .label(reduce)
+                            .ghost()
+                            .xsmall()
+                            .disabled(locked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.retry_file(reduce_thread.clone(), token, true, cx);
                             })),
                     ))
                     .child(
@@ -752,14 +802,55 @@ async fn receive_file(
     }
 }
 
-fn thumbnail(input: impl BufRead + Seek) -> Result<Arc<Image>> {
+async fn send_reduced_image(
+    address: SocketAddr,
+    thread: &str,
+    name: &str,
+    source: Source,
+) -> Result<(Attachment, Option<Arc<Image>>, Option<(u32, u32)>)> {
+    let (png, dimensions) = smol::unblock(move || {
+        let image = match source {
+            Source::Path(path) => decode_image(BufReader::new(std::fs::File::open(path)?))?,
+            Source::Clipboard(image) => decode_image(Cursor::new(image.bytes))?,
+        };
+        reduced_png(image, fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT)
+    })
+    .await
+    .context("Could not reduce image")?;
+    let stem = std::path::Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or("image");
+    let file = upload(
+        address, thread, format!("{stem}-reduced.png"), "image/png", png.len() as u64, png.as_slice(),
+    ).await?;
+    let preview = smol::unblock(move || thumbnail(Cursor::new(png))).await.ok();
+    Ok((file, preview, Some(dimensions)))
+}
+
+fn reduced_png(mut image: image::DynamicImage, limit: u64) -> Result<(Vec<u8>, (u32, u32))> {
+    // Re-encoding can remove enough metadata to fit at the original dimensions.
+    loop {
+        let dimensions = (image.width(), image.height());
+        let mut out = Cursor::new(Vec::new());
+        image.write_to(&mut out, image::ImageFormat::Png)?;
+        if out.get_ref().len() as u64 <= limit {
+            return Ok((out.into_inner(), dimensions));
+        }
+        ensure!(dimensions != (1, 1), "Even the smallest PNG exceeds the limit");
+        image = image.thumbnail((dimensions.0 * 3 / 4).max(1), (dimensions.1 * 3 / 4).max(1));
+    }
+}
+
+fn decode_image(input: impl BufRead + Seek) -> Result<image::DynamicImage> {
     let mut reader = image::ImageReader::new(input).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(128 * 1024 * 1024);
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     reader.limits(limits);
-    let image = reader.decode()?.thumbnail(560, 400);
+    Ok(reader.decode()?)
+}
+
+fn thumbnail(input: impl BufRead + Seek) -> Result<Arc<Image>> {
+    let image = decode_image(input)?.thumbnail(560, 400);
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(Arc::new(Image::from_bytes(
@@ -837,6 +928,20 @@ fn open_local(path: PathBuf) -> Result<()> {
 mod tests {
     use super::*;
     use fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT;
+
+    #[test]
+    fn reduction_respects_byte_limit_and_preserves_aspect_ratio() {
+        let mut rng = rand::rng();
+        let image = image::RgbImage::from_fn(128, 64, |_, _| {
+            image::Rgb(rand::Rng::random(&mut rng))
+        });
+        let (png, (width, height)) = reduced_png(image.into(), 2048).unwrap();
+        assert!(png.len() <= 2048);
+        assert!(width < 128 && height < 64);
+        assert!(width.abs_diff(height * 2) <= 2);
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (width, height));
+    }
 
     #[test]
     fn warns_about_claude_path_only_attachments() {

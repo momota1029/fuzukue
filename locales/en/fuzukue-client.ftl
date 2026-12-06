@@ -191,3 +191,4 @@ fuzukue-client-worker-model = Worker model
 
 fuzukue-client-claude-image-size = Claude will receive the file path because the image exceeds { $limit }.
 fuzukue-client-claude-image-format = Claude will receive the file path because this image format is unsupported.
+fuzukue-client-reduce-attachment = Attach smaller PNG
