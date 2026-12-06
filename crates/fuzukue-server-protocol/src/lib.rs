@@ -162,6 +162,12 @@ pub struct EditorTabProtection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    GetConversationModel { thread_id: String },
+    SetConversationModel { thread_id: String, model: Option<String> },
+    AddDevelopmentEnvironment { environment: DevelopmentEnvironment },
+    ListReferenceFolders,
+    AddReferenceFolder { folder: ReferenceFolder },
+    ListGitHistory { #[serde(default)] skip: usize, #[serde(default)] head: Option<String> },
     Hello { #[serde(flatten)] offer: negotiation::Hello },
     UpdateStatus,
     ListThreads,
@@ -458,6 +464,22 @@ pub enum WorkerReport {
     Push {
         outcome: serde_json::Value,
     },
+    Activity {
+        job_id: String,
+        tool: Option<String>,
+        tool_id: Option<String>,
+        completed: Option<bool>,
+        total_steps: Option<u64>,
+        completed_steps: Option<u64>,
+    },
+    AllowedCommand {
+        job_id: String,
+        command: String,
+    },
+    FileEdits {
+        job_id: String,
+        paths: Vec<String>,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -479,6 +501,36 @@ pub struct IntegrationEvent {
     pub test_log: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReferenceFolder {
+    pub toryo_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevelopmentEnvironment {
+    pub name: String,
+    pub project: String,
+    pub model: String,
+    pub owner_key_file: String,
+    pub connection: EnvironmentConnection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EnvironmentConnection {
+    ThisPc { endpoint: String },
+    Wsl { distro: String, user: String, socket: String },
+    Address { address: String, socket: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCommit {
+    pub hash: String,
+    pub subject: String,
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -582,6 +634,10 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ConversationModel { model: Option<String>, default: String },
+    DevelopmentEnvironmentAdded,
+    ReferenceFolders { folders: Vec<ReferenceFolder> },
+    GitHistory { commits: Vec<HistoryCommit>, #[serde(default)] github_url: Option<String> },
     HelloAck { #[serde(flatten)] ack: negotiation::HelloAck },
     UpdateStatus { status: Option<update::Status> },
     CursorExpired { code: String, thread: Thread, cursor: u64 },

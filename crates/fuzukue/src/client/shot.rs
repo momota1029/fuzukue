@@ -122,6 +122,23 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
+        self.click(cx, "title-main-menu")?;
+        ensure!(!self.update(cx, |view, _, _| view.sidebar_visible)?);
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "title-add")?;
+        self.capture(cx, "dogfood-title-add-menu.png")?;
+        self.click(cx, "add-environment-address")?;
+        self.capture(cx, "dogfood-development-environment.png")?;
+        self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+        })?;
+        self.click(cx, "title-settings")?;
+        self.capture(cx, "dogfood-global-settings.png")?;
+        self.update(cx, |_, window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            window.close_dialog(cx);
+        })?;
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
         self.search(cx, "").await?;
@@ -159,7 +176,7 @@ impl Runner {
             });
             cx.notify();
         })?;
-        ensure!(!self.update(cx, |view, _, _| view.work_visible)?, "Work must be closed by default");
+        ensure!(self.update(cx, |view, _, _| view.right_area.is_none())?, "Work must be closed by default");
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("work-item-0").is_none(),
@@ -168,9 +185,32 @@ impl Runner {
         })??;
         self.capture(cx, "fuzukue-client-work-closed.png")?;
         self.click(cx, "work-toggle")?;
-        self.wait(cx, "open work pane", |view| view.work_visible).await?;
+        self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
+        self.click(cx, "reference-toggle")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("reference-materials").is_some());
+            ensure!(window.shot_element_bounds("work-pane").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-references.png")?;
+        self.click(cx, "inbox")?;
+        self.capture(cx, "fuzukue-client-inbox.png")?;
+        self.update(cx, |view, _, cx| {
+            view.document_error = Some("Fixture notice".into());
+            cx.notify();
+        })?;
+        self.capture(cx, "fuzukue-client-notice.png")?;
+        smol::Timer::after(Duration::from_millis(3600)).await;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("minor-notice").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| { view.document_error = None; cx.notify(); })?;
+        self.click(cx, "work-toggle")?;
         let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>()});
@@ -215,6 +255,7 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.update(cx, |view, _, cx| { view.open_work = saved_work; view.work_items_page = 0; cx.notify(); })?;
+        self.history_detail_paging(cx)?;
         let wide = self.update(cx, |_, window, _| window.viewport_size())?;
         self.update(cx, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(690.))))?;
         let resize_started = Instant::now();
@@ -226,6 +267,7 @@ impl Runner {
         self.capture(cx, "fuzukue-client-work-narrow.png")?;
         self.click(cx, "work-close")?;
         self.update(cx, |_, window, _| window.resize(wide))?;
+        self.history_baseline(cx).await?;
         self.update(cx, |view, _, cx| {
             view.open_work = serde_json::Value::Null;
             view.locale = std::env::var("FUZUKUE_HARNESS_LANG")
@@ -501,7 +543,7 @@ impl Runner {
             view.transcript.as_ref().and_then(|t| t.work_links.keys().copied().max())
         })?.context("Approval details were not linked from the conversation")?;
         self.click(cx, &format!("work-detail-{approval_row}"))?;
-        self.wait(cx, "approval details in Work", |view| view.work_visible).await?;
+        self.wait(cx, "approval details in Work", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-approval-details.png")?;
         self.click(cx, "decline")?;
@@ -548,9 +590,68 @@ impl Runner {
                 })
         }).await?;
         self.capture(cx, "fuzukue-client-job-running.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
+            view.open_work = serde_json::json!({
+                "todos": [{"text":"Review notes","state":"doing"}],
+                "jobs": [{"id":"job-a7b1c83d","text":"Review the example","state":"running"}]
+            });
+            let transcript = view.transcript.as_mut().unwrap();
+            let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),
+                tool_id: Some("fixture-tool".into()), completed: None, total_steps: None, completed_steps: None };
+            let command = WorkerReport::AllowedCommand { job_id: "job-a7b1c83d".into(), command: "cargo test".into() };
+            let cursor = transcript.cursor;
+            for report in [report, command] {
+                transcript.apply(Event { cursor: transcript.cursor + 1,
+                    body: EventBody::Progress { text: String::new(), worker_report: Some(report) } });
+            }
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
         self.click(cx, "work-toggle")?;
-        self.wait(cx, "work pane with milestone", |view| view.work_visible).await?;
+        self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("work-overall-estimate").is_some());
+            ensure!(window.shot_element_bounds("work-overall-unknown").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        ensure!(self.update(cx, |view, _, _| {
+            view.work_overall_estimate(view.open_work["jobs"].as_array().unwrap())
+        })? == Some((2, 3)), "overall progress must use the running job's milestone");
         self.capture(cx, "fuzukue-client-worker-milestone.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody, PromptKind};
+            let transcript = view.transcript.as_mut().unwrap();
+            let cursor = transcript.cursor;
+            transcript.apply(Event { cursor: cursor + 1, body: EventBody::WorkerPrompt {
+                job_id: "job-a7b1c83d".into(), prompt_id: "fixture-worker-approval".into(),
+                kind: PromptKind::Approval, text: "Run the full test suite".into(), approval_choices: None,
+            }});
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
+        self.capture(cx, "dogfood-progress-pending.png")?;
+        self.update(cx, |view, _, cx| {
+            use fuzukue_server_protocol::{Event, EventBody};
+            let transcript = view.transcript.as_mut().unwrap();
+            let cursor = transcript.cursor;
+            transcript.apply(Event { cursor: cursor + 1, body: EventBody::ApprovalDecided {
+                prompt_id: "fixture-worker-approval".into(), approved: false,
+            }});
+            transcript.cursor = cursor;
+            cx.notify();
+        })?;
+        self.capture(cx, "dogfood-progress-denied.png")?;
+        self.click(cx, "job-detail-job-a7b1c83d")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("job-progress-detail").is_some());
+            ensure!(window.shot_element_bounds("todo-card-0").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-progress-job-detail.png")?;
+        self.click(cx, "work-back")?;
         self.update(cx, |view, window, cx| {
             view.drafts[&delegated].input.update(cx, |input, cx| {
                 input.set_value("Any progress?", window, cx);
@@ -572,8 +673,34 @@ impl Runner {
         self.wait(cx, "configured chat models", |view| view.chat_settings_open
             && view.chat_models.as_ref().is_some_and(|(front, _)| front == "fixture-model")).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
+        self.click(cx, "chat-front-model")?;
+        self.capture(cx, "dogfood-chat-model.png")?;
+        self.click(cx, "confirm-chat-model")?;
+        self.wait(cx, "model selection saved", |view| view.drafts.get(&delegated)
+            .is_some_and(|draft| !draft.action_pending && draft.error.is_none())).await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
+        self.key(cx, "escape")?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-memo")?;
+        self.wait(cx, "new memo opened", |view| view.active_tab
+            .and_then(|index| view.tabs[index].memo.as_ref()).is_some()).await?;
+        const MEMO: &str = "Release notes\n\nKeep the violet revision for the next review.";
+        let memo_id = self.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.active_tab.unwrap()];
+            let fuzukue_server_protocol::EditorTabTarget::Memo { memo_id } = &tab.opening.target else {
+                unreachable!("opened a memo")
+            };
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(MEMO.into()));
+            memo_id.clone()
+        })?;
+        self.key(cx, "ctrl-v")?;
+        self.wait(cx, "memo saved to server", |view| view.active_tab
+            .and_then(|index| view.tabs[index].memo.as_ref())
+            .is_some_and(|memo| memo.saved_text() == MEMO && !memo.saving)).await?;
+        ensure!(matches!(wire::command(address, &Request::GetMemo { memo_id }).await?,
+            Response::Memo { memo } if memo.text == MEMO));
+        self.capture(cx, "dogfood-memo-saved.png")?;
         Ok(())
     }
 
@@ -693,6 +820,134 @@ impl Runner {
             );
             smol::Timer::after(Duration::from_millis(15)).await;
         }
+    }
+
+    fn history_detail_paging(&self, cx: &mut AsyncApp) -> Result<()> {
+        use super::transcript::WorkKind;
+
+        let saved_details = self.update(cx, |view, _, cx| {
+            let details = &mut view.transcript.as_mut().unwrap().work_details;
+            let synthetic = (0..5_003)
+                .map(|index| (WorkKind::Activity, format!("Synthetic detail {index}")))
+                .collect();
+            let saved = std::mem::replace(details, synthetic);
+            cx.notify();
+            saved
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("work-detail-5002").is_some());
+            ensure!(window.shot_element_bounds("work-detail-0").is_none());
+            let position = window.shot_element_bounds("work-scroll").unwrap().center();
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-10000.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.click(cx, "work-details-older")?;
+        ensure!(self.update(cx, |view, _, _| view.work_details_page)? == 1);
+        self.click(cx, "work-details-newer")?;
+        ensure!(self.update(cx, |view, _, _| view.work_details_page)? == 0);
+        self.update(cx, |view, _, cx| {
+            view.work_details_page = 100;
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("work-detail-0").is_some());
+            ensure!(window.shot_element_bounds("work-detail-5002").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| {
+            view.transcript.as_mut().unwrap().work_details = saved_details;
+            view.work_details_page = 0;
+            cx.notify();
+        })?;
+        Ok(())
+    }
+
+    async fn history_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
+        const JOBS: usize = 5_000;
+        const EDITS: usize = JOBS * 3;
+        let add_edits = |view: &mut Client, range: std::ops::Range<usize>| {
+            let transcript = view.transcript.as_mut().expect("fixture transcript");
+            for job in range {
+                transcript.apply(Event {
+                    cursor: transcript.cursor + 1,
+                    body: EventBody::Progress {
+                        text: String::new(),
+                        worker_report: Some(WorkerReport::FileEdits {
+                            job_id: format!("job-{job:05}"),
+                            paths: (0..3).map(|edit| format!("src/job-{job:05}/edit-{edit}.rs")).collect(),
+                        }),
+                    },
+                });
+            }
+        };
+        let cursor = self.update(cx, |view, _, _| {
+            let cursor = view.transcript.as_ref().unwrap().cursor;
+            add_edits(view, 0..JOBS);
+            cursor
+        })?;
+        self.click(cx, "history-toggle")?;
+        self.wait(cx, "Git history response", |view| view.history.git.item_count() == 128).await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let start = Instant::now();
+            window.draw(cx).clear(cx);
+            eprintln!("history 5000 jobs / {EDITS} edits initial draw: {:?}", start.elapsed());
+            ensure!(window.shot_element_bounds("file-edit-row-14999").is_some());
+            ensure!(window.shot_element_bounds("file-edit-row-0").is_none());
+            let rendered = (0..EDITS).filter(|index| window.shot_element_bounds(&format!("file-edit-row-{index}")).is_some()).count();
+            eprintln!("history visible edit rows: {rendered}");
+            ensure!(rendered <= 32);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-history-latest.png")?;
+        self.update(cx, |view, _, cx| {
+            view.history.edits.scroll_to(gpui_kit::ListOffset { item_ix: 0, offset_in_item: gpui_kit::px(0.) });
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("file-edit-row-0").is_some());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        let start = Instant::now();
+        self.update(cx, |view, _, cx| {
+            add_edits(view, JOBS..JOBS + 500);
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            eprintln!("history 1500-edit burst, projection plus draw: {:?}", start.elapsed());
+            ensure!(window.shot_element_bounds("file-edit-row-0").is_some());
+            ensure!(window.shot_element_bounds("file-edit-row-16499").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-history-older-during-burst.png")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let position = window.shot_element_bounds("git-history-list").unwrap().center();
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.))),
+                ..Default::default()
+            }), cx);
+        })?;
+        self.wait(cx, "next Git history page", |view| view.history.git.item_count() == 256).await?;
+        self.click(cx, "history-toggle")?;
+        self.update(cx, |view, _, cx| {
+            view.history.reset_edits();
+            if let Some(transcript) = view.transcript.as_mut() {
+                transcript.file_edits.clear();
+                transcript.cursor = cursor;
+            }
+            cx.notify();
+        })?;
+        Ok(())
     }
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {

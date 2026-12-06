@@ -201,7 +201,7 @@ pub(crate) fn call(
                     "Document generation requires a writable workspace and permission mode"
                 );
             }
-            let available = catalog(server, route)?;
+            let available = catalog(server, &route)?;
             for skill in &spec.skills {
                 ensure!(
                     available.contains_key(skill),

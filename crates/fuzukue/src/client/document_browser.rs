@@ -17,11 +17,13 @@ use gpui_kit::{
 use super::{document_content::DocumentFile, unexpected, wire, Client};
 
 type Selection = Box<dyn FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App)>;
+type FolderSelection = Box<dyn FnOnce(fuzukue_server_protocol::ReferenceFolder, &mut Window, &mut gpui_kit::App)>;
 
 pub(super) struct DocumentBrowser {
     address: SocketAddr,
     locale: Locale,
     select: Option<Selection>,
+    select_folder: Option<FolderSelection>,
     roots: Vec<DocumentRoot>,
     folder: Option<(usize, String)>,
     entries: Vec<FileEntry>,
@@ -87,6 +89,7 @@ impl DocumentBrowser {
             address,
             locale,
             select: Some(Box::new(select)),
+            select_folder: None,
             roots: Vec::new(),
             folder: None,
             entries: Vec::new(),
@@ -102,6 +105,49 @@ impl DocumentBrowser {
                 .w(px(460.))
                 .on_ok(|_, _, _| false)
                 .child(browser.clone())
+        });
+    }
+
+    pub(super) fn open_folder_picker(
+        address: SocketAddr, locale: Locale, window: &mut Window, cx: &mut gpui_kit::App,
+        select: impl FnOnce(fuzukue_server_protocol::ReferenceFolder, &mut Window, &mut gpui_kit::App) + 'static,
+    ) {
+        let browser = cx.new(|_| Self {
+            address, locale, select: None, select_folder: Some(Box::new(select)),
+            roots: Vec::new(), folder: None, entries: Vec::new(), error: None, pending: None,
+        });
+        browser.update(cx, |browser, cx| browser.load_document_folder(None, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title(locale.text("fuzukue-client-add-folder")).w(px(460.)).child(browser.clone())
+        });
+    }
+
+    pub(super) fn open_saved_folder(
+        address: SocketAddr, locale: Locale, folder: fuzukue_server_protocol::ReferenceFolder,
+        window: &mut Window, cx: &mut Context<Client>,
+        select: impl FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App) + 'static,
+    ) {
+        let browser = cx.new(|_| Self {
+            address, locale, select: Some(Box::new(select)), select_folder: None,
+            roots: Vec::new(), folder: None, entries: Vec::new(), error: None, pending: None,
+        });
+        let view = browser.downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let roots = document_roots(address).await;
+            let _ = view.update_in(cx, |browser, window, cx| {
+                if let Ok(roots) = roots {
+                    browser.roots = roots;
+                    if let Some(index) = browser.roots.iter().position(|root| root.toryo_id == folder.toryo_id) {
+                        browser.load_document_folder(Some((index, folder.path)), window, cx);
+                        return;
+                    }
+                }
+                browser.error = Some(locale.text("fuzukue-client-no-toryos").into());
+                cx.notify();
+            });
+        }).detach();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title(locale.text("fuzukue-client-open-file")).w(px(460.)).child(browser.clone())
         });
     }
 
@@ -191,7 +237,7 @@ impl gpui_kit::Render for DocumentBrowser {
                     .child(format!("{} / {path}", root.name)),
             );
             let index = *index;
-            let listing = listing.children(self.entries.iter().map(|entry| {
+            let listing = listing.children(self.entries.iter().filter(|entry| self.select_folder.is_none() || entry.is_directory).map(|entry| {
                 let path = entry.relative_path.clone();
                 let file = entry.document_id.as_ref().map(|id| DocumentFile {
                     id: id.clone(),
@@ -279,6 +325,19 @@ impl gpui_kit::Render for DocumentBrowser {
                                 })),
                         )
                     })
+                    .when(self.select_folder.is_some() && self.folder.is_some()
+                        && self.pending.is_none() && self.error.is_none(), |row| row.child(
+                        Button::new("confirm-reference-folder").primary().small()
+                            .label(self.locale.text("fuzukue-client-add-folder"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let (Some((index, path)), Some(select)) = (this.folder.clone(), this.select_folder.take()) {
+                                    let folder = fuzukue_server_protocol::ReferenceFolder {
+                                        toryo_id: this.roots[index].toryo_id.clone(), path,
+                                    };
+                                    window.close_dialog(cx);
+                                    select(folder, window, cx);
+                                }
+                            }))))
                     .child(
                         Button::new("document-browser-cancel")
                             .ghost()

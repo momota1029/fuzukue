@@ -22,6 +22,8 @@ pub enum ClaudeStreamEvent {
     Text { text: String },
     ToolStarted { id: String, name: String },
     ToolCompleted { id: String, is_error: bool },
+    FileEdited { path: String },
+    CommandRan { command: String },
     Usage {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -39,6 +41,8 @@ pub struct ClaudeStreamDecoder {
     streamed_text: bool,
     emitted_text: bool,
     seen_tools: std::collections::BTreeSet<String>,
+    edit_paths: std::collections::BTreeMap<String, String>,
+    shell_commands: std::collections::BTreeMap<String, String>,
 }
 
 impl ClaudeStreamDecoder {
@@ -86,6 +90,17 @@ impl ClaudeStreamDecoder {
                             }
                         } else if item["type"] == "tool_use" {
                             if let (Some(id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) {
+                                if matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                                    if let Some(path) = item["input"]["file_path"].as_str()
+                                        .or_else(|| item["input"]["notebook_path"].as_str())
+                                    {
+                                        self.edit_paths.insert(id.to_owned(), path.to_owned());
+                                    }
+                                } else if name == "Bash" {
+                                    if let Some(command) = item["input"]["command"].as_str() {
+                                        self.shell_commands.insert(id.to_owned(), command.to_owned());
+                                    }
+                                }
                                 if self.seen_tools.insert(id.to_owned()) {
                                     events.push(ClaudeStreamEvent::ToolStarted {
                                         id: id.to_owned(), name: name.to_owned(),
@@ -102,10 +117,14 @@ impl ClaudeStreamDecoder {
                     for item in content {
                         if item["type"] == "tool_result" {
                             if let Some(id) = item["tool_use_id"].as_str() {
-                                events.push(ClaudeStreamEvent::ToolCompleted {
-                                    id: id.to_owned(),
-                                    is_error: item["is_error"].as_bool().unwrap_or(false),
-                                });
+                                let is_error = item["is_error"].as_bool().unwrap_or(false);
+                                events.push(ClaudeStreamEvent::ToolCompleted { id: id.to_owned(), is_error });
+                                if let Some(path) = self.edit_paths.remove(id).filter(|_| !is_error) {
+                                    events.push(ClaudeStreamEvent::FileEdited { path });
+                                }
+                                if let Some(command) = self.shell_commands.remove(id).filter(|_| !is_error) {
+                                    events.push(ClaudeStreamEvent::CommandRan { command });
+                                }
                             }
                         }
                     }
@@ -199,4 +218,27 @@ mod tests {
         assert_eq!(decoder.decode(&json!({"type":"result","subtype":"error","is_error":true})),
             vec![ClaudeStreamEvent::Completed {success:false,subtype:Some("error".into())}]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dogfood_claude_reports_completed_shell_and_edit_tools() {
+    use serde_json::json;
+    let mut decoder = ClaudeStreamDecoder::default();
+    decoder.decode(&json!({"type":"assistant","message":{"content":[
+        {"type":"tool_use","id":"shell","name":"Bash","input":{"command":"cargo test"}},
+        {"type":"tool_use","id":"edit","name":"Edit","input":{"file_path":"src/lib.rs"}},
+        {"type":"tool_use","id":"failed","name":"Write","input":{"file_path":"failed.rs"}}
+    ]}}));
+    assert_eq!(decoder.decode(&json!({"type":"user","message":{"content":[
+        {"type":"tool_result","tool_use_id":"shell"},
+        {"type":"tool_result","tool_use_id":"edit"},
+        {"type":"tool_result","tool_use_id":"failed","is_error":true}
+    ]}})), vec![
+        ClaudeStreamEvent::ToolCompleted { id: "shell".into(), is_error: false },
+        ClaudeStreamEvent::CommandRan { command: "cargo test".into() },
+        ClaudeStreamEvent::ToolCompleted { id: "edit".into(), is_error: false },
+        ClaudeStreamEvent::FileEdited { path: "src/lib.rs".into() },
+        ClaudeStreamEvent::ToolCompleted { id: "failed".into(), is_error: true },
+    ]);
 }

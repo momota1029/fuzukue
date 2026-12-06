@@ -227,8 +227,66 @@ impl Store {
         document_renames::migrate(&tx)?;
         todos::init_worker_links(&tx)?;
         memory::init(&tx)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_models (
+              thread_id TEXT PRIMARY KEY REFERENCES threads(id), model TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS reference_folders (
+              toryo_id TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(toryo_id, path)
+          );")?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
+    }
+
+    pub(crate) fn conversation_model(&self, thread: &str) -> Result<Option<String>> {
+        self.read(|conn| {
+            Ok(conn.query_row("SELECT model FROM conversation_models WHERE thread_id = ?1",
+                [thread], |row| row.get(0)).optional()?)
+        })
+    }
+
+    pub(crate) fn set_conversation_model(&self, thread: &str, model: Option<&str>) -> Result<()> {
+        anyhow::ensure!(model.is_none_or(|id| !id.is_empty() && id.len() <= 128 &&
+            id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))),
+            "Invalid model ID");
+        self.write(|tx| {
+            anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", [thread], |r| r.get::<_, bool>(0))?,
+                "Unknown conversation");
+            anyhow::ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id = ?1 AND finished = 0)", [thread], |r| r.get::<_, bool>(0))?,
+                "The conversation is busy");
+            let before: Option<String> = tx.query_row(
+                "SELECT model FROM conversation_models WHERE thread_id = ?1", [thread], |row| row.get(0)
+            ).optional()?;
+            if before.as_deref() == model {
+                return Ok(());
+            }
+            // The next turn imports the stored transcript into a fresh model session.
+            tx.execute("DELETE FROM desk_conversations WHERE thread_id = ?1", [thread])?;
+            if let Some(model) = model {
+                tx.execute("INSERT INTO conversation_models(thread_id, model) VALUES (?1, ?2)
+                    ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model", params![thread, model])?;
+            } else {
+                tx.execute("DELETE FROM conversation_models WHERE thread_id = ?1", [thread])?;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn reference_folders(&self) -> Result<Vec<fuzukue_server_protocol::ReferenceFolder>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare("SELECT toryo_id, path FROM reference_folders ORDER BY rowid")?;
+            let folders = stmt.query_map([], |r| Ok(fuzukue_server_protocol::ReferenceFolder {
+                toryo_id: r.get(0)?, path: r.get(1)?,
+            }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(folders)
+        })
+    }
+
+    pub(crate) fn add_reference_folder(&self, folder: &fuzukue_server_protocol::ReferenceFolder) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("INSERT OR IGNORE INTO reference_folders(toryo_id, path) VALUES (?1, ?2)",
+                params![folder.toryo_id, folder.path])?;
+            Ok(())
+        })
     }
 
     pub fn conversation(&self, thread_id: &str) -> Result<Option<Conversation>> {
@@ -1310,6 +1368,48 @@ mod tests {
         db.schedule("Daily", "check", 60, 700)?;
         assert_eq!(db.active_turns()?[0].cursor, 6);
         assert_eq!(db.get(&id)?.unwrap().events.len(), 6);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod dogfood_model_tests {
+    use super::*;
+
+    #[test]
+    fn dogfood_model_change_resets_only_the_selected_runtime_and_persists() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let path = temporary.path().join("conversations.sqlite3");
+        let store = Store::open(&path)?;
+        let first = store.create("First")?.id;
+        let second = store.create("Second")?.id;
+        let runtime = Conversation { id: "session-a".into(), runtime: "codex".into(),
+            model_provider: None, model: Some("default".into()), effort: None };
+        store.set_conversation(&first, &runtime)?;
+        store.set_conversation(&second, &runtime)?;
+        store.set_conversation_model(&first, Some("chosen"))?;
+        assert!(store.conversation(&first)?.is_none());
+        assert_eq!(store.conversation(&second)?, Some(runtime));
+        drop(store);
+        let reopened = Store::open(&path)?;
+        assert_eq!(reopened.conversation_model(&first)?.as_deref(), Some("chosen"));
+        reopened.set_conversation_model(&first, None)?;
+        assert_eq!(reopened.conversation_model(&first)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn dogfood_reference_folder_bookmarks_are_idempotent_and_survive_reopen() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let path = temporary.path().join("conversations.sqlite3");
+        let folder = fuzukue_server_protocol::ReferenceFolder {
+            toryo_id: "fixture".into(), path: "notes/references".into(),
+        };
+        let store = Store::open(&path)?;
+        store.add_reference_folder(&folder)?;
+        store.add_reference_folder(&folder)?;
+        drop(store);
+        assert_eq!(Store::open(&path)?.reference_folders()?, vec![folder]);
         Ok(())
     }
 }
