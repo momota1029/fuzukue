@@ -39,6 +39,7 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetChatModels => R::ChatModels { front: "fixture-model".into(), workers: Vec::new() },
         Q::GetResult {
             thread_id,
             result_id,

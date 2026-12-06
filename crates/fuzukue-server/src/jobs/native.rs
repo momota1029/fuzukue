@@ -1,5 +1,6 @@
 use super::{Event, Server, Toryo, Turn, text_field};
 use anyhow::{Context, Result, bail};
+use fuzukue_server_protocol::PromptKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -8,6 +9,8 @@ use std::collections::BTreeMap;
 pub(super) struct NativePrompt {
     pub(super) id: u64,
     kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approval_choices: Option<Vec<bool>>,
     #[serde(default)]
     pub(super) sent: bool,
 }
@@ -33,7 +36,17 @@ impl NativePrompt {
             .as_u64()
             .context("Toryo omitted the prompt ID")?;
         let details = &question["details"];
-        let kind = match text_field(question, "method")? {
+        let method = text_field(question, "method")?;
+        let approval_choices = if method == "item/commandExecution/requestApproval" {
+            details["availableDecisions"].as_array().map(|decisions| {
+                [(true, "accept"), (false, "decline")].into_iter()
+                    .filter_map(|(approve, name)| decisions.iter().any(|value| value == name).then_some(approve))
+                    .collect()
+            })
+        } else {
+            None
+        };
+        let kind = match method {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
             | "claude/requestApproval" => {
@@ -80,6 +93,7 @@ impl NativePrompt {
         Ok(Self {
             id,
             kind,
+            approval_choices,
             sent: false,
         })
     }
@@ -92,17 +106,17 @@ impl NativePrompt {
         format!("{request}-prompt-{}-{field}", self.id)
     }
 
-    pub(super) fn event(&self, request: &str) -> Event {
-        let prompt_id = self.card_id(request);
-        match &self.kind {
-            Kind::Approval(text) => Event::Approval {
-                prompt_id,
-                text: text.clone(),
-            },
-            Kind::Question { fields, answers } => Event::Question {
-                prompt_id,
-                text: fields[answers.len()].text.clone(),
-            },
+    pub(super) fn event(&self, request: &str, job_id: &str) -> Event {
+        let (kind, text) = match &self.kind {
+            Kind::Approval(text) => (PromptKind::Approval, text),
+            Kind::Question { fields, answers } => (PromptKind::Question, &fields[answers.len()].text),
+        };
+        Event::WorkerPrompt {
+            job_id: job_id.into(),
+            prompt_id: self.card_id(request),
+            kind,
+            text: text.clone(),
+            approval_choices: self.approval_choices.clone(),
         }
     }
 
@@ -113,6 +127,7 @@ impl NativePrompt {
         route: &Toryo,
         request: &str,
         job: &str,
+        local_job: &str,
     ) -> Result<Option<Event>> {
         if self.sent {
             return Ok(None);
@@ -134,7 +149,7 @@ impl NativePrompt {
                 let field = &fields[answers.len()];
                 if !accept {
                     answers.insert(field.id.clone(), vec![text]);
-                    return Ok(Some(self.event(request)));
+                    return Ok(Some(self.event(request, local_job)));
                 }
                 // Keep the last answer in the event log until Toryo acknowledges
                 // delivery. A retry uses the same request ID and payload.

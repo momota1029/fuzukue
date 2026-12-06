@@ -62,6 +62,9 @@ pub struct AgentRequest {
     /// Forward Claude Code's native permission and question requests to the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_prompts: bool,
+    /// Use Claude Code's manual permission mode when the job grant is writable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claude_manual: bool,
     #[serde(default)]
     pub fast: bool,
     pub permissions: AgentPermissions,
@@ -257,12 +260,34 @@ pub struct AgentStatus {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentResult {
     pub job: JobResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<AgentOutcome>,
     /// The accepted request, including its requested speed for every command.
     pub requested: AgentRequest,
     pub commands: Vec<AgentCommandResult>,
     /// Actual outcome from the job's configured test endpoint.
     #[serde(default)]
     pub configured_test: Option<Box<BuildReport>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentOutcome {
+    Changed,
+    NoChange,
+    Blocked,
+}
+
+impl AgentOutcome {
+    fn from_job(result: &JobResult) -> Self {
+        match (result.end, result.changed, &result.output) {
+            (JobEnd::Exit(0), Some(true), SavedOutput::Snapshot { .. }) => Self::Changed,
+            (JobEnd::Exit(0), Some(false), _) | (JobEnd::Exit(0), None, SavedOutput::None) => {
+                Self::NoChange
+            }
+            _ => Self::Blocked,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -509,7 +534,7 @@ impl ToryoCore {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
             adapter: AgentAdapter::Codex, model, instruction: String::new(), attachments: Vec::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
-            plan: false, codex_approval: None, claude_prompts: false, fast,
+            plan: false, codex_approval: None, claude_prompts: false, claude_manual: false, fast,
             permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
         };
         if input.model.trim().is_empty() { return Err(Error::InvalidInput); }
@@ -964,6 +989,7 @@ impl ToryoCore {
         }
         Ok(AgentResult {
             job: result.clone(),
+            outcome: Some(AgentOutcome::from_job(result)),
             requested: saved.request.clone(),
             commands: saved.commands.clone(),
             configured_test: saved.configured_test.clone(),

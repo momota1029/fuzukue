@@ -3,6 +3,7 @@ use super::Store;
 use anyhow::{ensure, Result};
 use rusqlite::{params, Transaction};
 use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Todo {
@@ -27,6 +28,105 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         PRAGMA user_version = 10;",
     )?;
     Ok(())
+}
+
+pub(super) fn init_worker_links(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS todo_worker_jobs (
+            job_id TEXT NOT NULL REFERENCES worker_jobs(id) ON DELETE CASCADE,
+            todo_id INTEGER NOT NULL REFERENCES thread_todos(id) ON DELETE CASCADE,
+            closes INTEGER NOT NULL,
+            eligible INTEGER NOT NULL DEFAULT 1,
+            evidence TEXT NOT NULL,
+            PRIMARY KEY(job_id, todo_id)
+        );
+        CREATE INDEX IF NOT EXISTS todo_worker_jobs_by_todo
+        ON todo_worker_jobs(todo_id);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn link_worker(
+    tx: &Transaction<'_>,
+    thread: &str,
+    job: &str,
+    spec: &Value,
+) -> Result<()> {
+    let queued = format!("{job}: queued");
+    // If an item appears in both lists, the explicit closing relationship wins.
+    for (field, closes) in [("closes", true), ("refs", false)] {
+        let ids: Vec<i64> = match spec.get(field) {
+            Some(ids) => serde_json::from_value(ids.clone())?,
+            None => continue,
+        };
+        for id in ids {
+            tx.execute(
+                "UPDATE todo_worker_jobs SET eligible = 0 WHERE todo_id = ?2 AND eligible
+                 AND EXISTS (SELECT 1 FROM thread_todos WHERE thread_id = ?1 AND id = ?2 AND state = 'done')",
+                params![thread, id],
+            )?;
+            ensure!(
+                tx.execute(
+                    "UPDATE thread_todos SET state = 'doing' WHERE thread_id = ?1 AND id = ?2",
+                    params![thread, id],
+                )? == 1,
+                "Unknown TODO {id} in this thread"
+            );
+            tx.execute(
+                "INSERT INTO todo_worker_jobs(job_id, todo_id, closes, evidence) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(job_id, todo_id) DO NOTHING",
+                params![job, id, closes, queued],
+            )?;
+            refresh_worker_evidence(tx, id, false)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn finish_worker_links(
+    tx: &Transaction<'_>,
+    job: &str,
+    completed: bool,
+    evidence: &str,
+) -> Result<Vec<i64>> {
+    let affected = tx.prepare(
+        "UPDATE todo_worker_jobs SET evidence = ?2 WHERE job_id = ?1
+         RETURNING todo_id, closes, eligible",
+    )?.query_map(params![job, evidence], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut completed_todos = Vec::new();
+    for (id, closes, eligible) in affected {
+        if eligible && refresh_worker_evidence(tx, id, closes && completed)? {
+            completed_todos.push(id);
+        }
+    }
+    completed_todos.sort_unstable();
+    Ok(completed_todos)
+}
+
+fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Result<bool> {
+    let done = may_close && tx.query_row(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM todo_worker_jobs AS link JOIN worker_jobs AS job ON job.id = link.job_id
+            WHERE link.todo_id = ?1 AND link.eligible AND link.closes
+            AND job.outcome IS NOT 'completed'
+        )",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let updated = tx.execute(
+        "UPDATE thread_todos SET state = CASE WHEN ?2 THEN 'done' ELSE 'doing' END,
+         evidence = (
+            SELECT group_concat(evidence, char(10)) FROM (
+                SELECT evidence FROM todo_worker_jobs
+                WHERE todo_id = ?1 AND eligible AND (closes OR NOT ?2) ORDER BY rowid
+            )
+         )
+         WHERE id = ?1 AND state = 'doing'",
+        params![id, done],
+    )?;
+    Ok(done && updated == 1)
 }
 
 impl Store {
@@ -74,9 +174,24 @@ impl Store {
     pub(crate) fn todo_state(&self, thread: &str, id: i64, state: &str, evidence: Option<&str>) -> Result<()> {
         ensure!(matches!(state, "todo" | "doing" | "done"), "Invalid TODO state");
         ensure!(state != "done" || evidence.is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096), "Completion requires a short evidence note");
-        let conn = self.0.lock().unwrap();
-        ensure!(conn.execute("UPDATE thread_todos SET state=?3,evidence=?4 WHERE thread_id=?1 AND id=?2", params![thread,id,state,if state == "done" { evidence } else { None }])? == 1, "Unknown TODO in this thread");
-        Ok(())
+        self.write(|tx| set_state(tx, thread, id, state, evidence))
+    }
+
+    pub(crate) fn rollback_completed_todo(&self, thread: &str, id: i64, state: &str, job_id: &str) -> Result<()> {
+        ensure!(matches!(state, "todo" | "doing"), "A completion can only be reopened as todo or doing");
+        self.write(|tx| {
+            let still_auto_completed = tx.query_row(
+                "SELECT EXISTS (
+                   SELECT 1 FROM thread_todos AS todo JOIN todo_worker_jobs AS link ON link.todo_id = todo.id
+                   WHERE todo.thread_id = ?1 AND todo.id = ?2 AND todo.state = 'done'
+                   AND link.job_id = ?3 AND link.closes AND link.eligible
+                 )",
+                params![thread, id, job_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            ensure!(still_auto_completed, "The TODO is no longer in the state set by this job");
+            set_state(tx, thread, id, state, None)
+        })
     }
 
     pub(crate) fn todo_spec(&self, thread: &str, id: i64, spec: &str, waiting: bool) -> Result<()> {
@@ -91,6 +206,17 @@ impl Store {
         ensure!(conn.execute("DELETE FROM thread_todos WHERE thread_id=?1 AND id=?2", params![thread,id])? == 1, "Unknown TODO in this thread");
         Ok(())
     }
+}
+
+fn set_state(tx: &Transaction<'_>, thread: &str, id: i64, state: &str, evidence: Option<&str>) -> Result<()> {
+    let evidence = if state == "done" { evidence } else { None };
+    ensure!(
+        tx.execute("UPDATE thread_todos SET state=?3,evidence=?4 WHERE thread_id=?1 AND id=?2",
+            params![thread, id, state, evidence])? == 1,
+        "Unknown TODO in this thread"
+    );
+    tx.execute("UPDATE todo_worker_jobs SET eligible = 0 WHERE todo_id = ?1 AND eligible", [id])?;
+    Ok(())
 }
 
 #[cfg(test)]

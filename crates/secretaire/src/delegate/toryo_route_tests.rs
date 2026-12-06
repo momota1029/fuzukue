@@ -169,6 +169,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
                     output: SavedOutput::None, artifacts: Vec::new(), changed: None, execution: None,
                     expires_at: Time(u64::MAX),
                 },
+                outcome: None,
                 requested: fake.input.lock().unwrap().clone().context("missing fake input")?,
                 commands: Vec::new(),
                 configured_test: None,

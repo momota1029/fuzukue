@@ -453,6 +453,13 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
+            Request::GetChatModels => Response::ChatModels {
+                front: self.settings.models.front.clone(),
+                workers: self.settings.workspaces().iter().map(|route| fuzukue_server_protocol::WorkerModel {
+                    workspace: route.name().to_owned(),
+                    model: route.project_model.clone(),
+                }).collect(),
+            },
             Request::PostMessage {
                 thread_id,
                 client_request_id,
@@ -872,8 +879,8 @@ impl FixtureEditorTabs {
     pub fn sync_thread(&self, thread: &fuzukue_server_protocol::Thread) -> Result<()> {
         self.store.write(|tx| {
             tx.execute(
-                "INSERT OR IGNORE INTO threads (id, title) VALUES (?1, ?2)",
-                [&thread.id, &thread.title],
+                "INSERT OR IGNORE INTO threads (id, title, permission_mode) VALUES (?1, ?2, ?3)",
+                rusqlite::params![thread.id, thread.title, serde_json::to_string(&thread.permission_mode)?],
             )?;
             for event in &thread.events {
                 tx.execute(

@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from restart_client import replay, request, terminal
+from restart_client import recv, replay, request, send, terminal
 
 
 def bridge(root):
@@ -37,7 +37,14 @@ def bridge(root):
         if op in {"submit", "develop", "reconcile_submission", "reconcile_development"}:
             job = call["request"]
             command = json.loads(call["input"]["instruction"])["command"]
-            task = re.search(r"WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|TEST_GATE", command).group()
+            task = re.search(r"WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
+            if task in {"NATIVE_APPROVAL", "PLAN_JOB"}:
+                worker = call["input"]
+                plan = task == "PLAN_JOB"
+                assert worker["permissions"] == {"mode": "ReadOnly" if plan else "Writable",
+                                                  "allow_network": False}
+                assert worker["plan"] is plan
+                assert worker["codex_approval"] == ("elicitation_only" if plan else "untrusted")
             previous = db.execute("SELECT task FROM jobs WHERE id = ?", (job,)).fetchone()
             if op.startswith("reconcile") and previous is None:
                 emit("agent_submission")
@@ -57,6 +64,11 @@ def bridge(root):
                 (root / f"{task}-follow-up").write_text(value["text"])
             elif value["type"] == "answer":
                 db.execute("UPDATE jobs SET response = ? WHERE id = ?", (value["answers"]["option"][0], job))
+                db.commit()
+            elif value["type"] == "approval":
+                decision = {1: True, 2: False, 3: False}
+                assert value["approve"] is decision[value["question"]]
+                db.execute("UPDATE jobs SET response = ? WHERE id = ?", (str(value["question"]), job))
                 db.commit()
             else:
                 raise AssertionError("Unexpected worker input")
@@ -87,6 +99,26 @@ def bridge(root):
             cursor += 1
             if cursor > after:
                 emit("agent_progress", {"cursor": cursor, "event": value})
+
+        if task == "NATIVE_APPROVAL":
+            for prompt_id, method, details in [
+                (1, "item/fileChange/requestApproval", {"reason": "Write fixture file"}),
+                (2, "item/commandExecution/requestApproval",
+                 {"command": "printf fixture", "availableDecisions": ["decline", "acceptForSession"]}),
+                (3, "claude/requestApproval", {"command": "Edit fixture file"}),
+            ]:
+                event(type="question", question={"id": prompt_id, "method": method, "details": details})
+                while True:
+                    cancelled, response = status()
+                    if cancelled or (response is not None and int(response) >= prompt_id):
+                        break
+                    if select.select([sys.stdin], [], [], 0.05)[0]:
+                        return
+                if cancelled:
+                    break
+                event(type="question_closed", question=prompt_id)
+            emit("end")
+            return
 
         if task == "NATIVE_FORM":
             event(type="question", question={"id": 1, "method": "item/tool/requestUserInput",
@@ -207,7 +239,9 @@ timeout = 10000
 
     try:
         start()
-        thread = request(address, op="create_thread", title="Asynchronous test")["thread"]["id"]
+        created = request(address, op="create_thread", title="Asynchronous test")["thread"]
+        thread = created["id"]
+        assert created["permission_mode"] == snapshot()["permission_mode"] == "accept_edits"
         ask("delegate", "Fixture delegate WAIT_ALPHA,WAIT_BETA",
             "Call the delegate tool twice now. Use exactly WAIT_ALPHA as the first instruction "
             "and exactly WAIT_BETA as the second. These are running-job fixtures. "
@@ -253,6 +287,32 @@ timeout = 10000
             ask("answer", f"Fixture answer {prompt['prompt_id']}", "")
             wait_for(lambda: completed("completed", job), "completion after worker answer")
             assert any(e.get("text") == "Selected answer from desk" for e in snapshot()["events"])
+            request(address, op="set_permission_mode", thread_id=thread, mode="confirm")
+            ask("approvals", "Fixture delegate NATIVE_APPROVAL", "")
+            job = wait_for(lambda: (gate / "NATIVE_APPROVAL").read_text()
+                           if (gate / "NATIVE_APPROVAL").exists() else None, "Confirm worker")
+            for prompt_id, approved, choices in [(1, True, None), (2, False, [False]), (3, False, None)]:
+                def shown():
+                    return next((e for e in snapshot()["events"] if e["type"] == "worker_prompt"
+                                 and e["job_id"] == job and e["prompt_id"].endswith(f"-{prompt_id}-0")), None)
+
+                card = wait_for(shown, f"native approval {prompt_id}")
+                assert card["kind"] == "approval" and card.get("approval_choices") == choices
+                body = {"op": "approve", "thread_id": thread, "prompt_id": card["prompt_id"]}
+                if choices == [False]:
+                    with socket.create_connection(address, timeout=5) as sock, sock.makefile("rb") as reader:
+                        send(sock, **body, approved=True)
+                        assert recv(reader)["code"] == "conflict"
+                request(address, **body, approved=approved)
+            wait_for(lambda: completed("completed", job), "native approvals relayed")
+
+            request(address, op="set_permission_mode", thread_id=thread, mode="plan")
+            ask("plan", "Fixture delegate PLAN_JOB", "")
+            job = wait_for(lambda: (gate / "PLAN_JOB").read_text() if (gate / "PLAN_JOB").exists() else None,
+                           "read-only Plan worker")
+            (gate / "PLAN_JOB-release").touch()
+            wait_for(lambda: completed("completed", job), "Plan worker completion")
+
             request(address, op="set_permission_mode", thread_id=thread, mode="accept_edits")
             ask("gated", "Fixture delegate TEST_GATE", "")
             job = wait_for(lambda: (gate / "TEST_GATE").read_text() if (gate / "TEST_GATE").exists() else None,

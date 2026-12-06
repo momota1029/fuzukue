@@ -754,7 +754,7 @@ mod tab_cleanup_tests {
         connection.release_closed(&store)?;
         assert!(incoming.try_recv().is_err(), "The worker is still running");
 
-        store.finish_worker(&worker, "completed", "Fixture report", None, None)?;
+        store.finish_worker(&worker, "completed", "Fixture report", None, None, None)?;
         connection.release_closed(&store)?;
         assert!(incoming.try_recv().is_err(), "The report is still queued");
         assert!(store.admit_external_events()?);

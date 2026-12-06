@@ -9,6 +9,15 @@ pub(crate) enum Role {
     User,
     Reply,
     Status,
+    Error,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum WorkKind {
+    Activity,
+    Approval,
+    AutoApproval,
+    Error,
 }
 
 pub(crate) struct Line {
@@ -16,6 +25,11 @@ pub(crate) struct Line {
     pub(crate) text: String,
     pub(crate) result_id: Option<String>,
     pub(crate) attachments: Vec<Attachment>,
+}
+
+pub(crate) struct WorkerPrompt {
+    pub(crate) pending: Pending,
+    pub(crate) approval_choices: Option<Vec<bool>>,
 }
 
 #[derive(Default)]
@@ -29,10 +43,13 @@ pub(crate) struct Transcript {
     locale: Option<Locale>,
     reply: Option<usize>,
     worker_jobs: HashMap<String, usize>,
-    pub(crate) worker_prompts: HashMap<usize, Pending>,
+    pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
     creation_ids: HashSet<String>,
+    pub(crate) work_details: Vec<(WorkKind, String)>,
+    pub(crate) work_links: HashMap<usize, usize>,
+    automatic_summary: Option<(usize, u64)>,
 }
 
 impl Transcript {
@@ -57,6 +74,7 @@ impl Transcript {
                 self.active = true;
                 self.reply = None;
                 self.progress = None;
+                self.automatic_summary = None;
                 self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
             }
             EventBody::ReplyDelta { text, document_edit } => {
@@ -82,7 +100,7 @@ impl Transcript {
                     id: prompt_id,
                     kind: PromptKind::Approval,
                 });
-                self.push(Role::Status, format!("Approval: {text}"));
+                self.work_row(Role::Status, WorkKind::Approval, "fuzukue-client-approval-needed", text);
             }
             EventBody::Answered { prompt_id, text } => {
                 let worker = self.remove_worker_prompt(&prompt_id);
@@ -126,8 +144,18 @@ impl Transcript {
             }
             EventBody::PermissionModeChanged { mode } => self.permission_mode = mode,
             EventBody::AutoApproved { text, .. } => {
-                let action = text.lines().take(2).collect::<Vec<_>>().join(" · ");
-                self.push(Role::Status, format!("Auto-approved: {action}"));
+                let (row, count) = self.automatic_summary.unwrap_or_else(|| {
+                    let row = self.lines.len();
+                    self.push(Role::Status, String::new());
+                    (row, 0)
+                });
+                let count = count + 1;
+                self.automatic_summary = Some((row, count));
+                let mut args = FluentArgs::new();
+                args.set("count", count);
+                self.lines[row].text = self.locale().format("fuzukue-client-auto-approvals", &args);
+                self.work_links.insert(row, self.work_details.len());
+                self.work_details.push((WorkKind::AutoApproval, text));
             }
             EventBody::WorkerStatus { job_id, workspace, status } => {
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
@@ -147,22 +175,30 @@ impl Transcript {
                     self.push(Role::Status, text);
                 }
             }
-            EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
-                let heading = match kind {
-                    PromptKind::Question => "Worker question",
-                    PromptKind::Approval => "Worker approval",
-                };
-                self.worker_prompts.insert(self.lines.len(), Pending { id: prompt_id, kind });
-                self.push(Role::Status, format!("{heading}: {text}"));
+            EventBody::WorkerPrompt { prompt_id, kind, text, approval_choices, .. } => {
+                let pending = Pending { id: prompt_id, kind };
+
+                let row = self.lines.len();
+                if pending.kind == PromptKind::Approval {
+                    self.work_row(Role::Status, WorkKind::Approval, "fuzukue-client-approval-needed", text);
+                } else {
+                    self.push(Role::Status, format!("Worker question: {text}"));
+                }
+
+                self.worker_prompts.insert(row, WorkerPrompt { pending, approval_choices });
             }
             EventBody::WorkerAnswered { prompt_id, text } => {
                 self.remove_worker_prompt(&prompt_id);
                 self.push(Role::Status, format!("Desk answered: {text}"));
             }
-            EventBody::WorkerEvent { .. } => {
+            EventBody::WorkerEvent { status, text, .. } => {
                 self.active = true;
                 self.reply = None;
                 self.progress = None;
+                self.automatic_summary = None;
+                if status == "failed" {
+                    self.work_row(Role::Error, WorkKind::Error, "fuzukue-client-work-failed", text);
+                }
             }
             EventBody::TurnFinished { outcome } => {
                 self.active = false;
@@ -170,13 +206,17 @@ impl Transcript {
                 self.reply = None;
                 let progress = self.progress.take();
                 if outcome != "completed" {
+                    let role = if outcome == "failed" { Role::Error } else { Role::Status };
                     let text = match (outcome.as_str(), progress) {
-                        ("failed", Some(detail)) => format!("Failed: {detail}"),
-                        ("failed", None) => "Failed".into(),
+                        ("failed", Some(detail)) => {
+                            self.work_row(Role::Error, WorkKind::Error, "fuzukue-client-work-failed", detail);
+                            return;
+                        }
+                        ("failed", None) => self.locale().text("fuzukue-client-work-failed").into(),
                         ("cancelled", _) => "Cancelled".into(),
                         _ => outcome,
                     };
-                    self.push(Role::Status, text);
+                    self.push(role, text);
                 }
             }
             EventBody::DocumentCreated { creation } => {
@@ -185,7 +225,10 @@ impl Transcript {
                     self.push(Role::Status, String::new());
                 }
             }
-            EventBody::Progress { text } => self.progress = Some(text),
+            EventBody::Progress { text } => {
+                self.progress = Some(text.clone());
+                self.work_details.push((WorkKind::Activity, text));
+            }
             EventBody::JobLinked {
                 toryo_host,
                 workspace,
@@ -213,9 +256,15 @@ impl Transcript {
         self.locale.unwrap_or_else(|| Locale::supported("en").expect("English locale"))
     }
 
+    fn work_row(&mut self, role: Role, kind: WorkKind, label: &str, detail: String) {
+        self.work_links.insert(self.lines.len(), self.work_details.len());
+        self.work_details.push((kind, detail));
+        self.push(role, self.locale().text(label).into());
+    }
+
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
         let before = self.worker_prompts.len();
-        self.worker_prompts.retain(|_, prompt| prompt.id != id);
+        self.worker_prompts.retain(|_, prompt| prompt.pending.id != id);
         self.worker_prompts.len() != before
     }
 
@@ -363,5 +412,23 @@ fn progress_replaces_previous_status_and_failure_remains_in_history() {
     });
     assert!(transcript.progress.is_none());
     assert_eq!(transcript.lines.len(), 1);
-    assert_eq!(transcript.lines[0].text, "Failed: Workspace closed");
+    assert_eq!(transcript.lines[0].text, "Failed");
+    assert_eq!(transcript.lines[0].role, Role::Error);
+    assert_eq!(transcript.work_details[transcript.work_links[&0]].1, "Workspace closed");
+}
+
+#[cfg(test)]
+#[test]
+fn automatic_commands_are_counted_in_chat_and_readable_in_work() {
+    let mut transcript = Transcript::default();
+    for (cursor, text) in [(1, "cargo test --locked"), (2, "git status --short")] {
+        transcript.apply(Event {
+            cursor,
+            body: EventBody::AutoApproved { text: text.into(), prompt_id: None },
+        });
+    }
+    assert_eq!(transcript.lines.len(), 1);
+    assert_eq!(transcript.lines[0].text, "Auto-approved (2)");
+    assert_eq!(transcript.work_details[0].1, "cargo test --locked");
+    assert_eq!(transcript.work_details[1].1, "git status --short");
 }

@@ -124,6 +124,7 @@ mod tests {
                 plan: false,
                 codex_approval: None,
                 claude_prompts: false,
+                claude_manual: false,
                 fast: false,
                 permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
             },
@@ -276,6 +277,7 @@ async fn prepare(
         plan: true,
         codex_approval: Some(approval),
         claude_prompts: false,
+        claude_manual: false,
         fast: false,
         permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },
     };

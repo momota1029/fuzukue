@@ -52,6 +52,7 @@ fn setup_with_runner(
         plan: false,
         codex_approval: None,
         claude_prompts: false,
+        claude_manual: false,
         fast: false,
         permissions: AgentPermissions {
             mode: Mode::Writable,
@@ -122,17 +123,20 @@ def request(id, tool, data):
 
 assert sys.argv[sys.argv.index("--permission-prompt-tool")+1] == "stdio"
 assert "--permission-prompts" not in sys.argv
+assert sys.argv[sys.argv.index("--permission-mode")+1] == "manual"
 sys.stdin.readline()
 send(type="system", subtype="init", session_id="eeb6b97c-dd30-46be-8ac4-cd22f4075768",
-     model="fixture-haiku", permissionMode="acceptEdits")
+     model="fixture-haiku", permissionMode="manual")
 answer = request("q", "AskUserQuestion", {"questions":[{"question":"Which color?"}]})
 assert answer["updatedInput"]["answers"] == {"Which color?":"green"}
-assert request("a", "Bash", {"command":"printf fixture"})["behavior"] == "allow"
-assert request("d", "Bash", {"command":"printf rejected"})["behavior"] == "deny"
+edit = {"file_path": "fixture.txt", "content": "approved"}
+assert request("a", "Write", edit) == {"behavior":"allow", "updatedInput":edit}
+assert request("d", "Write", {"file_path":"declined.txt","content":"rejected"})["behavior"] == "deny"
 send(type="result", subtype="success", is_error=False, result="Native replies received")
 "#);
     let (core, mut input) = setup(root.path(), adapter);
     input.claude_prompts = true;
+    input.claude_manual = true;
     let session = CommandSession::new(core.clone(), owner());
     let job = session.submit_agent("interactive".into(), input).await.unwrap().accepted.id;
     let mut events = session.agent_events(job.clone(), None);

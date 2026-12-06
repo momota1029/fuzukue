@@ -123,7 +123,10 @@ async fn handle(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     let plan = turn.as_ref().is_some_and(|turn| turn.permission_mode == PermissionMode::Plan);
-    let allowed = |tool: &Value| !plan || tool["annotations"]["readOnlyHint"] == true || tool["name"] == "delegate";
+    let completion = turn.as_ref().and_then(jobs::tools::CompletionNotice::from_turn);
+    let allowed = |tool: &Value| !plan
+        || tool["annotations"]["readOnlyHint"] == true
+        || tool["name"] == "delegate";
     let result = match input["method"].as_str() {
         Some("initialize") => json!({
             "protocolVersion":input["params"]["protocolVersion"],
@@ -131,7 +134,9 @@ async fn handle(
             "serverInfo":{"name":NAME,"version":env!("CARGO_PKG_VERSION")}
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":tools().into_iter().filter(allowed).collect::<Vec<_>>()}),
+        Some("tools/list") => json!({"tools":tools().into_iter().filter(|tool|
+            allowed(tool) || (completion.is_some() && tool["name"] == "todo_set_state")
+        ).collect::<Vec<_>>()}),
         Some("fuzukue/approval") => {
             let Some(turn) = turn else { return StatusCode::CONFLICT.into_response() };
             let Some(message) = input["params"]["message"].as_str() else {
@@ -146,7 +151,9 @@ async fn handle(
         Some("tools/call") => {
             let args = input["params"].get("arguments").cloned().unwrap_or_else(|| json!({}));
             let name = input["params"]["name"].as_str().unwrap_or_default();
-            if plan && !tools().iter().any(|tool| tool["name"] == name && allowed(tool)) {
+            let rollback = name == "todo_set_state"
+                && completion.as_ref().is_some_and(|notice| notice.allows_rollback(&args));
+            if plan && !rollback && !tools().iter().any(|tool| tool["name"] == name && allowed(tool)) {
                 return Json(json!({"jsonrpc":"2.0","id":id,"result":{
                     "content":[{"type":"text","text":"This tool requires a mode that permits changes"}],"isError":true
                 }})).into_response();
@@ -160,7 +167,7 @@ async fn handle(
             } else if name.starts_with("memory_") {
                 call(&server, name, args)
             } else {
-                jobs::tools::call(&server, &thread, name, args)
+                jobs::tools::call(&server, &thread, name, args, completion.as_ref())
             };
             let (failed, message) = match result {
                 Ok(result) => (false, result.to_string()),
