@@ -1,7 +1,7 @@
 use fuzukue_rich_document::{Document, Element};
 use gpui_kit::{
     App, Context, Div, FocusHandle, Role, Window,
-    base::{Disableable as _, ElementExt as _, Selectable as _, StyledExt as _},
+    base::{ElementExt as _, Selectable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -48,6 +48,14 @@ pub(super) type ControlFocusMap = RefCell<HashMap<String, Rc<ControlFocus>>>;
 pub(super) struct ControlFocus {
     pub(super) handle: FocusHandle,
     was_focused: Cell<bool>,
+}
+
+pub(super) fn html_reference(url: &str) -> bool {
+    let path = url.split(['#', '?']).next().unwrap_or_default();
+    super::figures::relative_reader_path(path)
+        && path.rsplit_once('.').is_some_and(|(_, extension)| {
+            extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
+        })
 }
 
 pub(super) fn foldable(element: &Element) -> bool {
@@ -135,7 +143,7 @@ impl Viewer {
             })
     }
 
-    pub(super) fn reader_controls(&self, cx: &Context<Self>) -> [Button; 4] {
+    pub(super) fn reader_controls(&self, cx: &Context<Self>) -> Vec<Button> {
         let locale = self.locale();
         let reader = self.document.reader().unwrap();
         let wide = self.reader_settings.wide ^ (attr(reader, "width") == Some("wide"));
@@ -148,7 +156,7 @@ impl Viewer {
             .map(|element| element.range.start)
             .collect();
         let close = keys.iter().any(|key| self.opened_details.contains(key));
-        [
+        let mut controls = vec![
             Button::new("reader-font-size")
                 .label(match self.reader_settings.size {
                     1 => "A＋",
@@ -186,7 +194,9 @@ impl Viewer {
                     this.reader_settings.alternate_paper = !this.reader_settings.alternate_paper;
                     cx.notify();
                 })),
-            Button::new("reader-fold-all")
+        ];
+        if !keys.is_empty() {
+            controls.push(Button::new("reader-fold-all")
                 .label(locale.text(if close {
                     "editor-reader-close-all"
                 } else {
@@ -194,7 +204,6 @@ impl Viewer {
                 }))
                 .outline()
                 .small()
-                .disabled(keys.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if close {
                         this.opened_details.clear();
@@ -202,8 +211,9 @@ impl Viewer {
                         this.opened_details.extend(keys.iter().copied());
                     }
                     cx.notify();
-                })),
-        ]
+                })));
+        }
+        controls
     }
 
     pub(super) fn reader_section(
@@ -355,12 +365,11 @@ impl Viewer {
     ) {
         if let Some(id) = target.strip_prefix('#') {
             self.jump(id, Some(anchor), window, cx);
-        } else if super::figures::relative_reader_path(target.split('#').next().unwrap_or_default())
-            && target
-                .split('#')
-                .next()
-                .is_some_and(|path| path.ends_with(".md"))
-        {
+            return;
+        }
+        if target.split('#').next().is_some_and(|path| {
+            super::figures::relative_reader_path(path) && path.ends_with(".md")
+        }) {
             #[cfg(all(target_os = "linux", feature = "headless-shot"))]
             if self.remote.is_none() {
                 self.open_fixture_reader(target, window, cx);
@@ -368,8 +377,16 @@ impl Viewer {
             }
             if self.remote.is_some() {
                 self.open_origin(target, window, cx);
+                return;
             }
         }
+        self.reader_target_unavailable(target, cx);
+    }
+
+    pub(super) fn reader_target_unavailable(&mut self, target: &str, cx: &mut Context<Self>) {
+        let message = self.locale().text("fuzukue-client-original-unavailable");
+        self.notice = Some(format!("{message} {target}"));
+        cx.notify();
     }
 
     pub(super) fn reader_views(&self, element: &Element, cx: &Context<Self>) -> Div {
@@ -404,7 +421,17 @@ impl Viewer {
                                 button
                                     .track_focus(&focus.handle)
                                     .outline()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                    .on_click(cx.listener(move |this, event, window, cx| {
+                                        if matches!(event, gpui_kit::ClickEvent::Keyboard(event)
+                                            if event.button == gpui_kit::KeyboardButton::Space)
+                                        {
+                                            let mut offset = this.body.offset();
+                                            offset.y = (offset.y - this.body.bounds().size.height)
+                                                .max(-this.body.max_offset().y);
+                                            this.body.set_offset(offset);
+                                            cx.notify();
+                                            return;
+                                        }
                                         focus.handle.focus(window, cx);
                                         this.open_reader_target(&target, anchor, window, cx);
                                     })),
@@ -724,21 +751,11 @@ impl Viewer {
     fn open_fixture_reader(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
         let Some(path) = super::figures::fixture_path(&self.path, path) else {
-            self.notice = Some(
-                self.locale()
-                    .text("fuzukue-client-original-unavailable")
-                    .into(),
-            );
-            cx.notify();
+            self.reader_target_unavailable(target, cx);
             return;
         };
         let Ok(source) = std::fs::read_to_string(&path) else {
-            self.notice = Some(
-                self.locale()
-                    .text("fuzukue-client-original-unavailable")
-                    .into(),
-            );
-            cx.notify();
+            self.reader_target_unavailable(target, cx);
             return;
         };
         self.origin_focus = window.focused(cx);
@@ -750,6 +767,7 @@ impl Viewer {
             if !fragment.is_empty() {
                 next.jump(fragment, None, window, cx);
             }
+            next.focus_reader(window, cx);
             next
         })));
         self.notice = None;

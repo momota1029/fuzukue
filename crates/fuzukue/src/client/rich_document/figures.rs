@@ -154,7 +154,7 @@ impl Viewer {
             .collect()
     }
 
-    fn load_figure(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn load_figure(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let key = path.clone();
         let cache_key = path.clone();
         let base = self.path.clone();

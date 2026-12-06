@@ -126,6 +126,7 @@ pub(super) struct Viewer {
     reader_control_focus: reader::ControlFocusMap,
     highlighted_nodes: HashSet<String>,
     origin_focus: Option<gpui_kit::FocusHandle>,
+    reader_focus: Option<gpui_kit::FocusHandle>,
     figures: HashMap<String, figures::Figure>,
     zoomed_figure: Option<usize>,
     pending_restore: Option<(Pane, Point<Pixels>)>,
@@ -179,6 +180,7 @@ impl Viewer {
             reader_control_focus: Default::default(),
             highlighted_nodes: HashSet::new(),
             origin_focus: None,
+            reader_focus: None,
             figures: HashMap::new(),
             zoomed_figure: None,
             pending_restore: None,
@@ -380,6 +382,12 @@ impl Viewer {
         }
     }
 
+    fn focus_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reader_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .focus(window, cx);
+    }
+
     fn close_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.origin_task = None;
         if let Some(offset) = self.origin_offset.take() {
@@ -428,9 +436,12 @@ impl Viewer {
                 match result {
                     Ok(file) => {
                         let view = Self::read_only_file(address, file, locale, Some(fragment), window, cx);
-                        view.update(cx, |view, _| {
+                        view.update(cx, |view, cx| {
                             view.reader_settings = settings;
                             view.horizontal_inset = inset;
+                            if view.document.reader().is_some() {
+                                view.focus_reader(window, cx);
+                            }
                         });
                         this.origin = Some(Origin::Remote(view));
                     }
@@ -460,6 +471,15 @@ impl Viewer {
                 } else if let Some(target) = url.strip_prefix("reader:") {
                     view.update(cx, |view, cx| view.open_reader_target(target, anchor, window, cx))
                         .ok();
+                } else if reader::html_reference(url) {
+                    view.update(cx, |view, cx| {
+                        if view.document.reader().is_some() {
+                            view.reader_target_unavailable(url, cx);
+                        } else {
+                            cx.open_url(url);
+                        }
+                    })
+                    .ok();
                 } else {
                     cx.open_url(url);
                 }
@@ -1016,6 +1036,25 @@ impl Render for Viewer {
         let rendered_jump = self.pending_jump;
         let geometry = self.geometry.clone();
         let mut root = div()
+            .when(reader.is_some(), |root| {
+                let focus = self.reader_focus.get_or_insert_with(|| cx.focus_handle());
+                root.track_focus(focus).on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let stroke = &event.keystroke;
+                    let modifiers = &stroke.modifiers;
+                    if stroke.key != "left" || !modifiers.alt || modifiers.control || modifiers.shift || modifiers.platform {
+                        return;
+                    }
+                    if this.origin.is_some() || this.origin_task.is_some() {
+                        this.close_origin(window, cx);
+                    } else if this.return_point.is_some() {
+                        this.back(window, cx);
+                    } else {
+                        return;
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+            })
             .on_children_prepainted(move |_, window, cx| {
                 let viewer = viewer.clone();
                 let geometry = geometry.clone();

@@ -363,10 +363,34 @@ impl Runner {
             let viewer = Viewer::open(path.clone())?;
             ensure!(viewer.document.reader().is_some(), "Expected a reader in {stem}");
             ensure!(viewer.document.diagnostics.is_empty(), "Reader parse errors in {stem}: {}", viewer.document.diagnostics.len());
-            cx.update_window(self.handle, |_, _, cx| self.view.update(cx, |current, cx| {
+            let assets: std::collections::BTreeSet<_> = viewer
+                .document
+                .elements()
+                .into_iter()
+                .filter(|element| element.name == "figure")
+                .filter_map(|element| attr(element, "src"))
+                .filter(|src| super::figures::relative_reader_path(src)
+                    && super::figures::fixture_path(&path, src).is_some())
+                .map(str::to_owned)
+                .collect();
+            cx.update_window(self.handle, |_, window, cx| self.view.update(cx, |current, cx| {
                 *current = viewer;
+                for source in &assets {
+                    current.load_figure(source.clone(), window, cx);
+                }
                 cx.notify();
             }))?;
+            for source in &assets {
+                self.wait(cx, source, |view| matches!(
+                    view.figures.get(source),
+                    Some(super::figures::Figure::Ready(_) | super::figures::Figure::Unavailable)
+                )).await?;
+                ensure!(
+                    self.read(cx, |view| matches!(view.figures.get(source), Some(super::figures::Figure::Ready(_))))?,
+                    "Could not decode {source} in {stem}"
+                );
+            }
+            eprintln!("{stem}: decoded {} supplied figure assets", assets.len());
 
             for (layout, width) in [("wide", 1440.), ("narrow", 420.)] {
                 cx.update_window(self.handle, |_, window, _| window.resize(size(px(width), px(900.))))?;
@@ -641,6 +665,12 @@ impl Runner {
         .await?;
 
         self.tab_to(cx, &view_link)?;
+        self.key(cx, "space")?;
+        ensure!(
+            self.read(cx, |view| view.origin.is_none())?,
+            "Space activated a view link"
+        );
+        let source_offset = self.read(cx, |view| view.body.offset())?;
         self.key(cx, "enter")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -659,14 +689,25 @@ impl Runner {
             );
             Ok::<_, anyhow::Error>(())
         })??;
-        click(cx, self.handle, "close-original")?;
+        self.key(cx, "alt-left")?;
         self.wait(cx, "return to the source document", |view| {
-            view.origin.is_none()
+            view.origin.is_none() && view.body.offset() == source_offset
         })
         .await?;
         ensure!(
             self.control_focused(cx, &view_link)?,
             "Back after a linked view lost the link's focus"
+        );
+        cx.update_window(self.handle, |_, window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.open_reader_target("missing.html#proof", 0, window, cx);
+            });
+        })?;
+        ensure!(
+            self.read(cx, |view| view.notice.as_deref().is_some_and(|notice| {
+                notice.contains("missing.html#proof")
+            }))?,
+            "Unavailable HTML reference lost its destination"
         );
         ensure!(
             fs::read(path)? == before,
