@@ -931,10 +931,10 @@ mod tests {
 
     #[test]
     fn reduction_respects_byte_limit_and_preserves_aspect_ratio() {
-        let mut rng = rand::rng();
-        let image = image::RgbImage::from_fn(128, 64, |_, _| {
-            image::Rgb(rand::Rng::random(&mut rng))
-        });
+        use rand::{RngExt as _, SeedableRng as _};
+
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        let image = image::RgbImage::from_fn(128, 64, |_, _| image::Rgb(rng.random()));
         let (png, (width, height)) = reduced_png(image.into(), 2048).unwrap();
         assert!(png.len() <= 2048);
         assert!(width < 128 && height < 64);
