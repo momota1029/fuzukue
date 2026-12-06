@@ -122,8 +122,10 @@ struct Client {
     sidebar_search: sidebar::Search,
     sound_setting: Entity<alerts::SoundSetting>,
     _alert_watch: Task<()>,
-    title_add_open: bool,
+    main_menu_open: bool,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
+    reference_roots: Option<Result<Vec<fuzukue_server_protocol::DocumentRoot>, String>>,
+    reference_roots_task: Option<Task<()>>,
     scroll: ListState,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
@@ -170,8 +172,10 @@ impl Client {
             sidebar_search,
             sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
             _alert_watch: alerts::watch(address, window, cx),
-            title_add_open: false,
+            main_menu_open: false,
             reference_folders: Vec::new(),
+            reference_roots: None,
+            reference_roots_task: None,
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
@@ -1077,9 +1081,6 @@ impl Client {
         let background = theme.background;
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let title = self.threads.iter()
-            .find(|thread| self.selected.as_ref() == Some(&thread.id))
-            .map(|thread| thread.title.clone());
         let sending = self.selected.as_ref().and_then(|id| self.drafts.get(id))
             .and_then(|draft| draft.post.as_ref()).is_some_and(|post| post.sending);
         let status = if self.stream_error.is_some() {
@@ -1118,21 +1119,11 @@ impl Client {
             .min_w_0()
             .h_full()
             .bg(background)
-            .when(title.is_some() || status.is_some(), |view| {
-                view.child(h_flex()
-                    .h(px(32.))
-                    .flex_none()
-                    .px_6()
-                    .gap_3()
-                    .text_sm()
-                    .children(title.map(|title| {
-                        div().id("chat-title").min_w_0().truncate().child(title)
-                    }))
-                    .children(status.map(|text| {
-                        div().id("chat-status").flex_none().text_color(muted).child(text)
-                    })))
-            })
             .child(transcript)
+            .children(status.map(|text| {
+                div().id("chat-status").w_full().max_w(px(700.)).mx_auto().px_6().pb_2()
+                    .flex_none().text_sm().text_color(muted).child(text)
+            }))
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
                 let transcript = self.transcript.as_ref()?;
@@ -1141,7 +1132,7 @@ impl Client {
                     .pending
                     .as_ref()
                     .is_some_and(|p| p.kind == PromptKind::Approval);
-                Some(
+                (approval || transcript.active).then(|| {
                     h_flex()
                         .gap_2()
                         .px_6()
@@ -1176,8 +1167,8 @@ impl Client {
                                         cx.listener(|this, _, window, cx| this.cancel(window, cx)),
                                     ),
                             )
-                        }),
-                )
+                        })
+                })
             }))
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
@@ -1319,6 +1310,7 @@ impl Render for Client {
                 }
             }))
             .child(self.title_bar(cx))
+            .children(self.main_menu_bar(cx))
             .child(h_flex().flex_1().min_h_0().w_full()
             .child(self.sidebar(cx))
             .child(
@@ -1335,8 +1327,6 @@ impl Render for Client {
             )
             .children(right_area)
             .child(self.right_area_switch(cx)))
-            .children(self.chat_settings_panel(cx))
-            .children(self.title_add_menu(cx))
             .children(self.tab_notice(cx))
             .children(minor_notice)
     }
@@ -1428,7 +1418,6 @@ fn main() -> Result<()> {
             gpui_kit::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                window.set_window_title("fuzukue-client");
                 cx.new(|cx| Client::new(address, document, window, cx))
             })
             .expect("open fuzukue-client window");
@@ -1443,6 +1432,7 @@ fn window_options(cx: &gpui_kit::App) -> WindowOptions {
             size(px(980.), px(690.)),
             cx,
         ))),
-        ..Default::default()
+        window_decorations: Some(gpui_kit::WindowDecorations::Client),
+        ..gpui_kit::component::TitleBar::window_options()
     }
 }

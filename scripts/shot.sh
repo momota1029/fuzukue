@@ -363,6 +363,10 @@ elif [[ $mode == fuzukue-client ]]; then
     elif [[ $editor_fixture == true ]]; then
         mkdir -p "$run/document"
         fixture_documents=$run/document
+    elif [[ -z $attachment_address ]]; then
+        mkdir -p "$run/document"
+        fixture_documents=$run/document
+        cp -- "$root/.gitignore" "$root/AGENTS.md" "$root/CLAUDE.md" "$fixture_documents/"
     fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
@@ -408,9 +412,13 @@ fi
     unset LABO_SELECT LABO_AUTOPROMPT LABO_ISSUE LABO_PAPER LABO_READ LABO_PDF LABO_THEME
     export FUZUKUE_SHOT_XVFB=1 FUZUKUE_SHOT_SETTINGS="$run/settings.toml"
     export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
-    capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp"
-        sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display
-        "$client")
+    capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp -noreset")
+    if [[ $mode == fuzukue-client ]]; then
+        capture+=(sh -c 'python3 "$1" || exit 1; shift; exec "$@"' shot-display
+            "$root/tests/shots/x11-client-decorations.py" "$client")
+    else
+        capture+=(sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display "$client")
+    fi
     if [[ $mode == rich-document ]]; then
         copy_fixture "$root/examples/rich-document" "$run/document"
         # Leave room to scroll the sticky grid entirely past the viewport.

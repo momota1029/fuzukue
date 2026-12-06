@@ -97,7 +97,6 @@ fuzukue-client-document-invalid-chunk = Toryo returned an invalid file chunk.
 fuzukue-client-original-invalid-path = The original must be a file within this Toryo workspace.
 
 fuzukue-client-document-command = Describe the changes you want
-fuzukue-client-document-command-target = Document: { $document }
 fuzukue-client-document-command-destination = Send to: { $conversation }
 fuzukue-client-document-command-archived = Send to: { $conversation } (archived)
 fuzukue-client-document-command-new = Sending starts a new conversation
@@ -136,8 +135,11 @@ fuzukue-client-outcome-unreported = Worker outcome: Unreported
 fuzukue-client-outcome-needs-user = Worker outcome: Needs user
 fuzukue-client-outcome-unknown = Worker outcome: Unknown
 
-fuzukue-client-references = Reference materials
-fuzukue-client-references-empty = No reference materials
+fuzukue-client-references = Workspace references
+fuzukue-client-references-empty = No files have been registered in these workspaces.
+fuzukue-client-reference-folders = Saved folders
+fuzukue-client-reference-files = Registered workspace files
+fuzukue-client-references-loading = Loading references…
 fuzukue-client-progress = Progress
 fuzukue-client-history = History
 
@@ -197,3 +199,7 @@ fuzukue-client-reduce-attachment = Attach smaller PNG
 fuzukue-client-notification-sounds = Notification sounds
 fuzukue-client-notification-sounds-on = On
 fuzukue-client-notification-sounds-off = Off
+
+fuzukue-client-github-account = GitHub account
+fuzukue-client-github-profile-settings = Open profile settings
+fuzukue-client-conversation-model = Conversation model

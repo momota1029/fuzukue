@@ -90,12 +90,8 @@ impl Client {
         }
         let theme = cx.theme();
         let (border, muted, background) = (theme.border, theme.muted_foreground, theme.background);
-        let mut args = FluentArgs::new();
-        args.set("document", document.display_name.as_str());
-        let target = self
-            .locale
-            .format("fuzukue-client-document-command-target", &args);
         let destination = if let Some(parent) = &document.parent {
+            let mut args = FluentArgs::new();
             args.set("conversation", parent.title.as_str());
             self.locale.format(
                 if parent.archived {
@@ -141,7 +137,7 @@ impl Client {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(format!("{target} · {destination}")),
+                                .child(destination),
                         )
                         .children(thread.cloned().map(|thread| {
                             Button::new("document-command-conversation")

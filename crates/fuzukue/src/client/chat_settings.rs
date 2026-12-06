@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use anyhow::Result;
 use fuzukue_server_protocol::{negotiation, Request, Response, WorkerModel};
 use gpui_kit::{
-    base::{Disableable as _, Selectable as _},
+    base::{Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         v_flex, ActiveTheme as _, Sizable as _,
@@ -100,10 +100,8 @@ impl Client {
             None => v_flex().child(self.locale.text("fuzukue-client-models-loading")),
         };
         Some(v_flex().id("chat-settings-content")
-            .absolute().right(px(48.)).top(px(50.)).w(px(300.)).max_w_full()
-            .occlude().p_3().gap_2().rounded_lg().shadow_md()
-            .border_1().border_color(theme.border).bg(theme.background).text_sm()
-            .child(self.locale.text("chat-settings-title"))
+            .w(px(276.)).max_w_full().gap_2().text_sm()
+            .child(div().font_semibold().child(self.locale.text("fuzukue-client-conversation-model")))
             .children(self.permission_menu(id, cx))
             .child(models)
             .children(draft.error.as_ref().map(|error| {

@@ -108,6 +108,11 @@ impl Client {
             let available = !mods.alt && !window.has_active_dialog(cx);
             let consumed = view.update(cx, |this, cx| {
                 if available {
+                    if mods.number_of_modifiers() == 0 && key.key == "escape" && this.main_menu_open {
+                        this.main_menu_open = false;
+                        cx.notify();
+                        // The focused popover may also need to handle Escape.
+                    }
                     if command && !mods.shift && this.close_request.is_none() {
                         match key.key.as_str() {
                             "k" => {
