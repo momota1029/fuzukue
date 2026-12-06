@@ -1,0 +1,116 @@
+# toryo 通信プロトコルの現状と設計案
+
+2026-12-06。実装前の設計。対象は toryo、fuzukue-server、fuzukue-client と周辺 MCP。以下の現状はソース上の公開形であり、すべての操作を server が使用中という意味ではない。互換性と更新順序の規則は [update-design.md](update-design.md) を正とする。
+
+## 現状の棚卸し
+
+数え方は型付きメッセージの variant と名前付き MCP tool を各1種類とし、外側の Agent/OwnerCommand も数える。client/server 114（Request 57、Response 39、EventBody 18）、toryo local 77（Request 18、AgentCall 28、Response 31）、desk MCP 19、git-watch MCP 5、build MCP 1、計 **216 種類**。イベントを包む Response::Event や Agent wrapper は別に数える。以下の名前は Rust variant（wire は snake_case）。共通の構造体の全フィールドはリンク先を正とし、表は識別と用途に必要な主要フィールドを記す。
+
+### client → server、server → client
+
+[wire.rs](../crates/fuzukue/src/client/wire.rs) と [protocol](../crates/fuzukue-server-protocol/src/lib.rs#L159): local TCP、改行区切り JSON。Request は `op`、Response/EventBody は `type`。原則接続上で応答、購読は継続する。
+
+| 送信・種類 | 目的と主要 payload | 受信・応答 |
+|---|---|---|
+| client: ListThreads, CreateThread, GetThread, GetThreadWithDocumentEvents, RenameThread, SetThreadArchived, SetPermissionMode | スレッド一覧・生成・取得・名前・アーカイブ・権限。thread_id、title、archived、mode | server: Threads, Thread, ThreadRenamed |
+| client: PostMessage, ExternalEvent, Subscribe, Answer, Approve, Cancel, GetResult | 発言・外部イベント・再生・質問/承認回答・取消・結果取得。thread_id、client_request_id/idempotency_key、text、attachment_ids、after、prompt_id、approved、result_id | server: Accepted(thread_id,cursor), ExternalEventAccepted, Event(thread_id,event), Result(JSON), Error(code,message) |
+| client: ListEditorTabs, OpenEditorTab, OpenCreatedDocument, CloseEditorTab, RestoreEditorTab, RecordEditorTabUse, SetEditorTabPinned | タブの永続集合と操作。tab/target、client_request_id、pinned、生成元 cursor | server: EditorTabs(tabs,pinned), EditorTabChanged(tab), CreatedDocumentTab(tab,focus), EditorTabUseRecorded |
+| client: WatchEditorTabDrafts, SyncEditorTabDrafts, CloseEditorTabDraftSession, EditorTabDraftCheck | 窓ごとの未保存保護と確認。window_id、revision、protected(tab,draft,pending_save)、clean | server: EditorTabDraftSession, EditorTabDraftSessionClosed, EditorTabDraftsSynced(reopened), CheckEditorTabDrafts(tabs), EditorTabDraftCheckFinished(changed) |
+| client: SubscribeEditorTab, SubscribeEditorTabWithDocumentEvents, WatchEditorTabOpenWork, WatchOpenWork | タブ世代の購読、作業監視。tab、thread_id、after | server: Event、OpenWork(thread_id,work JSON) |
+| client: ListSidebarItems, CreateMemo, GetMemo, SaveMemo | 文書・メモ一覧、メモ生成/読取/保存。client_request_id、memo_id、tab、expected_revision、text | server: SidebarItems(documents,memos), Memo(id,text,revision) |
+| client: RegisterDocument, GetDocument, ListDocuments, ListDocumentRoots, ListFiles, ListLegacyTabDocuments, MigrateDocument, RenameDocument | 文書登録、所在/移行/改名。document_id、locator(toryo_id,root_id,relative_path)、operation_id、destination、expected_revision | server: Document, Documents, DocumentRoots, FileEntries, LegacyTabDocuments, DocumentRenamed(document_id,operation_id,locator,display_name) |
+| client: PostDocumentInstruction, PostDocumentEdit, ReadDocument, GetDocumentEditProposal, PreviewDocumentEdit, WriteDocument, ReadFileChunk, WatchFile | 指示・編集提案・読取・比較保存・変更監視。document_id、route、text、edit/base/proposal、operation_id、expected_revision、offset | server: Accepted, DocumentRead(snapshot), DocumentEditProposal(edit,proposal), DocumentEditPreview(preview), DocumentWrite(outcome), FileChunk(chunk), FileChanged(revision) |
+| client: ReconnectDocument, NewDocumentConversation | 文書と会話の親を変更。document_id、client_request_id、expected_parent、thread_id | server: DocumentParentChanged(document_id,thread_id) |
+| client: ListAttachments, BeginAttachment, AppendAttachment, FinishAttachment, ReadAttachment, RemoveAttachment | 添付一覧、分割転送、読取、削除。thread_id、attachment_id、name、media_type、size、data、offset | server: Attachments, AttachmentUploadReady, AttachmentChunkAccepted, AttachmentStored, AttachmentChunk(data,end), AttachmentRemoved |
+
+server → client の EventBody は [同定義](../crates/fuzukue-server-protocol/src/lib.rs#L417) の cursor とともに送る。
+
+| event | 意味と payload |
+|---|---|
+| UserMessage, ReplyDelta, Progress | 発言(client_request_id,text,attachments)、返信差分(text,document_edit)、進捗(text) |
+| Question, Approval, Answered, ApprovalDecided, PromptClosed | prompt_id と text または approved。質問と承認の往復・終了 |
+| JobLinked, ResultLinked, WorkerStatus, WorkerPrompt, WorkerAnswered, WorkerEvent | job_id、toryo_host/workspace/result_id、status、prompt_id、kind、text。委譲と状態、質問、desk 再起動通知 |
+| PermissionModeChanged, AutoApproved, DocumentCreated, TurnFinished | mode、text/prompt_id、creation、outcome。権限、自動承認、生成文書、turn 終了 |
+
+### server ↔ toryo
+
+[local.rs](../crates/toryo-core/src/local.rs#L38)、[local/agent.rs](../crates/toryo-core/src/local/agent.rs#L10)、[bridge.rs](../crates/fuzukue-server/src/bridge.rs): 認証済みローカル接続の改行 JSON。server の bridge は agent または owner_command で包む。Unix socket、Windows pipe、WSL stdio bridge がある。以下は公開 API の棚卸しで、server の呼出範囲より広い。
+
+| 送信・種類 | 目的と主要 payload / 応答 |
+|---|---|
+| server → toryo: Agent, OwnerCommand | owner 認証と内側 call/command |
+| RegisterWorkspace, GetWorkspace, OpenWorkspace, CloseWorkspace, WorkspaceExecution, ApproveWeakIsolation, ObserveWorkspace | request、root/settings、workspace、mode、reviewed policy → Workspace(receipt), WorkspaceInfo, WorkspaceExecution, Version |
+| Submit, Status, Events, Result, ReadLog, Cancel | request、workspace/snapshot/command、job、after、artifact/bytes → Accepted, Progress(cursor,event), Result(job,end,output,artifacts,changed), Log, End |
+| WriteDocument, RenameDocument, ReadSavedFile | workspace/path、expected_revision/text、request/source/destination、snapshot/path/offset/bytes → DocumentWrite, DocumentRenamed, SavedFile |
+| AgentCall: Capabilities, CheckSettings, Selection | runtime/provider、model/effort/fast、job → AgentCapabilities, AgentModel, AgentSelection |
+| AgentCall: Submit, SubmitNamed, SubmitModel, Develop, SubmitScoped, SubmitWithSkills, ReconcileSubmission, ReconcileDevelopment | request、AgentRequest、name/selection/test/skills/connection、cancel_pending → AgentSubmission(receipt) |
+| AgentCall: Input, SetPermissions, Status, Events, CommonEvents, Result, Cancel | request、job、input/permissions、after → AgentInput, AgentPermissions, AgentStatus, AgentProgress, CommonAgentProgress, AgentResult, End |
+| AgentCall: ReadDocument, ListFiles, ReadFileChunk, PublishDocuments, StageAttachment | workspace/path、offset、job/generation、id/size/offset/data → DocumentSnapshot, FileEntries, FileChunk, PublishedDocuments, AttachmentStaged |
+| AgentCall: Enqueue, Queue, GitResult, Repair, IntegrateNext | job、workspace、target、test、item → Queue, GitResult または操作結果 |
+| toryo → server: Authenticated, Error | 認証挨拶、Error(型付き理由)。すべての response は `type` と必要なら `value` |
+
+[AgentEvent](../crates/toryo-core/src/agent.rs#L207) は State(state,slot)、Input(input,delivery)、PermissionChanged、CommandStarted、Question、QuestionClosed、Native(command,method,details)、CommandCompleted(result)。AgentResult は JobResult と要求・command 結果・configured_test を持つ。JobEnd は終了コード、timeout、cancel 等の実行事実であり、作業の意味上の成功報告ではない。[jobs.rs](../crates/fuzukue-server/src/jobs.rs) が worker の状態や prompt を thread event に変換する。
+
+### MCP と経路外
+
+| 送り手 → 受け手 | 名前と目的・主要 payload / 所在 |
+|---|---|
+| desk agent → server MCP | todo_list/add/edit/set_state/set_spec/remove（todo id、text、state、spec）、delegate（task、workspace 等）、list_jobs、job_status(job_id)、message_worker(job_id,text)、answer_worker(prompt_id,text)、cancel_job(job_id)。[jobs/tools.rs](../crates/fuzukue-server/src/jobs/tools.rs#L46) |
+| desk agent → server MCP | memory_save/list/read/update/delete/condense/restore（scope、id、本文・更新内容・復元先）。[desk/memory.rs](../crates/fuzukue-server/src/desk/memory.rs#L196) |
+| agent → git-watch MCP | watch_status、watch_configure(name,thread,repo,remote,branch,interval_seconds 等)、watch_pause(name,paused)、watch_delete(name)、push(repo,remote,branch 等)。[mcp.rs](../crates/fuzukue-git-watch/src/mcp.rs#L190)。git-watch → server は ExternalEvent(thread_id,idempotency_key,text)、応答 ExternalEventAccepted |
+| worker → toryo build MCP | run_tests（設定済みテスト実行）。[build_mcp.rs](../crates/toryo-core/src/build_mcp.rs#L102)。引数は空 object、応答は BuildReport |
+
+経路外には client のローカル draft と旧来のローカル文書、toryo の workspace/成果物と永続状態の直接ファイル操作、git-watch の Git・ローカル DB 読取と定期 polling がある（[watch.rs](../crates/fuzukue-git-watch/src/watch.rs)、[main.rs](../crates/fuzukue-git-watch/src/main.rs#L68)）。server の文書監視も polling に依存する。既存の revision 比較、draft 保護、prompt、worker status はあるが、外部変更と保存競合の統一通知、worker の人間向け節目、意味上の終了結果、通知、更新状態、切断をまたぐ全経路の再生は未統一。現状の progress やプロセス終了を完全な報告とみなさない。worker に節目報告 MCP は現在設定されていない。
+
+## 提案する契約
+
+接続ごとに hello/hello_ack で `protocol_current`, `protocol_min`, `protocol_max`, `capabilities`, `instance_id` を交換し、共通する最高 version と共通 capability を選ぶ。共通版なしは `incompatible_version` で拒否し、必要な中間更新を示す。未対応 capability は送らず、旧相手には既存経路に戻す。許容範囲と更新保証は [更新設計](update-design.md#protocol-互換性と更新順) に従う。現行接続に交渉は未実装。
+
+server は永続 event log の各 stream に単調増加 cursor を付け、保存後に配信する。toryo も job ごとに同様に永続化し、server は受信 cursor と中継イベントを同一 transaction で保存してから ack する。client は適用済み cursor を保持して `subscribe(after)` で再接続し、境界より後を順番に再生する。少なくとも一回配信、event_id で重複排除。履歴保持切れは黙って飛ばさず `cursor_expired` と整合した snapshot と新 cursor を返す。snapshot は未処理の通知、prompt、job/統合状態を含む。stream 間の全順序は保証しない。
+
+全変更要求は scope 内で一意な request_id と同一内容の再試行を使い、受理結果を永続保存して同じ応答を返す。同じ ID で異なる内容は `idempotency_conflict`。job_id、attempt_id、integration_id、event_id を区別し、相関 ID を中継する。エラーは `{code,message,retryable,request_id,details}` とし、競合には現在 revision 等を添える。失敗した副作用の有無が不明なら状態照会で照合し、別 ID で盲目的に再実行しない。
+
+| 新規操作・イベント | 契約 |
+|---|---|
+| worker → toryo MCP `report_milestone` | job/attempt に束縛した `message`、任意の `step,total`。短い人間向け文、両方ある場合 0 ≤ step ≤ total。toryo が永続化し server が `job.milestone` として再生可能に中継。worker 設定に MCP を明示追加 |
+| worker → toryo MCP `report_outcome` | 全 job が終了時に `succeeded / failed / no_change / cancelled` を報告。summary、evidence（commit ID、成果物 ID/path、件数）、failed の reason。ユーザー判断待ちは `needs_user` を追加。toryo が保存、server が `job.outcome` を中継。プロセス exit は別の実行事実。報告なしで終了したら `unreported` とし成功にしない。クラッシュや取消も未報告を隠さない |
+| toryo → server → client `notice.created / notice.dismissed` | notice_id、severity、title、body、対象、任意 action と永続状態。ポップアップ表示と既読/消去は client → server の idempotent 要求。切断中も再生 |
+| 更新主体 → server → client `update.status` | component、release、phase、progress、reason、timestamp。server 再起動をまたぐ永続状態を再取得し、client は同じ stream で表示。更新自体の手順は更新設計に従う |
+| toryo → server → client `document.changed / document.conflict` | document_id、base/current revision、operation_id、競合理由。保存は expected_revision で比較し、失敗時は draft を保持して再読込・比較・解決を促す。既存 WatchFile/WriteDocument と draft session に接続 |
+| server ↔ client `prompt.* / draft.*` | 既存の question/approval と window protection を共通 ID・再生契約に載せる。回答は一度だけ確定し、未保存本文はローカルに残す |
+
+例（概念 JSON、実装済み wire ではない）:
+
+```json
+{"op":"report_milestone","request_id":"m1","message":"テストを実行中","step":2,"total":3}
+{"op":"report_outcome","request_id":"o1","outcome":"succeeded","summary":"修正完了","evidence":[{"kind":"commit","id":"abc123"}],"result":{"commit":"abc123","branch":"refs/jobs/j1","bundle_id":"b1"}}
+{"type":"job.milestone","event_id":"e1","cursor":42,"job_id":"j1","attempt_id":"a1","message":"テストを実行中","step":2,"total":3}
+{"type":"integration.outcome","event_id":"e2","cursor":43,"integration_id":"i1","job_id":"j1","outcome":"tests_passed","evidence":[{"kind":"test_log","id":"log1"}]}
+```
+
+## 自動統合と再作業
+
+`succeeded` かつ commit/branch を生成した job は、toryo が保存した不変 commit ID と完全な Git bundle の artifact ID、到達可能な job ref、base commit を結果に含める。bundle と参照は統合・再作業・レビュー完了まで保持し、消える作業ディレクトリを参照しない。存在・hash・到達性を検証できなければ統合せず needs_user。各 project は設定で integration branch、明示的な test command（作業ディレクトリ、timeout、環境の参照を含む）、protected paths を持つ。設定不足は needs_user。実際の秘密値はイベントやログに載せない。
+
+toryo は project/統合先ごとに永続 FIFO queue を設け、投入順を固定し、同じ統合先は一件ずつ処理する。再起動時は checkpoint と operation ID で照合して再開し、二重適用しない。隔離された候補で integration branch の現在 head に job commit を適用し、設定テストを走らせる。合格した候補のみ integration branch を比較更新する。main へ直接反映しない。main への昇格は別の明示的操作とし、その対象 commit に合格した実行が必要。更新中に head が変われば再取得し候補とテストをやり直す。force 更新や競合の機械的な強制解消はしない。
+
+toryo は `integration.queued / integration.started / integration.conflict / integration.test_started / integration.outcome` を永続化し、server は同じ ID と証拠を client に中継する。第2の構造化結果は `integrated / conflict / tests_failed / tests_passed`、summary、base/candidate/result commit、test log artifact、試行番号を含む。`tests_passed` は候補の試験合格、`integrated` は branch 更新完了を表す。conflict と tests_failed は試行の結果であり自動修復中は最終終了ではない。
+
+失敗時は同じ worker/thread を可能な限り再利用し、新しい job/attempt として自動起動する。元の task、前回結果と commit、対象 integration head、過去の試行要約、テストコマンドと失敗出力の永続 artifact、または競合ファイルと conflict markers を入力として固定する。競合解決にはさらに元 job の task/summary と integration branch の最近の commit とその意図を渡す。agent は解決理由と変更ファイルを報告し、両側の変更に対する解決を独立したレビュー可能な commit として作る。toryo はその commit と説明、差分、ログへの参照を `integration.resolution` で配信し、その候補で通常のテストを行う。client は「競合を agent が解決、試行 2/3」などと経過と判断内容へのリンクを表示する。テスト失敗も同じ再作業ループに戻る。
+
+初回を含め最大3回の統合候補を試す。各再作業の `job.milestone` と `job.outcome`、`integration.rework_started`（parent job、attempt、原因、入力 artifact）、`integration.resolution`、統合結果を順に記録する。上限、必要な証拠の欠落、報告なし、または解決が project の protected paths に触れる場合は自動反映を止め、`needs_user` と試行履歴・理由・差分/ログ参照を表示する。protected paths は候補の差分で検査し、解決 agent の出力も同様に検査する。人間への通知は通常の競合では progress、上記停止時は notice とする。
+
+## 実装順と検証案
+
+1. worker MCP の milestone と必須 outcome、unreported、server/client 中継を追加。実 worker の報告・未報告・切断後再送を試す。
+2. 両接続の version/capability 交渉と durable cursor/重複排除を実装。隣接旧新版の組、通信断・再起動・保持切れを試す。
+3. 結果 artifact と永続 queue、単一 integration branch、設定テストを追加。並行完了、再起動、失敗時に main が進まないことを試す。
+4. conflict resolution と test failure の再作業を追加。両側の意図、別 commit、3回上限、protected paths、証拠の欠落を試す。
+5. 文書競合、prompt/draft、notice、update status を同じ契約につなぐ。未保存編集と外部変更、承認再送、更新中の再接続を試す。
+
+## 未決事項
+
+- event と bundle/log artifact の保持期間、サイズ上限、失効後の snapshot 保証。
+- project ごとの protected paths の管理主体と、停止後の人間による解除・再開権限。
+- main 昇格の主体、レビューと承認の具体的 UI。統合 branch の結果と main の昇格は別操作。
+- test command の移植性、失敗出力の秘匿・表示範囲、worker/thread を再利用できないときの代替 runtime。
