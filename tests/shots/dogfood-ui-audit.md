@@ -55,3 +55,27 @@ The Cargo workspace runner passed the `dogfood_` cases for model preferences, fo
 
 - The English and Japanese client fixtures passed, including creation of a memo from the title-bar add menu, editing it in the client, and reading the same saved text through the server's `GetMemo` request. Captures are in `dogfood-evidence/memo-en/dogfood-memo-saved.png` and `dogfood-evidence/final-ja/dogfood-memo-saved.png`. The Japanese add menu is in `dogfood-evidence/final-ja/dogfood-title-add-menu.png`.
 - The tab lifecycle fixture passed its reconnect and replay checks, generated-file Inbox check, edit preview checks, offline memo recovery and client restart. The close replay proxy now forwards the protocol handshake before checking the request identity. The preview test scrolls the action into view with the new title-bar height. Captures are in `dogfood-evidence/tabs-final/dogfood-inbox-generated.png` and `dogfood-evidence/tabs-final/memo-after-client-restart.png`.
+
+## Candidate Progress draw profile
+
+The recorded 27.8 ms and 67.5 ms timings came from the 5,000 synthetic jobs in Progress. The History fixture independently draws 15,000 synthetic file edits and adds a 1,500-edit burst with the oldest row anchored.
+
+Compared the same job fixture on the i7-12700 WSL2 host with Rust 1.98.1, the unoptimized worker Cargo dev profile with debug info and incremental builds disabled, Xvfb with Mesa Lavapipe, CPU affinity 2–7, and four Lavapipe threads. The launcher used English and the fixture switched to Japanese before the timed draw on every revision. An identical temporary probe around GPUI root draw recorded UI-thread CPU time. Request layout includes client element construction. Prepaint includes layout and hit testing. Paint records scene construction. The probe stayed in the profiling checkout.
+
+| Revision | Progress draw wall time, ms (range) | Request layout CPU, ms | Prepaint CPU, ms | Paint CPU, ms | Scroll and draw wall time, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `95fd0156`, page-of-50 baseline | 27.9 (27.6–28.2) | 6.3 | 16.9 | 4.1 | 17.3 |
+| `3cb84de8`, richer job cards | 52.4 (51.3–53.5) | 8.9 | 33.1 | 9.1 | 36.3 |
+| `cd23ff28`, integration candidate | 58.5 (54.8–62.2) | 9.5 | 37.7 | 9.8 | 36.7 |
+| Candidate with viewport-sized job rendering | 24.4 (22.6–26.3) | 3.3 | 15.0 | 5.5 | 14.7 |
+
+Each row reports medians from two fresh fixture processes in the phase CPU pass. Earlier wall-time repeats on this host included 69.0 and 70.1 ms for `3cb84de8` and 70.2–93.7 ms for `cd23ff28`. The elapsed times varied across passes. In the phase CPU pass, the candidate added 30.6 ms of wall time over the page-of-50 baseline, including 20.8 ms in prepaint, 5.7 ms in paint and 3.2 ms in layout requests. Compared with the richer-card run, it added 6.1 ms of wall time, including 4.6 ms in prepaint.
+
+The Progress overview now uses the GPUI list to lay out jobs near the viewport. It showed four job cards in the first measured frame and retains the 50-entry page navigation and the shared scroll surface with work details. The fixture timed the original 5,000 jobs before extending to 5,003. It exercised Older and Newer and checked the three jobs on the oldest page. The separate 5,003-detail scenario exercised Older and Newer and checked the oldest entry. The range test covered all 5,003 entries.
+
+| History workload | `cd23ff28` wall time, ms | Updated candidate wall time, ms |
+| --- | ---: | ---: |
+| Initial 15,000-edit draw | 12.3–19.8 | 13.0–15.2 |
+| 1,500-edit burst, projection and draw | 12.7–13.1 | 13.4–15.3 |
+
+Both History runs showed 11 edit rows. The oldest row stayed visible during the burst and the separate Git list loaded its next page. The uninstrumented English and Japanese Linux UI runs and the tab-restart run passed. They covered the narrow Progress pane, the overall estimate of 2/3, pending and denied approvals, and the job detail. The response-agent test retrieved the saved server memo by topic through authenticated MCP from another conversation. The second memo test reopened the saved text after restart. All 22 desktop tests and both response-agent tests passed.

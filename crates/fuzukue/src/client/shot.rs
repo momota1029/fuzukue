@@ -222,6 +222,11 @@ impl Runner {
             eprintln!("work-pane synthetic 5000 jobs draw: {:?}", started.elapsed());
             ensure!(window.shot_element_bounds("work-item-4950").is_some(), "newest page should render");
             ensure!(window.shot_element_bounds("work-item-0").is_none(), "older pages must not render");
+            let mounted = (4950..5000)
+                .filter(|index| window.shot_element_bounds(&format!("work-item-{index}")).is_some())
+                .count();
+            eprintln!("work-pane visible job cards: {mounted}");
+            ensure!(mounted < 50, "offscreen cards must stay unmounted");
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "fuzukue-client-work-large.png")?;
@@ -237,11 +242,17 @@ impl Runner {
             eprintln!("work-pane synthetic scroll and draw: {:?}", started.elapsed());
         })?;
         self.capture(cx, "fuzukue-client-work-large-scrolled.png")?;
+        self.update(cx, |view, _, cx| {
+            let jobs = view.open_work["jobs"].as_array_mut().unwrap();
+            jobs.extend((5000..5003).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})));
+            view.work_overview.scroll_to_end();
+            cx.notify();
+        })?;
         self.click(cx, "work-items-older")?;
         ensure!(self.update(cx, |view, _, _| view.work_items_page)? == 1, "older button must change page");
         self.click(cx, "work-items-newer")?;
         ensure!(self.update(cx, |view, _, _| view.work_items_page)? == 0, "newer button must return to latest page");
-        self.update(cx, |view, _, cx| { view.work_items_page = 99; cx.notify(); })?;
+        self.update(cx, |view, _, cx| { view.work_items_page = 100; cx.notify(); })?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             let position = window.shot_element_bounds("work-scroll").unwrap().center();
@@ -251,7 +262,8 @@ impl Runner {
             }), cx);
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("work-item-0").is_some(), "oldest page should remain accessible");
-            ensure!(window.shot_element_bounds("work-item-4999").is_none(), "newest page must be unmounted");
+            ensure!(window.shot_element_bounds("work-item-2").is_some(), "all three jobs on the last page must render");
+            ensure!(window.shot_element_bounds("work-item-5002").is_none(), "newest page must be unmounted");
             Ok::<_, anyhow::Error>(())
         })??;
         self.update(cx, |view, _, cx| { view.open_work = saved_work; view.work_items_page = 0; cx.notify(); })?;

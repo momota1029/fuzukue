@@ -131,6 +131,7 @@ struct Client {
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
     work_details_page: usize,
+    work_overview: gpui_kit::ListState,
     chat_settings_open: bool,
     chat_models: Option<(String, Vec<fuzukue_server_protocol::WorkerModel>)>,
     chat_models_loading: bool,
@@ -193,6 +194,7 @@ impl Client {
             work_selection: None,
             work_items_page: 0,
             work_details_page: 0,
+            work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
             chat_settings_open: false,
             chat_models: None,
             chat_models_loading: false,
@@ -282,6 +284,7 @@ impl Client {
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_details_page = 0;
+        self.work_overview.reset(0);
         self.chat_settings_open = false;
         self.selected = None;
         self.selected_opening = None;
@@ -328,6 +331,7 @@ impl Client {
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_details_page = 0;
+        self.work_overview.reset(0);
         self.chat_settings_open = false;
         let work_id = id.clone();
         let work_tab = opening.clone();
