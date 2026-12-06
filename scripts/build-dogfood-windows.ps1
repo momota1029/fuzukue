@@ -20,27 +20,19 @@ $bin = [IO.Path]::GetFullPath($Destination)
 $null = New-Item -Force -ItemType Directory -Path $bin, $env:TEMP
 $env:CARGO_TARGET_DIR = Join-Path $root 'build-windows'
 $env:CARGO_INCREMENTAL = '0'
-$env:CARGO_PROFILE_DEV_DEBUG = '0'
 $env:RUST_FONTCONFIG_DLOPEN = '1'
 
 Push-Location -LiteralPath $Source
 try {
-    cargo.exe build --locked --offline -p fuzukue-server -p fuzukue-git-watch
+    cargo.exe build --locked --offline --release -p fuzukue-server -p fuzukue-git-watch
     if ($LASTEXITCODE) { throw "fuzukue-server or fuzukue-git-watch build failed ($LASTEXITCODE)" }
-    $clientProfile = @()
-    if ($ChannelBuild) {
-        # Use the SDK shader compiler and embed the shader bytes in the client.
-        $clientProfile = @('--config', 'profile.dev.package.gpui-pre-windows.debug-assertions=false')
-    }
-    cargo.exe build --locked --offline --manifest-path crates/fuzukue/Cargo.toml --features fuzukue-client --bin fuzukue-client @clientProfile
+    # The release profile compiles and embeds the Windows shaders using the SDK.
+    cargo.exe build --locked --offline --release --manifest-path crates/fuzukue/Cargo.toml --features fuzukue-client --bin fuzukue-client
     if ($LASTEXITCODE) { throw "fuzukue-client build failed ($LASTEXITCODE)" }
-    cargo.exe build --locked --offline -p toryo-core --bins
+    cargo.exe build --locked --offline --release -p toryo-core --bins
     if ($LASTEXITCODE) { throw "Toryo build failed ($LASTEXITCODE)" }
     foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo.exe', 'toryo-server.exe') {
-        Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug\$name") -Destination $bin
-    }
-    if (!$ChannelBuild) {
-        Write-Host "Keep the two HLSL files under $((Get-Location).Path)\vendor\gpui-pre-windows\src for the client renderer."
+        Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "release\$name") -Destination $bin
     }
 } finally {
     Pop-Location

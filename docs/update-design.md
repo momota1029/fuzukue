@@ -68,7 +68,7 @@ Git の dogfood 統合成功を契機に固定 commit の候補を作り、必�
 
 `toryo update` は利用者領域の bootstrap と、Windows x64・WSL/Linux x64 のネイティブ成果物を使う。bootstrap は各 OS で一度配置する。配布元はディレクトリまたは同じファイル構成を読み取り専用で返す HTTP(S) URL。Windows と WSL はそれぞれネイティブ領域へ取得し、共有フォルダを実行ファイルの置き場にしない。
 
-1. `scripts/build-update-linux.sh REPOSITORY SHA BUILD_ROOT TORYO` と `scripts/build-update-windows.ps1 -Repository REPOSITORY -Revision SHA -BuildRoot BUILD_ROOT -Toryo TORYO` を各 OS で実行する。両方が同じローカル `main` の first-parent 上の commit を指すようにする。Windows client の HLSL は SDK でコンパイルして組み込む。
+1. `scripts/build-update-linux.sh REPOSITORY SHA BUILD_ROOT TORYO` と `scripts/build-update-windows.ps1 -Repository REPOSITORY -Revision SHA -BuildRoot BUILD_ROOT -Toryo TORYO` を各 OS で実行する。両方が同じローカル `main` の first-parent 上の commit を指すようにする。各成果物は Cargo の release プロファイルでビルドする。Windows client の HLSL は SDK でコンパイルして組み込む。
 2. 公開機で一度だけ `toryo update keygen PRIVATE PUBLIC` を実行し、鍵をリポジトリや配布領域の外に保管する。各 OS の package を公開機に集約し、`toryo update publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE dogfood SEQUENCE PRIVATE` を実行する。公開時に commit と必須の成果物を照合し、release を配置してから署名済み channel manifest を置換する。
 3. 初回導入時に信頼経路で受け取った公開鍵を使い、各 OS で `toryo update init INSTALL FEED PUBLIC dogfood` を実行する。Dogfood では Windows の root・WSL の state ディレクトリそれぞれに `update-install` を置き、各 OS の bootstrap を `update-bootstrap/toryo.exe` または `update-bootstrap/toryo` に置く。既存の作業状態は従来のディレクトリに残す。
 4. `dogfood-windows.ps1 -Action Update` または次回起動前の自動確認が、まず WSL の Toryo、次に Windows の Toryo を呼ぶ。既定の配布元は各 OS 内の `update-feed`。同じ HTTP(S) 配布元を使う場合は Windows 側で `FUZUKUE_DOGFOOD_FEED` に URL を渡す。実行中は起動側の共有ロックが更新を保留し、更新のためにプロセスを終了させない。
