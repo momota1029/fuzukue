@@ -670,6 +670,27 @@ impl Runner {
             .is_some_and(|draft| !draft.action_pending && draft.error.is_none())).await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
+        self.key(cx, "escape")?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-memo")?;
+        self.wait(cx, "new memo opened", |view| view.active_tab
+            .and_then(|index| view.tabs[index].memo.as_ref()).is_some()).await?;
+        const MEMO: &str = "Release notes\n\nKeep the violet revision for the next review.";
+        let memo_id = self.update(cx, |view, _, cx| {
+            let tab = &view.tabs[view.active_tab.unwrap()];
+            let fuzukue_server_protocol::EditorTabTarget::Memo { memo_id } = &tab.opening.target else {
+                unreachable!("opened a memo")
+            };
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(MEMO.into()));
+            memo_id.clone()
+        })?;
+        self.key(cx, "ctrl-v")?;
+        self.wait(cx, "memo saved to server", |view| view.active_tab
+            .and_then(|index| view.tabs[index].memo.as_ref())
+            .is_some_and(|memo| memo.saved_text() == MEMO && !memo.saving)).await?;
+        ensure!(matches!(wire::command(address, &Request::GetMemo { memo_id }).await?,
+            Response::Memo { memo } if memo.text == MEMO));
+        self.capture(cx, "dogfood-memo-saved.png")?;
         Ok(())
     }
 

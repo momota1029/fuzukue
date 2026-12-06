@@ -1233,6 +1233,7 @@ impl Runner {
             view.edit_reviews.get(&reference).and_then(|state| state.preview.as_ref())
                 .is_some_and(|preview| preview.current_revision == edit.base.revision && preview.text == proposal.text)
         }).await?;
+        self.scroll_to_conversation_action(cx, &apply).await?;
         self.capture(cx, "conversation-edit-preview.png")?;
         let external = format!("Reviewer note.\n\n{original}");
         fs::write(&path, &external)?;
@@ -1248,6 +1249,7 @@ impl Runner {
             view.edit_reviews.get(&reference).and_then(|state| state.preview.as_ref())
                 .is_some_and(|preview| preview.text == expected && preview.conflicts.is_empty())
         }).await?;
+        self.scroll_to_conversation_action(cx, &apply).await?;
         self.click(cx, &apply)?;
         self.wait(cx, "the merged edit was saved through WriteDocument", |view| {
             view.edit_reviews.get(&reference).and_then(|state| state.notice.as_deref())
@@ -1270,6 +1272,14 @@ impl Runner {
             self.click(cx, &id)?;
         }
         Ok(())
+    }
+
+    async fn scroll_to_conversation_action(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        self.update(cx, |view, _, cx| {
+            view.scroll.scroll_to_bottom();
+            cx.notify();
+        })?;
+        self.wait_document_button(cx, id).await
     }
 
     async fn browse_toryo(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -1371,8 +1381,7 @@ async fn replay_close(
 ) -> Result<()> {
     let (first, _) = listener.accept().await?;
     let mut first = BufReader::new(first);
-    let mut close = String::new();
-    first.read_line(&mut close).await?;
+    let close = read_proxy_request(&mut first, server).await?;
     let request: Request = serde_json::from_str(&close)?;
     ensure!(matches!(request, Request::CloseEditorTab { .. }));
     let receipt = wire::command(server, &request).await?;
@@ -1387,8 +1396,7 @@ async fn replay_close(
 
     let (repeated, _) = listener.accept().await?;
     let mut repeated = BufReader::new(repeated);
-    let mut retry = String::new();
-    repeated.read_line(&mut retry).await?;
+    let retry = read_proxy_request(&mut repeated, server).await?;
     ensure!(
         close == retry,
         "Reconnect changed the close request ID or target"
@@ -1402,8 +1410,7 @@ async fn replay_close(
 
     let (list, _) = listener.accept().await?;
     let mut list = BufReader::new(list);
-    let mut line = String::new();
-    list.read_line(&mut line).await?;
+    let line = read_proxy_request(&mut list, server).await?;
     let request = serde_json::from_str(&line)?;
     ensure!(matches!(request, Request::ListEditorTabs));
     let mut snapshot = serde_json::to_vec(&wire::command(server, &request).await?)?;
@@ -1412,14 +1419,28 @@ async fn replay_close(
 
     let (fallback, _) = listener.accept().await?;
     let mut fallback = BufReader::new(fallback);
-    let mut line = String::new();
-    fallback.read_line(&mut line).await?;
+    let line = read_proxy_request(&mut fallback, server).await?;
     let request = serde_json::from_str(&line)?;
     ensure!(matches!(request, Request::RecordEditorTabUse { .. }));
     let mut response = serde_json::to_vec(&wire::command(server, &request).await?)?;
     response.push(b'\n');
     fallback.get_mut().write_all(&response).await?;
     Ok(())
+}
+
+async fn read_proxy_request(client: &mut BufReader<TcpStream>, server: SocketAddr) -> Result<String> {
+    let mut line = String::new();
+    ensure!(client.read_line(&mut line).await? > 0, "The client closed before sending a request");
+    if matches!(serde_json::from_str::<Request>(&line)?, Request::Hello { .. }) {
+        let mut target = BufReader::new(TcpStream::connect(server).await?);
+        target.get_mut().write_all(line.as_bytes()).await?;
+        let mut response = String::new();
+        ensure!(target.read_line(&mut response).await? > 0, "The fixture did not answer Hello");
+        client.get_mut().write_all(response.as_bytes()).await?;
+        line.clear();
+        ensure!(client.read_line(&mut line).await? > 0, "The client closed after Hello");
+    }
+    Ok(line)
 }
 
 pub(super) async fn create_memo(address: SocketAddr, key: &str) -> Result<EditorTab> {

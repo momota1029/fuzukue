@@ -25,3 +25,33 @@ The virtual History fixture found 12 mounted edit rows at the initial position. 
 - Baseline captures under `dogfood-evidence/baseline/` include `fuzukue-client-work-large.png` and `fuzukue-client-work-narrow.png`.
 - Right-area and popup captures under `dogfood-evidence/history/` include `fuzukue-client-references.png`, `fuzukue-client-inbox.png` and `fuzukue-client-notice.png`.
 - History captures under `dogfood-evidence/history/` include `dogfood-history-latest.png` and `dogfood-history-older-during-burst.png`.
+
+## Implemented behavior
+
+- The right rail has four icon-only switches. The selected area contains the reference browser, Progress, History or Inbox. The Inbox shows uploaded files and document-generation receipts. Transient notices overlay the view, stay visible for three seconds and fade over the next half-second. Unsaved-change confirmation stays actionable.
+- Progress uses open TODO cards and individual job cards. The estimate comes from reported milestone counts or a tool-reported plan. Pending and declined approvals stay on their job cards. Opening a detail view replaces the card list with that job's tool and allowed-command records.
+- History loads Git commits in 128-row pages from the default development environment. Paging pins the head used for the request so an advancing repository cannot shift offsets. The conversation's edit list follows the newest changes until the reader scrolls back. It records adapter-reported edits and supplements them on job completion from the saved output comparison.
+- The title bar exposes the sidebar, add menu, search, GitHub link and global settings. The chat overflow contains the permission and model controls. Changing the response model resets only that conversation's runtime mapping so the next turn reuses the stored transcript with the new model.
+- Folder bookmarks belong to the server. Development environments connect to an existing local service, an existing WSL bridge, or an SSH-reachable bridge. Folder bookmarks and environments remain available after reconnect. Server memos are shared across these environments. The response agent can look up memos by topic and read the saved text through the read-only memo tools.
+
+## Verification scope
+
+The Linux desktop scenarios use an isolated fixture. They exercise the menu and dialog paths without opening an external GitHub URL or connecting to a live Windows, WSL or remote development environment. Git History uses the configured default environment. Older installations may have only outcome summaries for earlier jobs. Changes with no adapter observation can be included as net file changes when a saved output is available. The history cannot reconstruct transient shell edits that leave the saved file unchanged.
+
+## Final English run
+
+`scripts/shot.sh --fuzukue-client` rendered 11 visible edit rows from 15,000 edits across 5,000 jobs. The initial draw took 26.4 ms. Projecting a burst of 1,500 edits and drawing with the oldest row anchored took 23.3 ms. The Progress fixture still uses 50 cards per page. At 5,000 synthetic active jobs, rendering the richer Progress cards took 67.5 ms initially and 45.6 ms for scroll and draw in that run.
+
+| Check | Capture under `dogfood-evidence/final-en/` |
+| --- | --- |
+| Right-area switching and popup placement | `fuzukue-client-references.png`, `fuzukue-client-inbox.png`, `fuzukue-client-notice.png` |
+| Progress and both approval states | `fuzukue-client-worker-milestone.png`, `dogfood-progress-pending.png`, `dogfood-progress-denied.png`, `dogfood-progress-job-detail.png` |
+| Virtual lists and stable scroll position | `dogfood-history-latest.png`, `dogfood-history-older-during-burst.png` |
+| Title actions and per-chat model selector | `dogfood-title-add-menu.png`, `dogfood-development-environment.png`, `dogfood-global-settings.png`, `dogfood-chat-model.png` |
+
+The Cargo workspace runner passed the `dogfood_` cases for model preferences, folder bookmarks, environment registration and Claude work observations. It also passed 50 `jobs::` cases and the response agent's memo reopen test. The English and Japanese client locale files have matching sets of 174 `fuzukue-client-*` keys.
+
+## Locale, memo and tab lifecycle runs
+
+- The English and Japanese client fixtures passed, including creation of a memo from the title-bar add menu, editing it in the client, and reading the same saved text through the server's `GetMemo` request. Captures are in `dogfood-evidence/memo-en/dogfood-memo-saved.png` and `dogfood-evidence/final-ja/dogfood-memo-saved.png`. The Japanese add menu is in `dogfood-evidence/final-ja/dogfood-title-add-menu.png`.
+- The tab lifecycle fixture passed its reconnect and replay checks, generated-file Inbox check, edit preview checks, offline memo recovery and client restart. The close replay proxy now forwards the protocol handshake before checking the request identity. The preview test scrolls the action into view with the new title-bar height. Captures are in `dogfood-evidence/tabs-final/dogfood-inbox-generated.png` and `dogfood-evidence/tabs-final/memo-after-client-restart.png`.
