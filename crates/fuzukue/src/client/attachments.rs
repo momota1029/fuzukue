@@ -273,11 +273,11 @@ impl Client {
         .detach();
     }
 
-    pub(super) fn load_transcript_images(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_transcript_images(&mut self, first_row: usize, cx: &mut Context<Self>) {
         let files = self
             .transcript
             .iter()
-            .flat_map(|transcript| &transcript.lines)
+            .flat_map(|transcript| transcript.lines.iter().skip(first_row))
             .flat_map(|line| &line.attachments)
             .filter(|file| file.is_image())
             .filter_map(|file| {
@@ -310,6 +310,13 @@ impl Client {
                 };
                 let _ = view.update(cx, |this, cx| {
                     if let Some(image) = preview {
+                        if let Some(transcript) = &this.transcript {
+                            for (row, line) in transcript.lines.iter().enumerate() {
+                                if line.attachments.iter().any(|attachment| attachment.id == file.id) {
+                                    this.scroll.remeasure_items(row..row + 1);
+                                }
+                            }
+                        }
                         this.attachment_images.insert(file.id, Some(image));
                         cx.notify();
                     } else {

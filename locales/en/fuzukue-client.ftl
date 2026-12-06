@@ -182,6 +182,7 @@ fuzukue-client-theme-light = Light
 fuzukue-client-theme-dark = Dark
 fuzukue-client-environments = Development environments
 fuzukue-client-github-unavailable = No GitHub repository is configured
-fuzukue-client-model-default = Use the server default
+fuzukue-client-use-default-model = Use server default ({ $model })
+fuzukue-client-models-loading = Loading model settings…
 
 fuzukue-client-worker-model = Worker model

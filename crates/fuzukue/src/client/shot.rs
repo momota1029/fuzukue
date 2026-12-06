@@ -15,7 +15,7 @@ use std::{
 use anyhow::{bail, ensure, Context as _, Result};
 use fuzukue_server_protocol::{EventBody, Request, Response};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _,
+    px, AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _,
     Keystroke, MouseDownEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
     WindowingModes,
 };
@@ -122,9 +122,10 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
-        self.click(cx, "title-main-menu")?;
-        ensure!(!self.update(cx, |view, _, _| view.sidebar_visible)?);
-        self.click(cx, "title-main-menu")?;
+        self.click(cx, "sidebar-search")?;
+        ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
+        self.click(cx, "search-tabs")?;
+        ensure!(!self.update(cx, |view, _, _| view.sidebar_search.visible)?);
         self.click(cx, "title-add")?;
         self.capture(cx, "dogfood-title-add-menu.png")?;
         self.click(cx, "add-environment-address")?;
@@ -289,6 +290,18 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
+        self.click(cx, "title-main-menu")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("open-tabs").is_some());
+            ensure!(window.shot_element_bounds("tab-0").is_some());
+            ensure!(window.shot_element_bounds("tab-1").is_some());
+            let title = window.shot_element_bounds("chat-title").context("Missing compact chat title")?;
+            ensure!(title.size.height <= px(24.));
+            ensure!(window.shot_element_bounds("right-area-switch").is_some());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dogfood-menu-tabs-visible.png")?;
 
         self.update(cx, |view, window, cx| {
             let input = &view.drafts[&review].input;
@@ -318,7 +331,19 @@ impl Runner {
                 .input
                 .update(cx, |input, cx| input.unmark_text(window, cx));
         })?;
-        self.key(cx, "ctrl-enter")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.send(window, cx);
+                ensure!(view.drafts[&review].post.as_ref().is_some_and(|post| post.sending));
+                ensure!(view.transcript.as_ref().is_some_and(|t| !t.active));
+                Ok::<_, anyhow::Error>(())
+            })?;
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("chat-status").is_some(),
+                "Sending must show an activity indicator before the server can reply");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-thinking-before-reply.png")?;
 
         let initial_reply = format!("Fixture reply: {REVIEW}");
         self.wait(cx, "first reply delta", |view| {
@@ -681,20 +706,33 @@ impl Runner {
         self.capture(cx, "fuzukue-client-worker-outcome.png")?;
         self.click(cx, "work-close")?;
         self.capture(cx, "fuzukue-client-job-completed.png")?;
+        if std::env::var_os("FUZUKUE_SHOT_LONG_CONVERSATION").is_some() {
+            self.conversation_baseline(cx)?;
+        }
         self.click(cx, "chat-settings")?;
         self.wait(cx, "configured chat models", |view| view.chat_settings_open
-            && view.chat_models.as_ref().is_some_and(|(front, _)| front == "fixture-model")).await?;
+            && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|models| models.current() == "fixture-model" && models.choices.is_some())).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
-        self.click(cx, "chat-front-model")?;
+        self.click(cx, "chat-model-1")?;
+        self.wait(cx, "model selection saved", |view| {
+            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
+        }).await?;
         self.capture(cx, "dogfood-chat-model.png")?;
-        self.click(cx, "confirm-chat-model")?;
-        self.wait(cx, "model selection saved", |view| view.drafts.get(&delegated)
-            .is_some_and(|draft| !draft.action_pending && draft.error.is_none())).await?;
+        ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: delegated.clone() }).await?,
+            Response::ConversationModel { model: Some(model), .. } if model == "fixture-consult"));
+        ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,
+            Response::ConversationModel { model: None, .. }));
+        self.click(cx, "chat-model-default")?;
+        self.wait(cx, "model reset to default", |view| {
+            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|models| models.model.is_none())
+        }).await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         self.key(cx, "escape")?;
-        self.click(cx, "title-add")?;
-        self.click(cx, "new-memo")?;
+        self.click(cx, "sidebar-new-memo")?;
         self.wait(cx, "new memo opened", |view| view.active_tab
             .and_then(|index| view.tabs[index].memo.as_ref()).is_some()).await?;
         const MEMO: &str = "Release notes\n\nKeep the violet revision for the next review.";
@@ -876,6 +914,115 @@ impl Runner {
         self.update(cx, |view, _, cx| {
             view.transcript.as_mut().unwrap().work_details = saved_details;
             view.work_details_page = 0;
+            cx.notify();
+        })?;
+        Ok(())
+    }
+
+    fn conversation_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::{Event, EventBody};
+
+        const ROWS: usize = 5_000;
+        const FRAMES: usize = 9;
+        let (saved_transcript, saved_scroll) = self.update(cx, |view, _, cx| {
+            let mut transcript = super::Transcript::default();
+            for pair in 0..ROWS / 2 {
+                transcript.apply(Event {
+                    cursor: (pair * 2 + 1) as u64,
+                    body: EventBody::UserMessage {
+                        client_request_id: format!("message-{pair}"),
+                        text: format!("Review heading {pair} and the related notes."),
+                        attachments: Vec::new(),
+                    },
+                });
+                transcript.apply(Event {
+                    cursor: (pair * 2 + 2) as u64,
+                    body: EventBody::ReplyDelta {
+                        text: format!("### Review {pair}\n\n{}", "Paragraph with **details**.\n\n".repeat(pair % 5 + 1)),
+                        document_edit: None,
+                    },
+                });
+            }
+            let saved = view.transcript.replace(transcript);
+            let scroll = std::mem::replace(&mut view.scroll,
+                gpui_kit::ListState::new(ROWS, gpui_kit::ListAlignment::Top, px(160.))
+                    .with_uniform_item_height(px(72.)));
+            view.scroll.set_follow_mode(gpui_kit::FollowMode::Tail);
+            cx.notify();
+            (saved, scroll)
+        })?;
+        let mut times = Vec::with_capacity(FRAMES);
+        cx.update_window(self.handle, |_, window, cx| {
+            let start = Instant::now();
+            window.draw(cx).clear(cx);
+            eprintln!("conversation {ROWS} rows, initial draw: {:?}", start.elapsed());
+            for frame in 0..FRAMES {
+                let start = Instant::now();
+                self.view.update(cx, |view, cx| {
+                    let cursor = view.transcript.as_ref().unwrap().cursor + 1;
+                    let event = Event {
+                        cursor,
+                        body: EventBody::ReplyDelta {
+                            text: format!("\n\nStreaming paragraph {frame}."),
+                            document_edit: None,
+                        },
+                    };
+                    view.apply_transcript_event(event, cx);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                times.push(start.elapsed());
+            }
+        })?;
+        times.sort_unstable();
+        eprintln!("conversation {ROWS} rows, {FRAMES} streamed paragraphs median update and draw: {:?}", times[FRAMES / 2]);
+        cx.update_window(self.handle, |_, window, cx| {
+            ensure!(window.shot_element_bounds("conversation-row-4999").is_some());
+            ensure!(window.shot_element_bounds("conversation-row-0").is_none());
+            let stats = self.view.read(cx).scroll.frame_stats();
+            eprintln!("conversation rows laid out: {}, painted: {}", stats.laid_out, stats.painted);
+            ensure!(stats.laid_out > 0 && stats.laid_out <= 48);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "conversation-5000-tail.png")?;
+        let anchor = gpui_kit::ListOffset { item_ix: 2500, offset_in_item: px(0.) };
+        self.update(cx, |view, _, cx| {
+            view.scroll.pause_following_tail();
+            view.scroll.scroll_to(anchor);
+            cx.notify();
+        })?;
+        self.capture(cx, "conversation-5000-earlier.png")?;
+        self.update(cx, |view, _, cx| {
+            let cursor = view.transcript.as_ref().unwrap().cursor + 1;
+            view.apply_transcript_event(Event {
+                cursor,
+                body: EventBody::UserMessage {
+                    client_request_id: "new-tail-message".into(),
+                    text: "A new message at the end.".into(),
+                    attachments: Vec::new(),
+                },
+            }, cx);
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(self.view.read(cx).scroll.logical_scroll_top() == anchor);
+            ensure!(window.shot_element_bounds("conversation-row-2500").is_some());
+            ensure!(window.shot_element_bounds("conversation-row-5000").is_none());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| {
+            view.scroll.set_follow_mode(gpui_kit::FollowMode::Tail);
+            cx.notify();
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("conversation-row-5000").is_some());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.update(cx, |view, _, cx| {
+            view.transcript = saved_transcript;
+            view.scroll = saved_scroll;
             cx.notify();
         })?;
         Ok(())

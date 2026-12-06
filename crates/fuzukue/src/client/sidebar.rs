@@ -23,10 +23,9 @@ use super::{
 const CHAT: &[u8] = include_bytes!("../../assets/icons/message-square.svg");
 const PAPER: &[u8] = include_bytes!("../../assets/icons/file-text.svg");
 const FILE: &[u8] = include_bytes!("../../assets/icons/file-pen-line.svg");
-#[cfg(test)]
 const NEW_CHAT: &[u8] = include_bytes!("../../assets/icons/sidebar-chat-plus.svg");
-#[cfg(test)]
 const NEW_MEMO: &[u8] = include_bytes!("../../assets/icons/sidebar-paper-plus.svg");
+const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
 const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
 const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
@@ -313,6 +312,16 @@ impl Client {
         )
     }
 
+    fn sidebar_tool(&self, id: &'static str, key: &str, data: &'static [u8]) -> Button {
+        let label = self.locale.text(key);
+        Button::new(id)
+            .ghost()
+            .size(px(TOUCH_SIZE))
+            .icon(icon(data).with_size(px(22.)))
+            .tooltip(label)
+            .accessibility_label(label)
+    }
+
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sidebar = theme.sidebar;
@@ -324,7 +333,15 @@ impl Client {
             .bg(sidebar)
             .border_r_1()
             .border_color(border)
-
+            .child(h_flex().px_2()
+                .child(self.sidebar_tool("sidebar-new-chat", "fuzukue-client-new-thread", NEW_CHAT)
+                    .disabled(self.tab_busy || self.fetching || self.close_request.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.create_thread(window, cx))))
+                .child(self.sidebar_tool("sidebar-new-memo", "fuzukue-client-new-memo", NEW_MEMO)
+                    .disabled(!self.tabs_available())
+                    .on_click(cx.listener(|this, _, window, cx| this.create_memo(window, cx))))
+                .child(self.sidebar_tool("sidebar-search", "fuzukue-client-search", SEARCH)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))))
             .child(
                 v_flex()
                     .id("open-tabs")

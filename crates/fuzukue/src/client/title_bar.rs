@@ -46,9 +46,7 @@ impl Client {
                     IconName::Menu,
                     include_bytes!("../../assets/icons/menu.svg"),
                 )
-                .selected(self.sidebar_visible)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.sidebar_visible = !this.sidebar_visible;
                     this.title_add_open = false;
                     cx.notify();
                 })),
@@ -77,11 +75,12 @@ impl Client {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
             .child(
-                Button::new("title-github")
-                    .ghost()
-                    .small()
-                    .label("GitHub")
-                    .tooltip(self.locale.text("workbench-open-on-github"))
+                title_icon(
+                    "title-github",
+                    self.locale.text("workbench-open-on-github"),
+                    IconName::GitBranch,
+                    include_bytes!("../../assets/icons/git-branch.svg"),
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.open_github(cx))),
             )
             .child(
@@ -429,57 +428,6 @@ impl Client {
             });
         })
         .detach();
-    }
-
-    pub(super) fn open_model_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected.clone() else {
-            return;
-        };
-        let locale = self.locale;
-        let view = cx.weak_entity();
-        let model = self
-            .chat_models
-            .as_ref()
-            .map(|(front, _)| front.clone())
-            .unwrap_or_default();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(model)
-                .placeholder(locale.text("fuzukue-client-model-default"))
-        });
-        window.open_dialog(cx, move |dialog, _, _| {
-            let model = input.clone();
-            let view = view.clone();
-            let thread = thread.clone();
-            dialog
-                .title(locale.text("fuzukue-client-front-model"))
-                .w(px(380.))
-                .child(Input::new(&input))
-                .footer(
-                    h_flex().justify_end().child(
-                        Button::new("confirm-chat-model")
-                            .primary()
-                            .label(locale.text("fuzukue-client-document-save"))
-                            .on_click(move |_, window, cx| {
-                                let entered = model.read(cx).value().trim().to_owned();
-                                let model = (!entered.is_empty()).then_some(entered);
-                                let _ = view.update(cx, |this, cx| {
-                                    this.action(
-                                        thread.clone(),
-                                        Request::SetConversationModel {
-                                            thread_id: thread.clone(),
-                                            model,
-                                        },
-                                        None,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                                window.close_dialog(cx);
-                            }),
-                    ),
-                )
-        });
     }
 }
 

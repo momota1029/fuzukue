@@ -34,7 +34,11 @@ impl Connection {
             stream: BufReader::new(stream),
             peer: None,
         };
-        let offer = Hello::local(&[negotiation::DOCUMENT_EVENTS, negotiation::DURABLE_REPLAY]);
+        let offer = Hello::local(&[
+            negotiation::DOCUMENT_EVENTS,
+            negotiation::DURABLE_REPLAY,
+            negotiation::CONVERSATION_MODEL_CHOICES,
+        ]);
         match connection
             .exchange(&Request::Hello {
                 offer: offer.clone(),
