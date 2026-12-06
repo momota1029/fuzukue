@@ -78,9 +78,14 @@ def codex_fixture():
             memory = configured.pop("fuzukue_memory")
             assert memory["enabled"] is True
             assert memory["url"].startswith("http://127.0.0.1:")
-            assert {"memory_save", "memory_list", "memory_read", "memory_update",
-                    "memory_delete", "memory_condense", "memory_restore", "delegate", "list_jobs",
-                    "job_status", "message_worker", "answer_worker", "cancel_job"} == set(memory["tools"])
+            expected_tools = {
+                "memory_save", "memory_list", "memory_read", "memory_update",
+                "memory_delete", "memory_condense", "memory_restore",
+                "delegate", "list_jobs", "job_status", "message_worker", "answer_worker", "cancel_job",
+                "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
+                "consult",
+            }
+            assert set(memory["tools"]) == expected_tools, sorted(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
