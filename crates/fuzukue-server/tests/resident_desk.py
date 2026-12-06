@@ -80,8 +80,8 @@ def codex_fixture():
             assert memory["url"].startswith("http://127.0.0.1:")
             expected_tools = {
                 "memory_save", "memory_list", "memory_read", "memory_update",
-                "memory_delete", "memory_condense", "memory_restore",
-                "delegate", "list_jobs", "job_status", "message_worker", "answer_worker", "cancel_job",
+                "memory_delete", "memory_condense", "memory_restore", "memo_read", "memo_search",
+                "delegate", "list_jobs", "job_status", "message_worker", "answer_worker", "cancel_job", "push",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult",
             }
@@ -335,8 +335,10 @@ project_model = "fixture-worker"
         config.write_text(text)
         (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
         fixture = home / "mock-codex"
+        fixture_log = home / "codex-fixture.log"
         fixture.write_text(
-            "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--fixture"]) + "\n"
+            "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--fixture"])
+            + " 2>>" + shlex.quote(str(fixture_log)) + "\n"
         )
         fixture.chmod(0o700)
         process = None
@@ -495,6 +497,10 @@ project_model = "fixture-worker"
             events = list(replay(address, approval_thread, cursor - 1, terminal))
             assert events[-1]["outcome"] == "failed", events
             assert sum(row["type"] == "approval" for row in events) == 1, events
+        except Exception:
+            if fixture_log.exists():
+                print(fixture_log.read_text(), file=sys.stderr, end="")
+            raise
         finally:
             stop()
 

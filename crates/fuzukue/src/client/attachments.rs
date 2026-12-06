@@ -31,12 +31,15 @@ pub(super) struct Attachments {
 }
 
 pub(super) struct PendingFile {
-    token: u128,
+    pub(super) token: u128,
     name: String,
     pub(super) stored: Option<Attachment>,
     thumbnail: Option<Arc<Image>>,
+    source: Source,
+    pub(super) error: Option<String>,
 }
 
+#[derive(Clone)]
 enum Source {
     Path(PathBuf),
     Clipboard(Image),
@@ -148,6 +151,8 @@ impl Client {
                     name: name.clone(),
                     stored: None,
                     thumbnail: None,
+                    source: source.clone(),
+                    error: None,
                 });
                 (token, name, source)
             })
@@ -159,10 +164,35 @@ impl Client {
             cx.notify();
             return;
         }
+        self.upload_files(thread, queued, cx);
+    }
+
+    fn retry_file(&mut self, thread: String, token: u128, cx: &mut Context<Self>) {
+        let draft = self.drafts.get_mut(&thread).expect("attachment draft");
+        if draft.post.as_ref().is_some_and(|post| post.sending) {
+            return;
+        }
+        let Some(file) = draft.attachments.pending.iter_mut().find(|file| file.token == token) else {
+            return;
+        };
+        if file.error.take().is_none() {
+            return;
+        }
+        let queued = vec![(token, file.name.clone(), file.source.clone())];
+        self.upload_files(thread, queued, cx);
+    }
+
+    fn upload_files(
+        &mut self,
+        thread: String,
+        queued: Vec<(u128, String, Source)>,
+        cx: &mut Context<Self>,
+    ) {
         let address = self.address;
+        let locale = self.locale.clone();
         cx.spawn(async move |view, cx| {
             for (token, name, source) in queued {
-                let result = send_file(address, &thread, name, source).await;
+                let result = send_file(address, &thread, name, source, &locale).await;
                 let _ = view.update(cx, |this, cx| {
                     let draft = this.drafts.get_mut(&thread).expect("attachment draft");
                     let pending = &mut draft.attachments.pending;
@@ -179,10 +209,8 @@ impl Client {
                             }
                         }
                         Err(error) => {
-                            if let Some(index) = pending.iter().position(|file| file.token == token)
-                            {
-                                let file = pending.remove(index);
-                                draft.error = Some(format!("{} · {error}", file.name));
+                            if let Some(file) = pending.iter_mut().find(|file| file.token == token) {
+                                file.error = Some(format!("{error:#}"));
                             }
                         }
                     }
@@ -369,11 +397,14 @@ impl Client {
         let uploading = self.locale.text("fuzukue-client-uploading");
         let remove = self.locale.text("fuzukue-client-remove-attachment");
         let border = cx.theme().border;
+        let danger = cx.theme().danger;
+        let retry = self.locale.text("fuzukue-client-retry-attachment");
         h_flex()
             .gap_2()
             .flex_wrap()
             .children(draft.attachments.pending.iter().map(|file| {
                 let thread = thread.to_owned();
+                let retry_thread = thread.clone();
                 let token = file.token;
                 h_flex()
                     .gap_1()
@@ -390,9 +421,22 @@ impl Client {
                             .text_sm()
                             .child(file.name.clone()),
                     )
-                    .when(file.stored.is_none(), |row| {
+                    .when(file.stored.is_none() && file.error.is_none(), |row| {
                         row.child(div().text_xs().child(uploading))
                     })
+                    .children(file.error.as_ref().map(|error| {
+                        div().max_w(px(300.)).text_xs().text_color(danger).child(error.clone())
+                    }))
+                    .when(file.error.is_some(), |row| row.child(
+                        Button::new(format!("retry-attachment-{token}"))
+                            .label(retry)
+                            .ghost()
+                            .xsmall()
+                            .disabled(locked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.retry_file(retry_thread.clone(), token, cx);
+                            })),
+                    ))
                     .child(
                         Button::new(format!("detach-{token}"))
                             .label("×")
@@ -520,16 +564,14 @@ async fn send_file(
     thread: &str,
     name: String,
     source: Source,
+    locale: &fuzukue_i18n::Locale,
 ) -> Result<(Attachment, Option<Arc<Image>>)> {
     match source {
         Source::Path(path) => {
             let mut file = smol::fs::File::open(&path).await?;
             let metadata = file.metadata().await?;
             ensure!(metadata.is_file(), "Select a file");
-            ensure!(
-                metadata.len() <= MAX_ATTACHMENT_SIZE,
-                "Files must be 50 MiB or smaller"
-            );
+            check_upload_size(metadata.len(), locale)?;
             let mut header = vec![0; metadata.len().min(32) as usize];
             file.read_exact(&mut header).await?;
             let media_type = media_type(&name, &header);
@@ -558,10 +600,7 @@ async fn send_file(
                 Ok::<_, anyhow::Error>(out.into_inner())
             })
             .await?;
-            ensure!(
-                png.len() as u64 <= MAX_ATTACHMENT_SIZE,
-                "Files must be 50 MiB or smaller"
-            );
+            check_upload_size(png.len() as u64, locale)?;
             let file = upload(
                 address,
                 thread,
@@ -577,6 +616,16 @@ async fn send_file(
             Ok((file, preview))
         }
     }
+}
+
+fn check_upload_size(size: u64, locale: &fuzukue_i18n::Locale) -> Result<()> {
+    if size > MAX_ATTACHMENT_SIZE {
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("size", format!("{size} B"));
+        args.set("limit", format!("{} MiB", MAX_ATTACHMENT_SIZE / (1024 * 1024)));
+        anyhow::bail!("{}", locale.format("fuzukue-client-attachment-too-large", &args));
+    }
+    Ok(())
 }
 
 fn media_type(name: &str, header: &[u8]) -> &'static str {

@@ -771,6 +771,28 @@ impl Runner {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;
 
+        // An oversized file stays in the composer with its failure reason.
+        let oversized_dir = tempfile::tempdir()?;
+        let oversized = oversized_dir.path().join("oversized.png");
+        std::fs::File::create(&oversized)?.set_len(fuzukue_server_protocol::MAX_ATTACHMENT_SIZE + 1)?;
+        self.update(cx, |view, _, cx| view.queue_paths(thread.clone(), vec![oversized.clone()], cx))?;
+        self.wait(cx, "oversized attachment error", |view| {
+            view.drafts[&thread].attachments.pending.first().is_some_and(|file| {
+                file.stored.is_none() && file.error.as_deref().is_some_and(|error| error.contains("50 MiB"))
+            })
+        }).await?;
+        ensure!(oversized.exists(), "original file was removed");
+        self.capture(cx, "attachments-oversized.png")?;
+        let token = self.update(cx, |view, _, _| view.drafts[&thread].attachments.pending[0].token)?;
+        self.click(cx, &format!("retry-attachment-{token}"))?;
+        self.wait(cx, "oversized attachment retry error", |view| {
+            view.drafts[&thread].attachments.pending.first()
+                .is_some_and(|file| file.token == token && file.error.is_some())
+        }).await?;
+        self.click(cx, &format!("detach-{token}"))?;
+        ensure!(self.update(cx, |view, _, _| view.drafts[&thread].attachments.pending.is_empty())?,
+            "the failed attachment could not be removed");
+
         let mut png = Cursor::new(Vec::new());
         let image = image::RgbImage::from_fn(240, 140, |x, y| {
             if (x as i32 - 120).pow(2) + (y as i32 - 70).pow(2) <= 44 * 44 {
@@ -790,15 +812,20 @@ impl Runner {
         smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-composer.png")?;
         self.click(cx, "send")?;
-        self.wait(cx, "image-only message", |view| {
+        if let Err(error) = self.wait(cx, "image-only message", |view| {
             view.transcript.as_ref().is_some_and(|transcript| !transcript.active &&
                 transcript.lines.iter().any(|line| line.text.is_empty() && line.attachments.len() == 1)
                 && transcript.lines.iter().any(|line| line.text == "Attachments received."))
+        }).await {
+            let history = wire::command(address, &Request::GetThread { thread_id: thread.clone() }).await;
+            return Err(error.context(format!("Fixture server history: {history:?}")));
+        }
+        self.click(cx, "sidebar-new-chat")?;
+        self.wait(cx, "another conversation selected", |view| {
+            view.selected.as_ref().is_some_and(|selected| selected != &thread)
         }).await?;
-        self.update(cx, |view, window, cx| {
-            view.attachment_images.clear();
-            view.open_conversation(thread.clone(), window, cx);
-        })?;
+        self.update(cx, |view, _, _| view.attachment_images.clear())?;
+        self.find_thread(cx, &thread).await?;
         self.wait(cx, "image materialized from server history on reconnect", |view| {
             view.transcript.as_ref().is_some_and(|transcript| {
                 transcript.lines.iter().flat_map(|line| &line.attachments).any(|file| {
