@@ -1,12 +1,16 @@
 # 新スタックのファイルベース自動更新設計
 
-本書は実装前の設計である。対象は fuzukue-server、fuzukue-client、toryo、fuzukue-git-watch と、Windows、WSL、macOS、Linux の利用者単位の導入環境。T307 の更新サーバ構想は、完成したビルド成果物を置く配布元と各環境からの pull として扱う。配布元は共有ディレクトリでもファイル取得サービスでもよい。ビルドホストから実行中の利用者環境へコマンドを送らない。
+本書は実装前の設計である。対象は fuzukue-server、fuzukue-client、toryo、fuzukue-git-watch と、Windows、WSL、Linux、将来の macOS の利用者単位の導入環境。T307 の更新サーバ構想は、完成済み成果物の配布と各環境からの pull として扱う。ビルドホストから利用者環境へ実行命令を送らない。Git 統合と release 公開は別操作である。
 
-各プロセスは独立して更新する。server の更新で toryo の作業を失わない。旧 [self_update](../crates/secretaire/src/self_update.rs) の drain、投入記録、候補の健康確認という考え方は参考にするが、新スタックに実装済みとはみなさない。Git 統合とリリース公開は別の操作とする。
+各プロセスは独立して更新し、server の更新で toryo の作業を失わない。旧 [self_update](../crates/secretaire/src/self_update.rs) の drain と投入記録は参考にするが、新スタックに実装済みとはみなさない。中心となる保証は、人が簡単に直前版へ戻せることである。
 
-## 公開物と信頼
+## ビルドと配布の推奨案
 
-チャネルごとの公開点は一つの manifest とし、完成済みの不変 release を指す。
+固定 commit から OS ごとにネイティブ環境でビルド・試験する。Windows x64 は手元の Windows、Linux/WSL x64 は手元の Linux または WSL で作る。WSL は Linux 成果物を使う別の導入先である。将来の macOS arm64 は手元の Apple Silicon Mac 上で作り、試験する。クロスビルドは補助には使えるが、GUI、ネイティブ依存や実行時の動作を対象 OS で確かめる必要があるため、唯一の公開経路にはしない。該当機がない、停止中、またはビルドに失敗した場合はその対象を完成扱いにしない。
+
+推奨する正本は、ビルド成果物を集約するマシン上のユーザー所有ディレクトリであり、そこから fuzukue-server が既存の認証済み接続を通じて読み取り配信する。各 OS のビルド結果を固定 commit と対象情報付きで集約し、公開担当が検証してから server の配布領域に置く。ビルドホストのローカルディレクトリだけでは他機から到達できず、共有同期フォルダだけでは未同期・部分同期を公開完了と誤認しやすい。同期フォルダは集約の運搬手段に限り、server に完成物が揃ってから公開する。server が停止中や接続不能なら各機は現行版で動き、復帰時に再取得する。配布機そのものの更新・復旧にも、ローカルに保持した launcher と旧版を使い、配信の可用性に依存しない。
+
+チャネルの公開点は一つの manifest とし、完成済みの不変 release を指す。
 
 ```text
 channels/{dogfood,stable}/manifest.json
@@ -14,50 +18,48 @@ releases/<release-id>/manifest.json
 releases/<release-id>/artifacts/<component>/<os>-<arch>/<archive>
 ```
 
-release manifest は schema version、単調増加する channel sequence、release ID/version、ビルド元 commit、各 component・OS・architecture の archive の相対パス・サイズ・SHA-256、通信路ごとの protocol version を持つ。channel manifest は release ID、hash、sequence と署名を持つ。WSL は Linux 成果物を使う独立した導入先とする。必要な成果物がない release は公開しない。
+release manifest は schema version、release ID/version、ビルド元 commit、各 component・OS・architecture の archive の相対パス・サイズ・SHA-256、通信路ごとの protocol version を持つ。channel manifest は release ID、release manifest の hash、単調増加する channel sequence と署名を持つ。対象ごとの entry を同じ形式にするため、後から macOS arm64 を追加しても形式は変えない。公開対象の component と platform の組は release ごとに明示し、現在の必須対象である Windows x64 と Linux x64 の必要な成果物が揃うまでは channel を進めない。未対応の組は適用せず理由を示す。
 
-ビルドホストは commit を固定してビルド・試験し、一時領域で成果物と manifest を完成させる。検証後に不変 release を置き、最後に channel manifest を原子的に置換する。取得側は信頼済み公開鍵で署名を確認し、sequence の巻き戻し、ID の内容差し替え、hash 不一致を拒否する。パス逸脱や archive 展開先の逸脱も拒否する。hash だけでは配布元を認証できない。
+各ビルドは一時領域で完成させ、集約後に対象・commit・サイズ・hash を検証する。配布側は不変 release を先に置き、最後に channel manifest を原子的に置換する。取得側は署名、release manifest の hash、正確な component・OS・architecture、archive のサイズと hash を検証し、パスや展開先の逸脱、同一 ID の内容差し替え、channel sequence の巻き戻しを拒否する。hash だけでは配布元を認証できない。各機は自分に必要な archive のみ接続経由で取得してローカルに展開する。
 
-## 検出、切替、復旧
+署名用秘密鍵はビルドマシンのユーザー保護領域で生成・保管し、リポジトリには置かない。初回手動導入時に信頼する公開鍵を updater に組み込む。鍵の更新は旧鍵と新鍵の両方で署名した release により新公開鍵を導入する。秘密鍵喪失時など通常の二重署名ができない場合は、自動的に別鍵を信頼せず、本人が信頼経路を使って手動で再導入する。
 
-各 OS ユーザーの常駐 supervisor が起動時と定期的に manifest を確認し、必要な成果物をユーザー所有領域に取得・検証する。通知は早期検出の補助とし、poll で取りこぼしを回復する。supervisor 自身も versioned artifact とし、小さな安定 launcher が安全な起動時に切り替える。Windows、WSL、macOS、Linux ともユーザー領域で動かし、管理者権限やシステムサービスを要しない。GUI が閉じても server と toryo は独立して動き、OS 停止中の更新は次の起動時に再開する。
+Windows と WSL は互いの実行ファイルや権限を共有せず、それぞれのユーザー領域に取得・展開する。Windows は Windows 側のユーザー所有ローカル領域、WSL は Linux 側のユーザー所有 filesystem を使い、OS 境界を越えたパス変換、実行権限、ロックや原子的 rename に依存しない。配布接続で bytes を渡し、各側で検証する。ビルドや導入に必要なツールは各環境に事前に用意するが、インストール済み Dogfood の実行・更新・復帰は管理者権限や昇格を要しない。
 
-同一ボリュームの `versions/<release-id>/` に展開し、共有ロックと耐障害 journal で二重更新や中断を扱う。実行中ファイルは上書きせず、対象 component が idle になってから launcher が current 参照を原子的に交換する。旧版は健康確認が終わるまで保持する。新規仕事の受付を止めるか永続キューに保留し、実行中の turn、worker、同期、外部操作と結果の記録を終えてから切り替える。未保存編集や送信中操作も保護する。安全な idle が分からない場合は更新を保留し、理由を表示する。待機上限で作業を kill しない。
+## 切替と人による復帰
 
-起動後は期待する release ID、準備完了、必要なローカル接続と protocol を確認する。client は UI 起動完了も確認する。失敗または時間切れなら新規仕事を受ける前に候補を止め、旧参照へ戻し、旧版の健康を確認する。失敗 release は自動再試行から外す。旧版も起動できなければ停止状態と理由を表示する。PID やポートだけでプロセス所有者を推定せず、競合先を強制終了しない。
+各 OS ユーザーの supervisor が起動時と定期的に manifest を確認する。通知は早期検出の補助とし、poll で取りこぼしを回復する。supervisor 自身も versioned artifact とし、ユーザー領域の小さな安定 launcher が切り替える。GUI が閉じても server と toryo は独立して動き、OS 停止中の更新は次回起動時に再開する。
+
+同一ローカル filesystem の `versions/<release-id>/` に並べて展開し、共有ロックと耐障害 journal で二重更新や中断を扱う。実行中ファイルは上書きせず、対象 component が idle になってから launcher が current 参照を原子的に交換する。新規仕事を止めるか永続キューに保留し、実行中の turn、worker、同期、外部操作と結果の記録を終えてから切り替える。未保存編集や送信中操作も保護する。安全な idle が分からない場合は理由を表示して保留し、待機上限で作業を kill しない。
+
+各 component は現在版と直前版を並存させ、次の版への切替が完了して直前版が入れ替わるまで旧版を削除しない。全体復帰用に、更新前の各 component の版の組を journal に記録し、その組を構成する版も保持する。手動復帰後は復帰先を current とし、再更新によって新しい直前版が確定するまで復帰前の版も保持する。通常は component ごとに二版と全体復帰用の組で済むが、参照が重ならなければ二版を超える。未参照の古い版と検証済み archive のキャッシュは切替完了後に削除できる。空き容量不足なら保持対象を削らず更新を保留する。配布側は公開中 release に加え、サポート対象の環境が protocol の段階移行に必要とする中間 release を保持し、不要と確認できたものだけ削除する。
+
+利用者には client 上に現在版・直前版・保留理由と「この component を戻す」「全体を戻す」を表示する。対応する一コマンドの操作として、例えば `fuzukue-update revert <component>` と `fuzukue-update revert --all` を用意し、使い方を導入手順に記す。全体復帰は記録した更新前の組へ互換性を確認しながら安全な順に戻す。どちらも同じ drain と journal を使い、途中で中断しても再開できる。client や server が起動しなくてもローカル launcher のコマンドで復帰できる。実行先の各マシンで操作し、別機の状態も含む全体復帰は対象機ごとに指示・進捗を表示し、オフライン機は復帰後に適用する。復帰を自動更新が直ちに上書きしないよう、その release の再適用は利用者が再開するまで保留する。
+
+便宜上の最小限の安全網として、新版が起動して期待する version hello を完了できなければ旧参照に戻す。これは機能の健全性や利用者の受入を判定する基準ではない。起動後に問題が見つかっても人が上記操作で戻せる。起動失敗 release は自動再試行から外し、旧版も起動できなければ停止状態と理由を表示する。PID やポートだけで所有者を推定せず、競合先を強制終了しない。
+
+永続状態は旧版が読めるよう保ち、破壊的な移行を行わない。復帰時にバックアップで新しい利用者変更を上書きしない。既存 Dogfood は現在の状態を保持したまま、updater 部分を一度だけ手動で導入し、現行版を初期 current として登録する。以後の更新と復帰を supervisor 管理に移す。
 
 ## protocol 互換性と更新順
 
-隣接する接続ごとに互換性を保証する: toryo↔server、server↔client。各側は相手の直前 protocol version（少なくとも N-1）を受け入れる。したがって隣接 component の protocol 世代差は最大 1 とし、N と N-1 の組は通信できる。これを許容 skew window とする。release 番号の差ではなく、manifest に記録した protocol version で判定する。
+隣接する toryo↔server、server↔client は各側が相手の直前 protocol version（少なくとも N-1）を受け入れる。隣接 component の許容差は protocol 世代で最大 1 とし、release 番号ではなく manifest の protocol version で判定する。
 
-通常の適用順は toryo、server、client。切替は component ごとに完了・健康確認してから次へ進め、複数 component の同時切替はしない。更新の合間は新旧が一世代差なので接続を維持できる。client を先に更新した場合も、旧 server が直前 protocol を受け入れる範囲なら通信を継続できる。ただし通常順に戻す。隣接相手との protocol 差が 1 を超える場合は切替を始めない。必要な中間 release を順に適用して一世代ずつ進める。中間版を入手できない、または互換を証明できない場合は現行版を維持し、更新を保留する。
+通常の適用順は toryo、server、client とし、component ごとに切り替える。隣接相手との差が 1 を超える場合は始めず、必要な中間 release を順に適用する。中間版がない、または互換を証明できない場合は現行版を維持する。単一 component の復帰も隣接相手との互換を確認し、差が窓を超える場合は安全に接続を止め、全体復帰または互換する中間版を案内する。全体復帰は記録した組を目標に依存関係を確認し、途中の組も互換となる順に実行する。順序を安全に決められなければ停止し理由を示す。配布 manifest の sequence は復帰で巻き戻さず、ローカルの保持済み版を明示的に選ぶ。
 
-rollback は直前の健康な release に戻す。隣接相手が一世代進んでいても旧版が N-1 を受け入れるため、互換窓内で復帰できる。互換窓を超える組み合わせが判明したら接続・更新を止め、互換する中間版を取得する。破壊的な永続データ移行は自動更新に含めない。旧版復帰で利用者の新しい変更をバックアップから上書きしない。
+## 障害例と公開
 
-## オフライン復帰と障害例
+- 一週間オフラインの laptop は現行版のまま動き、復帰後に署名済み manifest を取得する。protocol 差が大きければ保持された中間版を順に適用し、足りなければ現行版で保留する。
+- Windows は完成したが Linux 成果物がない場合、必須対象が揃うまで channel を進めず、両環境とも現行版を維持する。
+- Windows 用 archive を WSL が受け取った場合、対象の不一致で展開・実行前に拒否する。署名や hash が正しくても同様である。
+- 取得切断、署名・hash 不一致、容量不足は更新を保留し現行版を維持する。切替中の停電は journal を照合して安全に復旧する。起動または version hello の失敗は旧版へ戻す。
 
-オフラインの環境は現行版で動き続け、復帰時に最新 manifest を取得する。protocol 差が一世代以内なら最新候補へ更新できる。複数世代飛ばして差が二以上なら中間 release を順に適用し、各回 idle 切替と健康確認を行う。必要な中間版が配布元にない場合は現行版を保ち、取得可能になるまで保留する。配布側はサポート対象が必要とする中間版を保持する。
+Git の dogfood 統合成功を契機に固定 commit の候補を作り、必要対象を揃えて dogfood channel に公開する。人が確認した同一 release を再ビルドせず stable に昇格する。問題のある候補は stable に出さず、修正版を新しい sequence で公開する。protocol の接続時 negotiation と隣接 old↔new の通信テストは今後実装する。
 
-- 取得切断、署名・hash 不一致: 候補を破棄し現行版を維持する。
-- worker 長時間実行、未保存編集: drain を続け、理由を表示する。
-- 切替直後の停電: journal と current を照合し、候補の健康を確認できなければ旧参照へ戻す。
-- 起動直後の crash、誤った release ID、port 競合: 候補を隔離して旧版を起動し、競合先を終了せず通知する。
-- client 先行更新: 隣接 protocol が一世代差なら許容して後続更新を待つ。差が二以上なら更新を止め、中間版で窓内へ戻す。
-- 旧版へ rollback しても隣接相手との差は一世代以内であることを確認する。確認できなければ接続を止め、互換版を待つ。
-
-## 最小の初回スライスと今後の実装
-
-最小の初回スライスは、新版を配置できること、component が idle 時に自分自身を切り替えること、健康確認に失敗したら旧版へ戻すこと。このスライスでまず一 component の取得・切替・復帰を通す。
-
-protocol code には、接続時の version negotiation field と、隣接する old↔new の組み合わせで引き続き通信できるテストを追加する。server/client と toryo/server の両方を対象にする。これらは今後の実装項目であり、本書の変更では実装しない。
-
-## Dogfood と公開
-
-Git の dogfood 統合成功を契機に、ビルドホストが固定 commit の候補を作り検証後に dogfood channel へ公開する。各マシンは通常の取得・検証・drain・復旧を通して購読する。dogfood で健康確認と受入試験を通過した同一 release を再ビルドせず stable に昇格する。失敗候補は stable に出さず、修正版は新しい sequence で公開する。
+最初の実装スライスは一 component の取得、idle 切替、手動一コマンド復帰と、起動・version hello 失敗時の復帰を通す。その後に全体復帰と複数マシンの進捗表示を加える。いずれも本書では未実装である。
 
 ## 未決事項
 
-- 署名鍵の保管・ローテーションと初回公開鍵の配布方法。
-- ビルドホスト、channel manifest の配置・配信手段と、対応 OS・architecture の一覧。
-- 健康確認の時間、長期待機の通知間隔、dogfood の受入期間と合格基準。
-- 既存 install から supervisor 管理へ移す手順と、既存 kyogo の配布・更新範囲。
+- version hello の具体的な timeout、長期待機の通知間隔と client の詳細表示。
+- 初回導入手順、鍵の保護方法の OS 別詳細と、鍵喪失時の本人確認手順。
+- 対象ごとの component 一覧、配布領域の具体的な容量・中間 release のサポート期限、既存 kyogo の配布・更新範囲。
+- 複数マシンの全体復帰を依頼・再開する UI と、protocol 互換を満たす切替順の具体的な算出方法。
