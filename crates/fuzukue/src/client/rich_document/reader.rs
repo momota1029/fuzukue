@@ -1,10 +1,11 @@
 use fuzukue_rich_document::{Document, Element};
 use gpui_kit::{
-    App, Context, Div, FocusHandle, Role, Window,
-    base::{ElementExt as _, Selectable as _, StyledExt as _},
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, Role, ScrollHandle, Window,
+    base::{ElementExt as _, Selectable as _, StyledExt as _, TextSelection},
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
+        input::{Input, InputState},
     },
     div,
     prelude::*,
@@ -24,7 +25,23 @@ use super::{Region, Viewer, attr, column};
 pub(super) struct Settings {
     size: u8,
     wide: bool,
+    text_adjustment: i8,
+    width_adjustment: i8,
     alternate_paper: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Comments {
+    open: bool,
+    confirm_clear: bool,
+    selection: Option<String>,
+    draft: Option<(String, Entity<InputState>)>,
+    entries: Vec<Comment>,
+}
+
+struct Comment {
+    quote: String,
+    text: String,
 }
 
 #[derive(Default)]
@@ -117,11 +134,19 @@ impl Viewer {
             _ => 16.,
         };
         let dark = cx.theme().mode.is_dark() ^ self.reader_settings.alternate_paper;
+        let review = self.reader_review_toolbar();
+        let width = if wide { 1180. } else { 820. };
+        let width = width + f32::from(self.reader_settings.width_adjustment) * 80.;
         body.w_full()
             .min_w_0()
-            .max_w(px(if wide { 1180. } else { 820. }))
+            .max_w(px(width))
             .mx_auto()
-            .when(attr(reader, "controls") == Some("true"), |body| {
+            .when(review || attr(reader, "controls") == Some("true"), |body| {
+                let size = if review {
+                    19. + f32::from(self.reader_settings.text_adjustment)
+                } else {
+                    size
+                };
                 body.text_size(px(size))
                     .line_height(gpui_kit::relative(1.6))
             })
@@ -144,6 +169,9 @@ impl Viewer {
     }
 
     pub(super) fn reader_controls(&self, cx: &Context<Self>) -> Vec<Button> {
+        if self.reader_review_toolbar() {
+            return self.reader_review_controls(cx);
+        }
         let locale = self.locale();
         let reader = self.document.reader().unwrap();
         let wide = self.reader_settings.wide ^ (attr(reader, "width") == Some("wide"));
@@ -216,6 +244,208 @@ impl Viewer {
         controls
     }
 
+    pub(super) fn reader_review_toolbar(&self) -> bool {
+        self.document.reader().and_then(|reader| attr(reader, "controls")) == Some("review")
+    }
+
+    fn review_text(&self, en: &str, ja: &str) -> String {
+        if self.locale() == fuzukue_i18n::Locale::JAPANESE {
+            ja.to_owned()
+        } else {
+            en.to_owned()
+        }
+    }
+
+    fn reader_review_controls(&self, cx: &Context<Self>) -> Vec<Button> {
+        let dark = cx.theme().mode.is_dark() ^ self.reader_settings.alternate_paper;
+        let button = |id, label: String| Button::new(id).label(label).outline().small();
+        let mut buttons = Vec::new();
+        for (delta, suffix) in [(-1, "−"), (1, "＋")] {
+            let (id, name) = if delta < 0 {
+                ("reader-smaller-text", self.review_text("Decrease text size", "文字を小さく"))
+            } else {
+                ("reader-larger-text", self.review_text("Increase text size", "文字を大きく"))
+            };
+            buttons.push(button(id, format!("A{suffix}")).accessibility_label(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let size = &mut this.reader_settings.text_adjustment;
+                    *size = (*size + delta).clamp(-5, 9);
+                    cx.notify();
+                })));
+        }
+        for (delta, suffix) in [(-1, "−"), (1, "＋")] {
+            let (id, name) = if delta < 0 {
+                ("reader-smaller-width", self.review_text("Decrease reading width", "行幅を狭く"))
+            } else {
+                ("reader-larger-width", self.review_text("Increase reading width", "行幅を広く"))
+            };
+            buttons.push(button(id, format!("⇤⇥{suffix}")).accessibility_label(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let width = &mut this.reader_settings.width_adjustment;
+                    *width = (*width + delta).clamp(-7, 4);
+                    cx.notify();
+                })));
+        }
+        buttons.extend([
+            button("reader-paper", self.locale().text(if dark {
+                "editor-reader-light"
+            } else {
+                "editor-reader-dark"
+            }).to_owned())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reader_settings.alternate_paper = !this.reader_settings.alternate_paper;
+                    cx.notify();
+                })),
+            button("reader-comments", format!("{} {}", self.review_text("Comments", "コメント"), self.reader_comments.entries.len()))
+                .selected(self.reader_comments.open)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reader_comments.open = !this.reader_comments.open;
+                    this.reader_comments.confirm_clear = false;
+                    cx.notify();
+                })),
+            button("reader-copy-comments", self.review_text("Copy to clipboard", "クリップボードにコピー"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(this.reader_comment_text()));
+                    this.notice = Some(this.review_text("Copied", "コピーしました"));
+                    cx.notify();
+                })),
+            button("reader-export-comments", self.review_text("Export comments", "コメントを書き出す"))
+                .on_click(cx.listener(|this, _, window, cx| this.export_reader_comments(window, cx))),
+        ]);
+        buttons
+    }
+
+    fn reader_comment_text(&self) -> String {
+        let title = self.document.reader().and_then(|reader| attr(reader, "title")).unwrap_or_default();
+        self.reader_comments.entries.iter().map(|comment| {
+            let text = if comment.text.is_empty() {
+                self.review_text("(No comment)", "（コメントなし）")
+            } else {
+                comment.text.clone()
+            };
+            format!("{title}\n「{}」\n→ {text}", comment.quote)
+        }).collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn export_reader_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reader_comments.entries.is_empty() {
+            self.notice = Some(self.review_text("There are no comments yet", "コメントはまだありません"));
+            cx.notify();
+            return;
+        }
+        let contents = format!("{}\n", self.reader_comment_text());
+        let directory = self.path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let destination = cx.prompt_for_new_path(directory, Some("reader-comments.txt"));
+        cx.spawn_in(window, async move |viewer, cx| {
+            let result = match destination.await {
+                Ok(Ok(Some(path))) => cx.background_executor().spawn(async move {
+                    std::fs::write(path, contents)
+                }).await.map_err(|error| error.to_string()),
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            viewer.update(cx, |this, cx| {
+                this.notice = Some(match result {
+                    Ok(()) => this.review_text("Comments exported", "コメントを書き出しました"),
+                    Err(error) => format!("{} {error}", this.review_text("Could not export comments.", "コメントを書き出せませんでした。")),
+                });
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    pub(super) fn reader_comment_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let comments = &self.reader_comments;
+        if !comments.open {
+            return None;
+        }
+        let button = |id, label| Button::new(id).label(label).outline().small();
+        let mut panel = column()
+            .id("reader-comment-panel")
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .gap_2()
+            .p_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background);
+        if let Some((quote, input)) = &comments.draft {
+            panel = panel
+                .child(quote.clone())
+                .child(Input::new(input))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(button("reader-save-comment", self.review_text("Save", "保存"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some((quote, input)) = this.reader_comments.draft.take() {
+                                let text = input.read(cx).value().trim().to_owned();
+                                this.reader_comments.entries.push(Comment { quote, text });
+                            }
+                            cx.notify();
+                        })))
+                    .child(button("reader-cancel-comment", self.review_text("Cancel", "取消"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_comments.draft = None;
+                            cx.notify();
+                        }))));
+        }
+        panel = panel.children(comments.entries.iter().enumerate().map(|(index, comment)| {
+            column().gap_1()
+                .child(comment.quote.clone())
+                .child(comment.text.clone())
+                .child(Button::new(format!("reader-delete-comment-{index}"))
+                    .label(self.review_text("Delete", "削除")).outline().small()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reader_comments.entries.remove(index);
+                        cx.notify();
+                    })))
+        }));
+        Some(panel.child(div().flex().flex_wrap().gap_2()
+            .child(button("reader-clear-comments", if comments.confirm_clear {
+                self.review_text("Confirm clear all", "全削除を確定")
+            } else {
+                self.review_text("Clear all", "全部消す")
+            }).on_click(cx.listener(|this, _, _, cx| {
+                let comments = &mut this.reader_comments;
+                if comments.confirm_clear {
+                    comments.entries.clear();
+                }
+                comments.confirm_clear = !comments.confirm_clear && !comments.entries.is_empty();
+                cx.notify();
+            })))
+            .child(button("reader-close-comments", self.review_text("Close", "閉じる"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reader_comments.open = false;
+                    this.reader_comments.confirm_clear = false;
+                    cx.notify();
+                })))))
+    }
+
+    pub(super) fn reader_add_comment_button(&self, cx: &Context<Self>) -> Option<Button> {
+        if self.reader_comments.selection.is_none() || self.reader_comments.draft.is_some() {
+            return None;
+        }
+        Some(Button::new("reader-add-comment")
+            .label(self.review_text("Add comment", "コメントを追加"))
+            .outline()
+            .small()
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(quote) = this.reader_comments.selection.take() {
+                    let input = cx.new(|cx| InputState::new(window, cx));
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                    this.reader_comments.open = true;
+                    this.reader_comments.draft = Some((quote, input));
+                    cx.notify();
+                }
+            })))
+    }
+
+    pub(super) fn reader_prepare_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let quote = TextSelection::clipboard_text(window, cx).split_whitespace().collect::<Vec<_>>().join(" ");
+        self.reader_comments.selection = (!quote.is_empty()).then_some(quote);
+        cx.notify();
+    }
+
     pub(super) fn reader_section(
         &self,
         element: &Element,
@@ -271,7 +501,11 @@ impl Viewer {
 
     fn scrollable_reader_control(&self, id: String, button: Button, cx: &Context<Self>) -> Div {
         let focus = self.reader_control_focus(&id, cx);
-        let scroll = self.body.clone();
+        Self::focus_visible_control(button, focus, &self.body)
+    }
+
+    fn focus_visible_control(button: Button, focus: Rc<ControlFocus>, scroll: &ScrollHandle) -> Div {
+        let scroll = scroll.clone();
         div()
             .relative()
             .min_w_0()
@@ -390,9 +624,13 @@ impl Viewer {
     }
 
     pub(super) fn reader_views(&self, element: &Element, cx: &Context<Self>) -> Div {
+        self.reader_view_links(element, false, cx)
+    }
+
+    fn reader_view_links(&self, element: &Element, in_outline: bool, cx: &Context<Self>) -> Div {
         div().child(
             div()
-                .id(("reader-views", element.range.start))
+                .id((if in_outline { "reader-outline-views" } else { "reader-views" }, element.range.start))
                 .role(Role::Navigation)
                 .aria_label(self.locale().text("editor-reader-views"))
                 .flex()
@@ -406,20 +644,28 @@ impl Viewer {
                         .filter_map(|view| {
                             let title = attr(view, "label")?.to_owned();
                             let active = attr(view, "current") == Some("true");
-                            let id = format!("reader-view-{}", view.range.start);
+                            let id = if in_outline {
+                                format!("reader-outline-view-{}", view.range.start)
+                            } else {
+                                format!("reader-view-{}", view.range.start)
+                            };
                             let button = Button::new(id.clone())
                                 .label(title)
                                 .small()
                                 .selected(active);
-                            if active {
-                                return Some(button.primary());
+                            if active && !self.reader_review_toolbar() {
+                                return Some(button.primary().into_any_element());
                             }
-                            let target = attr(view, "target")?.to_owned();
+                            let target = if active {
+                                None
+                            } else {
+                                Some(attr(view, "target")?.to_owned())
+                            };
                             let anchor = element.range.start;
                             let focus = self.reader_control_focus(&id, cx);
-                            Some(
-                                button
-                                    .track_focus(&focus.handle)
+                            let focus_for_click = focus.clone();
+                            let button = button
+                                    .role(Role::Link)
                                     .outline()
                                     .on_click(cx.listener(move |this, event, window, cx| {
                                         if matches!(event, gpui_kit::ClickEvent::Keyboard(event)
@@ -432,10 +678,16 @@ impl Viewer {
                                             cx.notify();
                                             return;
                                         }
-                                        focus.handle.focus(window, cx);
-                                        this.open_reader_target(&target, anchor, window, cx);
-                                    })),
-                            )
+                                        focus_for_click.handle.focus(window, cx);
+                                        if let Some(target) = &target {
+                                            this.open_reader_target(target, anchor, window, cx);
+                                        }
+                                    }));
+                            Some(if in_outline {
+                                Self::focus_visible_control(button, focus, &self.outline_scroll).into_any_element()
+                            } else {
+                                button.track_focus(&focus.handle).into_any_element()
+                            })
                         }),
                 ),
         )
@@ -683,19 +935,41 @@ impl Viewer {
     pub(super) fn reader_outline(&self) -> Vec<(&str, &str, usize)> {
         let mut outline = Vec::new();
         if let Some(reader) = self.document.reader() {
-            outline_sections(&self.document, &reader.children, 0, &mut outline);
+            if self.reader_review_toolbar() {
+                outline.extend(reader.children.iter()
+                    .filter(|element| element.name == "section")
+                    .filter_map(|element| {
+                        let id = element.id().filter(|id| self.document.by_id(id).is_some())?;
+                        let title = attr(element, "title").filter(|title| !title.is_empty())?;
+                        Some((id, title, 0))
+                    }));
+            } else {
+                outline_sections(&self.document, &reader.children, 0, &mut outline);
+            }
         }
         outline
     }
 
     pub(super) fn reader_frame(&self, content: Div, wide: bool, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let reader_start = self.document.reader().unwrap().range.start;
-        let links = self.reader_outline();
-        if links.is_empty() || (!wide && !self.outline_open) {
+        if self.reader_outline().is_empty() || (!wide && !self.outline_open) {
             return content;
         }
-        let outline = div()
+        div()
+            .flex()
+            .when(!wide, |frame| frame.flex_col())
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(self.reader_outline_panel(wide, cx))
+            .child(content)
+    }
+
+    pub(super) fn reader_outline_panel(&self, wide: bool, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let reader = self.document.reader().unwrap();
+        let reader_start = reader.range.start;
+        let views = reader.children.iter().find(|element| element.name == "views");
+        div()
             .id("rich-reader-outline")
             .role(Role::Navigation)
             .aria_label(self.locale().text("editor-reader-contents"))
@@ -706,6 +980,7 @@ impl Viewer {
             .gap_1()
             .p_3()
             .overflow_y_scroll()
+            .track_scroll(&self.outline_scroll)
             .bg(theme.muted)
             .border_color(theme.border)
             .when(wide, |nav| {
@@ -718,10 +993,13 @@ impl Viewer {
                 )
             })
             .when(!wide, |nav| nav.max_h(px(190.)).border_b_1())
-            .children(links.into_iter().map(|(id, title, depth)| {
+            .when_some(views.filter(|_| self.reader_review_toolbar()), |nav, views| {
+                nav.child(self.reader_view_links(views, true, cx))
+            })
+            .children(self.reader_outline().into_iter().map(|(id, title, depth)| {
                 let id = id.to_owned();
-                div().pl(px((depth.min(3) * 9) as f32)).child(
-                    Button::new(format!("reader-outline-{id}"))
+                let control_id = format!("reader-outline-{id}");
+                let button = Button::new(control_id.clone())
                         .label(title.to_owned())
                         .ghost()
                         .small()
@@ -734,17 +1012,11 @@ impl Viewer {
                             }
                             this.outline_open = false;
                             this.jump(&id, Some(reader_start), window, cx);
-                        })),
-                )
-            }));
-        div()
-            .flex()
-            .when(!wide, |frame| frame.flex_col())
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(outline)
-            .child(content)
+                        }));
+                let focus = self.reader_control_focus(&control_id, cx);
+                div().pl(px((depth.min(3) * 9) as f32))
+                    .child(Self::focus_visible_control(button, focus, &self.outline_scroll))
+            }))
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]

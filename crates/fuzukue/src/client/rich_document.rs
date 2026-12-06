@@ -119,8 +119,10 @@ pub(super) struct Viewer {
     tabs: HashMap<String, String>,
     opened_details: HashSet<usize>,
     outline_open: bool,
+    outline_scroll: ScrollHandle,
     outline_focus: Option<gpui_kit::FocusHandle>,
     reader_settings: reader::Settings,
+    reader_comments: reader::Comments,
     reader_filters: HashSet<String>,
     comparison: reader::Comparison,
     reader_control_focus: reader::ControlFocusMap,
@@ -173,8 +175,10 @@ impl Viewer {
             tabs: HashMap::new(),
             opened_details,
             outline_open: false,
+            outline_scroll: ScrollHandle::new(),
             outline_focus: None,
             reader_settings: Default::default(),
+            reader_comments: Default::default(),
             reader_filters: HashSet::new(),
             comparison: Default::default(),
             reader_control_focus: Default::default(),
@@ -463,6 +467,7 @@ impl Viewer {
             source.to_owned()
         };
         TextView::markdown(format!("rich-markdown-{}", range.start), markdown)
+            .when(self.document.reader().is_some(), |text| text.keyboard_links(&self.body))
             .markdown_extensions(crate::math_render::extensions().raw_html(false))
             .on_link_click(move |url, _, window, cx| {
                 if let Some(id) = url.strip_prefix('#') {
@@ -909,6 +914,14 @@ impl Viewer {
                 body.overflow_x_hidden().restrict_scroll_to_axis()
             })
             .track_scroll(&self.body)
+            .when(self.reader_review_toolbar(), |body| {
+                body.on_mouse_up(MouseButton::Left, cx.listener(|_, _, window, cx| {
+                    let viewer = cx.weak_entity();
+                    window.defer(cx, move |window, cx| {
+                        viewer.update(cx, |this, cx| this.reader_prepare_comment(window, cx)).ok();
+                    });
+                }))
+            })
             .child(body);
         if !wide || !has_materials {
             return div().flex().flex_1().min_h_0().min_w_0().child(body);
@@ -956,11 +969,11 @@ impl Render for Viewer {
         let viewer = cx.weak_entity();
         let reader = self.document.reader();
         let reader_wide = self.reader_wide(window);
-        if reader.is_some() && !reader_wide && self.outline_focus.is_none() {
+        if reader.is_some() && (!reader_wide || self.reader_review_toolbar()) && self.outline_focus.is_none() {
             self.outline_focus = Some(cx.focus_handle());
         }
         let reader_grid = window.viewport_size().width - self.horizontal_inset
-            - if reader_wide { px(215.) } else { px(0.) } >= px(700.);
+            - if reader_wide && !self.reader_review_toolbar() { px(215.) } else { px(0.) } >= px(700.);
         let header = div()
             .id("rich-reader-header")
             .flex()
@@ -995,12 +1008,14 @@ impl Render for Viewer {
                     .min_w_0()
                     .flex_wrap()
                     .gap_2()
-                    .when(reader.is_some() && self.origin.is_none() && !reader_wide && !self.reader_outline().is_empty(), |row| {
+                    .when(reader.is_some() && self.origin.is_none() && (!reader_wide || self.reader_review_toolbar()) && !self.reader_outline().is_empty(), |row| {
                         row.child(self.reader_outline_button(cx))
                     })
-                    .when(self.origin.is_none() && reader.is_some_and(|reader| attr(reader, "controls") == Some("true")), |row| {
-                        row.children(self.reader_controls(cx))
-                    })
+                    .when(
+                        self.origin.is_none()
+                            && reader.is_some_and(|reader| matches!(attr(reader, "controls"), Some("true" | "review"))),
+                        |row| row.children(self.reader_controls(cx)).children(self.reader_add_comment_button(cx)),
+                    )
                     .when(
                         self.return_point.is_some() && self.origin.is_none(),
                         |row| {
@@ -1083,6 +1098,10 @@ impl Render for Viewer {
                     || self.return_point.is_some()
                     || self.origin.is_some() || self.origin_task.is_some(),
                 |root| root.child(header),
+            )
+            .when(
+                self.origin.is_none() && self.reader_review_toolbar() && self.outline_open,
+                |root| root.child(self.reader_outline_panel(false, cx)),
             )
             .when_some(
                 reader.filter(|_| self.origin.is_none()).and_then(|reader| {
@@ -1198,13 +1217,20 @@ impl Render for Viewer {
         } else {
             let content = self.content(wide, reader_grid, cx);
             root = root.child(if reader.is_some() {
-                self.reader_frame(content, reader_wide, cx)
+                if self.reader_review_toolbar() {
+                    content
+                } else {
+                    self.reader_frame(content, reader_wide, cx)
+                }
             } else {
                 content
             });
         }
 
         let document = root
+            .when(self.origin.is_none() && self.reader_review_toolbar(), |root| {
+                root.children(self.reader_comment_panel(cx))
+            })
             .id("rich-document")
             .on_mouse_move(
                 cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, cx| {

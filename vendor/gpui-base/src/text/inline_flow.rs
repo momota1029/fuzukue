@@ -792,6 +792,7 @@ impl Element for InlineFlow {
                 } => {
                     let InlineFlowItem::Text {
                         state: source_state,
+                        links: source_links,
                         backgrounds,
                         reveal,
                         ..
@@ -826,6 +827,10 @@ impl Element for InlineFlow {
                         self.link_click_handler.clone(),
                     )
                     .selection_source(source_state.clone(), source_range.clone())
+                    .keyboard_link_ranges(source_links.iter()
+                        .filter(|(range, _)| source_range.contains(&range.start))
+                        .map(|(range, _)| range.clone())
+                        .collect())
                     .range_backgrounds(slice_ranges(
                         backgrounds,
                         source_range.start,

@@ -23,6 +23,7 @@ CSS には本文にセリフ体、操作部にサンセリフ体を使う指定�
 
 - デスクトップの文書タブは Toryo のファイルを読み、Rust の [GPUI ビューアー](../crates/fuzukue/src/client/rich_document.rs)で描画する。[パーサー](../crates/fuzukue-rich-document/src/lib.rs)は Markdown と行単位の `fuzukue:` 要素を切り分け、原文のバイト範囲を保つ。GPUI Kit の `TextView` が Markdown、表、コードを描画する。生成物の HTML をブラウザーで実行する経路は使わない。
 - 既存の[リッチ文書案](design/rich-documents.md)にはタブ、グリッド、資料、原典リンク、固定図とノード・辺の図がある。今回の閲覧レイアウトは、最上位の `fuzukue:reader` 要素を持つファイルで有効になる。[フィクスチャ](../tests/shots/fixtures/rich-document-reader.md)が具体的な入力例である。
+- 証明とコードの閲覧文書は、`fuzukue:reader` に `controls="review"` を指定すると、開閉式の目次、文字サイズと行幅の増減、紙面の明暗、コメントの操作を表示する。目次にはビュー切り替えと直下の節が並ぶ。本文を選択すると引用つきのコメントを追加できる。コメントは閲覧中の文書に保持され、コピーやテキストファイルへの書き出しができる。
 - [資料庫](library.md)は資料の PDF ページやテキスト行、カードを開ける。参考資料は `read_reference` に資料キー・ファイル・位置、カードは `card_read` に `deck#id` を渡す。[取得台帳](ledger.md)の `list_ledger` と `read_ledger_attempts` は取得状態、取得ファイル、試行履歴を返す。[書籍の取り込み](book-harness.md)には TeX とカードの対応がある。カードや台帳から閲覧文書を組み立てる処理は未実装である。
 
 ## 製品仕様案

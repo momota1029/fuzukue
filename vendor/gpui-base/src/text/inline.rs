@@ -20,11 +20,13 @@ use std::{
 };
 
 use gpui::{
-    AnyTooltip, App, BorderStyle, Bounds, ClickEvent, CursorStyle, Edges, Element, ElementId,
+    AnyElement, AnyTooltip, App, AvailableSpace, InteractiveElement as _, BorderStyle, Bounds, ClickEvent, CursorStyle,
+    Edges, Element, ElementId, FocusHandle, IntoElement as _, StatefulInteractiveElement as _,
+    KeyDownEvent, KeyboardButton, KeyboardClickEvent, Role, ScrollHandle, Styled as _, div,
     ForegroundExecutor, Global, GlobalElementId, Half, HighlightStyle, Hitbox, HitboxBehavior,
     Hsla, InspectorElementId, LayoutId, MouseButton, MouseClickEvent, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyleRefinement, StyledText, Task,
-    TextAlign, TextLayout, TextRun, TextStyle, Window, point, px, size,
+    TextAlign, TextLayout, TextRun, TextStyle, Window, point, prelude::FluentBuilder as _, px, size,
 };
 
 use crate::{
@@ -383,6 +385,7 @@ pub(super) struct Inline {
     reveal: Option<RevealAt>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     link_tooltip: bool,
+    keyboard_link_ranges: Option<Vec<Range<usize>>>,
     /// What this frame's layout was shaped with, to hand the shaped text to
     /// the next frame (see [`RetainedLayout`]).
     retained_key: Option<(Vec<TextRun>, TextStyle)>,
@@ -403,6 +406,7 @@ pub(crate) struct InlineState {
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
     pub(super) selection_rows: Option<Box<selection_paint::Rows>>,
+    pub(super) keyboard_links: HashMap<usize, (FocusHandle, bool)>,
     /// Set only through the editor host API (`Paragraph::with_leaf_key`):
     /// the leaf reports its geometry to the collector installed by
     /// `editor_host::collect_leaf_geometry`. `None` for every plain `TextView`.
@@ -820,11 +824,17 @@ impl Inline {
             reveal: None,
             link_click_handler,
             link_tooltip: false,
+            keyboard_link_ranges: None,
             retained_key: None,
             handed_over: false,
             editor_piece: None,
             state,
         }
+    }
+
+    pub(super) fn keyboard_link_ranges(mut self, ranges: Vec<Range<usize>>) -> Self {
+        self.keyboard_link_ranges = Some(ranges);
+        self
     }
 
     /// Use the resolved style captured by a deferred parent layout.
@@ -1213,9 +1223,128 @@ impl gpui::IntoElement for Inline {
     }
 }
 
+impl Inline {
+    fn prepaint_keyboard_links(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        if self.links.is_empty() {
+            return Vec::new();
+        }
+        let Some(scroll) = GlobalState::global(cx)
+            .text_view_state()
+            .and_then(|view| view.read(cx).keyboard_link_scroll.clone())
+        else {
+            return Vec::new();
+        };
+        let layout = self.styled_text.layout();
+        let line_height = self.text_style.as_ref().map_or_else(
+            || window.line_height(),
+            |style| style.line_height.to_pixels(style.font_size, window.rem_size()),
+        );
+        let mut elements = Vec::new();
+        let (state, source_offset) = self.selection_source.as_ref()
+            .map_or((&self.state, 0), |(state, range)| (state, range.start));
+        let Ok(mut state) = state.lock() else {
+            return elements;
+        };
+        for (range, link) in self.links.iter() {
+            let source_start = source_offset + range.start;
+            let source_range = if let Some(ranges) = &self.keyboard_link_ranges {
+                let Some(range) = ranges.iter().find(|range| range.start == source_start) else {
+                    // A later fragment of the same link still responds to the pointer.
+                    continue;
+                };
+                range.clone()
+            } else {
+                range.clone()
+            };
+            let Some(start) = layout.position_for_index(range.start) else {
+                continue;
+            };
+            let Some(end) = layout.position_for_index(range.end) else {
+                continue;
+            };
+            let width = if start.y == end.y { end.x - start.x } else { bounds.right() - start.x };
+            let rect = Bounds::new(start, size(width.max(px(1.)), line_height));
+            let label = state.text[source_range].to_owned();
+            let (focus, was_focused) = state.keyboard_links.entry(source_start)
+                .or_insert_with(|| (cx.focus_handle().tab_stop(true), false));
+            let focused = focus.is_focused(window);
+            if focused && !*was_focused {
+                reveal_keyboard_link(&scroll, rect, window, cx);
+            }
+            *was_focused = focused;
+            let scroll = scroll.clone();
+            let url = link.url.clone();
+            let handler = self.link_click_handler.clone();
+            let mut element = div()
+                .id(ElementId::from(&*focus))
+                .role(Role::Link)
+                .aria_label(label)
+                .track_focus(focus)
+                .size_full()
+                .when(focused, |link| link.border_1().border_color(window.text_style().color))
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" => handle_link_click(
+                            &handler,
+                            url.clone(),
+                            ClickEvent::Keyboard(KeyboardClickEvent {
+                                button: KeyboardButton::Enter,
+                                bounds: rect,
+                            }),
+                            window,
+                            cx,
+                        ),
+                        "space" => {
+                            let mut offset = scroll.offset();
+                            offset.y = (offset.y - scroll.bounds().size.height)
+                                .max(-scroll.max_offset().y);
+                            scroll.set_offset(offset);
+                            window.refresh();
+                        }
+                        _ => return,
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .into_any_element();
+            element.prepaint_as_root(
+                rect.origin,
+                size(AvailableSpace::Definite(rect.size.width), AvailableSpace::Definite(rect.size.height)),
+                window,
+                cx,
+            );
+            elements.push(element);
+        }
+        elements
+    }
+}
+
+fn reveal_keyboard_link(scroll: &ScrollHandle, rect: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let viewport = scroll.bounds();
+    let delta = if rect.top() < viewport.top() {
+        viewport.top() - rect.top()
+    } else if rect.bottom() > viewport.bottom() {
+        viewport.bottom() - rect.bottom()
+    } else {
+        return;
+    };
+    let scroll = scroll.clone();
+    window.defer(cx, move |window, _| {
+        let mut offset = scroll.offset();
+        offset.y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+        scroll.set_offset(offset);
+        window.refresh();
+    });
+}
+
 impl Element for Inline {
     type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
+    type PrepaintState = (Hitbox, Vec<AnyElement>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -1291,8 +1420,9 @@ impl Element for Inline {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.prepaint_link_tooltip(&hitbox, window, cx);
+        let keyboard_links = self.prepaint_keyboard_links(bounds, window, cx);
         self.retain_styled_text(cx);
-        hitbox
+        (hitbox, keyboard_links)
     }
 
     fn paint(
@@ -1309,7 +1439,10 @@ impl Element for Inline {
         #[cfg(feature = "test-support")]
         crate::test_support::record_text(self.text.clone(), false, bounds, window);
         let current_view = window.current_view();
-        let hitbox = prepaint;
+        let (hitbox, keyboard_links) = prepaint;
+        for link in keyboard_links {
+            link.paint(window, cx);
+        }
         if !self.reclaim_styled_text() {
             // Cannot happen (only this element takes what it handed over,
             // and a live state is never swept); skip the frame rather than

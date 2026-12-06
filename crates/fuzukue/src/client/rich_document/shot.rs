@@ -405,11 +405,92 @@ impl Runner {
                     ))
                 }).await?;
                 capture(cx, self.handle, &self.output.join(format!("{stem}-{layout}.png")))?;
+                if self.read(cx, Viewer::reader_review_toolbar)? {
+                    self.verify_review_focus(cx, &stem, layout).await?;
+                }
             }
 
             ensure!(fs::read(&path)? == source, "Reader modified {stem}");
         }
         Ok(())
+    }
+
+    async fn verify_review_focus(&self, cx: &mut AsyncApp, stem: &str, layout: &str) -> Result<()> {
+        let closed = self.focus_sequence(cx)?;
+        click(cx, self.handle, "rich-reader-outline-toggle")?;
+        let outline = self.focus_sequence(cx)?;
+        let expected_outline_stops = self.read(cx, |view| {
+            let views = view.document.reader().unwrap().children.iter()
+                .find(|element| element.name == "views")
+                .map_or(0, |views| views.children.iter().filter(|view| view.name == "view").count());
+            views + view.reader_outline().len()
+        })?;
+        ensure!(
+            outline.len() == closed.len() + expected_outline_stops,
+            "TOC inserted {} stops instead of {expected_outline_stops}",
+            outline.len().abs_diff(closed.len())
+        );
+        ensure!(
+            outline.iter().take(9).eq(closed.iter().take(9))
+                && outline.iter().skip(9 + expected_outline_stops).eq(closed.iter().skip(9)),
+            "Opening the TOC changed the order of the existing stops"
+        );
+        click(cx, self.handle, "rich-reader-outline-toggle")?;
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let reader = view.document.reader().unwrap();
+            let paragraph = view.document.parts(reader.content_range.clone(), &reader.children)
+                .into_iter()
+                .find_map(|part| match part {
+                    super::Part::Markdown(range) if !view.document.source[range.clone()].trim().is_empty() => Some(range.start),
+                    _ => None,
+                }).context("Review reader needs an introductory paragraph")?;
+            let block = view.geometry.borrow().blocks[&paragraph].1;
+            let start = point(block.left() + px(1.), block.top() + px(12.));
+            let end = start + point(px(135.), px(0.));
+            Self::drag_selection(window, cx, start, end);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        click(cx, self.handle, "reader-add-comment")?;
+        click(cx, self.handle, "reader-save-comment")?;
+        let comment = self.focus_sequence(cx)?;
+        ensure!(
+            comment.len() == closed.len() + 3 && comment.starts_with(&closed),
+            "With one comment, Delete, Clear all, and Close should follow the closed reader stops"
+        );
+        eprintln!(
+            "{stem} {layout}: forward and reverse focus agree, closed/TOC/comment {}/{}/{} (browser 374/402/377)",
+            closed.len(), outline.len(), comment.len()
+        );
+        click(cx, self.handle, "reader-delete-comment-0")?;
+        click(cx, self.handle, "reader-close-comments")?;
+        Ok(())
+    }
+
+    fn focus_sequence(&self, cx: &mut AsyncApp) -> Result<Vec<gpui_kit::FocusHandle>> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.blur(cx);
+            let mut forward = Vec::new();
+            loop {
+                window.focus_next(cx);
+                let focus = window.focused(cx).context("Reader has no Tab stop")?;
+                if forward.contains(&focus) {
+                    ensure!(forward.first() == Some(&focus), "Tab cycled before returning to the first stop");
+                    break;
+                }
+                forward.push(focus);
+            }
+            window.blur(cx);
+            for expected in forward.iter().rev() {
+                window.focus_prev(cx);
+                ensure!(window.focused(cx).as_ref() == Some(expected), "Shift+Tab did not reverse Tab order");
+            }
+            window.blur(cx);
+            Ok(forward)
+        })?
     }
 
     async fn verify_reader(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -713,7 +794,117 @@ impl Runner {
             fs::read(path)? == before,
             "Reader interactions changed the fixture"
         );
-        self.verify_reader_nodes(cx).await
+        self.verify_reader_nodes(cx).await?;
+        self.verify_reader_selection(cx).await
+    }
+
+    async fn verify_reader_selection(&self, cx: &mut AsyncApp) -> Result<()> {
+        const SOURCE: &str = r#"<fuzukue:reader title="Proof and code" controls="review" width="wide">
+
+<fuzukue:markdown id="links">
+[First](#example) · [Second](#following)
+</fuzukue:markdown>
+
+<fuzukue:markdown id="example">
+Corresponding code (3–8 lines)
+
+```
+let first = 1; // first line
+let second = first + 1;
+```
+</fuzukue:markdown>
+
+<fuzukue:section id="following" title="Following explanation">
+Continue the proof with the next step.
+</fuzukue:section>
+
+</fuzukue:reader>
+"#;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.resize(size(px(1000.), px(900.)));
+            self.view.update(cx, |view, cx| {
+                *view = Viewer::from_source(view.path.clone(), px(0.), SOURCE.to_owned());
+                view.focus_reader(window, cx);
+                cx.notify();
+            });
+        })?;
+        self.wait(cx, "proof and code fixture", |view| bounds(view, "example").is_some()).await?;
+        let second = cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.blur(cx);
+            for _ in 0..10 {
+                window.focus_next(cx);
+            }
+            let first = window.focused(cx).context("First Markdown link could not be focused")?;
+            window.focus_next(cx);
+            let second = window.focused(cx).context("Second Markdown link could not be focused")?;
+            ensure!(second != first, "Adjacent Markdown links shared a Tab stop");
+            window.focus_prev(cx);
+            ensure!(window.focused(cx).as_ref() == Some(&first), "Shift+Tab did not return to the first Markdown link");
+            window.focus_next(cx);
+            Ok::<_, anyhow::Error>(second)
+        })??;
+        self.key(cx, "space")?;
+        ensure!(self.read(cx, |view| view.selected.is_none())?, "Space activated a Markdown link");
+        self.key(cx, "enter")?;
+        ensure!(self.read(cx, |view| view.selected.as_deref() == Some("following"))?, "Enter did not activate the second Markdown link");
+        self.key(cx, "alt-left")?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| window.focused(cx).as_ref() == Some(&second))?,
+            "Back did not restore the Markdown link focus");
+
+        let expected = cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let (_, block) = bounds(self.view.read(cx), "example").context("Missing example bounds")?;
+            let from = point(block.left() + px(1.), block.top() + px(10.));
+            let to = point(block.left() + px(250.), block.bottom() - px(17.));
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+            Self::drag_selection(window, cx, from, to);
+            let selected = gpui_kit::base::TextSelection::clipboard_text(window, cx);
+            ensure!(selected.contains("Corresponding code (3–8 lines)"), "Selection lost the heading: {selected:?}");
+            ensure!(selected.contains("let first = 1; // first line\nlet second = first + 1;"),
+                "Selection lost code or its comment: {selected:?}");
+            Ok::<_, anyhow::Error>(selected)
+        })??;
+        self.key(cx, "ctrl-c")?;
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        ensure!(copied.as_deref() == Some(expected.as_str()), "Clipboard mismatch: {copied:?} ≠ {expected:?}");
+
+        click(cx, self.handle, "reader-add-comment")?;
+        click(cx, self.handle, "reader-save-comment")?;
+        click(cx, self.handle, "reader-copy-comments")?;
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        ensure!(copied.is_some_and(|text| text.starts_with("Proof and code\n「Corresponding code (3–8 lines)")
+            && text.contains("let first = 1; // first line let second = first + 1;")), "Comment copy lost the selected quotation");
+        click(cx, self.handle, "reader-delete-comment-0")?;
+        click(cx, self.handle, "reader-close-comments")?;
+        Ok(())
+    }
+
+    fn drag_selection(
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+        from: Point<gpui_kit::Pixels>,
+        to: Point<gpui_kit::Pixels>,
+    ) {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..Default::default()
+        }), cx);
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }), cx);
+        window.draw(cx).clear(cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            click_count: 1,
+            ..Default::default()
+        }), cx);
+        window.draw(cx).clear(cx);
     }
 
     fn key(&self, cx: &mut AsyncApp, key: &'static str) -> Result<()> {
