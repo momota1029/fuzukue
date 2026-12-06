@@ -113,7 +113,7 @@ impl Server {
         }
     }
 
-    fn rename_route(&self, locator: &DocumentLocator) -> Option<&Toryo> {
+    fn rename_route(&self, locator: &DocumentLocator) -> Option<Toryo> {
         self.settings
             .host(&locator.toryo_id)
             .filter(|route| route.project_workspace == locator.root_id)

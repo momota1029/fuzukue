@@ -288,6 +288,9 @@ pub enum SavedOutput {
 pub struct GitResult {
     pub commit: CommitId,
     pub reference: String,
+    /// Files whose saved output differs from the pinned job input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

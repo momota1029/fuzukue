@@ -230,6 +230,40 @@ impl Toryo {
             "Toryo request exceeds its 1 MiB frame limit"
         );
 
+        if let Some(connection) = &self.connection {
+            use fuzukue_server_protocol::EnvironmentConnection;
+            return match connection {
+                EnvironmentConnection::ThisPc { endpoint } => {
+                    #[cfg(unix)]
+                    let stream = tokio::net::UnixStream::connect(endpoint).await?;
+                    #[cfg(windows)]
+                    let stream = toryo_core::local::connect_pipe(
+                        &toryo_core::local::discover_pipe(std::path::Path::new(endpoint))?
+                    ).await?;
+                    let (reader, writer) = tokio::io::split(stream);
+                    Session::start(reader, writer, None, &frame, require_integration).await
+                }
+                EnvironmentConnection::Wsl { distro, user, socket } => {
+                    let mut command = Command::new("wsl.exe");
+                    command.args(["--distribution", distro, "--user", user, "--exec",
+                        &self.bridge, "--bridge", socket]);
+                    #[cfg(windows)]
+                    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                    start_bridge(command, &frame, require_integration).await
+                }
+                EnvironmentConnection::Address { address, socket } => {
+                    // SSH verifies the host and encrypts the owner authentication frame.
+                    let socket = format!("'{}'", socket.replace('\'', "'\"'\"'"));
+                    let mut command = Command::new("ssh");
+                    command.args(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                        "--", address, &format!("toryo-server --bridge {socket}")]);
+                    #[cfg(windows)]
+                    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+                    start_bridge(command, &frame, require_integration).await
+                }
+            };
+        }
+
         #[cfg(windows)]
         if let Some(directory) = &self.management_directory {
             use toryo_core::local::{connect_pipe, discover_pipe};
@@ -255,18 +289,22 @@ impl Toryo {
         // Exercise the same bridge locally without wsl.exe when developing on Linux.
         #[cfg(not(windows))]
         let mut command = Command::new(&self.bridge);
-        let mut child = command
-            .args(["--bridge", &self.socket])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("Start the Toryo bridge")?;
-        let output = child.stdout.take().expect("piped stdout");
-        let input = child.stdin.take().expect("piped stdin");
-        Session::start(output, input, Some(child), &frame, require_integration).await
+        command.args(["--bridge", &self.socket]);
+        start_bridge(command, &frame, require_integration).await
     }
+}
+
+async fn start_bridge(mut command: Command, frame: &[u8], require_integration: bool) -> Result<Session> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("Start the Toryo bridge")?;
+    let output = child.stdout.take().expect("piped stdout");
+    let input = child.stdin.take().expect("piped stdin");
+    Session::start(output, input, Some(child), frame, require_integration).await
 }
 
 #[cfg(test)]

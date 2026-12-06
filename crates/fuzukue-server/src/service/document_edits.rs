@@ -28,7 +28,7 @@ impl Server {
                 let Some(route) = self.settings.host(&toryo_id) else {
                     return error("toryo_unavailable", "The selected Toryo is unavailable");
                 };
-                match list_folder(route, &relative_path).await {
+                match list_folder(&route, &relative_path).await {
                     Ok(entries) => registered_entries(&self.store, toryo_id, &route.project_workspace, relative_path, entries),
                     Err(response) => response,
                 }
@@ -42,7 +42,7 @@ impl Server {
                     .filter(|route| route.project_workspace == locator.root_id) else {
                     return error("toryo_unavailable", "The document's Toryo workspace is unavailable");
                 };
-                match list_folder(route, parent_folder(&locator.relative_path)).await {
+                match list_folder(&route, parent_folder(&locator.relative_path)).await {
                     Ok(entries) => migrate_listed_document(&self.store, &document_id, &previous_locator, &locator, &entries),
                     Err(response) => response,
                 }
@@ -117,7 +117,7 @@ impl Server {
         }
     }
 
-    fn document_route(&self, id: &str) -> Result<(DocumentLocator, &Toryo), Response> {
+    fn document_route(&self, id: &str) -> Result<(DocumentLocator, Toryo), Response> {
         match self.store.unresolved_document_rename(id)
             .map_err(|_| error("storage", "Conversation storage is unavailable"))?
             .as_deref()

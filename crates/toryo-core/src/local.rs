@@ -155,6 +155,7 @@ pub enum Response {
     Integration(crate::IntegrationReport),
     PushOutcome(crate::PushOutcome),
     GitResult(crate::GitResult),
+    GitHistory { commits: Vec<fuzukue_server_protocol::HistoryCommit>, github_url: Option<String> },
     AgentSubmission(Option<Receipt<Job>>),
     AgentInput(Receipt<AgentInputReceipt>),
     AgentPermissions(Receipt<AgentPermissionRevision>),

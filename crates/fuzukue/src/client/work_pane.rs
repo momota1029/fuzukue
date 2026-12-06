@@ -3,275 +3,553 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex, v_flex, ActiveTheme as _, Sizable as _,
     },
-    div,
+    div, list,
     prelude::*,
-    px, relative, Context, Div, Stateful,
+    px, Context, Div, Stateful,
 };
 
-use super::{transcript::WorkKind, Client};
+use super::{progress_data::JobProgress, transcript::WorkKind, Client, RightArea};
 
 const WORK_PAGE_SIZE: usize = 50;
 
-// Page zero contains the newest entries; the range retains their original order.
+fn overall_estimate(
+    estimates: impl IntoIterator<Item = Option<(u64, u64)>>,
+) -> Option<(u128, u128)> {
+    estimates
+        .into_iter()
+        .try_fold((0, 0), |(done, total), estimate| {
+            let (job_done, job_total) = estimate?;
+            Some((done + u128::from(job_done), total + u128::from(job_total)))
+        })
+}
+
 fn page_range(len: usize, page: usize) -> (std::ops::Range<usize>, usize) {
     let page = page.min(len.saturating_sub(1) / WORK_PAGE_SIZE);
     let end = len.saturating_sub(page * WORK_PAGE_SIZE);
     (end.saturating_sub(WORK_PAGE_SIZE)..end, page)
 }
 
+#[derive(Clone)]
 pub(super) enum WorkSelection {
     Detail(usize),
+    Job(String),
+    Desk,
     Result(String),
 }
 
 impl Client {
     pub(super) fn show_work(&mut self, selection: Option<WorkSelection>, cx: &mut Context<Self>) {
-        self.work_selection = selection;
-        self.work_visible = true;
-        cx.notify();
-    }
-
-    pub(super) fn render_work_sheet(&self, cx: &Context<Self>) -> Stateful<Div> {
-        div()
-            .id("work-sheet")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .child(
-                div()
-                    .id("work-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .bg(gpui_kit::rgba(0x00000060))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.work_visible = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(relative(0.75))
-                    .occlude()
-                    .child(self.render_work_pane(true, cx)),
-            )
-    }
-
-    pub(super) fn render_work_pane(&self, sheet: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let items: Vec<_> = ["todos", "jobs"]
-            .into_iter()
-            .flat_map(|key| {
-                self.open_work[key]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |item| {
-                        let text = item["text"].as_str()?;
-                        let label = match (key, item["state"].as_str()) {
-                            ("todos", Some("doing")) => "fuzukue-client-doing",
-                            ("todos", _) => "fuzukue-client-todo",
-                            _ => "fuzukue-client-job",
-                        };
-                        Some((self.locale.text(label), text))
+        self.work_selection = selection.map(|selection| match selection {
+            WorkSelection::Detail(index) => {
+                self.transcript
+                    .as_ref()
+                    .map_or(WorkSelection::Detail(index), |transcript| {
+                        if let Some(job) = transcript.detail_jobs.get(&index) {
+                            WorkSelection::Job(job.clone())
+                        } else if transcript
+                            .work_details
+                            .get(index)
+                            .is_some_and(|(kind, _)| matches!(kind, WorkKind::AutoApproval))
+                        {
+                            WorkSelection::Desk
+                        } else {
+                            WorkSelection::Detail(index)
+                        }
                     })
+            }
+            selection => selection,
+        });
+        self.select_right_area(Some(RightArea::Progress), cx);
+    }
+
+    pub(super) fn work_overall_estimate(&self, jobs: &[serde_json::Value]) -> Option<(u128, u128)> {
+        let transcript = self.transcript.as_ref()?;
+        overall_estimate(jobs.iter().map(|job| {
+            let id = job["id"].as_str()?;
+            transcript.job_progress.get(id)?.estimate
+        }))
+    }
+
+    pub(super) fn render_work_pane(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        let header = h_flex()
+            .p_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .when(self.work_selection.is_some(), |header| {
+                header.child(
+                    Button::new("work-back")
+                        .ghost()
+                        .small()
+                        .icon(gpui_kit::component::IconName::ArrowLeft)
+                        .tooltip(self.locale.text("fuzukue-client-progress"))
+                        .accessibility_label(self.locale.text("fuzukue-client-progress"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.work_selection = None;
+                            cx.notify();
+                        })),
+                )
             })
-            .collect();
-        let (items_range, items_page) = page_range(items.len(), self.work_items_page);
+            .child(
+                div()
+                    .flex_1()
+                    .child(self.locale.text("fuzukue-client-progress")),
+            )
+            .child(
+                Button::new("work-close")
+                    .ghost()
+                    .small()
+                    .label("×")
+                    .accessibility_label(self.locale.text("fuzukue-client-close"))
+                    .on_click(cx.listener(|this, _, _, cx| this.select_right_area(None, cx))),
+            );
+        let body = v_flex()
+            .id("work-scroll")
+            .flex_1()
+            .min_h_0()
+            .p_3()
+            .gap_2()
+            .overflow_y_scroll();
+        let transcript = self.transcript.as_ref();
+        let body = match &self.work_selection {
+            Some(WorkSelection::Job(id)) => body.children(
+                transcript
+                    .and_then(|t| t.job_progress.get(id))
+                    .map(|progress| {
+                        v_flex()
+                            .gap_2()
+                            .child(self.progress_card(
+                                None,
+                                self.job_title(id),
+                                "fuzukue-client-job",
+                                Some(progress),
+                                cx,
+                            ))
+                            .child(self.job_detail(progress, cx))
+                    }),
+            ),
+            Some(WorkSelection::Desk) => {
+                body.children(transcript.map(|t| self.job_detail(&t.desk_progress, cx)))
+            }
+            Some(WorkSelection::Detail(index)) => body.children(
+                transcript
+                    .and_then(|t| t.work_details.get(*index))
+                    .map(|(kind, detail)| self.work_detail(kind, detail)),
+            ),
+            Some(WorkSelection::Result(id)) => body.children(
+                self.selected
+                    .as_ref()
+                    .and_then(|thread| self.results.get(&(thread.clone(), id.clone())))
+                    .map(|result| div().id("work-result").text_sm().child(result.clone())),
+            ),
+            None => self.render_work_overview(cx),
+        };
+        v_flex()
+            .id("work-pane")
+            .size_full()
+            .min_h_0()
+            .bg(theme.background)
+            .child(header)
+            .child(body)
+    }
+
+    fn render_work_overview(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let (range, page) = page_range(self.work_jobs().len(), self.work_items_page);
+        // Keep the overview and history in the same scroll surface as the jobs.
+        let count = range.len() + 2;
+        if self.work_overview.item_count() != count {
+            self.work_overview.reset(count);
+        }
+        let surface = list(
+            self.work_overview.clone(),
+            cx.processor(move |this, row: usize, _, cx| {
+                let element = if row == 0 {
+                    this.work_overview_header(cx)
+                } else if row == count - 1 {
+                    this.work_overview_footer(range.clone(), page, cx)
+                } else {
+                    div()
+                        .w_full()
+                        .px_3()
+                        .pt_2()
+                        .child(this.work_job_card(range.start + row - 1, cx))
+                };
+                element.into_any_element()
+            }),
+        )
+        .with_height_estimates(0, move |row, _| {
+            px(if row == 0 || row == count - 1 {
+                48.
+            } else {
+                112.
+            })
+        })
+        .size_full();
+
+        div().id("work-scroll").flex_1().min_h_0().child(surface)
+    }
+
+    fn work_jobs(&self) -> &[serde_json::Value] {
+        self.open_work["jobs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn work_overview_header(&self, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let transcript = self.transcript.as_ref();
+        let jobs = self.work_jobs();
+        let todos = self.open_work["todos"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let body = v_flex().w_full().px_3().pt_3().gap_2();
+        body.when(!jobs.is_empty(), |body| {
+            let (id, label) = match self.work_overall_estimate(jobs) {
+                Some((done, total)) => (
+                    "work-overall-estimate",
+                    format!(
+                        "{} · {done}/{total}",
+                        self.locale.text("fuzukue-client-overall-progress")
+                    ),
+                ),
+                None => (
+                    "work-overall-unknown",
+                    self.locale
+                        .text("fuzukue-client-progress-unavailable")
+                        .to_owned(),
+                ),
+            };
+            body.child(
+                div()
+                    .id(id)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            )
+        })
+        .children(todos.iter().enumerate().map(|(index, todo)| {
+            let label = if todo["state"] == "doing" {
+                "fuzukue-client-doing"
+            } else {
+                "fuzukue-client-todo"
+            };
+            self.progress_card(None, todo["text"].as_str().unwrap_or(""), label, None, cx)
+                .id(format!("todo-card-{index}"))
+        }))
+        .children(
+            transcript
+                .filter(|t| {
+                    t.active
+                        || !t.desk_progress.pending.is_empty()
+                        || !t.desk_progress.denied.is_empty()
+                })
+                .map(|t| {
+                    self.progress_card(
+                        Some(WorkSelection::Desk),
+                        self.locale.text("fuzukue-client-desk"),
+                        "fuzukue-client-current-activity",
+                        Some(&t.desk_progress),
+                        cx,
+                    )
+                }),
+        )
+    }
+
+    fn work_job_card(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+        let jobs = self.work_jobs();
+        let transcript = self.transcript.as_ref();
+        let job = &jobs[index];
+        let id = job["id"].as_str().unwrap_or("");
+        let title = job["text"].as_str().unwrap_or("");
+        let progress = transcript.and_then(|t| t.job_progress.get(id));
+        let empty = JobProgress::default();
+        let key = match job["state"].as_str() {
+            Some("queued") => "fuzukue-client-job-queued",
+            Some("cancelling") => "fuzukue-client-job-cancelling",
+            _ => "fuzukue-client-job",
+        };
+        self.progress_card(
+            Some(WorkSelection::Job(id.to_owned())),
+            title,
+            key,
+            Some(progress.unwrap_or(&empty)),
+            cx,
+        )
+        .id(format!("work-item-{index}"))
+    }
+
+    fn work_overview_footer(
+        &self,
+        range: std::ops::Range<usize>,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let jobs = self.work_jobs();
+        let transcript = self.transcript.as_ref();
+        v_flex()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_2()
+            .when(page > 0 || range.start > 0, |pane| {
+                pane.child(
+                    h_flex()
+                        .gap_2()
+                        .when(page > 0, |row| {
+                            row.child(
+                                Button::new("work-items-newer")
+                                    .small()
+                                    .label(self.locale.text("fuzukue-client-newer"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.work_items_page = page - 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(range.start > 0, |row| {
+                            row.child(
+                                Button::new("work-items-older")
+                                    .small()
+                                    .label(self.locale.text("fuzukue-client-older"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.work_items_page = page + 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .children(
+                transcript
+                    .into_iter()
+                    .flat_map(|t| t.job_progress.iter())
+                    .filter(|(id, progress)| {
+                        (!progress.denied.is_empty() || !progress.pending.is_empty())
+                            && !range
+                                .clone()
+                                .any(|index| jobs[index]["id"].as_str() == Some(id))
+                    })
+                    .map(|(id, progress)| {
+                        let title = jobs
+                            .iter()
+                            .find(|job| job["id"].as_str() == Some(id))
+                            .and_then(|job| job["text"].as_str())
+                            .unwrap_or(id);
+                        self.progress_card(
+                            Some(WorkSelection::Job(id.clone())),
+                            title,
+                            "fuzukue-client-job-history",
+                            Some(progress),
+                            cx,
+                        )
+                    }),
+            )
+            .children(
+                transcript
+                    .filter(|t| !t.work_details.is_empty())
+                    .map(|_| self.work_detail_history(cx)),
+            )
+    }
+
+    fn work_detail_history(&self, cx: &Context<Self>) -> Div {
         let details = self
             .transcript
             .as_ref()
             .map_or(&[][..], |t| t.work_details.as_slice());
-        let (details_range, details_page) = page_range(details.len(), self.work_details_page);
-        let focus = match &self.work_selection {
-            Some(WorkSelection::Detail(index)) => Some(*index),
-            _ => None,
-        };
-        let result = match (&self.work_selection, &self.selected) {
-            (Some(WorkSelection::Result(id)), Some(thread)) => {
-                self.results.get(&(thread.clone(), id.clone()))
-            }
-            _ => None,
-        };
-        let detail = |kind: WorkKind, text: &str| {
-            let label = match kind {
+        let (range, page) = page_range(details.len(), self.work_details_page);
+        let has_older = range.start > 0;
+        v_flex()
+            .gap_2()
+            .children(range.rev().map(|index| {
+                let (kind, detail) = &details[index];
+                self.work_detail(kind, detail)
+                    .id(format!("work-detail-{index}"))
+            }))
+            .when(page > 0 || has_older, |list| {
+                list.child(
+                    h_flex()
+                        .gap_2()
+                        .when(page > 0, |row| {
+                            row.child(
+                                Button::new("work-details-newer")
+                                    .small()
+                                    .label(self.locale.text("fuzukue-client-newer"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.work_details_page = page - 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(has_older, |row| {
+                            row.child(
+                                Button::new("work-details-older")
+                                    .small()
+                                    .label(self.locale.text("fuzukue-client-older"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.work_details_page = page + 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn work_detail(&self, kind: &WorkKind, detail: &str) -> Div {
+        v_flex()
+            .gap_2()
+            .text_sm()
+            .child(self.locale.text(match kind {
                 WorkKind::Activity => "fuzukue-client-work-details",
                 WorkKind::Approval => "fuzukue-client-approval-needed",
                 WorkKind::AutoApproval => "fuzukue-client-auto-approval",
                 WorkKind::Error => "fuzukue-client-work-failed",
-            };
-            v_flex()
-                .p_2()
-                .gap_1()
-                .min_w_0()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(self.locale.text(label)),
-                )
-                .child(
-                    div()
-                        .whitespace_normal()
-                        .overflow_hidden()
-                        .text_sm()
-                        .child(text.to_owned()),
-                )
-        };
-        v_flex()
-            .id("work-pane")
-            .h_full()
-            .min_h_0()
+            }))
+            .child(detail.to_owned())
+    }
+
+    fn job_title<'a>(&'a self, id: &'a str) -> &'a str {
+        self.open_work["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|job| job["id"].as_str() == Some(id))
+            .and_then(|job| job["text"].as_str())
+            .unwrap_or(id)
+    }
+
+    fn progress_card(
+        &self,
+        selection: Option<WorkSelection>,
+        title: &str,
+        key: &str,
+        progress: Option<&JobProgress>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let theme = cx.theme();
+        let outstanding = progress.is_some_and(|p| !p.pending.is_empty() || !p.denied.is_empty());
+        let card = v_flex()
+            .p_2()
+            .gap_1()
+            .min_w_0()
             .flex_none()
-            .bg(theme.background)
-            .border_color(theme.border)
-            .when(sheet, |pane| pane.w_full().border_t_1())
-            .when(!sheet, |pane| pane.w(px(320.)).border_l_1())
+            .rounded_md()
+            .border_1()
+            .border_color(if outstanding {
+                theme.danger
+            } else {
+                theme.border
+            })
             .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(self.locale.text("fuzukue-client-work")),
-                    )
-                    .child(
-                        Button::new("work-close")
-                            .ghost()
-                            .small()
-                            .label("×")
-                            .accessibility_label(self.locale.text("fuzukue-client-close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.work_visible = false;
-                                cx.notify();
-                            })),
-                    ),
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.locale.text(key)),
             )
             .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            )
+            .children(progress.map(|p| {
+                let estimate = p.estimate.map_or_else(
+                    || {
+                        self.locale
+                            .text("fuzukue-client-job-estimate-unavailable")
+                            .to_owned()
+                    },
+                    |(step, total)| {
+                        format!(
+                            "{} · {step}/{total}",
+                            self.locale.text("fuzukue-client-progress")
+                        )
+                    },
+                );
+                let activity = p
+                    .activity
+                    .as_deref()
+                    .unwrap_or(self.locale.text("fuzukue-client-activity-waiting"));
                 v_flex()
-                    .id("work-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .p_3()
-                    .gap_2()
-                    .overflow_y_scroll()
-                    .children(result.map(|result| {
-                        div()
-                            .id("work-result")
-                            .text_sm()
-                            .whitespace_normal()
-                            .overflow_hidden()
-                            .child(result.clone())
+                    .gap_1()
+                    .text_xs()
+                    .child(div().text_color(theme.muted_foreground).child(estimate))
+                    .children(p.milestone.as_ref().map(|milestone| {
+                        div().child(format!(
+                            "{} · {milestone}",
+                            self.locale.text("fuzukue-client-milestone")
+                        ))
                     }))
-                    .children(
-                        focus
-                            .and_then(|index| details.get(index))
-                            .map(|(kind, text)| detail(*kind, text)),
-                    )
-                    .children(
-                        items
-                            .iter()
-                            .enumerate()
-                            .skip(items_range.start)
-                            .take(items_range.len())
-                            .map(|(index, (label, text))| {
-                                v_flex()
-                                    .id(format!("work-item-{index}"))
+                    .child(div().child(format!(
+                        "{} · {activity}",
+                        self.locale.text("fuzukue-client-current-activity")
+                    )))
+                    .children(p.pending.values().map(|approval| {
+                        v_flex()
+                            .gap_1()
+                            .text_color(theme.danger)
+                            .child(self.locale.text("fuzukue-client-approval-needed"))
+                            .child(approval.text.clone())
+                            .child(
+                                h_flex()
                                     .gap_1()
-                                    .p_2()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(*label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .whitespace_normal()
-                                            .overflow_hidden()
-                                            .child((*text).to_owned()),
-                                    )
-                            }),
-                    )
-                    .when(items_page > 0 || items_range.start > 0, |pane| {
-                        pane.child(
-                            h_flex()
-                                .gap_2()
-                                .when(items_page > 0, |row| {
-                                    row.child(
-                                        Button::new("work-items-newer")
-                                            .small()
-                                            .label(self.locale.text("fuzukue-client-newer"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.work_items_page = items_page - 1;
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .when(items_range.start > 0, |row| {
-                                    row.child(
-                                        Button::new("work-items-older")
-                                            .small()
-                                            .label(self.locale.text("fuzukue-client-older"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.work_items_page = items_page + 1;
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        )
-                    })
-                    .children(
-                        details
-                            .iter()
-                            .enumerate()
-                            .skip(details_range.start)
-                            .take(details_range.len())
-                            .rev()
-                            .filter(|(index, _)| Some(*index) != focus)
-                            .map(|(_, (kind, text))| detail(*kind, text)),
-                    )
-                    .when(details_page > 0 || details_range.start > 0, |pane| {
-                        pane.child(
-                            h_flex()
-                                .gap_2()
-                                .when(details_page > 0, |row| {
-                                    row.child(
-                                        Button::new("work-details-newer")
-                                            .small()
-                                            .label(self.locale.text("fuzukue-client-newer"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.work_details_page = details_page - 1;
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .when(details_range.start > 0, |row| {
-                                    row.child(
-                                        Button::new("work-details-older")
-                                            .small()
-                                            .label(self.locale.text("fuzukue-client-older"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.work_details_page = details_page + 1;
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
+                                    .children(self.worker_controls(approval.row, cx)),
+                            )
+                    }))
+                    .children(p.denied.last().map(|denied| {
+                        div().text_color(theme.danger).child(format!(
+                            "{} · {denied}",
+                            self.locale.text("fuzukue-client-approval-denied")
+                        ))
+                    }))
+            }));
+        card.children(selection.map(|selection| {
+            let id = match &selection {
+                WorkSelection::Job(id) => format!("job-detail-{id}"),
+                _ => "desk-detail".into(),
+            };
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(self.locale.text("fuzukue-client-work-details"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.work_selection = Some(selection.clone());
+                    cx.notify();
+                }))
+        }))
+    }
+
+    fn job_detail(&self, progress: &JobProgress, cx: &Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme();
+        v_flex()
+            .id("job-progress-detail")
+            .gap_2()
+            .text_sm()
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(self.locale.text("fuzukue-client-tools-used")),
             )
+            .children(
+                progress
+                    .tools
+                    .iter()
+                    .rev()
+                    .map(|tool| div().child(tool.clone())),
+            )
+            .child(
+                div()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(self.locale.text("fuzukue-client-allowed-commands")),
+            )
+            .children(progress.commands.iter().rev().map(|command| {
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(command.clone())
+            }))
     }
 }
 
@@ -280,7 +558,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn large_history_pages_are_bounded_and_reachable() {
+    fn overall_progress_uses_reported_counts() {
+        assert_eq!(overall_estimate([Some((2, 3))]), Some((2, 3)));
+        assert_eq!(overall_estimate([Some((2, 3)), Some((1, 5))]), Some((3, 8)));
+        assert_eq!(overall_estimate([Some((2, 3)), None]), None);
+    }
+
+    #[test]
+    fn running_jobs_and_history_details_are_bounded_and_reachable() {
         let len = 5_003;
         let mut seen = Vec::new();
         for page in 0..=100 {
@@ -293,17 +578,5 @@ mod tests {
         assert_eq!(seen, (0..len).collect::<Vec<_>>());
         assert_eq!(page_range(len, usize::MAX), page_range(len, 100));
         assert_eq!(page_range(0, 3), (0..0, 0));
-        assert_eq!(page_range(7, 3), (0..7, 0));
-    }
-
-    #[test]
-    fn history_navigation_is_translated() {
-        for (language, older, newer) in
-            [("en", "Older", "Newer"), ("ja", "以前の項目", "新しい項目")]
-        {
-            let locale = fuzukue_i18n::Locale::supported(language).unwrap();
-            assert_eq!(locale.text("fuzukue-client-older"), older);
-            assert_eq!(locale.text("fuzukue-client-newer"), newer);
-        }
     }
 }

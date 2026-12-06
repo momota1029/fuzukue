@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use fuzukue_i18n::{FluentArgs, Locale};
 
+use super::progress_data::{JobProgress, PendingApproval};
+
 use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread, WorkerReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,11 @@ pub(crate) struct WorkerPrompt {
 
 #[derive(Default)]
 pub(crate) struct Transcript {
+    pub(crate) file_edits: Vec<(String, String)>,
+    pub(super) job_progress: HashMap<String, JobProgress>,
+    pub(super) desk_progress: JobProgress,
+    pub(super) detail_jobs: HashMap<usize, String>,
+    worker_approvals: HashMap<String, String>,
     pub(crate) lines: Vec<Line>,
     pub(crate) cursor: u64,
     pub(crate) active: bool,
@@ -45,8 +52,10 @@ pub(crate) struct Transcript {
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
+    pub(super) generated_documents: Vec<fuzukue_server_protocol::Document>,
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
     creation_ids: HashSet<String>,
+    generated_document_ids: HashSet<String>,
     pub(crate) work_details: Vec<(WorkKind, String)>,
     pub(crate) work_links: HashMap<usize, usize>,
     automatic_summary: Option<(usize, u64)>,
@@ -75,6 +84,7 @@ impl Transcript {
                 self.reply = None;
                 self.progress = None;
                 self.automatic_summary = None;
+                self.desk_progress.pending.clear();
                 self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
             }
             EventBody::ReplyDelta { text, document_edit } => {
@@ -96,6 +106,9 @@ impl Transcript {
                 self.push(Role::Status, format!("Question: {text}"));
             }
             EventBody::Approval { prompt_id, text } => {
+                self.desk_progress.pending.insert(prompt_id.clone(), PendingApproval {
+                    row: self.lines.len(), text: text.clone(),
+                });
                 self.pending = Some(Pending {
                     id: prompt_id,
                     kind: PromptKind::Approval,
@@ -121,6 +134,7 @@ impl Transcript {
                 approved,
             } => {
                 let worker = self.remove_worker_prompt(&prompt_id);
+                self.resolve_progress_approval(&prompt_id, Some(approved));
                 if self
                     .pending
                     .as_ref()
@@ -138,12 +152,16 @@ impl Transcript {
             }
             EventBody::PromptClosed { prompt_id } => {
                 self.remove_worker_prompt(&prompt_id);
+                self.resolve_progress_approval(&prompt_id, None);
                 if self.pending.as_ref().is_some_and(|pending| pending.id == prompt_id) {
                     self.pending = None;
                 }
             }
             EventBody::PermissionModeChanged { mode } => self.permission_mode = mode,
             EventBody::AutoApproved { text, .. } => {
+                if !text.starts_with("Worker · ") {
+                    self.desk_progress.commands.push(text.clone());
+                }
                 let (row, count) = self.automatic_summary.unwrap_or_else(|| {
                     let row = self.lines.len();
                     self.push(Role::Status, String::new());
@@ -175,11 +193,16 @@ impl Transcript {
                     self.push(Role::Status, text);
                 }
             }
-            EventBody::WorkerPrompt { prompt_id, kind, text, approval_choices, .. } => {
+            EventBody::WorkerPrompt { job_id, prompt_id, kind, text, approval_choices } => {
                 let pending = Pending { id: prompt_id, kind };
 
                 let row = self.lines.len();
                 if pending.kind == PromptKind::Approval {
+                    self.worker_approvals.insert(pending.id.clone(), job_id.clone());
+                    self.job_progress.entry(job_id.clone()).or_default().pending.insert(
+                        pending.id.clone(), PendingApproval { row, text: text.clone() },
+                    );
+                    self.detail_jobs.insert(self.work_details.len(), job_id);
                     self.work_row(Role::Status, WorkKind::Approval, "fuzukue-client-approval-needed", text);
                 } else {
                     self.push(Role::Status, format!("Worker question: {text}"));
@@ -220,14 +243,21 @@ impl Transcript {
                 }
             }
             EventBody::DocumentCreated { creation } => {
-                if self.creation_ids.insert(creation.event_id.clone()) && creation.documents.len() > 1 {
-                    self.document_candidates.insert(self.lines.len(), creation);
-                    self.push(Role::Status, String::new());
+                if self.creation_ids.insert(creation.event_id.clone()) {
+                    self.generated_documents.extend(creation.documents.iter().filter(|document| {
+                        !self.generated_document_ids.contains(&document.id)
+                    }).cloned());
+                    self.generated_document_ids.extend(creation.documents.iter().map(|document| document.id.clone()));
+                    if creation.documents.len() > 1 {
+                        self.document_candidates.insert(self.lines.len(), creation);
+                        self.push(Role::Status, String::new());
+                    }
                 }
             }
             EventBody::Progress { text, worker_report } => {
                 let text = match worker_report {
-                    Some(WorkerReport::Milestone { message, step, total, .. }) => {
+                    Some(WorkerReport::Milestone { job_id, message, step, total, .. }) => {
+                        self.job_progress.entry(job_id).or_default().milestone(Some(message.clone()), step, total);
                         match (step, total) {
                             (Some(step), Some(total)) => format!("{message} ({step}/{total})"),
                             _ => message,
@@ -252,7 +282,27 @@ impl Transcript {
                         self.push(Role::Status, line.clone());
                         line
                     }
+                    Some(WorkerReport::FileEdits { job_id, paths }) => {
+                        self.file_edits.extend(paths.into_iter().map(|path| (job_id.clone(), path)));
+                        return;
+                    }
+                    Some(WorkerReport::Activity { job_id, tool, tool_id, completed, total_steps, completed_steps }) => {
+                        let job = self.job_progress.entry(job_id).or_default();
+                        if total_steps.is_some() {
+                            job.milestone(tool, completed_steps, total_steps);
+                        } else if completed == Some(true) {
+                            job.finish_tool(tool_id.as_deref());
+                        } else if let Some(tool) = tool {
+                            job.tool(tool_id, tool);
+                        }
+                        return;
+                    }
+                    Some(WorkerReport::AllowedCommand { job_id, command }) => {
+                        self.job_progress.entry(job_id).or_default().commands.push(command);
+                        return;
+                    }
                     Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
+                        self.desk_progress.activity = Some(text.clone());
                         self.progress = Some(text.clone());
                         text
                     }
@@ -279,6 +329,19 @@ impl Transcript {
                 result_id: Some(result_id),
                 attachments: Vec::new(),
             }),
+        }
+    }
+
+    fn resolve_progress_approval(&mut self, prompt: &str, decision: Option<bool>) {
+        let progress = self.worker_approvals.remove(prompt)
+            .and_then(|job| self.job_progress.get_mut(&job))
+            .unwrap_or(&mut self.desk_progress);
+        if let Some(pending) = progress.pending.remove(prompt) {
+            match decision {
+                Some(true) => progress.commands.push(pending.text),
+                Some(false) => progress.denied.push(pending.text),
+                None => {}
+            }
         }
     }
 

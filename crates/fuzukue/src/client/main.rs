@@ -28,6 +28,12 @@ mod tab_inactivity;
 mod transcript;
 mod wire;
 mod work_pane;
+mod right_area;
+mod history;
+mod progress_data;
+mod title_bar;
+
+use right_area::RightArea;
 
 use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
@@ -111,14 +117,21 @@ struct Client {
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     sidebar_search: sidebar::Search,
+    sidebar_visible: bool,
+    title_add_open: bool,
+    reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     scroll: ScrollHandle,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
-    work_visible: bool,
+    right_area: Option<RightArea>,
+    history: history::History,
+    notice: Option<(String, std::time::Instant)>,
+    seen_notices: [Option<String>; 5],
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
     work_details_page: usize,
+    work_overview: gpui_kit::ListState,
     chat_settings_open: bool,
     chat_models: Option<(String, Vec<fuzukue_server_protocol::WorkerModel>)>,
     chat_models_loading: bool,
@@ -150,6 +163,9 @@ impl Client {
             address,
             locale,
             sidebar_search,
+            sidebar_visible: true,
+            title_add_open: false,
+            reference_folders: Vec::new(),
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
@@ -171,10 +187,14 @@ impl Client {
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
-            work_visible: false,
+            right_area: None,
+            history: history::History::new(cx.weak_entity()),
+            notice: None,
+            seen_notices: Default::default(),
             work_selection: None,
             work_items_page: 0,
             work_details_page: 0,
+            work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
             chat_settings_open: false,
             chat_models: None,
             chat_models_loading: false,
@@ -258,13 +278,17 @@ impl Client {
         self.watch = None;
         self.work_watch = None;
         self.open_work = serde_json::Value::Null;
-        self.work_visible = false;
+        if self.right_area == Some(RightArea::Inbox) {
+            self.right_area = None;
+        }
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_details_page = 0;
+        self.work_overview.reset(0);
         self.chat_settings_open = false;
         self.selected = None;
         self.selected_opening = None;
+        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
     }
@@ -293,15 +317,21 @@ impl Client {
         }
         self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
+        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
         self.scroll = ScrollHandle::new();
         let address = self.address;
         self.open_work = serde_json::Value::Null;
-        self.work_visible = false;
+        match self.right_area {
+            Some(RightArea::Inbox) => self.refresh_inbox(&id, cx),
+            Some(RightArea::Progress) => self.right_area = None,
+            _ => {}
+        }
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_details_page = 0;
+        self.work_overview.reset(0);
         self.chat_settings_open = false;
         let work_id = id.clone();
         let work_tab = opening.clone();
@@ -414,9 +444,21 @@ impl Client {
                                     if let Some(transcript) = &mut this.transcript {
                                         transcript.apply(event.clone());
                                     }
-                                    this.open_queued_documents(window, cx);
-                                    this.load_transcript_images(cx);
-                                    this.scroll.scroll_to_bottom();
+                                    if !matches!(event.body, EventBody::Progress {
+                                        worker_report: Some(fuzukue_server_protocol::WorkerReport::Activity { .. }
+                                            | fuzukue_server_protocol::WorkerReport::AllowedCommand { .. }
+                                            | fuzukue_server_protocol::WorkerReport::FileEdits { .. }), ..
+                                    }) {
+                                        this.open_queued_documents(window, cx);
+                                        this.load_transcript_images(cx);
+                                        this.scroll.scroll_to_bottom();
+                                    }
+                                    if this.right_area == Some(RightArea::History)
+                                        && matches!(&event.body, EventBody::WorkerStatus { status, .. }
+                                            if matches!(status.as_str(), "completed" | "failed" | "cancelled"))
+                                    {
+                                        this.load_commits(true, cx);
+                                    }
                                     cx.notify();
                                     this.transcript.as_ref().map(|transcript| {
                                         (transcript.active, transcript.pending.clone(), transcript.permission_mode)
@@ -687,7 +729,7 @@ impl Client {
                     let thread = thread.clone();
                     let prompt_id = prompt.pending.id.clone();
                     Button::new(format!("worker-{label}-{index}"))
-                        .label(label)
+                        .label(self.locale.text(if approved { "chat-approve" } else { "chat-decline" }))
                         .ghost()
                         .xsmall()
                         .disabled(disabled)
@@ -744,6 +786,13 @@ impl Client {
                                 draft
                                     .input
                                     .update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
+                    }
+                    Ok(Response::ConversationModel { model, default }) => {
+                        if this.selected.as_deref() == Some(&id) {
+                            if let Some((front, _)) = this.chat_models.as_mut() {
+                                *front = model.unwrap_or(default);
                             }
                         }
                     }
@@ -851,17 +900,48 @@ impl Client {
             }).into_any_element())
     }
 
+    fn chat_settings_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        self.chat_settings_open.then(|| {
+            let theme = cx.theme();
+            v_flex().id("chat-settings-content")
+                .absolute().right_3().top(px(54.)).w(px(300.)).max_w_full()
+                .occlude().p_3().gap_2().rounded_lg().shadow_md()
+                .border_1().border_color(theme.border).bg(theme.background).text_sm()
+                .child(self.locale.text("chat-settings-title"))
+                .children(self.selected.as_deref().and_then(|id| self.permission_menu(id, cx)))
+                .children(self.chat_models.as_ref().map(|(front, workers)| {
+                    v_flex().gap_1()
+                        .child(Button::new("chat-front-model").ghost().small()
+                            .label(format!("{} · {front}", self.locale.text("fuzukue-client-front-model")))
+                            .disabled(self.selected.is_none() || self.transcript.as_ref().is_some_and(|t| t.active))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_model_dialog(window, cx))))
+                        .children(workers.iter().map(|worker| div().child(format!("{} · {}", worker.workspace, worker.model))))
+                }))
+                .when(self.chat_models.is_none() && !self.chat_models_loading, |row| row.child(
+                    div().text_color(theme.muted_foreground).child(self.locale.text("fuzukue-client-models-unavailable"))))
+        })
+    }
+
     fn open_chat_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_settings_open = true;
         if !self.chat_models_loading {
             self.chat_models_loading = true;
             let address = self.address;
+            let selected = self.selected.clone();
             cx.spawn_in(window, async move |view, cx| {
                 let models = wire::command(address, &Request::GetChatModels).await;
+                let override_model = match &selected {
+                    Some(thread) => match wire::command(address, &Request::GetConversationModel { thread_id: thread.clone() }).await {
+                        Ok(Response::ConversationModel { model, .. }) => model,
+                        _ => None,
+                    },
+                    None => None,
+                };
                 let _ = view.update_in(cx, |this, _, cx| {
                     this.chat_models_loading = false;
+                    if this.selected != selected { return; }
                     this.chat_models = match models {
-                        Ok(Response::ChatModels { front, workers }) => Some((front, workers)),
+                        Ok(Response::ChatModels { front, workers }) => Some((override_model.unwrap_or(front), workers)),
                         _ => None,
                     };
                     cx.notify();
@@ -1003,6 +1083,7 @@ impl Client {
             );
 
         v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1032,23 +1113,8 @@ impl Client {
                             .text_color(muted)
                             .child(text.to_owned())
                     }))
-                    .when(self.selected.is_some(), |header| {
-                        header.child(Button::new("inbox")
-                            .label(self.locale.text("fuzukue-client-inbox")).ghost().small()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_inbox(cx))))
-                    })
-                    .child(Button::new("work-toggle").ghost().small().flex_none()
-                        .label(self.locale.text("fuzukue-client-work"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.work_visible {
-                                this.work_visible = false;
-                                cx.notify();
-                            } else {
-                                this.show_work(None, cx);
-                            }
-                        })))
                     .child(Button::new("chat-settings").ghost().small().flex_none()
-                        .icon(IconName::Settings)
+                        .icon(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis))
                         .tooltip(self.locale.text("chat-settings-title"))
                         .accessibility_label(self.locale.text("chat-settings-title"))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1060,21 +1126,8 @@ impl Client {
                             }
                         }))),
             )
-            .when(self.chat_settings_open, |conversation| {
-                conversation.child(h_flex().id("chat-settings-content").px_6().py_2().gap_2().flex_wrap()
-                    .border_b_1().border_color(border).text_sm()
-                    .child(self.locale.text("chat-settings-title"))
-                    .children(self.selected.as_deref().and_then(|id| self.permission_menu(id, cx)))
-                    .children(self.chat_models.as_ref().map(|(front, workers)| {
-                        h_flex().gap_2().min_w_0().flex_wrap()
-                            .child(div().id("chat-front-model").child(format!("{} · {front}", self.locale.text("fuzukue-client-front-model"))))
-                            .children(workers.iter().map(|worker| div().child(format!("{} · {}", worker.workspace, worker.model))))
-                    }))
-                    .when(self.chat_models.is_none() && !self.chat_models_loading, |row| row.child(
-                        div().text_color(muted).child(self.locale.text("fuzukue-client-models-unavailable")))))
-            })
-            .children(self.inbox_panel(cx))
             .child(transcript)
+            .children(self.chat_settings_panel(cx))
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
                 let transcript = self.transcript.as_ref()?;
@@ -1175,12 +1228,6 @@ impl Client {
                         )
                     })
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
-                    .children(
-                        self.stream_error
-                            .as_ref()
-                            .or(draft.error.as_ref())
-                            .map(|error| div().text_sm().text_color(muted).child(error.clone())),
-                    )
                     .child(
                         h_flex()
                             .items_end()
@@ -1253,8 +1300,9 @@ impl Render for Client {
             Some(Err(message)) => div().p_4().child(message).into_any_element(),
             None => self.conversation(cx).into_any_element(),
         });
-        let sheet = window.viewport_size().width < px(960.);
-        h_flex()
+        let minor_notice = self.minor_notice(window, cx);
+        let right_area = self.right_area_content(window, cx);
+        v_flex()
             .relative()
             .track_focus(&self.tab_focus)
             .size_full()
@@ -1265,13 +1313,14 @@ impl Render for Client {
                     this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
             }))
-            .child(self.sidebar(cx))
+            .child(self.title_bar(cx))
+            .child(h_flex().flex_1().min_h_0().w_full()
+            .when(self.sidebar_visible, |body| body.child(self.sidebar(cx)))
             .child(
                 v_flex()
                     .flex_1()
                     .size_full()
                     .min_w_0()
-                    .children(self.tab_notice(cx))
                     .child(div().flex_1().min_h_0().w_full()
                         .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                             this.record_active_tab_use(cx);
@@ -1279,8 +1328,11 @@ impl Render for Client {
                         .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
                         .child(content)),
             )
-            .when(self.work_visible && !sheet, |app| app.child(self.render_work_pane(false, cx)))
-            .when(self.work_visible && sheet, |app| app.child(self.render_work_sheet(cx)))
+            .children(right_area)
+            .child(self.right_area_switch(cx)))
+            .children(self.title_add_menu(cx))
+            .children(self.tab_notice(cx))
+            .children(minor_notice)
     }
 }
 

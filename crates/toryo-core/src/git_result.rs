@@ -62,7 +62,21 @@ pub(crate) fn publish(
         .arg(format!("Toryo result for {}", entry.job.id.0)))?;
     let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
     checked(git().args(["update-ref", &reference, &commit, ""]))?;
-    Ok((GitResult { commit: CommitId(commit), reference }, changed))
+    let changed_paths = if changed {
+        // Compare the two workspace trees so pre-existing dirty files are not attributed to the job.
+        checked(git().args(["diff-tree", "-r", "--no-renames", "--name-only", "-z", &input_tree, &tree]))
+            .map(|result| result.stdout.split(|byte| *byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .scan(0usize, |bytes, path| {
+                    *bytes += path.len() + 8;
+                    (*bytes <= 64 * 1024).then_some(path)
+                }).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok((GitResult { commit: CommitId(commit), reference, changed_paths }, changed))
 }
 
 fn tree(

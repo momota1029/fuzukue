@@ -378,7 +378,9 @@ fi
 if [[ -n $server ]]; then
     address=
     for _ in {1..150}; do
-        address=$(sed -nE 's/.*listening on (127\.0\.0\.1:[0-9]+).*/\1/p' "$run/server.log")
+        if [[ -f "$run/server.log" ]]; then
+            address=$(sed -nE 's/.*listening on (127\.0\.0\.1:[0-9]+).*/\1/p' "$run/server.log")
+        fi
         [[ -z $address ]] || break
         kill -0 "$server" 2>/dev/null || break
         sleep 0.1

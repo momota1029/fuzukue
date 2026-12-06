@@ -5,7 +5,6 @@ use tokio::{io::DuplexStream, time::timeout};
 #[tokio::test]
 async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
     use fuzukue_server_protocol::PermissionMode;
-    use tokio::{io::AsyncReadExt, net::TcpStream};
 
     let home = tempfile::tempdir()?;
     let mut server = fixture(home.path())?;
@@ -29,19 +28,7 @@ async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
     assert!(server.store.admit_external_events()?);
 
     let runner = tokio::spawn(crate::desk::memory::serve(listener, Arc::clone(&server)));
-    let mcp = async |method: &str, params: Value| -> Result<Value> {
-        let body = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).to_string();
-        let request = format!(
-            "POST /mcp/{thread} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len(),
-        );
-        let mut client = TcpStream::connect(address).await?;
-        client.write_all(request.as_bytes()).await?;
-        let mut reply = String::new();
-        timeout(Duration::from_secs(3), client.read_to_string(&mut reply)).await??;
-        let (_, body) = reply.split_once("\r\n\r\n").context("Missing HTTP response body")?;
-        Ok(serde_json::from_str(body)?)
-    };
+    let mcp = |method, params| mcp_request(address, &bearer, &thread, method, params);
     let tools = mcp("tools/list", json!({})).await?;
     assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "todo_set_state"));
     for (id, state, denied) in [(unrelated, "todo", true), (retry, "todo", false), (continue_work, "doing", false)] {
@@ -50,6 +37,73 @@ async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
     }
     let todos = server.store.todo_list(&thread, true)?;
     assert_eq!(todos.iter().map(|todo| todo.state.as_str()).collect::<Vec<_>>(), ["todo", "doing", "done"]);
+    runner.abort();
+    Ok(())
+}
+
+async fn mcp_request(
+    address: std::net::SocketAddr,
+    bearer: &str,
+    thread: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    let body = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).to_string();
+    let request = format!(
+        "POST /mcp/{thread} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len(),
+    );
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(request.as_bytes()).await?;
+    let mut reply = String::new();
+    timeout(Duration::from_secs(3), client.read_to_string(&mut reply)).await??;
+    let (_, body) = reply.split_once("\r\n\r\n").context("Missing HTTP response body")?;
+    Ok(serde_json::from_str(body)?)
+}
+
+#[tokio::test]
+async fn response_agent_mcp_finds_server_memo_by_topic_outside_workspace() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    std::fs::write(workspace.path().join("notes.md"), "Violet release notes in the project.")?;
+    assert!(!home.path().join("conversations.sqlite3").starts_with(workspace.path()));
+    let mut server = fixture(home.path())?;
+
+    let TabOutcome::Applied(Some(tab)) = server.store.change_editor_tab("make-memo", TabChange::CreateMemo)? else {
+        anyhow::bail!("Memo tab was not created");
+    };
+    let fuzukue_server_protocol::EditorTabTarget::Memo { memo_id } = &tab.target else {
+        anyhow::bail!("Expected a memo target");
+    };
+    let text = "Violet release decision: promote only after the language smoke tests.";
+    let Response::Memo { memo } = server.dispatch(Request::SaveMemo {
+        tab: tab.clone(),
+        expected_revision: server.store.memo(memo_id)?.context("Missing memo")?.revision,
+        text: text.into(),
+    })? else {
+        anyhow::bail!("Expected saved server memo");
+    };
+
+    let (listener, connection) = crate::desk::memory::bind().await?;
+    let address = listener.local_addr()?;
+    let bearer = connection.bearer.clone();
+    server.memory_mcp = connection;
+    let thread = server.store.create("Release follow-up")?.id;
+    server.store.admit(&thread, "topic", "What did we decide about the violet release?")?;
+    let runner = tokio::spawn(crate::desk::memory::serve(listener, Arc::new(server)));
+    let call = async |tool: &str, arguments: Value| -> Result<Value> {
+        let response = mcp_request(
+            address, &bearer, &thread, "tools/call", json!({"name": tool, "arguments": arguments}),
+        ).await?;
+        assert_eq!(response["result"]["isError"], false);
+        let result = response["result"]["content"][0]["text"].as_str().context("Missing tool result")?;
+        Ok(serde_json::from_str(result)?)
+    };
+    let hits = call("memo_search", json!({"query":"violet release"})).await?;
+    let found = &hits["memos"][0]["id"];
+    assert_eq!(found, &memo.id);
+    let opened = call("memo_read", json!({"id":found})).await?;
+    assert_eq!(opened["memo"]["text"], text);
     runner.abort();
     Ok(())
 }

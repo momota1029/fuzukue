@@ -156,7 +156,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
             turn,
             desk::Request {
                 developer: &developer,
-                model: &server.settings.models.front,
+                model: server.store.conversation_model(&turn.thread_id)?.as_deref().unwrap_or(&server.settings.models.front),
                 effort: server.settings.models.front_effort.as_deref(),
                 input,
             },
@@ -194,8 +194,8 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
             Ok(route) => route,
             Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
         };
-        let snapshot = observe(route, &route.project_workspace).await?;
-        match prepare(server, &turn, &spec, route, snapshot, &job.id) {
+        let snapshot = observe(&route, &route.project_workspace).await?;
+        match prepare(server, &turn, &spec, &route, snapshot, &job.id) {
             Ok(remote) => {
                 save(server, job, &remote, &[])?;
                 remote
@@ -214,7 +214,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
                 .agent(remote.submission(true), "agent_submission")
                 .await?
         } else {
-            transfer::stage(server, &turn.attachments, route, &remote.input).await?;
+            transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
             route.agent(remote.submission(false), "accepted").await?
         };
         if receipt.is_null() {
@@ -236,15 +236,29 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
     let spec: Delegate = serde_json::from_str(&job.spec)?;
     let result_link = Some((&route.host[..], &remote_id[..]));
     if remote.integration.is_some() {
-        return integrate(server, job, &mut remote, route, &remote_id).await;
+        return integrate(server, job, &mut remote, &route, &remote_id).await;
     }
     if remote.publication_report.is_none() {
-        follow(server, &turn, job, &mut remote, route, &remote_id).await?;
+        follow(server, &turn, job, &mut remote, &route, &remote_id).await?;
         let result = route
             .agent(json!({"op":"result","job":remote_id}), "agent_result")
             .await?;
         let outcome = worker_outcome(&result);
-        let events = report_events(&mut remote, &job.id, &result["job"]["worker_reports"], true)?;
+        let mut events = report_events(&mut remote, &job.id, &result["job"]["worker_reports"], true)?;
+        if outcome.as_ref().is_some_and(|outcome| outcome.kind == AgentOutcome::Changed) && !remote.saved_edits_reported {
+            if let Ok(git) = route.agent(json!({"op":"git_result","job":remote_id}), "git_result").await {
+                let paths = git["changed_paths"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .filter(|path| !remote.live_edit_paths.contains(*path)
+                        && !remote.live_edit_paths.iter().any(|seen| seen.strip_suffix(*path).is_some_and(|prefix| prefix.ends_with(['/', '\\']))))
+                    .map(str::to_owned).collect::<Vec<_>>();
+                for paths in paths.chunks(128) {
+                    events.push(Event::Progress { text: String::new(), worker_report: Some(
+                        fuzukue_server_protocol::WorkerReport::FileEdits { job_id: job.id.clone(), paths: paths.to_vec() }
+                    )});
+                }
+                remote.saved_edits_reported = true;
+            }
+        }
         if !events.is_empty() {
             save(server, job, &remote, &events)?;
         }
@@ -281,7 +295,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob) -> Result<()> {
                 outcome,
             });
             save(server, job, &remote, &[])?;
-            return integrate(server, job, &mut remote, route, &remote_id).await;
+            return integrate(server, job, &mut remote, &route, &remote_id).await;
         }
         if status != "completed" || spec.generation.is_none() {
             return complete(server, job, status, &report, result_link, None, outcome.as_ref());
@@ -687,6 +701,10 @@ struct Remote {
     publication_outcome: Option<WorkerOutcome>,
     #[serde(default)]
     report_ids: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    live_edit_paths: BTreeSet<String>,
+    #[serde(default)]
+    saved_edits_reported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reported_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -848,6 +866,8 @@ fn prepare(
         publication_report: None,
         publication_outcome: None,
         report_ids: BTreeSet::new(),
+        live_edit_paths: BTreeSet::new(),
+        saved_edits_reported: false,
         reported_outcome: None,
         integration: None,
     })
@@ -932,10 +952,99 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
         }
         Some("native") => {
             record_native_event(remote, event, details);
-            Ok(Vec::new())
+            let events = worker_ui_events(job, event);
+            for event in &events {
+                if let Event::Progress { worker_report: Some(fuzukue_server_protocol::WorkerReport::FileEdits { paths, .. }), .. } = event {
+                    remote.live_edit_paths.extend(paths.iter().cloned());
+                }
+            }
+            Ok(events)
         }
         _ => Ok(Vec::new()),
     }
+}
+
+fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
+    use fuzukue_server_protocol::WorkerReport;
+
+    let details = &event["details"];
+    let item = &details["item"];
+    let method = event["method"].as_str();
+    let mut reports = Vec::new();
+    let tool_id = item["id"].as_str().or_else(|| details["id"].as_str());
+    let activity = |tool, completed, completed_steps, total_steps| WorkerReport::Activity {
+        job_id: job.into(), tool, tool_id: tool_id.map(str::to_owned), completed, total_steps, completed_steps,
+    };
+    match method {
+        Some("item/started") => {
+            let tool = match item["type"].as_str() {
+                Some("commandExecution") => Some("Shell"),
+                Some("fileChange") => Some("Edit"),
+                Some("mcpToolCall") => item["tool"].as_str(),
+                Some("webSearch") => Some("Search"),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                reports.push(activity(Some(tool.into()), None, None, None));
+            }
+        }
+        Some("item/completed") if item["type"] == "fileChange" && item["status"] == "completed" => {
+            reports.push(activity(None, Some(true), None, None));
+            let paths = item["changes"].as_array().into_iter().flatten()
+                .filter_map(|change| change["path"].as_str())
+                .map(str::to_owned).collect::<Vec<_>>();
+            if !paths.is_empty() {
+                reports.push(WorkerReport::FileEdits { job_id: job.into(), paths });
+            }
+        }
+        Some("item/completed") if item["type"] == "commandExecution" => {
+            reports.push(activity(None, Some(true), None, None));
+            // A command that ran has either been allowed by policy or approved by the user.
+            if matches!(item["status"].as_str(), Some("completed" | "failed"))
+                && !item["exitCode"].is_null()
+            {
+                if let Some(command) = item["command"].as_str() {
+                    reports.push(WorkerReport::AllowedCommand { job_id: job.into(), command: command.into() });
+                }
+            }
+        }
+        Some("item/completed") if matches!(item["type"].as_str(), Some("mcpToolCall" | "webSearch" | "fileChange")) => {
+            reports.push(activity(None, Some(true), None, None));
+        }
+        Some("turn/plan/updated") => {
+            if let Some(plan) = details["plan"].as_array().filter(|plan| !plan.is_empty()) {
+                let completed = plan.iter().filter(|step| step["status"] == "completed").count();
+                reports.push(activity(
+                    plan.iter().find(|step| step["status"] == "inProgress")
+                        .and_then(|step| step["step"].as_str()).map(str::to_owned),
+                    None, Some(completed as u64), Some(plan.len() as u64),
+                ));
+            }
+        }
+        Some("claude/stream") => match details["type"].as_str() {
+            Some("tool_started") => {
+                if let Some(name) = details["name"].as_str() {
+                    reports.push(activity(Some(name.into()), None, None, None));
+                }
+            }
+            Some("tool_completed") => reports.push(activity(None, Some(true), None, None)),
+            Some("command_ran") => {
+                if let Some(command) = details["command"].as_str() {
+                    reports.push(WorkerReport::AllowedCommand { job_id: job.into(), command: command.into() });
+                }
+            }
+            Some("file_edited") => {
+                if let Some(path) = details["path"].as_str() {
+                    reports.push(WorkerReport::FileEdits { job_id: job.into(), paths: vec![path.into()] });
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    reports.into_iter().map(|report| Event::Progress {
+        text: String::new(), worker_report: Some(report),
+    }).collect()
 }
 
 fn record_native_event(remote: &mut Remote, event: &Value, details: &Value) {
