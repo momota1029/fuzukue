@@ -30,6 +30,7 @@ use tokio::{
 };
 
 mod document_edits;
+mod operator;
 mod tab_inactivity;
 mod document_renames;
 
@@ -120,6 +121,15 @@ impl Server {
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
         let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
         let requests = Arc::new(RwLock::new(false));
+        let operator = operator::Operator::configured()?;
+        let operator_requests = Arc::clone(&requests);
+        let serve_operator = async {
+            if let Some(operator) = operator.clone() {
+                operator.serve(operator_requests).await;
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
@@ -133,6 +143,7 @@ impl Server {
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
+                _ = &mut serve_operator => unreachable!(),
                 client = listener.accept() => {
                     let (stream, _) = client?;
                     let server = Arc::clone(&self);
@@ -168,7 +179,9 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
-                    if idle_file.as_ref().is_some_and(|path| path.is_file()) {
+                    if idle_file.as_ref().is_some_and(|path| path.is_file())
+                        || operator.as_ref().is_some_and(operator::Operator::pending)
+                    {
                         if let Ok(mut stopping) = requests.try_write() {
                             if jobs.is_empty() && workers.is_empty() {
                                 // Promote durable events before deciding whether the server is idle.

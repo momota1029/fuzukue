@@ -1,4 +1,47 @@
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+/// A separate listener for an opted-in Dogfood supervisor.
+pub mod operator {
+    use super::*;
+
+    pub const REQUEST_FILE: &str = "remote-update.request";
+    pub const RESULT_FILE: &str = "remote-update-result.json";
+    pub const MAX_FRAME: u64 = 1024;
+
+    #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Request {
+        ApplyUpdate,
+        UpdateStatus,
+    }
+
+    #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum State {
+        Idle,
+        WaitingForIdle,
+        Completed,
+        Busy,
+        Failed,
+        Interrupted,
+    }
+
+    pub fn is_tailscale(address: IpAddr) -> bool {
+        match address {
+            IpAddr::V4(address) => {
+                let [first, second, ..] = address.octets();
+                first == 100 && (64..128).contains(&second)
+            }
+            IpAddr::V6(address) => address.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        }
+    }
+
+    pub fn permits(listener: IpAddr, peer: IpAddr) -> bool {
+        (listener.is_loopback() && peer.is_loopback())
+            || (is_tailscale(listener) && is_tailscale(peer))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Status {
