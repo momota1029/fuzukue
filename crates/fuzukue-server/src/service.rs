@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab, EventBody, Request, Response,
 };
+use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -35,6 +36,8 @@ mod document_renames;
 #[cfg(test)]
 mod document_tests;
 #[cfg(test)]
+mod protocol_tests;
+#[cfg(test)]
 mod tab_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
@@ -42,6 +45,7 @@ const MAX_REQUEST: u64 = 1024 * 1024;
 struct EventReplay {
     after: u64,
     document_events: bool,
+    durable_replay: bool,
 }
 
 fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
@@ -237,6 +241,9 @@ impl Server {
     ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut upload = None;
+        let mut first = true;
+        let mut durable_replay = false;
+        let mut negotiated_documents = None;
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -258,7 +265,20 @@ impl Server {
                 .await?;
                 return Ok(());
             }
+            let can_negotiate = std::mem::replace(&mut first, false);
             match serde_json::from_slice::<Request>(&frame) {
+                Ok(Request::Hello { offer }) if can_negotiate => {
+                    let local = Hello::local(&[negotiation::DOCUMENT_EVENTS, negotiation::DURABLE_REPLAY]);
+                    let Some(ack) = local.negotiate(&offer) else {
+                        return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
+                    };
+                    durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
+                    negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
+                    send(&mut output, Response::HelloAck { ack }).await?;
+                }
+                Ok(Request::Hello { .. }) => {
+                    return send(&mut output, error("invalid_request", "Hello must be the first request")).await;
+                }
                 Ok(request @ (Request::ListAttachments { .. }
                     | Request::BeginAttachment { .. }
                     | Request::AppendAttachment { .. }
@@ -281,7 +301,7 @@ impl Server {
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false }), None)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
@@ -290,14 +310,15 @@ impl Server {
                         .await;
                 }
                 Ok(request @ (Request::SubscribeEditorTab { .. } | Request::SubscribeEditorTabWithDocumentEvents { .. })) => {
-                    let document_events = matches!(request, Request::SubscribeEditorTabWithDocumentEvents { .. });
+                    let document_events = negotiated_documents.unwrap_or(true)
+                        && matches!(request, Request::SubscribeEditorTabWithDocumentEvents { .. });
                     let (tab, thread_id, after) = match request {
                         Request::SubscribeEditorTab { tab, thread_id, after }
                         | Request::SubscribeEditorTabWithDocumentEvents { tab, thread_id, after } => (tab, thread_id, after),
                         _ => unreachable!(),
                     };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events }), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -358,6 +379,11 @@ impl Server {
                     send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request) => {
+                    let request = match request {
+                        Request::GetThreadWithDocumentEvents { thread_id }
+                            if negotiated_documents == Some(false) => Request::GetThread { thread_id },
+                        request => request,
+                    };
                     let response = match self.dispatch(request) {
                         Ok(response) => response,
                         Err(error) => {
@@ -569,7 +595,7 @@ impl Server {
             | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
-            Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
@@ -718,6 +744,20 @@ impl Server {
                 }
             }
             for mut event in events {
+                if replay.durable_replay && event.cursor.checked_sub(1) != Some(after) {
+                    let Some(mut thread) = self.store.get(id)? else {
+                        return send(writer, missing()).await;
+                    };
+                    for event in &mut thread.events {
+                        compatible_event(event, replay.document_events);
+                    }
+                    let cursor = thread.events.last().map_or(0, |event| event.cursor);
+                    send(writer, Response::CursorExpired {
+                        code: "cursor_expired".into(), thread, cursor,
+                    }).await?;
+                    after = cursor;
+                    break;
+                }
                 after = event.cursor;
                 compatible_event(&mut event, replay.document_events);
                 send(

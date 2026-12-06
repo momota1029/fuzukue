@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod negotiation;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -160,6 +161,7 @@ pub struct EditorTabProtection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    Hello { #[serde(flatten)] offer: negotiation::Hello },
     ListThreads,
     /// The durable open tab set, in display order.
     ListEditorTabs,
@@ -552,6 +554,8 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    HelloAck { #[serde(flatten)] ack: negotiation::HelloAck },
+    CursorExpired { code: String, thread: Thread, cursor: u64 },
     ChatModels { front: String, workers: Vec<WorkerModel> },
     Threads { threads: Vec<ThreadSummary> },
     EditorTabs {

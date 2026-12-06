@@ -87,6 +87,7 @@ impl CommandSession {
             changes: self.changes(),
             job,
             after,
+            full_replay: false,
             done: false,
         }
     }
@@ -112,15 +113,22 @@ pub struct AgentSubscription {
     changes: watch::Receiver<()>,
     job: JobId,
     after: Option<EventCursor>,
+    full_replay: bool,
     done: bool,
 }
 
 impl AgentSubscription {
+    pub(crate) fn require_full_replay(mut self, required: bool) -> Self {
+        self.full_replay = required;
+        self
+    }
+
     pub async fn next(&mut self) -> Result<Option<AgentProgress>, Error> {
         while !self.done {
             self.changes.borrow_and_update();
             let job = self.job.clone();
             let after = self.after;
+            let full_replay = self.full_replay;
             let progress = self
                 .session
                 .call(move |core, actor| {
@@ -140,6 +148,7 @@ impl AgentSubscription {
                             return Err(Error::CursorExpired)
                         }
                         Some(EventCursor(cursor)) => cursor as usize,
+                        None if expired && full_replay => return Err(Error::CursorExpired),
                         None if expired => len - 1,
                         None => 0,
                     };

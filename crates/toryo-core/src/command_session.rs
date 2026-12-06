@@ -146,6 +146,7 @@ impl CommandSession {
             changes: self.core.inner.async_changed.subscribe(),
             job,
             after,
+            full_replay: false,
             done: false,
         }
     }
@@ -225,10 +226,16 @@ pub struct ProgressSubscription {
     changes: watch::Receiver<()>,
     job: JobId,
     after: Option<EventCursor>,
+    full_replay: bool,
     done: bool,
 }
 
 impl ProgressSubscription {
+    pub(crate) fn require_full_replay(mut self, required: bool) -> Self {
+        self.full_replay = required;
+        self
+    }
+
     /// Return the next transition, or `None` once the terminal cursor is reached.
     pub async fn next(&mut self) -> Result<Option<JobProgress>, Error> {
         while !self.done {
@@ -236,9 +243,10 @@ impl ProgressSubscription {
             self.changes.borrow_and_update();
             let job = self.job.clone();
             let after = self.after;
+            let full_replay = self.full_replay;
             match self
                 .session
-                .call(move |core, actor| next_progress(core, actor, &job, after))
+                .call(move |core, actor| next_progress(core, actor, &job, after, full_replay))
                 .await
             {
                 Ok(Some(progress)) => {
@@ -265,6 +273,7 @@ fn next_progress(
     actor: &ActorId,
     job: &JobId,
     after: Option<EventCursor>,
+    full_replay: bool,
 ) -> Result<Option<JobProgress>, Error> {
     let runtime = core.inner.lock()?;
     let entry = runtime.state.job(actor, job)?;
@@ -281,6 +290,7 @@ fn next_progress(
             return Err(Error::CursorExpired);
         }
         Some(EventCursor(cursor)) => cursor as usize,
+        None if expired && full_replay => return Err(Error::CursorExpired),
         None if expired => len - 1,
         None => 0,
     };

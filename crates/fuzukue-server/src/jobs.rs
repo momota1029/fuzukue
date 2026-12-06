@@ -433,51 +433,53 @@ async fn follow(
     let mut status_read = Box::pin(poll_reports(Duration::ZERO));
     loop {
         // Interrupting a read mid-frame can consume part of a JSON line.
-        let read = stream.next();
-        tokio::pin!(read);
-        let reply = loop {
-            tokio::select! {
-                reply = &mut read => break reply?,
-                status = &mut status_read => {
-                    // The final result includes the full journal if a live status read fails.
-                    if let Ok(status) = status {
-                        let events = report_events(remote, &job.id, &status["worker_reports"], false)?;
-                        if !events.is_empty() {
-                            save(server, job, remote, &events)?;
-                        }
-                    }
-                    status_read.set(poll_reports(Duration::from_secs(2)));
-                }
-                _ = tick.tick(), if !cancellation_sent => {
-                    if server.store.worker_cancelled(&job.id)? {
-                        let result = route.agent(json!({
-                            "op":"cancel","request":format!("{}-cancel", remote.request),"job":remote_id,
-                        }), "accepted").await;
-                        if let Err(error) = result {
-                            if !is_closed(&error) { return Err(error); }
-                        }
-                        cancellation_sent = true;
-                        continue;
-                    }
-                    if let Some(prompt) = remote.prompts.front_mut() {
-                        let was_sent = prompt.sent;
-                        let next = prompt.respond(server, turn, route, &remote.request, remote_id, &job.id).await?;
-                        if was_sent != prompt.sent || next.is_some() {
-                            save(server, job, remote, &next.into_iter().collect::<Vec<_>>())?;
-                        }
-                    }
-                    if let Some((id, text)) = server.store.next_worker_message(&job.id)? {
-                        let result = route.agent(json!({
-                            "op":"input","request":format!("{}-message-{id}", remote.request),"job":remote_id,
-                            "input":{"type":"instruction","text":text},
-                        }), "agent_input").await;
-                        match result {
-                            Ok(_) => server.store.worker_message_sent(id)?,
-                            Err(error) if is_closed(&error) => {
-                                // The completion report accounts for any undelivered messages.
-                                cancellation_sent = true;
+        let reply = {
+            let read = stream.next();
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    reply = &mut read => break reply?,
+                    status = &mut status_read => {
+                        // The final result includes the full journal if a live status read fails.
+                        if let Ok(status) = status {
+                            let events = report_events(remote, &job.id, &status["worker_reports"], false)?;
+                            if !events.is_empty() {
+                                save(server, job, remote, &events)?;
                             }
-                            Err(error) => return Err(error),
+                        }
+                        status_read.set(poll_reports(Duration::from_secs(2)));
+                    }
+                    _ = tick.tick(), if !cancellation_sent => {
+                        if server.store.worker_cancelled(&job.id)? {
+                            let result = route.agent(json!({
+                                "op":"cancel","request":format!("{}-cancel", remote.request),"job":remote_id,
+                            }), "accepted").await;
+                            if let Err(error) = result {
+                                if !is_closed(&error) { return Err(error); }
+                            }
+                            cancellation_sent = true;
+                            continue;
+                        }
+                        if let Some(prompt) = remote.prompts.front_mut() {
+                            let was_sent = prompt.sent;
+                            let next = prompt.respond(server, turn, route, &remote.request, remote_id, &job.id).await?;
+                            if was_sent != prompt.sent || next.is_some() {
+                                save(server, job, remote, &next.into_iter().collect::<Vec<_>>())?;
+                            }
+                        }
+                        if let Some((id, text)) = server.store.next_worker_message(&job.id)? {
+                            let result = route.agent(json!({
+                                "op":"input","request":format!("{}-message-{id}", remote.request),"job":remote_id,
+                                "input":{"type":"instruction","text":text},
+                            }), "agent_input").await;
+                            match result {
+                                Ok(_) => server.store.worker_message_sent(id)?,
+                                Err(error) if is_closed(&error) => {
+                                    // The completion report accounts for any undelivered messages.
+                                    cancellation_sent = true;
+                                }
+                                Err(error) => return Err(error),
+                            }
                         }
                     }
                 }
@@ -486,18 +488,44 @@ async fn follow(
         if reply.kind == "end" {
             return Ok(());
         }
+        if reply.kind == "cursor_expired" {
+            let toryo_core::local::ReplaySnapshot::Agent(snapshot) =
+                serde_json::from_value(reply.value)?
+            else {
+                anyhow::bail!("Unexpected Toryo command snapshot on an agent stream");
+            };
+            ensure!(snapshot.job.id.0 == remote_id, "Toryo snapshot refers to a different job");
+            let cursor = snapshot.cursor.0;
+            if cursor > remote.after.unwrap_or(0) {
+                let mut events = report_events(remote, &job.id, &serde_json::to_value(snapshot.worker_reports)?, true)?;
+                events.push(Event::Progress {
+                    text: format!("Toryo progress history expired at cursor {cursor} ({:?})", snapshot.job.state),
+                    worker_report: None,
+                });
+                remote.after = Some(cursor);
+                save(server, job, remote, &events)?;
+            }
+            return Ok(());
+        }
         let frame = reply.expect("agent_progress")?;
-        let cursor = frame["cursor"]
-            .as_u64()
-            .context("Toryo omitted the event cursor")?;
-        ensure!(
-            cursor == remote.after.unwrap_or(0) + 1,
-            "Toryo progress cursor is not contiguous"
-        );
-        remote.after = Some(cursor);
-        let events = project_event(remote, &job.id, &frame["event"])?;
-        save(server, job, remote, &events)?;
+        let cursor = frame["cursor"].as_u64().context("Toryo omitted the event cursor")?;
+        if let Some(events) = project_progress(remote, &job.id, cursor, &frame["event"])? {
+            save(server, job, remote, &events)?;
+        }
+        // The cursor and all projected events are committed before acknowledging.
+        stream.acknowledge(remote.after.unwrap_or(0)).await?;
     }
+}
+
+fn project_progress(remote: &mut Remote, job: &str, cursor: u64, event: &Value) -> Result<Option<Vec<Event>>> {
+    let after = remote.after.unwrap_or(0);
+    if cursor <= after {
+        return Ok(None);
+    }
+    ensure!(cursor - 1 == after, "Toryo progress cursor is not contiguous");
+    let events = project_event(remote, job, event)?;
+    remote.after = Some(cursor);
+    Ok(Some(events))
 }
 
 fn is_closed(error: &anyhow::Error) -> bool {
@@ -856,6 +884,45 @@ fn text_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_cursor_and_prompt_commit_together_and_deduplicate_after_restart() -> Result<()> {
+        use crate::store::Store;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("conversations.sqlite3");
+        let store = Store::open(&path)?;
+        let thread = store.create("Replay")?.id;
+        store.admit(&thread, "user-request", "Delegate work")?;
+        store.delegate(&thread, "fixture", &json!({"instruction":"Work"}), 1)?;
+        let job = store.active_workers()?.pop().context("missing worker")?;
+        let mut remote: Remote = serde_json::from_value(json!({
+            "host":"h", "request":"r", "input":{}, "job":"j", "after":null, "output":""
+        }))?;
+        let question = json!({
+            "type": "question", "question": {
+                "id": 7, "method": "item/commandExecution/requestApproval", "details": {"command":"check"}
+            }
+        });
+        let events = project_progress(&mut remote, &job.id, 1, &question)?.unwrap();
+        store.checkpoint_worker(&job, Some(&serde_json::to_string(&remote)?), &events)?;
+
+        // A failed projection transaction cannot advance the durable cursor.
+        remote.after = Some(2);
+        assert!(store.checkpoint_worker(&job, Some(&serde_json::to_string(&remote)?), &events).is_err());
+        drop(store);
+
+        let reopened = Store::open(&path)?;
+        let job = reopened.active_workers()?.pop().context("missing restarted worker")?;
+        let mut remote: Remote = serde_json::from_str(job.remote.as_deref().unwrap())?;
+        assert_eq!(remote.after, Some(1));
+        assert!(project_progress(&mut remote, &job.id, 1, &question)?.is_none());
+        assert!(project_progress(&mut remote, &job.id, 3, &question).is_err());
+        assert_eq!(remote.prompts.len(), 1);
+        let history = reopened.get(&thread)?.unwrap();
+        assert_eq!(history.events.iter().filter(|event| matches!(event.body, Event::WorkerPrompt { .. })).count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn reports_deduplicate_across_checkpoints_and_include_unreported() -> Result<()> {

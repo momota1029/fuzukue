@@ -125,6 +125,7 @@ pub(super) async fn serve(
     writer: &mut (impl AsyncWrite + Unpin),
     session: &CommandSession,
     call: AgentCall,
+    durable_replay: bool,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
         AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
@@ -234,30 +235,28 @@ pub(super) async fn serve(
             session.cancel(request, job).await.map(Response::Accepted)
         }
         AgentCall::Cancel { .. } => Err(Error::NotFound),
-        AgentCall::CommonEvents { job, after } => {
-            let mut events = session.agent_events(job, after);
+        call @ (AgentCall::CommonEvents { .. } | AgentCall::Events { .. }) => {
+            let common = matches!(call, AgentCall::CommonEvents { .. });
+            let (AgentCall::CommonEvents { job, after } | AgentCall::Events { job, after }) = call else {
+                unreachable!();
+            };
+            let mut events = session.agent_events(job.clone(), after).require_full_replay(durable_replay);
             loop {
-                match events.next().await {
-                    Ok(Some(progress)) => send(writer, Response::CommonAgentProgress(
+                let response = match events.next().await {
+                    Ok(Some(progress)) if common => Response::CommonAgentProgress(
                         crate::CommonAgentProgress {
                             cursor: progress.cursor,
                             event: crate::CommonAgentEvent::from_agent(progress.event.clone()),
                             original: progress.event,
                         }
-                    )).await?,
+                    ),
+                    Ok(Some(progress)) => Response::AgentProgress(progress),
                     Ok(None) => break Ok(Response::End),
+                    Err(Error::CursorExpired) if durable_replay => break session.agent_status(job).await
+                        .map(|status| Response::CursorExpired(super::ReplaySnapshot::Agent(status))),
                     Err(error) => break Err(error),
-                }
-            }
-        }
-        AgentCall::Events { job, after } => {
-            let mut events = session.agent_events(job, after);
-            loop {
-                match events.next().await {
-                    Ok(Some(event)) => send(writer, Response::AgentProgress(event)).await?,
-                    Ok(None) => break Ok(Response::End),
-                    Err(error) => break Err(error),
-                }
+                };
+                send(writer, response).await?;
             }
         }
     };

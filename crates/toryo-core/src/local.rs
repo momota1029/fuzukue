@@ -15,6 +15,7 @@ use crate::{
     JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
+use fuzukue_server_protocol::negotiation::{self, Hello, HelloAck};
 use serde::{Deserialize, Serialize};
 use std::io;
 #[cfg(unix)]
@@ -39,6 +40,7 @@ pub(crate) const WINDOWS_ENDPOINT_FILE: &str = "endpoint";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Hello { offer: Hello },
     Agent {
         owner_key: String,
         call: AgentCall,
@@ -127,6 +129,9 @@ pub enum Request {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Authenticated,
+    HelloAck(HelloAck),
+    IncompatibleVersion(String),
+    CursorExpired(ReplaySnapshot),
     Workspace(Receipt<Workspace>),
     WorkspaceInfo(Workspace),
     WorkspaceExecution(WorkspaceExecution),
@@ -157,6 +162,14 @@ pub enum Response {
     PublishedDocuments(fuzukue_server_protocol::PublishedDocuments),
     End,
     Error(Error),
+}
+
+/// A terminal progress snapshot after older events have expired.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "stream", content = "snapshot", rename_all = "snake_case")]
+pub enum ReplaySnapshot {
+    Agent(AgentStatus),
+    Command(JobProgress),
 }
 
 #[cfg(unix)]
@@ -240,35 +253,89 @@ async fn serve_connection(
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
-    send(&mut writer, Response::Authenticated).await?;
+    let local = Hello::local(&[negotiation::DURABLE_REPLAY]);
+    // Version 1 reads the authentication tag and ignores extra greeting fields.
+    send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;
 
     let mut reader = BufReader::new(reader);
+    let mut durable_replay = false;
+    let request = match read_request(&mut reader).await? {
+        Some(Ok(Request::Hello { offer })) => {
+            let Some(ack) = local.negotiate(&offer) else {
+                return send(&mut writer, Response::IncompatibleVersion(negotiation::UPDATE_REQUIRED.into())).await;
+            };
+            durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
+            send(&mut writer, Response::HelloAck(ack)).await?;
+            read_request(&mut reader).await?
+        }
+        request => request,
+    };
+    let Some(request) = request else {
+        return Ok(());
+    };
+    let request = match request {
+        Ok(request) => request,
+        Err(error) => return send(&mut writer, Response::Error(error)).await,
+    };
+
+    let can_ack = durable_replay && match &request {
+        Request::Agent { call: AgentCall::Events { .. } | AgentCall::CommonEvents { .. }, .. }
+        | Request::Events { .. } => true,
+        Request::OwnerCommand { command, .. } => matches!(command.as_ref(), Request::Events { .. }),
+        _ => false,
+    };
+    tokio::select! {
+        biased;
+        response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay) => response,
+        disconnected = wait_for_disconnect(&mut reader, can_ack) => disconnected,
+    }
+}
+
+async fn wait_for_disconnect(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    can_ack: bool,
+) -> io::Result<()> {
+    if !can_ack {
+        return reader.fill_buf().await.map(|_| ());
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum Control {
+        Ack { cursor: u64 },
+    }
+    // Acknowledgements are cumulative on this stream. The receiving server owns
+    // the durable checkpoint; Toryo retains history according to result expiry.
+    let mut acknowledged = 0;
+    loop {
+        let mut frame = Vec::new();
+        reader.take(MAX_REQUEST_BYTES).read_until(b'\n', &mut frame).await?;
+        if !frame.ends_with(b"\n") {
+            return Ok(());
+        }
+        match serde_json::from_slice(&frame) {
+            Ok(Control::Ack { cursor }) if cursor >= acknowledged => acknowledged = cursor,
+            _ => return Ok(()),
+        }
+    }
+}
+
+async fn read_request(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+) -> io::Result<Option<Result<Request, Error>>> {
     let mut frame = Vec::new();
     tokio::time::timeout(
         REQUEST_TIMEOUT,
-        (&mut reader)
-            .take(MAX_REQUEST_BYTES)
-            .read_until(b'\n', &mut frame),
+        reader.take(MAX_REQUEST_BYTES).read_until(b'\n', &mut frame),
     )
     .await??;
     if frame.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let request = frame
-        .ends_with(b"\n")
+    let request = frame.ends_with(b"\n")
         .then(|| serde_json::from_slice(&frame).ok())
-        .flatten();
-    let Some(request) = request else {
-        return send(&mut writer, Response::Error(Error::InvalidInput)).await;
-    };
-
-    // EOF releases waiters even if the job never produces another notification.
-    // A connection permits one request and keeps its write half open for the reply.
-    tokio::select! {
-        biased;
-        response = serve_request(&mut writer, &session, request, owner_key.as_deref()) => response,
-        disconnected = reader.fill_buf() => disconnected.map(|_| ()),
-    }
+        .flatten()
+        .ok_or(Error::InvalidInput);
+    Ok(Some(request))
 }
 
 async fn serve_request(
@@ -276,11 +343,12 @@ async fn serve_request(
     session: &CommandSession,
     request: Request,
     owner: Option<&agent::OwnerKey>,
+    durable_replay: bool,
 ) -> io::Result<()> {
     let request = match request {
         Request::Agent { owner_key, call } => {
             let reply = if owner.is_some_and(|owner| owner.matches(&owner_key)) {
-                agent::serve(writer, session, call).await?
+                agent::serve(writer, session, call, durable_replay).await?
             } else {
                 Err(Error::Forbidden)
             };
@@ -303,7 +371,7 @@ async fn serve_request(
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
-        Request::Agent { .. } | Request::OwnerCommand { .. } => Err(Error::InvalidInput),
+        Request::Hello { .. } | Request::Agent { .. } | Request::OwnerCommand { .. } => Err(Error::InvalidInput),
         Request::Status { ref job }
         | Request::Result { ref job }
         | Request::Events { ref job, .. }
@@ -396,11 +464,13 @@ async fn serve_request(
             session.cancel(request, job).await.map(Response::Accepted)
         }
         Request::Events { job, after } => {
-            let mut events = session.events(job, after);
+            let mut events = session.events(job.clone(), after).require_full_replay(durable_replay);
             loop {
                 match events.next().await {
                     Ok(Some(progress)) => send(writer, Response::Progress(progress)).await?,
                     Ok(None) => break Ok(Response::End),
+                    Err(Error::CursorExpired) if durable_replay => break session.status(job).await
+                        .map(|status| Response::CursorExpired(ReplaySnapshot::Command(status))),
                     Err(error) => break Err(error),
                 }
             }
@@ -409,7 +479,7 @@ async fn serve_request(
     send(writer, reply.unwrap_or_else(Response::Error)).await
 }
 
-async fn send(writer: &mut (impl AsyncWrite + Unpin), response: Response) -> io::Result<()> {
+async fn send(writer: &mut (impl AsyncWrite + Unpin), response: impl Serialize) -> io::Result<()> {
     let mut frame = serde_json::to_vec(&response)?;
     frame.push(b'\n');
     writer.write_all(&frame).await

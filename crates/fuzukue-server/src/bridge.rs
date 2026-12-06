@@ -2,6 +2,9 @@
 
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
+use fuzukue_server_protocol::negotiation::{
+    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, UPDATE_REQUIRED,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fmt, process::Stdio, time::Duration};
@@ -20,6 +23,8 @@ pub struct Reply {
     pub kind: String,
     #[serde(default)]
     pub value: Value,
+    #[serde(default)]
+    hello: Option<Hello>,
 }
 
 impl Reply {
@@ -58,7 +63,8 @@ impl std::error::Error for RemoteError {}
 
 pub struct Session {
     _child: Option<Child>,
-    _input: Box<dyn AsyncWrite + Unpin + Send>,
+    input: Box<dyn AsyncWrite + Unpin + Send>,
+    durable_replay: bool,
     output: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
 }
 
@@ -70,19 +76,58 @@ impl Session {
         frame: &[u8],
     ) -> Result<Self> {
         let mut output = BufReader::new(Box::new(reader) as Box<dyn AsyncRead + Unpin + Send>);
-        read(&mut output).await?.expect("authenticated")?;
+        let greeting = read(&mut output).await?;
+        ensure!(
+            greeting.kind == "authenticated",
+            "Expected Toryo authentication greeting"
+        );
+        let mut durable_replay = false;
+        if let Some(peer) = greeting.hello {
+            let offer = Hello::local(&[DURABLE_REPLAY]);
+            let hello = toryo_core::local::Request::Hello {
+                offer: offer.clone(),
+            };
+            let mut hello = serde_json::to_vec(&hello)?;
+            hello.push(b'\n');
+            writer.write_all(&hello).await?;
+            writer.flush().await?;
+            let response = read(&mut output).await?;
+            ensure!(
+                response.kind != INCOMPATIBLE_VERSION,
+                "{INCOMPATIBLE_VERSION}: {UPDATE_REQUIRED}"
+            );
+            let ack: HelloAck = serde_json::from_value(response.expect("hello_ack")?)?;
+            ensure!(
+                ack.offer == peer && offer.accepts(&ack),
+                "Invalid Toryo handshake"
+            );
+            durable_replay = ack.supports(DURABLE_REPLAY);
+        }
         writer.write_all(frame).await?;
         writer.flush().await?;
         // Input EOF detaches the caller, including while following job events.
         Ok(Self {
             _child: child,
-            _input: Box::new(writer),
+            input: Box::new(writer),
+            durable_replay,
             output,
         })
     }
 
     pub async fn next(&mut self) -> Result<Reply> {
         read(&mut self.output).await
+    }
+
+    pub async fn acknowledge(&mut self, cursor: u64) -> Result<()> {
+        if self.durable_replay {
+            let frame = format!("{{\"op\":\"ack\",\"cursor\":{cursor}}}\n");
+            timeout(DEADLINE, async {
+                self.input.write_all(frame.as_bytes()).await?;
+                self.input.flush().await
+            })
+            .await??;
+        }
+        Ok(())
     }
 }
 
@@ -203,5 +248,42 @@ impl Toryo {
         let output = child.stdout.take().expect("piped stdout");
         let input = child.stdin.take().expect("piped stdin");
         Session::start(output, input, Some(child), &frame).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn previous_toryo_greeting_keeps_the_bridge_on_the_legacy_wire() -> Result<()> {
+        let (bridge, peer) = tokio::io::duplex(1024);
+        let (input, output) = tokio::io::split(bridge);
+        let previous = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            peer.get_mut()
+                .write_all(b"{\"type\":\"authenticated\"}\n")
+                .await?;
+            let mut request = String::new();
+            peer.read_line(&mut request).await?;
+            assert_eq!(request, "{\"op\":\"status\",\"job\":\"fixture\"}\n");
+            peer.get_mut().write_all(b"{\"type\":\"end\"}\n").await?;
+            // The old stream permits EOF after the request. It expects no ACK.
+            request.clear();
+            assert_eq!(peer.read_line(&mut request).await?, 0);
+            Ok::<_, std::io::Error>(())
+        });
+        let mut session = Session::start(
+            input,
+            output,
+            None,
+            b"{\"op\":\"status\",\"job\":\"fixture\"}\n",
+        )
+        .await?;
+        session.acknowledge(1).await?;
+        assert_eq!(session.next().await?.kind, "end");
+        drop(session);
+        timeout(Duration::from_secs(3), previous).await???;
+        Ok(())
     }
 }

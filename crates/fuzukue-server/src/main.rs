@@ -130,6 +130,7 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),
         },
+        Q::Hello { .. } => error("invalid_request", "Protocol negotiation requires the regular server"),
         Q::ListAttachments { .. } => R::Attachments { attachments: Vec::new() },
         Q::BeginAttachment { .. } | Q::AppendAttachment { .. } | Q::FinishAttachment
         | Q::ReadAttachment { .. } | Q::RemoveAttachment { .. } =>

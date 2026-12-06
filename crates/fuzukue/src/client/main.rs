@@ -20,6 +20,7 @@ mod document_content;
 mod document_paths;
 mod document_rename;
 mod memo;
+mod replay;
 mod rich_document;
 mod sidebar;
 mod tabs;
@@ -32,7 +33,7 @@ use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, t
 
 use anyhow::{bail, Context as _, Result};
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, ThreadSummary};
+use fuzukue_server_protocol::{negotiation, EditorTab, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
     base::{input::Enter, Disableable as _},
     component::{
@@ -55,6 +56,22 @@ use crate::{
     tabs::{CloseRequest, Tab},
     transcript::{Role, Transcript},
 };
+
+async fn read_thread(
+    stream: &mut wire::Connection, id: &str, document_events: &mut bool,
+) -> Result<Thread> {
+    if *document_events {
+        match stream.exchange(&Request::GetThreadWithDocumentEvents { thread_id: id.into() }).await? {
+            Response::Thread { thread } if thread.id == id => return Ok(thread),
+            Response::Error { code, .. } if code == "invalid_request" => *document_events = false,
+            response => return Err(unexpected(response)),
+        }
+    }
+    match stream.exchange(&Request::GetThread { thread_id: id.into() }).await? {
+        Response::Thread { thread } if thread.id == id => Ok(thread),
+        response => Err(unexpected(response)),
+    }
+}
 
 struct Draft {
     input: Entity<TextareaState>,
@@ -313,51 +330,50 @@ impl Client {
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
             let mut document_events = true;
+            let mut durable = false;
+            let cache = replay::ReplayCache::for_thread(address, &id);
+            let mut probe_cache = true;
+            let mut history = None;
+            let mut unsaved = 0;
             loop {
                 let result: Result<()> = async {
+                    let mut stream = wire::Connection::connect(address).await?;
+                    let documents = stream.supports(negotiation::DOCUMENT_EVENTS);
+                    if let Some(supported) = documents {
+                        if supported != document_events {
+                            cursor = None;
+                            document_events = supported;
+                        }
+                    }
+                    let cache_supported = documents == Some(true)
+                        && stream.supports(negotiation::DURABLE_REPLAY) == Some(true);
+                    if cache_supported != durable {
+                        cursor = None;
+                        durable = cache_supported;
+                    }
+                    let cache = cache.as_ref().filter(|_| durable);
+                    if cache.is_none() {
+                        history = None;
+                    }
                     if cursor.is_none() {
-                        let legacy = Request::GetThread { thread_id: id.clone() };
-                        let response = if document_events {
-                            match wire::command(address, &Request::GetThreadWithDocumentEvents {
-                                thread_id: id.clone(),
-                            }).await? {
-                                Response::Error { code, .. } if code == "invalid_request" => {
-                                    document_events = false;
-                                    wire::command(address, &legacy).await?
-                                }
-                                response => response,
-                            }
-                        } else {
-                            wire::command(address, &legacy).await?
+                        let restored = match cache {
+                            Some(cache) if probe_cache => cache.load(&id).await,
+                            _ => None,
                         };
-                        let history = match response {
-                            Response::Thread { thread } if thread.id == id => thread,
-                            response => return Err(unexpected(response)),
+                        probe_cache = false;
+                        let thread = match restored {
+                            Some(thread) => thread,
+                            None => read_thread(&mut stream, &id, &mut document_events).await?,
                         };
-                        let received_at = history.events.last().map_or(0, |event| event.cursor);
+                        cursor = Some(thread.events.last().map_or(0, |event| event.cursor));
                         view.update_in(cx, |this, window, cx| {
-                            for event in &history.events {
-                                if let EventBody::UserMessage {
-                                    client_request_id, ..
-                                } = &event.body
-                                {
-                                    this.confirm_post(&id, client_request_id, window, cx);
-                                }
-                                this.queue_created_document(&opening, &id, event);
-                            }
-                            if !this.threads.iter().any(|thread| thread.id == history.id) {
-                                this.threads.push(ThreadSummary {
-                                    id: history.id.clone(), title: history.title.clone(), active: history.active,
-                                });
-                            }
-                            this.transcript = Some(Transcript::from_history(history, this.locale));
-                            this.open_queued_documents(window, cx);
-                            this.load_transcript_images(cx);
-                            this.stream_error = None;
-                            this.scroll.scroll_to_bottom();
-                            cx.notify();
+                            this.install_replay_snapshot(&opening, &thread, window, cx);
                         })?;
-                        cursor = Some(received_at);
+                        if let Some(cache) = cache {
+                            cache.save(&thread).await;
+                            history = Some(thread);
+                        }
+                        unsaved = 0;
                     }
                     let after = cursor.unwrap_or(0);
                     let request = if document_events {
@@ -369,7 +385,7 @@ impl Client {
                             tab: opening.clone(), thread_id: id.clone(), after,
                         }
                     };
-                    let mut stream = wire::Connection::open(address, &request).await?;
+                    stream.send(&request).await?;
                     view.update_in(cx, |this, _, cx| {
                         this.stream_error = None;
                         cx.notify();
@@ -380,12 +396,14 @@ impl Client {
                                 if cursor.is_some_and(|last| event.cursor <= last) {
                                     continue;
                                 }
-                                if Some(event.cursor - 1) != cursor {
+                                if event.cursor.checked_sub(1) != cursor {
                                     cursor = None;
+                                    history = None;
                                     bail!("Gap in fuzukue-server event history");
                                 }
                                 let applied_cursor = event.cursor;
-                                view.update_in(cx, |this, window, cx| {
+                                let boundary = matches!(event.body, EventBody::TurnFinished { .. });
+                                let state = view.update_in(cx, |this, window, cx| {
                                     if let EventBody::UserMessage {
                                         client_request_id, ..
                                     } = &event.body
@@ -394,14 +412,45 @@ impl Client {
                                     }
                                     this.queue_created_document(&opening, &id, &event);
                                     if let Some(transcript) = &mut this.transcript {
-                                        transcript.apply(event);
+                                        transcript.apply(event.clone());
                                     }
                                     this.open_queued_documents(window, cx);
                                     this.load_transcript_images(cx);
                                     this.scroll.scroll_to_bottom();
                                     cx.notify();
+                                    this.transcript.as_ref().map(|transcript| {
+                                        (transcript.active, transcript.pending.clone(), transcript.permission_mode)
+                                    })
                                 })?;
                                 cursor = Some(applied_cursor);
+                                if let (Some(cache), Some(thread), Some((active, pending, permission_mode))) =
+                                    (cache, &mut history, state)
+                                {
+                                    thread.active = active;
+                                    thread.pending = pending;
+                                    thread.permission_mode = permission_mode;
+                                    thread.events.push(event);
+                                    unsaved += 1;
+                                    if boundary || unsaved >= 64 {
+                                        cache.save(thread).await;
+                                        unsaved = 0;
+                                    }
+                                }
+                            }
+                            Response::CursorExpired { thread, cursor: replacement, .. } if thread.id == id => {
+                                anyhow::ensure!(
+                                    thread.events.last().map_or(0, |event| event.cursor) == replacement,
+                                    "Invalid fuzukue-server replay snapshot",
+                                );
+                                view.update_in(cx, |this, window, cx| {
+                                    this.install_replay_snapshot(&opening, &thread, window, cx);
+                                })?;
+                                cursor = Some(replacement);
+                                if let Some(cache) = cache {
+                                    cache.save(&thread).await;
+                                    history = Some(thread);
+                                }
+                                unsaved = 0;
                             }
                             Response::Error { code, message } if code == "tab_closed" => {
                                 view.update_in(cx, |this, window, cx| this.refresh_tabs(window, cx))?;
@@ -409,13 +458,26 @@ impl Client {
                             }
                             Response::Error { code, message } if code == "invalid_cursor" => {
                                 cursor = None;
+                                history = None;
                                 bail!("{message}");
+                            }
+                            Response::Error { code, .. } if code == "invalid_request" && documents.is_none() && document_events => {
+                                document_events = false;
+                                cursor = None;
+                                history = None;
+                                return Ok(());
                             }
                             response => return Err(unexpected(response)),
                         }
                     }
                 }
                 .await;
+                if unsaved > 0 {
+                    if let (Some(cache), Some(thread)) = (&cache, &history) {
+                        cache.save(thread).await;
+                    }
+                    unsaved = 0;
+                }
                 if let Err(err) = result {
                     if view
                         .update_in(cx, |this, _, cx| {
@@ -430,6 +492,28 @@ impl Client {
                 smol::Timer::after(Duration::from_millis(600)).await;
             }
         }));
+        cx.notify();
+    }
+
+    fn install_replay_snapshot(
+        &mut self, opening: &EditorTab, thread: &Thread, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        for event in &thread.events {
+            if let EventBody::UserMessage { client_request_id, .. } = &event.body {
+                self.confirm_post(&thread.id, client_request_id, window, cx);
+            }
+            self.queue_created_document(opening, &thread.id, event);
+        }
+        if !self.threads.iter().any(|summary| summary.id == thread.id) {
+            self.threads.push(ThreadSummary {
+                id: thread.id.clone(), title: thread.title.clone(), active: thread.active,
+            });
+        }
+        self.transcript = Some(Transcript::from_history(thread.clone(), self.locale));
+        self.open_queued_documents(window, cx);
+        self.load_transcript_images(cx);
+        self.stream_error = None;
+        self.scroll.scroll_to_bottom();
         cx.notify();
     }
 

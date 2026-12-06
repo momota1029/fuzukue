@@ -1,0 +1,118 @@
+//! The version window and capability handshake shared by both local protocols.
+
+use serde::{Deserialize, Serialize};
+use std::{sync::OnceLock, time::SystemTime};
+
+pub const LEGACY: u32 = 1;
+pub const CURRENT: u32 = 2;
+pub const DURABLE_REPLAY: &str = "durable_replay";
+pub const DOCUMENT_EVENTS: &str = "document_events";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_current: u32,
+    pub protocol_min: u32,
+    pub protocol_max: u32,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HelloAck {
+    #[serde(flatten)]
+    pub offer: Hello,
+    pub version: u32,
+    pub enabled_capabilities: Vec<String>,
+}
+
+pub const INCOMPATIBLE_VERSION: &str = "incompatible_version";
+pub const UPDATE_REQUIRED: &str =
+    "Protocol versions are incompatible. Update or roll back through a compatible intermediate release.";
+
+impl Hello {
+    pub fn local(capabilities: &[&str]) -> Self {
+        static INSTANCE: OnceLock<String> = OnceLock::new();
+        let instance_id = INSTANCE.get_or_init(|| {
+            let nanos = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("{}-{nanos}", std::process::id())
+        });
+        Self {
+            protocol_current: CURRENT,
+            protocol_min: LEGACY,
+            protocol_max: CURRENT,
+            capabilities: capabilities.iter().map(|cap| (*cap).into()).collect(),
+            instance_id: Some(instance_id.clone()),
+        }
+    }
+
+    pub fn negotiate(&self, peer: &Self) -> Option<HelloAck> {
+        let version = self.protocol_max.min(peer.protocol_max);
+        if !(self.protocol_min..=self.protocol_max).contains(&self.protocol_current)
+            || !(peer.protocol_min..=peer.protocol_max).contains(&peer.protocol_current)
+            || self.protocol_current.abs_diff(peer.protocol_current) > 1
+            || version < self.protocol_min.max(peer.protocol_min)
+        {
+            return None;
+        }
+        Some(HelloAck {
+            offer: self.clone(),
+            version,
+            enabled_capabilities: self
+                .capabilities
+                .iter()
+                .filter(|cap| version > LEGACY && peer.capabilities.contains(cap))
+                .cloned()
+                .collect(),
+        })
+    }
+
+    pub fn accepts(&self, ack: &HelloAck) -> bool {
+        ack.offer.negotiate(self).as_ref() == Some(ack)
+    }
+}
+
+impl HelloAck {
+    pub fn supports(&self, capability: &str) -> bool {
+        self.enabled_capabilities
+            .iter()
+            .any(|cap| cap == capability)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negotiates_highest_common_version_and_capabilities() {
+        let local = Hello::local(&[DURABLE_REPLAY, DOCUMENT_EVENTS]);
+        let peer = Hello::local(&[DURABLE_REPLAY, "future_capability"]);
+        let ack = local.negotiate(&peer).unwrap();
+        assert_eq!(ack.version, CURRENT);
+        assert_eq!(ack.enabled_capabilities, [DURABLE_REPLAY]);
+        assert!(peer.accepts(&ack));
+
+        let previous = Hello {
+            protocol_current: LEGACY,
+            protocol_min: LEGACY,
+            protocol_max: LEGACY,
+            ..peer.clone()
+        };
+        let ack = local.negotiate(&previous).unwrap();
+        assert_eq!(ack.version, LEGACY);
+        assert!(ack.enabled_capabilities.is_empty());
+
+        let too_new = Hello {
+            protocol_current: CURRENT + 2,
+            protocol_min: LEGACY,
+            protocol_max: CURRENT + 2,
+            ..peer
+        };
+        assert!(local.negotiate(&too_new).is_none());
+    }
+}

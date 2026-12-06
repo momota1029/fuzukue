@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use toryo_core::local::{AgentCall, LocalServer, Request, Response};
 use toryo_core::*;
+use fuzukue_server_protocol::negotiation::{Hello, DURABLE_REPLAY};
 
 fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore, AgentRequest) {
     let workspace = root.join("workspace");
@@ -1046,18 +1047,43 @@ async fn connect(
     socket: &Path,
     request: Request,
 ) -> tokio::io::Lines<tokio::io::BufReader<tokio::net::UnixStream>> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut stream = BufReader::new(tokio::net::UnixStream::connect(socket).await.unwrap());
-    let mut greeting = String::new();
-    stream.read_line(&mut greeting).await.unwrap();
+    connect_local(socket, request, false).await
+}
+
+async fn connect_local(
+    socket: &Path,
+    request: Request,
+    negotiate: bool,
+) -> tokio::io::Lines<tokio::io::BufReader<tokio::net::UnixStream>> {
+    use tokio::io::{AsyncWriteExt, BufReader};
+    let mut lines = tokio::io::AsyncBufReadExt::lines(BufReader::new(
+        tokio::net::UnixStream::connect(socket).await.unwrap(),
+    ));
+    let greeting = timeout(WAIT, lines.next_line()).await.unwrap().unwrap().unwrap();
+    #[derive(serde::Deserialize, Debug, Eq, PartialEq)]
+    #[serde(tag = "type", content = "value", rename_all = "snake_case")]
+    enum PreviousGreeting {
+        Authenticated,
+    }
     assert_eq!(
-        serde_json::from_str::<Response>(&greeting).unwrap(),
-        Response::Authenticated
+        serde_json::from_str::<PreviousGreeting>(&greeting).unwrap(),
+        PreviousGreeting::Authenticated
     );
+    if negotiate {
+        let offer = Hello::local(&[DURABLE_REPLAY]);
+        let mut hello = serde_json::to_vec(&Request::Hello { offer: offer.clone() }).unwrap();
+        hello.push(b'\n');
+        lines.get_mut().write_all(&hello).await.unwrap();
+        let Response::HelloAck(ack) = response(&mut lines).await else {
+            panic!("missing Toryo hello acknowledgement");
+        };
+        assert!(offer.accepts(&ack));
+        assert!(ack.supports(DURABLE_REPLAY));
+    }
     let mut message = serde_json::to_vec(&request).unwrap();
     message.push(b'\n');
-    stream.write_all(&message).await.unwrap();
-    stream.lines()
+    lines.get_mut().write_all(&message).await.unwrap();
+    lines
 }
 
 async fn response(
@@ -1137,17 +1163,22 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
     assert_eq!(normalized.event, CommonAgentEvent::from_agent(progress.event.clone()));
     assert_eq!(normalized.original, progress.event);
     drop(common);
-    let mut events = connect(
+    let mut events = connect_local(
         &socket,
         call(AgentCall::Events {
             job: job.clone(),
             after: Some(progress.cursor),
         }),
+        true,
     )
     .await;
-    assert!(
-        matches!(response(&mut events).await, Response::AgentProgress(p) if p.cursor.0 == progress.cursor.0 + 1)
-    );
+    let Response::AgentProgress(next) = response(&mut events).await else {
+        panic!("missing resumed event");
+    };
+    assert_eq!(next.cursor.0, progress.cursor.0 + 1);
+    use tokio::io::AsyncWriteExt;
+    let acknowledgement = format!("{{\"op\":\"ack\",\"cursor\":{}}}\n", next.cursor.0);
+    events.get_mut().write_all(acknowledgement.as_bytes()).await.unwrap();
 
     assert_eq!(
         response(
@@ -1219,11 +1250,22 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
         .await,
         Response::Error(Error::CursorExpired)
     );
+    let mut expired = connect_local(
+        &socket, call(AgentCall::Events { job: job.clone(), after: None }), true,
+    ).await;
+    let Response::CursorExpired(toryo_core::local::ReplaySnapshot::Agent(snapshot)) =
+        response(&mut expired).await
+    else {
+        panic!("missing negotiated cursor expiry snapshot");
+    };
+    assert_eq!(snapshot.job.id, job);
+    assert!(snapshot.job.state.is_terminal());
     let Response::AgentStatus(status) =
         response(&mut connect(&socket, call(AgentCall::Status { job: job.clone() })).await).await
     else {
         panic!("missing status");
     };
+    assert_eq!(snapshot.cursor, status.cursor);
     assert_eq!(
         response(
             &mut connect(
@@ -1239,6 +1281,66 @@ async fn codex_job_standalone_owner_auth_reconnect_and_retention() {
         Response::End
     );
     server.abort();
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn negotiated_agent_replay_and_request_receipt_survive_core_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let retention = Retention::default();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), retention);
+    input.instruction = "wait for interrupt".into();
+
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let socket = server.socket_path().to_owned();
+    let key = server.enable_agent_access().unwrap().to_owned();
+    let task = tokio::spawn(server.serve());
+    let submit = AgentCall::Submit { request: "replay-receipt".into(), input };
+    let call = |call| Request::Agent { owner_key: key.clone(), call };
+    let Response::Accepted(receipt) = response(&mut connect(&socket, call(submit.clone())).await).await else {
+        panic!("missing acceptance");
+    };
+    let job = receipt.accepted.id.clone();
+    let mut events = connect_local(&socket, call(AgentCall::Events { job: job.clone(), after: None }), true).await;
+    let Response::AgentProgress(first) = response(&mut events).await else {
+        panic!("missing event before restart");
+    };
+    drop(events);
+    task.abort();
+    task.await.unwrap_err();
+    core.shutdown().unwrap();
+    drop(core);
+
+    let (sender, _receiver) = mpsc::channel();
+    let core = ToryoCore::with_codex_adapter(
+        temp.path().join("management"), Arc::new(CopyBackend), Arc::new(Controlled(sender)),
+        retention, fixture(temp.path()),
+    ).unwrap();
+    let mut server = LocalServer::bind(core.clone(), owner()).unwrap();
+    let socket = server.socket_path().to_owned();
+    let key = server.enable_agent_access().unwrap().to_owned();
+    let task = tokio::spawn(server.serve());
+    let call = |call| Request::Agent { owner_key: key.clone(), call };
+    let mut retry = connect_local(&socket, call(submit), true).await;
+    assert_eq!(response(&mut retry).await, Response::Accepted(receipt));
+
+    let mut events = connect_local(&socket, call(AgentCall::Events {
+        job: job.clone(), after: Some(first.cursor),
+    }), true).await;
+    let mut cursor = first.cursor;
+    loop {
+        match response(&mut events).await {
+            Response::AgentProgress(progress) => {
+                assert_eq!(progress.cursor.0, cursor.0 + 1);
+                cursor = progress.cursor;
+            }
+            Response::End => break,
+            response => panic!("unexpected event: {response:?}"),
+        }
+    }
+    assert!(cursor.0 > first.cursor.0);
+    task.abort();
+    task.await.unwrap_err();
     core.shutdown().unwrap();
 }
 
