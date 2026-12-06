@@ -39,6 +39,14 @@ fn error(code: &str, message: &str) -> R {
 }
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::ListGitHistory { skip, .. } => R::GitHistory {
+            commits: (skip..400).take(128).map(|n| fuzukue_server_protocol::HistoryCommit {
+                hash: format!("{n:07x}{:033x}", 0),
+                subject: format!("Fixture commit {n}"),
+                timestamp: 1_799_000_000 - n as i64 * 60,
+            }).collect(),
+            github_url: Some("https://github.com/example/dogfood".into()),
+        },
         Q::GetChatModels => R::ChatModels { front: "fixture-model".into(), workers: Vec::new() },
         Q::GetResult {
             thread_id,

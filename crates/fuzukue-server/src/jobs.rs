@@ -831,10 +831,81 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
         }
         Some("native") => {
             record_native_event(remote, event, details);
-            Ok(Vec::new())
+            Ok(worker_ui_events(job, event))
         }
         _ => Ok(Vec::new()),
     }
+}
+
+fn worker_ui_events(job: &str, event: &Value) -> Vec<Event> {
+    use fuzukue_server_protocol::WorkerReport;
+
+    let details = &event["details"];
+    let item = &details["item"];
+    let method = event["method"].as_str();
+    let mut reports = Vec::new();
+    let activity = |tool, completed, completed_steps, total_steps| WorkerReport::Activity {
+        job_id: job.into(), tool, completed, total_steps, completed_steps,
+    };
+    match method {
+        Some("item/started") => {
+            let tool = match item["type"].as_str() {
+                Some("commandExecution") => Some("Shell"),
+                Some("fileChange") => Some("Edit"),
+                Some("mcpToolCall") => item["tool"].as_str(),
+                Some("webSearch") => Some("Search"),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                reports.push(activity(Some(tool.into()), None, None, None));
+            }
+        }
+        Some("item/completed") if item["type"] == "fileChange" && item["status"] == "completed" => {
+            let paths = item["changes"].as_array().into_iter().flatten()
+                .filter_map(|change| change["path"].as_str())
+                .map(str::to_owned).collect::<Vec<_>>();
+            if !paths.is_empty() {
+                reports.push(WorkerReport::FileEdits { job_id: job.into(), paths });
+            }
+        }
+        Some("item/completed") if item["type"] == "commandExecution" => {
+            // A command that ran has either been allowed by policy or approved by the user.
+            if matches!(item["status"].as_str(), Some("completed" | "failed"))
+                && !item["exitCode"].is_null()
+            {
+                if let Some(command) = item["command"].as_str() {
+                    reports.push(WorkerReport::AllowedCommand { job_id: job.into(), command: command.into() });
+                }
+            }
+        }
+        Some("turn/plan/updated") => {
+            if let Some(plan) = details["plan"].as_array().filter(|plan| !plan.is_empty()) {
+                let completed = plan.iter().filter(|step| step["status"] == "completed").count();
+                reports.push(activity(
+                    plan.iter().find(|step| step["status"] == "inProgress")
+                        .and_then(|step| step["step"].as_str()).map(str::to_owned),
+                    None, Some(completed as u64), Some(plan.len() as u64),
+                ));
+            }
+        }
+        Some("claude/stream") => match details["type"].as_str() {
+            Some("tool_started") => {
+                if let Some(name) = details["name"].as_str() {
+                    reports.push(activity(Some(name.into()), None, None, None));
+                }
+            }
+            Some("file_edited") => {
+                if let Some(path) = details["path"].as_str() {
+                    reports.push(WorkerReport::FileEdits { job_id: job.into(), paths: vec![path.into()] });
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    reports.into_iter().map(|report| Event::Progress {
+        text: String::new(), worker_report: Some(report),
+    }).collect()
 }
 
 fn record_native_event(remote: &mut Remote, event: &Value, details: &Value) {

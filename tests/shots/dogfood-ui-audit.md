@@ -12,3 +12,16 @@ Audited `95fd0156` on 2026-12-06 against the saved decisions supplied for T343, 
 | Memos | Server-owned memo tabs and search already exist. The restart scenario exercises save, reopen and conflict handling. | Verify response-agent retrieval and expose the memo command in the title bar. |
 
 Baseline evidence uses the isolated `scripts/shot.sh --fuzukue-client` fixture. Capture and timing results are recorded with the implementation evidence.
+
+## Linux fixture measurements
+
+| Scenario | Initial draw | Scroll or incoming edits |
+| --- | ---: | ---: |
+| Page of 50, 5,000 synthetic jobs | 27.8 ms | 18.7 ms for scroll and draw |
+| Virtual History, 5,000 jobs and 15,000 synthetic edits | 13.3 ms | 15.4 ms for projecting 1,500 additional edits and drawing |
+
+The virtual History fixture found 12 mounted edit rows at the initial position. It scrolled to edit 0, delivered 500 job events with three edits each, and checked that edit 0 stayed visible throughout the burst. The Git section fetched its second page when scrolled near the end. These single-run Xvfb measurements cover client projection and rendering. The fixture supplies Git history and worker events, so the elapsed times exclude Toryo and server disk I/O.
+
+- Baseline captures under `dogfood-evidence/baseline/` include `fuzukue-client-work-large.png` and `fuzukue-client-work-narrow.png`.
+- Right-area and popup captures under `dogfood-evidence/history/` include `fuzukue-client-references.png`, `fuzukue-client-inbox.png` and `fuzukue-client-notice.png`.
+- History captures under `dogfood-evidence/history/` include `dogfood-history-latest.png` and `dogfood-history-older-during-burst.png`.

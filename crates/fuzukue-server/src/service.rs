@@ -374,6 +374,22 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(Request::ListGitHistory { skip, head }) => {
+                    let response = match self.settings.workspace(None) {
+                        Ok(route) => match route.agent(serde_json::json!({
+                            "op":"git_history", "workspace":route.project_workspace, "skip":skip, "head":head,
+                        }), "git_history").await {
+                            Ok(value) => serde_json::from_value(serde_json::json!({
+                                "type":"git_history",
+                                "commits":value["commits"],
+                                "github_url":value["github_url"],
+                            })).unwrap_or_else(|_| error("git_history", "Invalid Git history response")),
+                            Err(_) => error("git_history", "Git history is unavailable"),
+                        },
+                        Err(_) => error("git_history", "No default development environment"),
+                    };
+                    send(&mut output, response).await?;
+                }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
@@ -595,7 +611,7 @@ impl Server {
             | Request::CreateMemo { .. } | Request::GetMemo { .. } | Request::SaveMemo { .. } => {
                 unreachable!("handled by editor_request")
             }
-            Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
+            Request::ListGitHistory { .. } | Request::Hello { .. } | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }

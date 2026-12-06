@@ -17,6 +17,7 @@ pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
+    GitHistory { workspace: crate::WorkspaceId, skip: usize, head: Option<String> },
     Repair { item: String },
     IntegrateNext { workspace: crate::WorkspaceId, target: String },
     CheckSettings {
@@ -135,6 +136,10 @@ pub(super) async fn serve(
             .call(move |core, actor| core.agent_model(actor, &job))
             .await
             .map(Response::AgentSelection),
+        AgentCall::GitHistory { workspace, skip, head } => session
+            .call(move |core, actor| core.git_history(actor, &workspace, skip, head.as_deref()))
+            .await
+            .map(|(commits, github_url)| Response::GitHistory { commits, github_url }),
         AgentCall::GitResult { job } => session
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await

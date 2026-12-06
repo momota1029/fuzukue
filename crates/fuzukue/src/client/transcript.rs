@@ -34,6 +34,7 @@ pub(crate) struct WorkerPrompt {
 
 #[derive(Default)]
 pub(crate) struct Transcript {
+    pub(crate) file_edits: Vec<(String, String)>,
     pub(crate) lines: Vec<Line>,
     pub(crate) cursor: u64,
     pub(crate) active: bool,
@@ -252,6 +253,11 @@ impl Transcript {
                         self.push(Role::Status, line.clone());
                         line
                     }
+                    Some(WorkerReport::FileEdits { job_id, paths }) => {
+                        self.file_edits.extend(paths.into_iter().map(|path| (job_id.clone(), path)));
+                        return;
+                    }
+                    Some(WorkerReport::Activity { .. } | WorkerReport::AllowedCommand { .. }) => return,
                     Some(WorkerReport::Unknown) | None => {
                         self.progress = Some(text.clone());
                         text

@@ -140,3 +140,9 @@ fuzukue-client-references = 参考資料
 fuzukue-client-references-empty = 参考資料がありません
 fuzukue-client-progress = 進捗
 fuzukue-client-history = 履歴
+
+fuzukue-client-git-history = Git コミット
+fuzukue-client-git-empty = コミットがありません
+fuzukue-client-git-unavailable = Git 履歴を取得できません
+fuzukue-client-file-history = ファイル編集
+fuzukue-client-file-history-empty = 記録された編集はありません

@@ -161,6 +161,7 @@ pub struct EditorTabProtection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    ListGitHistory { #[serde(default)] skip: usize, #[serde(default)] head: Option<String> },
     Hello { #[serde(flatten)] offer: negotiation::Hello },
     ListThreads,
     /// The durable open tab set, in display order.
@@ -449,8 +450,30 @@ pub enum WorkerReport {
         evidence: Vec<WorkerEvidence>,
         reason: Option<String>,
     },
+    Activity {
+        job_id: String,
+        tool: Option<String>,
+        completed: Option<bool>,
+        total_steps: Option<u64>,
+        completed_steps: Option<u64>,
+    },
+    AllowedCommand {
+        job_id: String,
+        command: String,
+    },
+    FileEdits {
+        job_id: String,
+        paths: Vec<String>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryCommit {
+    pub hash: String,
+    pub subject: String,
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -554,6 +577,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    GitHistory { commits: Vec<HistoryCommit>, #[serde(default)] github_url: Option<String> },
     HelloAck { #[serde(flatten)] ack: negotiation::HelloAck },
     CursorExpired { code: String, thread: Thread, cursor: u64 },
     ChatModels { front: String, workers: Vec<WorkerModel> },

@@ -27,7 +27,47 @@ impl ToryoCore {
     }
 }
 
+fn github_url(remote: &str) -> Option<String> {
+    let path = remote.strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    let valid = |part: &str| !part.is_empty() && part.bytes().all(|byte|
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    (valid(owner) && valid(repo)).then(|| format!("https://github.com/{owner}/{repo}"))
+}
+
 impl ToryoCore {
+    /// Read one page of commits reachable from the registered workspace's HEAD.
+    pub fn git_history(
+        &self, actor: &ActorId, workspace: &WorkspaceId, skip: usize, head: Option<&str>,
+    ) -> Result<(Vec<fuzukue_server_protocol::HistoryCommit>, Option<String>), Error> {
+        let root = self.document_root(actor, workspace)?;
+        let remote = git::command(&root).args(["remote", "get-url", "origin"]).output()?;
+        let github = remote.status.success().then(|| String::from_utf8_lossy(&remote.stdout))
+            .and_then(|remote| github_url(remote.trim()));
+        if head.is_some_and(|hash| !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(Error::InvalidInput);
+        }
+        let output = git::command(&root)
+            .args(["log", "-128", &format!("--skip={skip}"), "--format=%H%x00%ct%x00%s", head.unwrap_or("HEAD"), "--"])
+            .output()?;
+        if !output.status.success() {
+            let head = git::command(&root).args(["rev-parse", "--verify", "HEAD"]).output()?;
+            return if head.status.success() { Err(Error::Unavailable) } else { Ok((Vec::new(), github)) };
+        }
+        let commits = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+            let mut fields = line.splitn(3, '\0');
+            Some(fuzukue_server_protocol::HistoryCommit {
+                hash: fields.next()?.to_owned(),
+                timestamp: fields.next()?.parse().ok()?,
+                subject: fields.next()?.chars().take(512).collect(),
+            })
+        }).collect();
+        Ok((commits, github))
+    }
+
     /// Read a UTF-8 file from the owning actor's registered workspace.
     pub fn read_document(
         &self,

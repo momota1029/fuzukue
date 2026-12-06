@@ -22,6 +22,7 @@ pub enum ClaudeStreamEvent {
     Text { text: String },
     ToolStarted { id: String, name: String },
     ToolCompleted { id: String, is_error: bool },
+    FileEdited { path: String },
     Usage {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -39,6 +40,7 @@ pub struct ClaudeStreamDecoder {
     streamed_text: bool,
     emitted_text: bool,
     seen_tools: std::collections::BTreeSet<String>,
+    edit_paths: std::collections::BTreeMap<String, String>,
 }
 
 impl ClaudeStreamDecoder {
@@ -86,6 +88,13 @@ impl ClaudeStreamDecoder {
                             }
                         } else if item["type"] == "tool_use" {
                             if let (Some(id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) {
+                                if matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                                    if let Some(path) = item["input"]["file_path"].as_str()
+                                        .or_else(|| item["input"]["notebook_path"].as_str())
+                                    {
+                                        self.edit_paths.insert(id.to_owned(), path.to_owned());
+                                    }
+                                }
                                 if self.seen_tools.insert(id.to_owned()) {
                                     events.push(ClaudeStreamEvent::ToolStarted {
                                         id: id.to_owned(), name: name.to_owned(),
@@ -102,10 +111,11 @@ impl ClaudeStreamDecoder {
                     for item in content {
                         if item["type"] == "tool_result" {
                             if let Some(id) = item["tool_use_id"].as_str() {
-                                events.push(ClaudeStreamEvent::ToolCompleted {
-                                    id: id.to_owned(),
-                                    is_error: item["is_error"].as_bool().unwrap_or(false),
-                                });
+                                let is_error = item["is_error"].as_bool().unwrap_or(false);
+                                events.push(ClaudeStreamEvent::ToolCompleted { id: id.to_owned(), is_error });
+                                if let Some(path) = self.edit_paths.remove(id).filter(|_| !is_error) {
+                                    events.push(ClaudeStreamEvent::FileEdited { path });
+                                }
                             }
                         }
                     }

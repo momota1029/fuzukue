@@ -140,3 +140,9 @@ fuzukue-client-references = Reference materials
 fuzukue-client-references-empty = No reference materials
 fuzukue-client-progress = Progress
 fuzukue-client-history = History
+
+fuzukue-client-git-history = Git commits
+fuzukue-client-git-empty = No commits
+fuzukue-client-git-unavailable = Git history is unavailable
+fuzukue-client-file-history = File edits
+fuzukue-client-file-history-empty = No recorded edits

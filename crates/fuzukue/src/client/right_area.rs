@@ -31,16 +31,16 @@ impl Client {
             .gap_1()
             .p_1()
             .children([
-                (RightArea::References, "reference-toggle", IconName::BookOpen, "fuzukue-client-references"),
-                (RightArea::Progress, "work-toggle", IconName::ListTodo, "fuzukue-client-progress"),
-                (RightArea::History, "history-toggle", IconName::Clock, "fuzukue-client-history"),
-                (RightArea::Inbox, "inbox", IconName::Inbox, "fuzukue-client-inbox"),
-            ].into_iter().map(|(area, id, icon, key)| {
+                (RightArea::References, "reference-toggle", IconName::BookOpen, include_bytes!("../../assets/icons/book-open.svg").as_slice(), "fuzukue-client-references"),
+                (RightArea::Progress, "work-toggle", IconName::LayoutList, include_bytes!("../../assets/icons/layout-list.svg").as_slice(), "fuzukue-client-progress"),
+                (RightArea::History, "history-toggle", IconName::GitBranch, include_bytes!("../../assets/icons/git-branch.svg").as_slice(), "fuzukue-client-history"),
+                (RightArea::Inbox, "inbox", IconName::Inbox, include_bytes!("../../assets/icons/inbox.svg").as_slice(), "fuzukue-client-inbox"),
+            ].into_iter().map(|(area, id, icon, svg, key)| {
                 let label = self.locale.text(key);
                 Button::new(id)
                     .ghost()
                     .small()
-                    .icon(gpui_kit::component::Icon::new(icon))
+                    .icon(gpui_kit::component::Icon::new(icon).data(svg))
                     .selected(self.right_area == Some(area))
                     .tooltip(label)
                     .accessibility_label(label)
@@ -55,6 +55,7 @@ impl Client {
         self.right_area = area;
         match area {
             Some(RightArea::References) => self.load_sidebar_items(cx),
+            Some(RightArea::History) => self.load_commits(true, cx),
             Some(RightArea::Inbox) => {
                 if let Some(thread) = self.selected.clone() {
                     self.refresh_inbox(&thread, cx);
@@ -65,7 +66,7 @@ impl Client {
         cx.notify();
     }
 
-    pub(super) fn right_area_content(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn right_area_content(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let area = self.right_area?;
         let (border, background, muted) = {
             let theme = cx.theme();
@@ -74,7 +75,7 @@ impl Client {
         let panel = match area {
             RightArea::Progress => self.render_work_pane(cx).into_any_element(),
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
-            RightArea::History => div().p_3().child(self.locale.text("fuzukue-client-history")).into_any_element(),
+            RightArea::History => self.history_panel(cx),
             RightArea::References => v_flex()
                 .id("reference-materials")
                 .h_full()

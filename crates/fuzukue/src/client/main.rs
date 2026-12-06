@@ -29,6 +29,7 @@ mod transcript;
 mod wire;
 mod work_pane;
 mod right_area;
+mod history;
 
 use right_area::RightArea;
 
@@ -119,6 +120,7 @@ struct Client {
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
     right_area: Option<RightArea>,
+    history: history::History,
     notice: Option<(String, std::time::Instant)>,
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
@@ -176,6 +178,7 @@ impl Client {
             work_watch: None,
             open_work: serde_json::Value::Null,
             right_area: None,
+            history: history::History::new(cx.weak_entity()),
             notice: None,
             work_selection: None,
             work_items_page: 0,
@@ -272,6 +275,7 @@ impl Client {
         self.chat_settings_open = false;
         self.selected = None;
         self.selected_opening = None;
+        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
     }
@@ -300,6 +304,7 @@ impl Client {
         }
         self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
+        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
         self.scroll = ScrollHandle::new();
