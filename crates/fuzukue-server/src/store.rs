@@ -238,9 +238,17 @@ impl Store {
     }
 
     pub(crate) fn conversation_model(&self, thread: &str) -> Result<Option<String>> {
+        Ok(self.conversation_model_setting(thread)?.flatten())
+    }
+
+    pub(crate) fn conversation_model_setting(&self, thread: &str) -> Result<Option<Option<String>>> {
         self.read(|conn| {
-            Ok(conn.query_row("SELECT model FROM conversation_models WHERE thread_id = ?1",
-                [thread], |row| row.get(0)).optional()?)
+            Ok(conn.query_row(
+                "SELECT model FROM threads LEFT JOIN conversation_models ON threads.id = thread_id
+                 WHERE threads.id = ?1",
+                [thread],
+                |row| row.get(0),
+            ).optional()?)
         })
     }
 

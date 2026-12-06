@@ -59,7 +59,8 @@ impl Client {
         }
         let theme = cx.theme();
         let draft = &self.drafts[id];
-        let disabled = draft.action_pending
+        let disabled = self.chat_models_task.is_some()
+            || draft.action_pending
             || draft.post.as_ref().is_some_and(|post| post.sending)
             || self.stream_error.is_some()
             || self.transcript.as_ref().is_none_or(|transcript| transcript.active);
@@ -127,7 +128,6 @@ impl Client {
     }
 
     pub(super) fn load_chat_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_models = None;
         self.chat_models_task = None;
         if let Some(thread) = self.selected.clone() {
             let address = self.address;
@@ -145,10 +145,12 @@ impl Client {
     }
 
     pub(super) fn open_chat_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_settings_open = true;
-        if self.chat_models_task.is_none() && !matches!(self.chat_models, Some(Ok(_))) {
+        if !self.chat_settings_open && self.chat_models_task.is_none()
+            && self.selected.as_ref().is_some_and(|id| !self.drafts[id].action_pending)
+        {
             self.load_chat_models(window, cx);
         }
+        self.chat_settings_open = true;
         cx.notify();
     }
 }

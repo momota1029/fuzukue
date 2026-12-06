@@ -711,6 +711,7 @@ impl Runner {
         }
         self.click(cx, "chat-settings")?;
         self.wait(cx, "configured chat models", |view| view.chat_settings_open
+            && view.chat_models_task.is_none()
             && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
                 .is_some_and(|models| models.current() == "fixture-model" && models.choices.is_some())).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
@@ -728,6 +729,15 @@ impl Runner {
         self.wait(cx, "model reset to default", |view| {
             view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
                 .is_some_and(|models| models.model.is_none())
+        }).await?;
+        self.click(cx, "chat-settings")?;
+        ensure!(matches!(wire::command(address, &Request::SetConversationModel {
+            thread_id: delegated.clone(), model: Some("fixture-consult".into()),
+        }).await?, Response::ConversationModel { .. }));
+        self.click(cx, "chat-settings")?;
+        self.wait(cx, "model refresh picked up a remote change", |view| {
+            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
         }).await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;

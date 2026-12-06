@@ -337,6 +337,7 @@ impl Client {
         self.work_details_page = 0;
         self.work_overview.reset(0);
         self.chat_settings_open = false;
+        self.chat_models = None;
         self.load_chat_models(window, cx);
         let work_id = id.clone();
         let work_tab = opening.clone();
