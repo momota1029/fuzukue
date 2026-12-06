@@ -1,12 +1,12 @@
 # 新スタックのファイルベース自動更新設計
 
-本書は実装前の提案である。対象は fuzukue-server、fuzukue-client、toryo、fuzukue-git-watch と、それらが動く Windows、WSL、macOS、Linux の利用者単位の導入環境である。T307 の更新サーバ構想は、ビルド成果物を置く配布元と各環境からの pull に具体化する。配布元は共有ディレクトリでも、ファイルを取得できるサービスでもよい。実行中の利用者環境へビルドホストからコマンドを送らない。
+本書は実装前の設計である。対象は fuzukue-server、fuzukue-client、toryo、fuzukue-git-watch と、Windows、WSL、macOS、Linux の利用者単位の導入環境。T307 の更新サーバ構想は、完成したビルド成果物を置く配布元と各環境からの pull として扱う。配布元は共有ディレクトリでもファイル取得サービスでもよい。ビルドホストから実行中の利用者環境へコマンドを送らない。
 
-既存の [構成設計](design/fuzukue-client-server-toryo.md) どおり各プロセスは独立し、server の更新で toryo の作業を失わない。旧 [self_update](../crates/secretaire/src/self_update.rs) の drain、保持した投入記録、候補の健康確認という考え方を再利用するが、新スタックに実装済みとはみなさない。現行 [dogfood スクリプト](../scripts/dogfood-windows.ps1) の Git 統合とリリースの公開は別の操作である。[起動スクリプト](../scripts/start-dogfood-windows.ps1) が示す昇格プロセスの識別問題を繰り返さない。
+各プロセスは独立して更新する。server の更新で toryo の作業を失わない。旧 [self_update](../crates/secretaire/src/self_update.rs) の drain、投入記録、候補の健康確認という考え方は参考にするが、新スタックに実装済みとはみなさない。Git 統合とリリース公開は別の操作とする。
 
 ## 公開物と信頼
 
-同じチャネルの公開点は一つの manifest ファイルとし、完成した不変の release を指す。
+チャネルごとの公開点は一つの manifest とし、完成済みの不変 release を指す。
 
 ```text
 channels/{dogfood,stable}/manifest.json
@@ -14,50 +14,50 @@ releases/<release-id>/manifest.json
 releases/<release-id>/artifacts/<component>/<os>-<arch>/<archive>
 ```
 
-release manifest は schema version、単調増加する channel sequence、release ID/version、作成元の完全な commit ID、各 component × OS × architecture の archive の相対パス・サイズ・SHA-256、各通信路の対応 protocol 範囲、永続データの読み書き互換範囲を持つ。WSL は Linux 成果物を使う独立した導入先であり、Windows 版と取り違えない。必須の組み合わせを欠く候補は公開しない。channel manifest は release manifest の ID、hash、sequence と署名を持つ。相対パスの親移動、絶対パス、リンクや archive の展開先逸脱を拒否する。
+release manifest は schema version、単調増加する channel sequence、release ID/version、ビルド元 commit、各 component・OS・architecture の archive の相対パス・サイズ・SHA-256、通信路ごとの protocol version を持つ。channel manifest は release ID、hash、sequence と署名を持つ。WSL は Linux 成果物を使う独立した導入先とする。必要な成果物がない release は公開しない。
 
-ビルドホストは commit を固定して全対象をビルド・試験し、成果物と manifest を一時領域に完成させ、hash を検証して不変 release として公開する。最後に同一ファイルシステム上の一時ファイルから channel manifest を原子的に置換する。途中のファイルは購読者に見せない。取得先がネットワーク越しでも購読側はローカルに完全取得・検証してから扱う。購読者はあらかじめ信頼した公開鍵で署名を検証し、sequence の巻き戻し、異なる内容での ID 再利用、hash 不一致を拒否する。hash 単独では配布元のなりすましを防げない。鍵の登録・更新は通常のリリース書換えとは分離する。
+ビルドホストは commit を固定してビルド・試験し、一時領域で成果物と manifest を完成させる。検証後に不変 release を置き、最後に channel manifest を原子的に置換する。取得側は信頼済み公開鍵で署名を確認し、sequence の巻き戻し、ID の内容差し替え、hash 不一致を拒否する。パス逸脱や archive 展開先の逸脱も拒否する。hash だけでは配布元を認証できない。
 
 ## 検出、切替、復旧
 
-各 OS ユーザーの常駐 supervisor が起動時と定期的に manifest を poll し、必要な成果物をユーザー所有領域に取得する。通知による監視は早期検出の補助であり、取りこぼしは poll で回復する。supervisor 自身も versioned artifact とし、安定した小さな launcher が次回の安全な起動時に切り替える。切替中に supervisor が終了しても launcher が記録から復旧する。Windows は通常ユーザーのセッションから起動し、WSL は各ディストリビューション・ユーザーで別に動く。macOS/Linux も同様にユーザー領域を使い、管理者権限、UAC、ファイアウォール変更、システムサービスを要しない。GUI が閉じても server と toryo は独立して動く。OS セッションが停止中なら次回起動時に再開する。
+各 OS ユーザーの常駐 supervisor が起動時と定期的に manifest を確認し、必要な成果物をユーザー所有領域に取得・検証する。通知は早期検出の補助とし、poll で取りこぼしを回復する。supervisor 自身も versioned artifact とし、小さな安定 launcher が安全な起動時に切り替える。Windows、WSL、macOS、Linux ともユーザー領域で動かし、管理者権限やシステムサービスを要しない。GUI が閉じても server と toryo は独立して動き、OS 停止中の更新は次の起動時に再開する。
 
-各導入先では同一ボリュームの `versions/<release-id>/` に展開し検証する。共有ロックで二重更新を防ぎ、更新 journal に旧・候補・段階を耐障害的に記録する。実行中のファイルを上書きせず、プロセス終了後に launcher が `current` の小さな参照ファイルを原子的に置換する。Windows の使用中 exe も別ディレクトリで保持する。旧版と journal は健康確認が完了するまで保持し、異常終了後は journal と実際の参照を照合して旧版に戻す。複数 component の一括原子切替は前提とせず、各切替の間も下記の互換条件を満たす。
+同一ボリュームの `versions/<release-id>/` に展開し、共有ロックと耐障害 journal で二重更新や中断を扱う。実行中ファイルは上書きせず、対象 component が idle になってから launcher が current 参照を原子的に交換する。旧版は健康確認が終わるまで保持する。新規仕事の受付を止めるか永続キューに保留し、実行中の turn、worker、同期、外部操作と結果の記録を終えてから切り替える。未保存編集や送信中操作も保護する。安全な idle が分からない場合は更新を保留し、理由を表示する。待機上限で作業を kill しない。
 
-更新対象は新規仕事の受付を停止または永続キューに保留し、実行中の turn、worker、外部操作と結果の永続化が終わるまで drain する。保留した依頼は ID で重複なく再開する。toryo は自分の全 worker が終了し結果を確定するまで待ち、server の更新だけなら toryo の仕事は継続する。git-watch は処理中の同期を終え、再開時に再走査してイベント欠落を補う。client は未保存編集や送信中の操作を保護し、安全に再起動できるまで待つ。待機時間に上限を設けて作業を kill しない。安全な idle が不明なら保留し、理由を表示する。
+起動後は期待する release ID、準備完了、必要なローカル接続と protocol を確認する。client は UI 起動完了も確認する。失敗または時間切れなら新規仕事を受ける前に候補を止め、旧参照へ戻し、旧版の健康を確認する。失敗 release は自動再試行から外す。旧版も起動できなければ停止状態と理由を表示する。PID やポートだけでプロセス所有者を推定せず、競合先を強制終了しない。
 
-起動後、supervisor は本人のユーザー権限と所有する起動インスタンスを確認し、期待する release ID、準備完了、必要なローカル接続と protocol を健康確認する。client は UI の起動完了を確認する。失敗・時間切れなら新規仕事を受ける前に候補を停止し、旧参照に戻して旧版の健康確認を行い、失敗した release ID を自動再試行の対象から外す。旧版も起動できなければ停止状態と理由を表示し、無関係なプロセスを終了しない。PID やポートだけで所有権を推定せず、権限不一致や識別不能なら競合として停止する。
+## protocol 互換性と更新順
 
-永続データはバイナリと分離する。自動更新中の schema 変更は旧版も読み書きできる拡張に限り、破壊的移行は自動更新に含めない。旧版復帰時に、候補稼働中の利用者の変更を古いバックアップで上書きしない。復帰の互換性を確認できない候補は切り替えない。
+隣接する接続ごとに互換性を保証する: toryo↔server、server↔client。各側は相手の直前 protocol version（少なくとも N-1）を受け入れる。したがって隣接 component の protocol 世代差は最大 1 とし、N と N-1 の組は通信できる。これを許容 skew window とする。release 番号の差ではなく、manifest に記録した protocol version で判定する。
 
-## 順序と離れた環境
+通常の適用順は toryo、server、client。切替は component ごとに完了・健康確認してから次へ進め、複数 component の同時切替はしない。更新の合間は新旧が一世代差なので接続を維持できる。client を先に更新した場合も、旧 server が直前 protocol を受け入れる範囲なら通信を継続できる。ただし通常順に戻す。隣接相手との protocol 差が 1 を超える場合は切替を始めない。必要な中間 release を順に適用して一世代ずつ進める。中間版を入手できない、または互換を証明できない場合は現行版を維持し、更新を保留する。
 
-manifest は client–server、server–toryo、toryo–git-watch の各接続について対応範囲を明示し、接続時にも双方が交渉する。推奨順は後方互換を維持した toryo・git-watch、server、client の順とする。実際の接続先全体と旧版への rollback を含む組合せが互換であることを各切替前に確認する。確認できない、または範囲が重ならない場合は更新を保留し、橋渡し release を先に配布する。非互換変更は旧・新双方に対応する橋渡し版を経由し、旧接続先の存在が確認できない間は旧 protocol を除去しない。相手が不在でも互換性を証明できない更新は進めない。
+rollback は直前の健康な release に戻す。隣接相手が一世代進んでいても旧版が N-1 を受け入れるため、互換窓内で復帰できる。互換窓を超える組み合わせが判明したら接続・更新を止め、互換する中間版を取得する。破壊的な永続データ移行は自動更新に含めない。旧版復帰で利用者の新しい変更をバックアップから上書きしない。
 
-オフラインの Windows、WSL、Mac や別マシンは現行版で動き続け、復帰時に再取得する。中間版を飛ばせるのは現在版からの protocol・データ互換と rollback が確認できる場合だけで、それ以外は保持された橋渡し版を順に適用する。必要な成果物が取得不能なら保留する。配布側はサポート中の導入先が必要とする橋渡し版を保持する。
+## オフライン復帰と障害例
+
+オフラインの環境は現行版で動き続け、復帰時に最新 manifest を取得する。protocol 差が一世代以内なら最新候補へ更新できる。複数世代飛ばして差が二以上なら中間 release を順に適用し、各回 idle 切替と健康確認を行う。必要な中間版が配布元にない場合は現行版を保ち、取得可能になるまで保留する。配布側はサポート対象が必要とする中間版を保持する。
+
+- 取得切断、署名・hash 不一致: 候補を破棄し現行版を維持する。
+- worker 長時間実行、未保存編集: drain を続け、理由を表示する。
+- 切替直後の停電: journal と current を照合し、候補の健康を確認できなければ旧参照へ戻す。
+- 起動直後の crash、誤った release ID、port 競合: 候補を隔離して旧版を起動し、競合先を終了せず通知する。
+- client 先行更新: 隣接 protocol が一世代差なら許容して後続更新を待つ。差が二以上なら更新を止め、中間版で窓内へ戻す。
+- 旧版へ rollback しても隣接相手との差は一世代以内であることを確認する。確認できなければ接続を止め、互換版を待つ。
+
+## 最小の初回スライスと今後の実装
+
+最小の初回スライスは、新版を配置できること、component が idle 時に自分自身を切り替えること、健康確認に失敗したら旧版へ戻すこと。このスライスでまず一 component の取得・切替・復帰を通す。
+
+protocol code には、接続時の version negotiation field と、隣接する old↔new の組み合わせで引き続き通信できるテストを追加する。server/client と toryo/server の両方を対象にする。これらは今後の実装項目であり、本書の変更では実装しない。
 
 ## Dogfood と公開
 
-Git の dogfood 統合成功を契機にビルドホストの hook が固定 commit の候補を作り、検証後 dogfood channel に原子的に公開する。各マシンは通常と同じ検出・検証・drain・復旧を通して購読する。worker は主 PC へ接続してコピーや再起動を行わない。dogfood の対象環境で健康確認と受入試験を通過した同一 release を、再ビルドせず stable channel に署名して昇格する。失敗した候補は stable に出さず、新しい sequence の修正版を公開する。
-
-## 状態と障害例
-
-supervisor は component、導入先、現在版・候補版、段階（取得、検証、待機、切替、健康確認、完了、rollback、失敗）、待機理由、最終確認時刻と失敗理由をローカルに永続化し、server 経由で client に提供する。server 停止中も client はローカル状態を読める。開始・待機長期化・完了・失敗はポップアップ通知とし、画面のレイアウトを占有する常設バナーは使わない。通知を逃しても client の状態表示で確認できる。
-
-- 取得途中の切断や hash 不一致: 候補を破棄し現行版を維持、次回取得する。
-- 長時間の worker または未保存編集: drain のまま理由を表示し、作業を中断しない。
-- 停電が参照の置換直後に発生: journal を読み、候補の健康を再確認できなければ旧参照へ戻す。
-- 起動直後のクラッシュ、誤った release ID、ポート競合: 候補を隔離して旧版を起動し、競合先を殺さず失敗を知らせる。
-- 旧 WSL の toryo と新 server の protocol が重ならない: server の切替を保留し、互換な橋渡し版を待つ。
-- 昇格された server が既にポートを使用: 所有者・権限を安全に確認できなければ競合と表示し、昇格も強制停止もしない。
-
-## 第4点への追加提案
-
-**提案:** リリース公開の必須条件として、全対象プラットフォームの互換性・drain・停電復旧・rollback を隔離環境で自動検証し、dogfood での健康確認を記録する。安全性は設計だけでは保証できないため、失敗した検証が一つでもあれば stable への昇格を止める。
+Git の dogfood 統合成功を契機に、ビルドホストが固定 commit の候補を作り検証後に dogfood channel へ公開する。各マシンは通常の取得・検証・drain・復旧を通して購読する。dogfood で健康確認と受入試験を通過した同一 release を再ビルドせず stable に昇格する。失敗候補は stable に出さず、修正版は新しい sequence で公開する。
 
 ## 未決事項
 
-- 署名鍵の保管・ローテーションと、初回に信頼する公開鍵の配布方法。
-- ビルドホストとチャネルファイルの実際の配置・配信手段、およびサポートする OS/architecture の具体的な一覧。
+- 署名鍵の保管・ローテーションと初回公開鍵の配布方法。
+- ビルドホスト、channel manifest の配置・配信手段と、対応 OS・architecture の一覧。
 - 健康確認の時間、長期待機の通知間隔、dogfood の受入期間と合格基準。
-- 既存インストールから初めて supervisor 管理へ移す手順と、既存の kyogo の配布・更新範囲。
+- 既存 install から supervisor 管理へ移す手順と、既存 kyogo の配布・更新範囲。
