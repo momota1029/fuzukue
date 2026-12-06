@@ -1086,7 +1086,8 @@ pub struct LinkMark {
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
     /// Byte position of the link occurrence, shared by its styled text runs.
-    pub(super) source_start: Option<usize>,
+    #[doc(hidden)]
+    pub source_start: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
