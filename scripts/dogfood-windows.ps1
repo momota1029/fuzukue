@@ -472,6 +472,8 @@ approval_mode = "approve"
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)
     $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
     $server = Start-LoggedProcess $serverExe ('serve --home "{0}"' -f $serverHome) server $serverHome
+    # Keep the process handle so PowerShell can read the exit code after it exits.
+    $null = $server.Handle
     for ($i = 0; ; $i++) {
         if (Test-Path -LiteralPath $stopPath) { return }
         if ($server.HasExited -or $i -ge 120) { throw "fuzukue-server did not start. See $root\server.err" }
@@ -489,7 +491,10 @@ approval_mode = "approve"
     $draining = $false
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {
-            if ($draining -and $server.ExitCode -eq 0) { break }
+            if ($draining) {
+                $server.WaitForExit()
+                break
+            }
             throw "fuzukue-server exited. See $root\server.err"
         }
         if ($managed -and $client -and $client.HasExited -and !$draining) {
@@ -517,6 +522,9 @@ approval_mode = "approve"
         while (($native -and !$native.HasExited) -or ($wsl -and !$wsl.HasExited)) {
             if (Test-Path -LiteralPath $stopPath) { break }
             Start-Sleep -Milliseconds 250
+        }
+        if ($server.ExitCode -ne 0) {
+            throw "fuzukue-server exited during shutdown ($($server.ExitCode)). See $root\server.err"
         }
     }
 } finally {
