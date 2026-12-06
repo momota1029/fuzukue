@@ -10,7 +10,6 @@ fuzukue-client-attachment-count = A message can include up to eight files.
 fuzukue-client-todo = To do
 fuzukue-client-doing = In progress
 fuzukue-client-job = Job
-fuzukue-client-work = Work
 fuzukue-client-older = Older
 fuzukue-client-newer = Newer
 fuzukue-client-work-details = Work details
@@ -119,7 +118,6 @@ fuzukue-client-edit-revision-changed = The file changed on Toryo. Review the edi
 fuzukue-client-edit-save-unconfirmed = Toryo could not confirm the save. Check the current file and any .fuzukue-recovery- folder beside it before retrying.
 fuzukue-client-edit-recovery-needed = The save did not complete. Check the current file and the recovery copy at { $path } in the Toryo workspace.
 
-fuzukue-client-dismiss = Dismiss
 fuzukue-client-document-rename-success = File renamed.
 fuzukue-client-document-rename-collision = A file with that name already exists in this folder.
 fuzukue-client-document-rename-revision = The file changed before it could be renamed. Try again.

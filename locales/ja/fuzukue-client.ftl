@@ -10,7 +10,6 @@ fuzukue-client-attachment-count = 1 通につき最大 8 ファイルまで添�
 fuzukue-client-todo = 未着手
 fuzukue-client-doing = 作業中
 fuzukue-client-job = 実行中の仕事
-fuzukue-client-work = 作業
 fuzukue-client-older = 以前の項目
 fuzukue-client-newer = 新しい項目
 fuzukue-client-work-details = 作業の詳細
@@ -119,7 +118,6 @@ fuzukue-client-edit-revision-changed = Toryo 上のファイルが変わりま�
 fuzukue-client-edit-save-unconfirmed = Toryo で保存を確認できませんでした。再試行する前に現在のファイルと、同じフォルダーにある .fuzukue-recovery- で始まるフォルダーを確認してください。
 fuzukue-client-edit-recovery-needed = 保存が完了しませんでした。Toryo ワークスペースで現在のファイルと { $path } にある復旧用ファイルを確認してください。
 
-fuzukue-client-dismiss = 閉じる
 fuzukue-client-document-rename-success = ファイル名を変更しました。
 fuzukue-client-document-rename-collision = このフォルダーには同じ名前のファイルがすでにあります。
 fuzukue-client-document-rename-revision = 名前を変更する前にファイルが更新されました。もう一度試してください。
