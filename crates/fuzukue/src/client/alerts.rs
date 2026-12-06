@@ -2,14 +2,35 @@ use std::{fs, io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{ensure, Result};
 use fuzukue_server_protocol::{negotiation, Request, Response};
-use gpui_kit::{App, Context, Task, Window};
+use gpui_kit::{Context, Task, Window};
 
 use super::{wire::Connection, Client};
+
+#[derive(Clone, Copy)]
+pub(super) enum WatchStatus {
+    Connecting,
+    Ready,
+    Unsupported,
+    Reconnecting,
+}
+
+#[derive(Clone)]
+pub(super) enum Playback {
+    #[cfg(target_os = "linux")]
+    Playing,
+    Requested,
+    Failed(String),
+}
 
 pub(super) struct SoundSetting {
     marker: PathBuf,
     pub(super) enabled: bool,
     pub(super) error: Option<String>,
+    pub(super) watch_status: WatchStatus,
+    pub(super) event_count: u64,
+    pub(super) playback: Option<Playback>,
+    #[cfg(target_os = "linux")]
+    playback_task: Option<Task<()>>,
 }
 
 impl SoundSetting {
@@ -18,6 +39,11 @@ impl SoundSetting {
             enabled: !marker.is_file(),
             marker,
             error: None,
+            watch_status: WatchStatus::Connecting,
+            event_count: 0,
+            playback: None,
+            #[cfg(target_os = "linux")]
+            playback_task: None,
         }
     }
 
@@ -29,6 +55,64 @@ impl SoundSetting {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    pub(super) fn play(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if cfg!(feature = "headless-shot") && std::env::var_os("FUZUKUE_SHOT_XVFB").is_some() {
+            self.playback = Some(Playback::Failed("Headless capture: audio disabled".into()));
+            cx.notify();
+            return;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let _ = window;
+            self.playback = Some(Playback::Playing);
+            self.playback_task = Some(cx.spawn(async move |setting, cx| {
+                let result = smol::process::Command::new("canberra-gtk-play")
+                    .args(["--id", "message-new-instant"])
+                    .output()
+                    .await;
+                let playback = match result {
+                    Ok(output) if output.status.success() => Playback::Requested,
+                    Ok(output) => {
+                        let detail = String::from_utf8_lossy(&output.stderr);
+                        Playback::Failed(format!("canberra-gtk-play ({}): {}", output.status, detail.trim()))
+                    }
+                    Err(error) => Playback::Failed(format!("canberra-gtk-play: {error}")),
+                };
+                let _ = setting.update(cx, |setting, cx| {
+                    setting.playback = Some(playback);
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::{
+                System::Diagnostics::Debug::MessageBeep, UI::WindowsAndMessaging::MB_OK,
+            };
+            let _ = window;
+            self.playback = Some(match unsafe { MessageBeep(MB_OK) } {
+                Ok(()) => Playback::Requested,
+                Err(error) => Playback::Failed(format!("MessageBeep: {error}")),
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if !objc2_app_kit::NSSound::soundNamed(&objc2_foundation::NSString::from_str("Glass"))
+                .is_some_and(|sound| sound.play())
+            {
+                window.play_system_bell();
+            }
+            self.playback = Some(Playback::Requested);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        {
+            window.play_system_bell();
+            self.playback = Some(Playback::Requested);
+        }
+        cx.notify();
     }
 
     fn store_muted(&self, muted: bool) -> io::Result<()> {
@@ -50,15 +134,27 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
             let result: Result<()> = async {
                 let mut stream = Connection::connect(address).await?;
                 if stream.supports(negotiation::CONVERSATION_ALERTS) != Some(true) {
+                    view.update(cx, |client, cx| client.sound_setting.update(cx, |setting, cx| {
+                        setting.watch_status = WatchStatus::Unsupported;
+                        cx.notify();
+                    }))?;
                     return Ok(());
                 }
                 stream.send(&Request::WatchConversationAlerts).await?;
                 ensure!(matches!(stream.bounded_receive().await?, Response::ConversationAlertsReady));
+                view.update(cx, |client, cx| client.sound_setting.update(cx, |setting, cx| {
+                    setting.watch_status = WatchStatus::Ready;
+                    cx.notify();
+                }))?;
                 while let Response::ConversationAlert = stream.receive().await? {
                     view.update_in(cx, |client, window, cx| {
-                        if client.sound_setting.read(cx).enabled {
-                            play(window, cx);
-                        }
+                        client.sound_setting.update(cx, |setting, cx| {
+                            setting.event_count += 1;
+                            if setting.enabled {
+                                setting.play(window, cx);
+                            }
+                            cx.notify();
+                        });
                     })?;
                 }
                 anyhow::bail!("Unexpected response from the conversation alert stream");
@@ -66,42 +162,13 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
             if result.is_ok() {
                 break;
             }
+            let _ = view.update(cx, |client, cx| client.sound_setting.update(cx, |setting, cx| {
+                setting.watch_status = WatchStatus::Reconnecting;
+                cx.notify();
+            }));
             smol::Timer::after(Duration::from_secs(2)).await;
         }
     })
-}
-
-fn play(window: &Window, cx: &mut App) {
-    if cfg!(feature = "headless-shot") && std::env::var_os("FUZUKUE_SHOT_XVFB").is_some() {
-        return;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::process::{Command, Stdio};
-        use gpui_kit::AppContext as _;
-        cx.background_spawn(async {
-            let _ = Command::new("canberra-gtk-play")
-                .args(["--id", "message-new-instant"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }).detach();
-        let _ = window;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = cx;
-        if !objc2_app_kit::NSSound::soundNamed(&objc2_foundation::NSString::from_str("Glass"))
-            .is_some_and(|sound| sound.play())
-        {
-            window.play_system_bell();
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = cx;
-        window.play_system_bell();
-    }
 }
 
 #[cfg(test)]
