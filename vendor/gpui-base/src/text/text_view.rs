@@ -250,6 +250,7 @@ pub struct TextView {
     code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
     table_actions: Option<Arc<TableActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
+    keyboard_link_scroll: Option<gpui::ScrollHandle>,
     link_hook: Option<Arc<LinkFn>>,
     link_tooltip: Option<Arc<LinkTooltipFn>>,
     task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
@@ -303,6 +304,7 @@ impl TextView {
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
+            keyboard_link_scroll: None,
             link_hook: None,
             link_tooltip: None,
             task_toggle_handler: None,
@@ -333,6 +335,7 @@ impl TextView {
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
+            keyboard_link_scroll: None,
             link_hook: None,
             link_tooltip: None,
             task_toggle_handler: None,
@@ -363,6 +366,7 @@ impl TextView {
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
+            keyboard_link_scroll: None,
             link_hook: None,
             link_tooltip: None,
             task_toggle_handler: None,
@@ -544,6 +548,13 @@ impl TextView {
         F: Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static,
     {
         self.link_click_handler = Some(Arc::new(handler));
+        self
+    }
+
+    /// Make inline links keyboard focusable and keep the focused link in view
+    /// within the reader's vertical scroll container.
+    pub fn keyboard_links(mut self, scroll: &gpui::ScrollHandle) -> Self {
+        self.keyboard_link_scroll = Some(scroll.clone());
         self
     }
 
@@ -921,6 +932,7 @@ impl Element for TextView {
             state.code_block_highlighter = code_block_highlighter;
             state.table_actions = self.table_actions.clone();
             state.link_click_handler = self.link_click_handler.clone();
+            state.keyboard_link_scroll = self.keyboard_link_scroll.clone();
             state.link_hook = self.link_hook.clone();
             state.link_tooltip = self.link_tooltip.clone();
             state.task_toggle_handler = self.task_toggle_handler.clone();
@@ -1025,6 +1037,7 @@ impl Element for TextView {
     ) -> Self::PrepaintState {
         let state = request_layout.state.clone();
         state.read(cx).selection_adapter.clear_selection_regions();
+        state.read(cx).keyboard_link_occurrences.borrow_mut().clear();
         let max_lines_active = state.read(cx).max_lines.is_some();
         if max_lines_active {
             if let Ok(mut line_spans) = state.read(cx).line_spans.lock() {

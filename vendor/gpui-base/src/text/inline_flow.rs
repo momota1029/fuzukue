@@ -20,7 +20,7 @@ use super::state::ParagraphRows;
 use crate::text::text_view::{LinkClickHandlerFn, handle_link_click};
 
 use super::{
-    inline::{Inline, InlineHighlight, InlineState, code_insets, text_runs, text_size_ranges},
+    inline::{Inline, InlineHighlight, InlineState, coalesce_link_fragments, code_insets, text_runs, text_size_ranges},
     inline_object::{InlineObject, MeasuredInlineObject},
     markdown_ext::{InlineSpacing, InlineSpacingEdge},
     node::LinkMark,
@@ -405,9 +405,14 @@ pub(super) struct FlowPaintItem {
 impl InlineFlow {
     pub(super) fn new(
         id: impl Into<ElementId>,
-        items: Vec<InlineFlowItem>,
+        mut items: Vec<InlineFlowItem>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> Self {
+        for item in &mut items {
+            if let InlineFlowItem::Text { links, .. } = item {
+                coalesce_link_fragments(links);
+            }
+        }
         Self {
             id: id.into(),
             items,
@@ -792,6 +797,7 @@ impl Element for InlineFlow {
                 } => {
                     let InlineFlowItem::Text {
                         state: source_state,
+                        links: source_links,
                         backgrounds,
                         reveal,
                         ..
@@ -826,6 +832,10 @@ impl Element for InlineFlow {
                         self.link_click_handler.clone(),
                     )
                     .selection_source(source_state.clone(), source_range.clone())
+                    .keyboard_link_ranges(source_links.iter()
+                        .filter(|(range, _)| source_range.contains(&range.start))
+                        .map(|(range, _)| range.clone())
+                        .collect())
                     .range_backgrounds(slice_ranges(
                         backgrounds,
                         source_range.start,

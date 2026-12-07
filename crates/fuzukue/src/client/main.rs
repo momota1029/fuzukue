@@ -18,6 +18,7 @@ mod test_app;
 mod alerts;
 mod client_push;
 mod attachments;
+mod chat_reply;
 mod chat_settings;
 mod connections;
 mod document_browser;
@@ -55,7 +56,6 @@ use gpui_kit::{
         h_flex,
         input::TextareaState,
         menu::{DropdownMenu as _, PopupMenuItem},
-        text::TextView,
         v_flex, ActiveTheme as _, IconName, Sizable as _,
     },
     div,
@@ -1028,7 +1028,7 @@ impl Client {
             })))
     }
 
-    fn conversation_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn conversation_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(transcript) = self.transcript.as_ref() else { return div().into_any_element() };
         let Some(line) = transcript.lines.get(index) else { return div().into_any_element() };
         if transcript.hidden_replies.contains(&index) {
@@ -1052,21 +1052,9 @@ impl Client {
             ),
             Role::Reply => {
                 let copy_code = self.locale.text("chat-copy-code");
-                let reply = TextView::markdown(format!("reply-{index}"), text.clone())
-                    .code_block_actions(move |block, _, _| {
-                        let code = block.code();
-                        Button::new("copy-code")
-                            .label(copy_code)
-                            .ghost()
-                            .xsmall()
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-                                    fuzukue_view::markdown_code::normalize_code_text(&code).into_owned(),
-                                ));
-                            })
-                    });
+                let reply = chat_reply::render(index, &text, copy_code, window, cx);
                 div()
-                    .child(reply)
+                    .children(reply)
                     .children(self.transcript.as_ref()
                         .and_then(|transcript| transcript.document_edits.get(&index))
                         .map(|reference| self.proposal_controls(index, reference, cx)))
@@ -1168,8 +1156,8 @@ impl Client {
             .flex_1()
             .min_h_0()
             .child(
-                list(self.scroll.clone(), cx.processor(|this, index, _, cx| {
-                    this.conversation_row(index, cx)
+                list(self.scroll.clone(), cx.processor(|this, index, window, cx| {
+                    this.conversation_row(index, window, cx)
                 })).size_full()
             )
             .when(self.selected.is_none() && !self.fetching && self.list_error.is_none(), |view| {

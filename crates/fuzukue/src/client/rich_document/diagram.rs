@@ -1,19 +1,23 @@
 use super::{accent, attr, column, raw, Region, Viewer};
-use fuzukue_rich_document::{Element, Part};
+use fuzukue_rich_document::{chat::Diagram, Element, Part};
 use gpui_kit::{
-    base::StyledExt as _,
+    base::{Selectable as _, StyledExt as _},
     canvas,
     component::{
         button::{Button, ButtonVariants as _},
+        scroll::ScrollableElement as _,
         ActiveTheme as _, Sizable as _,
     },
     div, point,
     prelude::*,
-    px, relative, rgb, Bounds, Context, Div, Hsla, MouseButton, PathBuilder, Pixels, Point, Window,
+    px, relative, rgb, App, Bounds, Context, Div, Hsla, MouseButton, PathBuilder, Pixels, Point,
+    ScrollHandle, Window,
 };
 
 const NODE_WIDTH: f32 = 62.;
 const NODE_HEIGHT: f32 = 32.;
+const DOCUMENT_NODE_SIZE: [f32; 2] = [NODE_WIDTH, NODE_HEIGHT];
+const CHAT_NODE_SIZE: [f32; 2] = [144., 46.];
 
 pub(super) struct Drag {
     id: String,
@@ -83,18 +87,22 @@ impl Viewer {
                 .position(|node| node.id() == Some(id))
                 .map(|i| positions[i])
         };
+        let figure = element.id().filter(|id| self.document.by_id(id).is_some());
         let highlighted: std::collections::HashSet<_> = self
             .document
             .elements()
             .into_iter()
             .filter(|focus| {
-                self.focus.contains(&focus.range.start) && attr(focus, "figure") == element.id()
+                figure.is_some()
+                    && focus.name == "focus"
+                    && self.focus.contains(&focus.range.start)
+                    && attr(focus, "figure") == figure
             })
             .filter_map(|focus| attr(focus, "highlight"))
             .flat_map(str::split_whitespace)
             .collect();
-        let active = |edge: &Element| {
-            edge.id()
+        let active = |item: &Element| {
+            item.id()
                 .is_some_and(|id| highlighted.contains(id) || self.selected.as_deref() == Some(id))
         };
         let links: Vec<_> = edges
@@ -142,7 +150,7 @@ impl Viewer {
                     },
                     move |bounds, _, window, _| {
                         for (edge, _) in graphics {
-                            edge.paint(bounds, accent, window);
+                            edge.paint(bounds, DOCUMENT_NODE_SIZE, accent, window);
                         }
                     },
                 )
@@ -150,37 +158,47 @@ impl Viewer {
                 .inset_0(),
             )
             .children(nodes.iter().zip(&positions).map(|(node, position)| {
-                let id = self.block_id(node).filter(|_| !self.read_only);
+                let id = self.block_id(node);
+                let selected = id.as_ref().is_some_and(|id| self.highlighted_nodes.contains(id));
+                let active = selected || active(node) || self.reader_tag_highlighted(node);
                 let label = attr(node, "label")
                     .or(node.id())
                     .unwrap_or("Node")
                     .to_owned();
                 let raw = node.raw(&self.document.source).to_owned();
-                div()
-                    .absolute()
-                    .left(relative(position[0]))
-                    .top(relative(position[1]))
-                    .ml(px(-NODE_WIDTH / 2.))
-                    .mt(px(-NODE_HEIGHT / 2.))
-                    .w(px(NODE_WIDTH))
-                    .h(px(NODE_HEIGHT))
-                    .border_1()
-                    .rounded_md()
-                    .border_color(if node.id() == self.selected.as_deref() {
-                        accent
-                    } else {
-                        theme.border
-                    })
-                    .bg(theme.background)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .overflow_hidden()
+                let position = *position;
+                let marker = node_box(
+                    position,
+                    DOCUMENT_NODE_SIZE,
+                    if active { accent } else { theme.border },
+                    if active { accent.opacity(0.12) } else { theme.background },
+                )
+                    .id(format!("node-{}", node.id().unwrap_or_default()));
+                if self.reading_only() {
+                    if let Some(id) = id {
+                        return marker.child(
+                            Button::new(format!("diagram-highlight-{id}"))
+                                .accessibility_label(label.clone())
+                                .label(if active { format!("✓ {label}") } else { label })
+                                .small()
+                                .ghost()
+                                .size_full()
+                                .selected(active)
+                                .toggled(selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.highlighted_nodes.remove(&id) {
+                                        this.highlighted_nodes.insert(id.clone());
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    return marker.child(label);
+                }
+                marker
                     .child(label)
-                    .id(format!("node-{}", node.id().unwrap_or_default()))
                     .when_some(id, |node, id| {
-                        let position = *position;
                         node.cursor_move().on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
@@ -211,7 +229,7 @@ impl Viewer {
                         if let Some((_, Some(id))) = links.iter().find(|(edge, source)| {
                             source.is_some() && edge.hit(bounds, event.position())
                         }) {
-                            this.jump(id, key, window, cx);
+                            this.jump(id, Some(key), window, cx);
                         }
                     }
                 }),
@@ -262,7 +280,7 @@ impl Viewer {
                         .ghost()
                         .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.jump(&source, key, window, cx)
+                            this.jump(&source, Some(key), window, cx)
                         })),
                 )
             } else {
@@ -363,6 +381,112 @@ impl Viewer {
     }
 }
 
+pub(crate) fn chat_diagram(diagram: Diagram, key: String, window: &mut Window, cx: &mut App) -> Div {
+    let scroll = window
+        .use_keyed_state(format!("{key}-diagram-scroll"), cx, |_, _| ScrollHandle::new())
+        .read(cx)
+        .clone();
+    let theme = cx.theme();
+    let Diagram { title, labels, edges, layers } = diagram;
+    let [node_width, node_height] = CHAT_NODE_SIZE;
+    let horizontal_step = node_width + 40.;
+    let vertical_step = node_height + 36.;
+    let padding = 18.;
+    let columns = layers.iter().map(Vec::len).max().unwrap_or(1);
+    let width = node_width + (columns - 1) as f32 * horizontal_step + 2. * padding;
+    let height = node_height + (layers.len() - 1) as f32 * vertical_step + 2. * padding;
+    let mut positions = vec![[0., 0.]; labels.len()];
+    for (row, layer) in layers.iter().enumerate() {
+        let center = (layer.len() - 1) as f32 / 2.;
+        for (column, &node) in layer.iter().enumerate() {
+            positions[node] = [
+                0.5 + (column as f32 - center) * horizontal_step / width,
+                (padding + node_height / 2. + row as f32 * vertical_step) / height,
+            ];
+        }
+    }
+    let links: Vec<_> = edges
+        .into_iter()
+        .map(|(from, to)| Connection {
+            from: positions[from],
+            to: positions[to],
+            dashes: None,
+            active: false,
+            color: theme.foreground,
+        })
+        .collect();
+    let board = div()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .flex_shrink_0()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    for edge in &links {
+                        edge.paint(bounds, CHAT_NODE_SIZE, edge.color, window);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .children(labels.into_iter().zip(positions).map(|(label, position)| {
+            node_box(position, CHAT_NODE_SIZE, theme.border, theme.background).child(
+                div()
+                    .min_w_0()
+                    .px_2()
+                    .text_center()
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(label),
+            )
+        }));
+    column()
+        .my_2()
+        .gap_1()
+        .p_2()
+        .min_w_0()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted)
+        .children(title.map(|title| div().px_1().font_semibold().child(title)))
+        .child(
+            div()
+                .id(format!("{key}-diagram"))
+                .w_full()
+                .min_w_0()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&scroll)
+                .child(div().w_full().min_w(px(width)).flex().justify_center().child(board))
+                .horizontal_scrollbar(&scroll),
+        )
+}
+
+fn node_box([x, y]: [f32; 2], [w, h]: [f32; 2], border: Hsla, background: Hsla) -> Div {
+    div()
+        .absolute()
+        .left(relative(x))
+        .top(relative(y))
+        .ml(px(-w / 2.))
+        .mt(px(-h / 2.))
+        .w(px(w))
+        .h(px(h))
+        .border_1()
+        .rounded_md()
+        .border_color(border)
+        .bg(background)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .overflow_hidden()
+}
+
 fn coordinate(node: &Element, name: &str, default: f32) -> f32 {
     attr(node, name)
         .and_then(|value| value.parse().ok())
@@ -381,21 +505,25 @@ pub(super) fn evidence_color(evidence: &str, cx: &gpui_kit::App) -> Hsla {
 }
 
 impl Connection {
-    fn segment(self, bounds: Bounds<Pixels>) -> (Point<Pixels>, Point<Pixels>) {
+    fn segment(
+        self,
+        bounds: Bounds<Pixels>,
+        [width, height]: [f32; 2],
+    ) -> (Point<Pixels>, Point<Pixels>) {
         let at =
             |[x, y]: [f32; 2]| bounds.origin + point(bounds.size.width * x, bounds.size.height * y);
         let start = at(self.from);
         let end = at(self.to);
         let delta = end - start;
         // Stop each end at the edge of its rectangular node.
-        let inset = ((NODE_WIDTH / 2. + 2.) / f32::from(delta.x).abs())
-            .min((NODE_HEIGHT / 2. + 2.) / f32::from(delta.y).abs())
+        let inset = ((width / 2. + 2.) / f32::from(delta.x).abs())
+            .min((height / 2. + 2.) / f32::from(delta.y).abs())
             .min(0.5);
         (start + delta * inset, end - delta * inset)
     }
 
     fn hit(self, bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> bool {
-        let (start, end) = self.segment(bounds);
+        let (start, end) = self.segment(bounds, DOCUMENT_NODE_SIZE);
         let delta = end - start;
         let x = f32::from(delta.x);
         let y = f32::from(delta.y);
@@ -409,8 +537,8 @@ impl Connection {
         (0. ..=1.).contains(&t) && f32::from(error.x).hypot(f32::from(error.y)) < 9.
     }
 
-    fn paint(self, bounds: Bounds<Pixels>, accent: Hsla, window: &mut gpui_kit::Window) {
-        let (start, end) = self.segment(bounds);
+    fn paint(self, bounds: Bounds<Pixels>, node_size: [f32; 2], accent: Hsla, window: &mut Window) {
+        let (start, end) = self.segment(bounds, node_size);
         let delta = end - start;
         let length = f32::from(delta.x).hypot(f32::from(delta.y));
         if length <= 1. {
