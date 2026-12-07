@@ -223,3 +223,10 @@ fuzukue-client-environment-details = 詳細
 fuzukue-client-hide-environment-details = 詳細を閉じる
 fuzukue-client-worker-setup = サーバー側の作業エージェント設定
 fuzukue-client-worker-fields-required = 作業エージェントの設定項目をすべて入力してください。
+
+fuzukue-client-update-available = クライアントの更新があります
+fuzukue-client-update-version = シーケンス { $sequence } · { $revision }
+fuzukue-client-update-apply = 更新して再起動
+fuzukue-client-update-dismiss = 閉じる
+fuzukue-client-update-downloading = クライアントの更新をダウンロードして検証しています…
+fuzukue-client-update-error = クライアントを更新できませんでした

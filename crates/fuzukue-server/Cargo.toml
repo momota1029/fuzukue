@@ -19,3 +19,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 
 toryo-core = { path = "../toryo-core" }
+
+[dev-dependencies]
+ring = "0.17"

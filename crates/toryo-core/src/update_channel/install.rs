@@ -14,8 +14,8 @@ struct Version {
     protocol: Protocol,
 }
 
-impl From<(&release::Release, &release::Channel)> for Version {
-    fn from((release, channel): (&release::Release, &release::Channel)) -> Self {
+impl From<(&Release, &Channel)> for Version {
+    fn from((release, channel): (&Release, &Channel)) -> Self {
         Self {
             revision: release.revision.clone(),
             protocol: release.protocol,
@@ -339,7 +339,7 @@ fn apply_locked(
     finish(root, state)
 }
 
-fn advance(state: &mut State, channel: release::Channel) {
+fn advance(state: &mut State, channel: Channel) {
     state.sequence = channel.sequence;
     state.channel_revision = channel.revision;
     state.channel_digest = channel.manifest_sha256;

@@ -2,11 +2,10 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{
     rand::SystemRandom,
-    signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519},
+    signature::{Ed25519KeyPair, KeyPair},
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
     io::{self, Seek, SeekFrom},
     path::PathBuf,
     process::{Command, Stdio},
@@ -16,50 +15,7 @@ use std::{
 #[path = "release_tests.rs"]
 mod tests;
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Release {
-    schema: u32,
-    pub(super) revision: String,
-    pub(super) protocol: Protocol,
-    pub(super) artifacts: Vec<Artifact>,
-}
 
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Artifact {
-    pub(super) platform: Platform,
-    pub(super) role: Role,
-    pub(super) file: String,
-    size: u64,
-    sha256: String,
-}
-
-impl Artifact {
-    pub(super) fn path(&self, root: &Path) -> PathBuf {
-        root.join("artifacts")
-            .join(self.role.name())
-            .join(self.platform.name())
-            .join(&self.file)
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub(super) struct Channel {
-    schema: u32,
-    name: String,
-    pub(super) sequence: u64,
-    pub(super) revision: String,
-    pub(super) manifest_sha256: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct SignedChannel {
-    payload: String,
-    signature: String,
-}
-
-fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
 
 fn verify_copy(source: &Path, destination: Option<&Path>, artifact: &Artifact) -> Result<()> {
     let metadata = source
@@ -72,22 +28,11 @@ fn verify_copy(source: &Path, destination: Option<&Path>, artifact: &Artifact) -
         .with_context(|| format!("verify {}", source.display()))
 }
 
-fn verify_stream(
-    mut source: impl Read,
-    destination: Option<&Path>,
-    artifact: &Artifact,
-) -> Result<()> {
-    let mut sha = Sha256::new();
+fn verify_stream(source: impl Read, destination: Option<&Path>, artifact: &Artifact) -> Result<()> {
     if let Some(destination) = destination {
         fs::create_dir_all(destination.parent().context("missing artifact directory")?)?;
         let mut output = fs::File::create_new(destination)?;
-        let count = io::copy(
-            &mut (&mut source).take(artifact.size + 1),
-            &mut HashWriter(&mut output, &mut sha),
-        )?;
-        if count != artifact.size {
-            bail!("artifact changed size during copy");
-        }
+        artifact.copy_verified(source, &mut output)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -95,29 +40,9 @@ fn verify_stream(
         }
         output.sync_all()?;
     } else {
-        let count = io::copy(&mut source.take(artifact.size + 1), &mut sha)?;
-        if count != artifact.size {
-            bail!("artifact changed size during verification");
-        }
-    }
-    if format!("{:x}", sha.finalize()) != artifact.sha256 {
-        bail!("SHA-256 mismatch for {}", artifact.file);
+        artifact.copy_verified(source, io::sink())?;
     }
     Ok(())
-}
-
-struct HashWriter<'a>(&'a mut fs::File, &'a mut Sha256);
-
-impl Write for HashWriter<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.0.write(bytes)?;
-        self.1.update(&bytes[..n]);
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
 }
 
 fn channel_path(feed: &Path, name: &str) -> Result<PathBuf> {
@@ -276,40 +201,7 @@ fn check_binary(input: &mut fs::File, platform: Platform) -> Result<()> {
     Ok(())
 }
 
-const MAX_ARTIFACT: u64 = 2 * 1024 * 1024 * 1024;
 
-fn validate(manifest: &Release, platforms: &[Platform]) -> Result<()> {
-    revision(&manifest.revision)?;
-    if manifest.schema != SCHEMA || !manifest.protocol.valid() {
-        bail!("unsupported release schema or protocol window");
-    }
-    let expected: BTreeSet<_> = platforms
-        .iter()
-        .flat_map(|&platform| {
-            ORDER.into_iter().flat_map(move |role| {
-                platform
-                    .files(role)
-                    .into_iter()
-                    .map(move |file| (platform, role, file))
-            })
-        })
-        .collect();
-    let mut found = BTreeSet::new();
-    for artifact in &manifest.artifacts {
-        if artifact.size == 0
-            || artifact.size > MAX_ARTIFACT
-            || artifact.sha256.len() != 64
-            || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-            || !found.insert((artifact.platform, artifact.role, artifact.file.clone()))
-        {
-            bail!("invalid or duplicate release artifact");
-        }
-    }
-    if expected != found {
-        bail!("release is missing required artifacts or contains unexpected paths");
-    }
-    Ok(())
-}
 
 pub(super) fn publish(
     repo: &Path,
@@ -406,42 +298,32 @@ fn sync_tree(path: &Path) -> Result<()> {
 
 pub(super) fn read_channel(feed: &Path, name: &str, public: &[u8]) -> Result<Channel> {
     let path = channel_path(Path::new(""), name)?;
-    let envelope: SignedChannel =
-        serde_json::from_slice(&read_metadata(feed::open(feed, &path)?)?)?;
-    let payload = STANDARD.decode(envelope.payload)?;
-    let signature = STANDARD.decode(envelope.signature)?;
-    UnparsedPublicKey::new(&ED25519, public)
-        .verify(&payload, &signature)
-        .map_err(|_| anyhow::anyhow!("invalid channel signature"))?;
-    let channel: Channel = serde_json::from_slice(&payload)?;
-    revision(&channel.revision)?;
-    if channel.schema != SCHEMA || channel.sequence == 0 || channel.name != name {
-        bail!("invalid channel metadata");
-    }
-    Ok(channel)
+    verify_channel(&read_metadata(feed::open(feed, &path)?)?, name, public)
 }
 
 pub(super) fn read_release(feed: &Path, channel: &Channel) -> Result<(Release, PathBuf)> {
     let root = Path::new("releases").join(&channel.revision);
     let bytes = read_metadata(feed::open(feed, &root.join("manifest.json"))?)?;
-    if hash(&bytes) != channel.manifest_sha256 {
-        bail!("release manifest SHA-256 mismatch");
-    }
-    let release: Release = serde_json::from_slice(&bytes)?;
-    let mut platforms = vec![LINUX_X64, WINDOWS_X64];
-    // Future optional targets use the same artifact schema.
-    platforms.extend(
-        release.artifacts.iter().filter_map(|artifact| {
-            (artifact.platform.os == Os::Macos).then_some(artifact.platform)
-        }),
-    );
-    platforms.sort_unstable();
-    platforms.dedup();
-    validate(&release, &platforms)?;
-    if release.revision != channel.revision {
-        bail!("release revision does not match the channel");
-    }
-    Ok((release, root))
+    Ok((verify_release(&bytes, channel)?, root))
+}
+
+pub(super) fn client_release(feed: &Path, name: &str, public: &[u8]) -> Result<super::ClientRelease> {
+    let path = channel_path(Path::new(""), name)?;
+    let envelope = read_metadata(feed::open(feed, &path)?)?;
+    let channel = verify_channel(&envelope, name, public)?;
+    let root = Path::new("releases").join(&channel.revision);
+    let bytes = read_metadata(feed::open(feed, &root.join("manifest.json"))?)?;
+    let release = verify_release(&bytes, &channel)?;
+    Ok(super::ClientRelease {
+        channel,
+        release,
+        metadata: fuzukue_server_protocol::update::ClientUpdateMetadata {
+            channel: String::from_utf8(envelope)?,
+            release: String::from_utf8(bytes)?,
+        },
+        feed: feed.to_owned(),
+        root,
+    })
 }
 
 pub(super) fn install_release(

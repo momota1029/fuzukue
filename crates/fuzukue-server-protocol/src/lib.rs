@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod negotiation;
 pub mod update;
+pub mod signed_update;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -273,6 +274,8 @@ pub enum Request {
     RegenerateReply { thread_id: String, expected_cursor: u64 },
     /// Subscribe to live completion and approval alerts across conversations.
     WatchConversationAlerts,
+    WatchClientUpdates { client: update::ClientIdentity },
+    FetchClientUpdate { platform: signed_update::Platform, sequence: u64 },
     PostMessage {
         thread_id: String,
         client_request_id: String,
@@ -645,6 +648,11 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     ConversationAlertsReady,
+    ClientUpdatesReady { update: Option<update::ClientUpdate> },
+    UpdateAvailable { update: update::ClientUpdate },
+    ClientUpdateMetadata { metadata: update::ClientUpdateMetadata },
+    ClientUpdateChunk { data: String },
+    ClientUpdateComplete,
     ConversationAlert,
     ConversationModelChoices {
         models: Vec<String>,

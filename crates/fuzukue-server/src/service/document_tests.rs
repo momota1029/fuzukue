@@ -14,6 +14,7 @@ pub(super) fn fixture(home: &Path) -> Result<Server> {
             bearer: String::new(),
         },
         changed: watch::channel(()).0,
+        client_updates: Default::default(),
         wake_jobs: Notify::new(),
         draft_sessions: Default::default(),
         document_paths: RwLock::new(()),
