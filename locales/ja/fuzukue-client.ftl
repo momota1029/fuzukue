@@ -231,3 +231,7 @@ fuzukue-client-update-waiting = 実行中のジョブが終わり次第、再起
 fuzukue-client-update-dismiss = 閉じる
 fuzukue-client-update-downloading = クライアントの更新をダウンロードして検証しています…
 fuzukue-client-update-error = クライアントを更新できませんでした
+
+fuzukue-client-load-older-history = 過去のメッセージを読み込む
+fuzukue-client-loading-older-history = 過去のメッセージを読み込み中…
+fuzukue-client-retry-older-history = 過去のメッセージを再読み込み

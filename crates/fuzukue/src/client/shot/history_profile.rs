@@ -1,0 +1,195 @@
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+
+use anyhow::{ensure, Context as _, Result};
+use fuzukue_server_protocol::{EditorTabTarget, Request, Response};
+use gpui_kit::{
+    point, px, AppContext as _, AsyncApp, ListOffset, PlatformInput, ScrollDelta, ScrollEvent,
+};
+
+use super::{wire, Runner};
+
+pub(in super::super) fn profile_legacy_history() -> bool {
+    std::env::var("FUZUKUE_SHOT_HISTORY_PROFILE").as_deref() == Ok("legacy")
+}
+
+impl Runner {
+    pub(super) async fn profile_history(
+        &self,
+        address: SocketAddr,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.wait(cx, "initial thread list", |view| {
+            !view.fetching && !view.tab_busy
+        })
+        .await?;
+        let legacy = profile_legacy_history();
+        let repeats: u32 = std::env::var("FUZUKUE_HISTORY_REPEATS")
+            .unwrap_or_else(|_| "6".into())
+            .parse()?;
+        for trial in 0..repeats {
+            for count in [300u32, 1000, 3000, 10000] {
+                let id = format!("{count:08x}{trial:024x}");
+                let Response::EditorTabChanged { tab: Some(tab) } = wire::command(
+                    address,
+                    &Request::OpenEditorTab {
+                        target: EditorTabTarget::Conversation {
+                            thread_id: id.clone(),
+                        },
+                        client_request_id: format!("open-{id}"),
+                    },
+                )
+                .await?
+                else {
+                    anyhow::bail!("Missing fixture tab {id}")
+                };
+                let (ready, draw) = smol::channel::bounded(1);
+                let expected_cursor = u64::from(count) * 3 / 2;
+                let expected_id = id.clone();
+                let observe = cx.update(|cx| {
+                    cx.observe(&self.view, move |view, cx| {
+                        let view = view.read(cx);
+                        if view.selected.as_deref() == Some(expected_id.as_str())
+                            && view
+                                .transcript
+                                .as_ref()
+                                .is_some_and(|t| t.cursor == expected_cursor)
+                        {
+                            let _ = ready.try_send(Instant::now());
+                        }
+                    })
+                });
+                let start = self.update(cx, |view, window, cx| {
+                    view.clear_conversation();
+                    view.tabs = vec![super::super::tabs::Tab {
+                        opening: tab.clone(),
+                        pinned: false,
+                        viewer: None,
+                        last_activity: None,
+                        document: None,
+                        memo: None,
+                        error: None,
+                    }];
+                    view.active_tab = Some(0);
+                    let start = Instant::now();
+                    view.select(id, tab, window, cx);
+                    start
+                })?;
+                let ready = smol::future::race(async { Ok(draw.recv().await?) }, async {
+                    smol::Timer::after(Duration::from_secs(12)).await;
+                    anyhow::bail!("Timed out opening fixture {count}/{trial}");
+                })
+                .await?;
+                drop(observe);
+                let (rows, last) = self.update(cx, |view, _, _| -> Result<_> {
+                    let t = view.transcript.as_ref().context("Missing transcript")?;
+                    ensure!(view.paged_history.is_some() != legacy);
+                    ensure!(t
+                        .lines
+                        .last()
+                        .unwrap()
+                        .text
+                        .starts_with(&format!("Reply {}", count / 2)));
+                    Ok((t.lines.len(), t.lines.last().unwrap().cursor))
+                })??;
+                let drawn = cx.update_window(self.handle, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    Instant::now()
+                })?;
+                eprintln!("history_profile mode={} n={count} trial={trial} rows={rows} ready_us={} draw_us={} last={last}",
+                    if legacy { "legacy" } else { "paged" }, (ready - start).as_micros(), (drawn - start).as_micros());
+                if count == 10000 && trial == 0 {
+                    self.capture(
+                        cx,
+                        if legacy {
+                            "long-chat-full.png"
+                        } else {
+                            "long-chat-tail.png"
+                        },
+                    )?;
+                    if !legacy {
+                        self.verify_prepend(rows, count as usize, cx).await?;
+                    }
+                }
+                // Let the checkpoint and follow-up requests finish before the next cold open.
+                smol::Timer::after(Duration::from_millis(700)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn verify_prepend(&self, rows: usize, total: usize, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |view, _, _| {
+            view.scroll.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(0.),
+            });
+        })?;
+        cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+            window.draw(cx).clear(cx);
+            let position = window
+                .shot_element_bounds("history")
+                .context("Missing chat viewport")?
+                .center();
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            Ok(())
+        })??;
+        let (cursor, inset) = self.update(cx, |view, _, _| {
+            let top = view.scroll.logical_scroll_top();
+            (
+                view.transcript.as_ref().unwrap().lines[top.item_ix].cursor,
+                top.offset_in_item,
+            )
+        })?;
+        self.wait(cx, "older conversation page after scrolling", |view| {
+            view.transcript
+                .as_ref()
+                .is_some_and(|t| t.lines.len() > rows)
+                && view.history_page_task.is_none()
+        })
+        .await?;
+        self.update(cx, |view, _, _| -> Result<()> {
+            let top = view.scroll.logical_scroll_top();
+            let t = view.transcript.as_ref().unwrap();
+            ensure!(
+                t.lines[top.item_ix].cursor == cursor,
+                "Older page moved the viewport anchor"
+            );
+            ensure!(
+                top.offset_in_item == inset,
+                "Older page moved the viewport within the row"
+            );
+            ensure!(t.lines.len() == rows * 2, "Expected exactly one older page");
+            Ok(())
+        })??;
+        self.update(cx, |view, _, _| {
+            view.scroll.scroll_to(ListOffset {
+                item_ix: 6,
+                offset_in_item: px(0.),
+            });
+        })?;
+        self.capture(cx, "long-chat-older-page.png")?;
+        self.update(cx, |view, _, cx| {
+            view.select_right_area(Some(super::super::RightArea::History), cx)
+        })?;
+        self.wait(cx, "full history requested by the history panel", |view| {
+            view.paged_history.is_none()
+                && view
+                    .transcript
+                    .as_ref()
+                    .is_some_and(|t| t.lines.len() == total)
+        })
+        .await?;
+        self.update(cx, |view, _, cx| view.select_right_area(None, cx))?;
+        Ok(())
+    }
+}

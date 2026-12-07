@@ -36,6 +36,7 @@ mod wire;
 mod work_pane;
 mod right_area;
 mod history;
+mod history_pages;
 mod progress_data;
 mod title_bar;
 
@@ -134,6 +135,9 @@ struct Client {
     reference_roots: Option<Result<Vec<fuzukue_server_protocol::DocumentRoot>, String>>,
     reference_roots_task: Option<Task<()>>,
     scroll: ListState,
+    paged_history: Option<history_pages::PagedHistory>,
+    history_page_task: Option<Task<()>>,
+    history_page_error: Option<String>,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
@@ -167,6 +171,17 @@ impl Client {
         let locale = client_locale();
         let sidebar_search = sidebar::Search::new(locale, window, cx);
 
+        let scroll = ListState::new(0, ListAlignment::Top, px(160.));
+        let view = cx.weak_entity();
+        scroll.set_scroll_handler(move |event, _, cx| {
+            if !event.is_following_tail && event.visible_range.start <= 4 {
+                let _ = view.update(cx, |this, cx| {
+                    if this.history_page_error.is_none() {
+                        this.load_older_history(false, cx);
+                    }
+                });
+            }
+        });
         let mut client = Self {
             address,
             connection_file: client_state_dir().join(connections::FILE_NAME),
@@ -197,7 +212,10 @@ impl Client {
             edit_reviews: HashMap::new(),
             transcript: None,
             drafts: HashMap::new(),
-            scroll: ListState::new(0, ListAlignment::Top, px(160.)),
+            scroll,
+            paged_history: None,
+            history_page_task: None,
+            history_page_error: None,
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
@@ -289,6 +307,7 @@ impl Client {
     }
 
     fn clear_conversation(&mut self) {
+        self.reset_history_pages();
         self.watch = None;
         self.work_watch = None;
         self.open_work = serde_json::Value::Null;
@@ -331,6 +350,7 @@ impl Client {
         if self.selected_opening.as_ref() == Some(&opening) {
             return;
         }
+        self.reset_history_pages();
         self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
         self.history.reset_edits();
@@ -380,6 +400,7 @@ impl Client {
             let mut cursor = None;
             let mut document_events = true;
             let mut durable = false;
+            let mut pages = false;
             let cache = replay::ReplayCache::for_thread(address, &id);
             let mut probe_cache = true;
             let mut history = None;
@@ -400,6 +421,14 @@ impl Client {
                         cursor = None;
                         durable = cache_supported;
                     }
+                    let supports_pages = documents == Some(true)
+                        && stream.supports(negotiation::THREAD_HISTORY_PAGES) == Some(true);
+                    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+                    let supports_pages = supports_pages && !shot::profile_legacy_history();
+                    if supports_pages != pages {
+                        cursor = None;
+                        pages = supports_pages;
+                    }
                     let cache = cache.as_ref().filter(|_| durable);
                     if cache.is_none() {
                         history = None;
@@ -410,16 +439,35 @@ impl Client {
                             _ => None,
                         };
                         probe_cache = false;
+                        let restored_from_cache = restored.is_some();
+                        let mut page = None;
                         let thread = match restored {
                             Some(thread) => thread,
+                            None if pages => {
+                                let pending_request = view.update_in(cx, |this, _, _| {
+                                    this.drafts[&id].post.as_ref().map(|post| post.id.clone())
+                                })?;
+                                let snapshot = history_pages::read_page(&mut stream, &id, None, pending_request).await?;
+                                let thread = snapshot.thread.clone();
+                                page = Some(snapshot);
+                                thread
+                            }
                             None => read_thread(&mut stream, &id, &mut document_events).await?,
                         };
                         cursor = Some(thread.events.last().map_or(0, |event| event.cursor));
+                        let partial = page.as_ref().is_some_and(|page| page.older.is_some());
                         view.update_in(cx, |this, window, cx| {
-                            this.install_replay_snapshot(&opening, &thread, window, cx);
+                            if let Some(page) = page {
+                                this.install_history_page(&opening, page, window, cx);
+                            } else {
+                                this.install_replay_snapshot(&opening, &thread, window, cx);
+                            }
                         })?;
-                        if let Some(cache) = cache {
-                            cache.save(&thread).await;
+                        history = None;
+                        if let Some(cache) = cache.filter(|_| !partial) {
+                            if !restored_from_cache {
+                                cache.save(&thread).await;
+                            }
                             history = Some(thread);
                         }
                         unsaved = 0;
@@ -557,6 +605,14 @@ impl Client {
     fn install_replay_snapshot(
         &mut self, opening: &EditorTab, thread: &Thread, window: &mut Window, cx: &mut Context<Self>,
     ) {
+        self.reset_history_pages();
+        self.display_snapshot(opening, thread, &[], window, cx);
+    }
+
+    fn display_snapshot(
+        &mut self, opening: &EditorTab, thread: &Thread, context: &[Event],
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         for event in &thread.events {
             if let EventBody::UserMessage { client_request_id, .. } = &event.body {
                 self.confirm_post(&thread.id, client_request_id, window, cx);
@@ -568,7 +624,7 @@ impl Client {
                 id: thread.id.clone(), title: thread.title.clone(), active: thread.active,
             });
         }
-        self.transcript = Some(Transcript::from_history(thread.clone(), self.locale));
+        self.transcript = Some(Transcript::from_history_with_context(thread, context, self.locale));
         self.open_queued_documents(window, cx);
         self.scroll.reset_with_uniform_height(self.transcript.as_ref().unwrap().lines.len(), px(72.));
         self.scroll.set_follow_mode(FollowMode::Tail);
@@ -582,7 +638,15 @@ impl Client {
         let previous = transcript.lines.len();
         let has_attachments = matches!(&event.body, EventBody::UserMessage { attachments, .. }
             if attachments.iter().any(|file| file.is_image()));
+        if let Some(history) = self.paged_history.as_mut() {
+            if event.cursor > transcript.cursor {
+                history.push(event.clone());
+            }
+        }
         transcript.apply(event);
+        if let Some(history) = self.paged_history.as_mut() {
+            history.update_state(transcript);
+        }
         let count = transcript.lines.len();
         if count > previous {
             self.scroll.splice_with_height_estimates(previous..previous, std::iter::repeat_n(px(72.), count - previous));
@@ -1120,6 +1184,7 @@ impl Client {
             .min_w_0()
             .h_full()
             .bg(background)
+            .children(self.older_history_control(cx))
             .child(transcript)
             .children(status.map(|text| {
                 div().id("chat-status").w_full().max_w(px(700.)).mx_auto().px_6().pb_2()

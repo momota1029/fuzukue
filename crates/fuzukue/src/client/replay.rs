@@ -1,4 +1,9 @@
-use std::{fs, net::SocketAddr, path::PathBuf};
+use std::{
+    fs,
+    io::{BufReader, BufWriter, Write},
+    net::SocketAddr,
+    path::PathBuf,
+};
 
 use fuzukue_server_protocol::Thread;
 use sha2::{Digest, Sha256};
@@ -21,7 +26,8 @@ impl ReplayCache {
         let path = self.path.clone();
         let thread = thread.to_owned();
         smol::unblock(move || {
-            let checkpoint: Thread = serde_json::from_reader(fs::File::open(path).ok()?).ok()?;
+            let file = fs::File::open(path).ok()?;
+            let checkpoint: Thread = serde_json::from_reader(BufReader::new(file)).ok()?;
             (checkpoint.id == thread
                 && checkpoint
                     .events
@@ -44,7 +50,11 @@ impl ReplayCache {
             let directory = path.parent().expect("replay cache directory");
             fs::create_dir_all(directory)?;
             let file = tempfile::NamedTempFile::new_in(directory)?;
-            serde_json::to_writer(file.as_file(), &thread)?;
+            {
+                let mut writer = BufWriter::new(file.as_file());
+                serde_json::to_writer(&mut writer, &thread)?;
+                writer.flush()?;
+            }
             file.as_file().sync_all()?;
             file.persist(&path)?;
             #[cfg(unix)]

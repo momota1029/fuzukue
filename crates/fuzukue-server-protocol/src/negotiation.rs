@@ -14,6 +14,7 @@ pub const UPDATE_STATUS: &str = "update_status";
 pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
 pub const REGENERATE_REPLY: &str = "regenerate_reply";
 pub const CONVERSATION_ALERTS: &str = "conversation_alerts";
+pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Hello {

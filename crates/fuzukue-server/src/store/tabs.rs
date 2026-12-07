@@ -614,6 +614,7 @@ impl Store {
                 |row| row.get(0),
             )?;
             if replay {
+                tx.execute("DELETE FROM unopened_chat_documents WHERE request_id = ?1", [&key])?;
                 // Read current state on replay so an explicitly closed tab stays closed.
                 let tab = tx.query_row(
                     "SELECT thread_id, document_id, memo_id, generation FROM editor_tabs

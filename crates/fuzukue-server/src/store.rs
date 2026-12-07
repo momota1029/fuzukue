@@ -7,6 +7,7 @@ use std::{path::Path, sync::Mutex};
 use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
 
 mod attachments;
+mod history_pages;
 pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
@@ -133,7 +134,7 @@ impl Store {
                 )?;
             }
             (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=15) => {}
+            (APPLICATION_ID, 2..=history_pages::SCHEMA_VERSION) => {}
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }
@@ -237,6 +238,9 @@ impl Store {
           CREATE TABLE IF NOT EXISTS reference_folders (
               toryo_id TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(toryo_id, path)
           );")?;
+        if version < history_pages::SCHEMA_VERSION {
+            history_pages::migrate(&tx)?;
+        }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -392,25 +396,11 @@ impl Store {
 
     pub fn get(&self, id: &str) -> Result<Option<Thread>> {
         self.read(|conn| {
-            let Some(title) = title(conn, id)? else {
+            let Some(mut thread) = thread_snapshot(conn, id)? else {
                 return Ok(None);
             };
-            let turn = active(conn, id)?;
-            let pending = match turn.as_ref() {
-                Some((cursor, Some(prompt), _)) => Some(Pending {
-                    id: prompt.clone(),
-                    kind: prompt_kind(conn, id, *cursor, prompt)?,
-                }),
-                _ => None,
-            };
-            Ok(Some(Thread {
-                id: id.to_owned(),
-                title,
-                active: turn.is_some(),
-                pending,
-                permission_mode: permission_mode(conn, id)?,
-                events: events_after(conn, id, 0, i64::MAX)?,
-            }))
+            thread.events = events_after(conn, id, 0, i64::MAX)?;
+            Ok(Some(thread))
         })
     }
 
@@ -930,14 +920,35 @@ fn permission_mode(conn: &Connection, id: &str) -> Result<PermissionMode> {
     Ok(serde_json::from_str(&mode)?)
 }
 
+fn thread_snapshot(conn: &Connection, id: &str) -> Result<Option<Thread>> {
+    let Some(title) = title(conn, id)? else {
+        return Ok(None);
+    };
+    let turn = active(conn, id)?;
+    let pending = match turn.as_ref() {
+        Some((cursor, Some(prompt), _)) => Some(Pending {
+            id: prompt.clone(),
+            kind: prompt_kind(conn, id, *cursor, prompt)?,
+        }),
+        _ => None,
+    };
+    Ok(Some(Thread {
+        id: id.to_owned(),
+        title,
+        active: turn.is_some(),
+        pending,
+        permission_mode: permission_mode(conn, id)?,
+        events: Vec::new(),
+    }))
+}
+
 fn prompt_kind(conn: &Connection, id: &str, turn: i64, prompt_id: &str) -> Result<PromptKind> {
-    let kind: String = conn.query_row(
+    let kind: String = conn.prepare_cached(&format!(
         "SELECT json_extract(body, '$.type') FROM events WHERE thread_id = ?1 AND cursor > ?2
            AND json_extract(body, '$.prompt_id') = ?3
-           AND json_extract(body, '$.type') IN ('question', 'approval')",
-        params![id, turn, prompt_id],
-        |row| row.get(0),
-    )?;
+           AND {} AND json_extract(body, '$.type') != 'worker_prompt'",
+        history_pages::PROMPT_EVENT,
+    ))?.query_row(params![id, turn, prompt_id], |row| row.get(0))?;
     Ok(if kind == "approval" { PromptKind::Approval } else { PromptKind::Question })
 }
 
@@ -965,15 +976,13 @@ fn events_after(conn: &Connection, id: &str, after: i64, limit: i64) -> Result<V
     let rows = stmt.query_map(params![id, after, limit], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
     })?;
-    rows.map(|row| {
-        let (cursor, body) = row?;
-        let body = serde_json::from_str(&body).context("Invalid stored conversation event")?;
-        Ok(Event {
-            cursor: cursor as u64,
-            body,
-        })
-    })
-    .collect()
+    rows.map(decode_event).collect()
+}
+
+fn decode_event(row: rusqlite::Result<(i64, String)>) -> Result<Event> {
+    let (cursor, body) = row?;
+    let body = serde_json::from_str(&body).context("Invalid stored conversation event")?;
+    Ok(Event { cursor: cursor as u64, body })
 }
 
 #[cfg(test)]
