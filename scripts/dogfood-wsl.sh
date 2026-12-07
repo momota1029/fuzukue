@@ -182,7 +182,7 @@ promote() {
 case "${1:-}" in
     start)
         if [[ -f $update_root/state.json && -z ${FUZUKUE_UPDATE_INSTALL:-} ]]; then
-            local launch_options=(--state "$state" --workspace "$repo")
+            launch_options=(--state "$state" --workspace "$repo")
             if $local_workspace; then launch_options+=(--local-workspace); fi
             exec "$updater" update run "$update_root" bash "$0" "${launch_options[@]}" "$@"
         fi
