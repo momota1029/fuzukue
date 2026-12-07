@@ -113,10 +113,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let base = url::Url::parse(&format!("http://{}/", listener.local_addr()?))?;
         let commit = "ab".repeat(20);
-        let tag = format!("/example/fuzukue/releases/download/fuzukue-{commit}");
-        let channel = "/example/fuzukue/releases/latest/download/stable-channel.json";
+        let feed = Path::new(fuzukue_server_protocol::update::DEFAULT_FEED);
+        let repository = github_repository(feed).expect("default release repository");
+        let tag = format!("/{repository}/releases/download/fuzukue-{commit}");
+        let channel = format!("/{repository}/releases/latest/download/stable-channel.json");
         let requests = [
-            (channel.to_owned(), format!(
+            (channel, format!(
                 "HTTP/1.1 302 Found\r\nLocation: {tag}/stable-channel.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )),
             (format!("{tag}/stable-channel.json"), response("signed channel")),
@@ -146,7 +148,7 @@ mod tests {
             (PathBuf::from(format!("releases/{commit}/manifest.json")), "signed manifest"),
             (PathBuf::from(format!("releases/{commit}/artifacts/client/linux-x64/fuzukue-client")), "client"),
         ] {
-            let url = github_asset(&base, "example/fuzukue", &path)?;
+            let url = github_asset(&base, repository, &path)?;
             let mut actual = String::new();
             download(&url, 5)?.read_to_string(&mut actual)?;
             assert_eq!(actual, expected);

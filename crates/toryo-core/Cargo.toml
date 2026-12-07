@@ -6,6 +6,14 @@ edition.workspace = true
 # Apache-2.0 only. The rest of the crate is dual licensed.
 license = "(MIT OR Apache-2.0) AND Apache-2.0"
 
+[features]
+developer-release = []
+
+[[bin]]
+name = "fuzukue-release"
+path = "../../tools/self-release/main.rs"
+required-features = ["developer-release"]
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

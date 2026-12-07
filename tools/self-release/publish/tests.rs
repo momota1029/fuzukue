@@ -1,5 +1,9 @@
 use super::*;
-use crate::update_channel::{install, LINUX_X64, WINDOWS_X64};
+use crate::update_channel::{
+    install,
+    release::{install_release, read_release},
+    LINUX_X64, WINDOWS_X64,
+};
 use fuzukue_server_protocol::update::Phase;
 
 fn git(root: &Path, args: &[&str]) -> String {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::update_channel::install;
 use crate::{build_copies::BuildCopies, runner::StopToken};
 use std::{
     path::PathBuf,
@@ -70,7 +71,7 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
     let windows = request.join("windows-x64").join(format!("windows-x64-{commit}"));
     let started = Instant::now();
     loop {
-        if windows.join("manifest.json").is_file() {
+        if fs::read_to_string(request.join("windows-ready")).as_deref().ok() == Some(commit) {
             break;
         }
         if let Ok(error) = fs::read_to_string(&failed) {
@@ -81,7 +82,7 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
         thread::sleep(Duration::from_secs(1));
     }
 
-    let sequence = release::publish_self(
+    let sequence = publish::publish_self(
         &config.repository, &config.feed, &linux, &windows,
         &config.channel, commit, &config.signing_key,
     )?;
@@ -117,15 +118,18 @@ fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
     if platform == LINUX_X64 {
         run(Command::new("bash")
             .arg(source.join("scripts/build-update-linux.sh"))
-            .args(["--source"]).arg(&source).arg(commit).arg(&package_root).arg(root.join("target/release/toryo"))
+            .args(["--source"]).arg(&source).arg(commit).arg(&package_root).arg(std::env::current_exe()?)
             .env("CARGO_TARGET_DIR", root.join("target")))?;
     } else {
+        let packager = root.join("build-update-windows.ps1");
+        fs::write(&packager, include_bytes!("../../scripts/build-update-windows.ps1"))?;
         run(Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(source.join("scripts/build-update-windows.ps1"))
+            .arg(packager)
             .args(["-Source"]).arg(&source)
             .args(["-Revision", commit, "-BuildRoot"]).arg(&package_root)
-            .args(["-TargetDirectory"]).arg(root.join("target")))?;
+            .args(["-TargetDirectory"]).arg(root.join("target"))
+            .arg("-ReleaseTool").arg(std::env::current_exe()?))?;
     }
     Ok(package_root.join(format!("{platform_name}-{commit}")))
 }
@@ -167,7 +171,7 @@ pub(super) fn windows_worker(spool: &Path, management: &Path) -> Result<()> {
             }
             let path = request.path();
             let ready = path.join("revision");
-            if !ready.is_file() || path.join("windows-x64").exists() || path.join("failed").exists() {
+            if !ready.is_file() || path.join("windows-ready").exists() || path.join("failed").exists() {
                 continue;
             }
             if let Err(error) = build_request(&copies, &path, &ready) {
@@ -194,14 +198,13 @@ fn build_request(copies: &BuildCopies, request: &Path, ready: &Path) -> Result<(
         return Err(error).with_context(|| format!("build copy retained at {}", copy.path.display()));
     }
     // The spool and the Windows build directory can be on different drives.
-    let package = tempfile::tempdir_in(request)?;
     let directory = format!("windows-x64-{commit}");
     let copied = Command::new("robocopy.exe")
         .arg(copy.path.join("windows-x64").join(&directory))
-        .arg(package.path().join(&directory))
+        .arg(request.join("windows-x64").join(&directory))
         .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
         .status()?;
     ensure!(copied.code().is_some_and(|code| (0..8).contains(&code)), "copy Windows package: {copied}");
-    fs::rename(package.path(), request.join("windows-x64"))?;
-    Ok(())
+    atomic_write(&request.join("windows-ready"), commit.as_bytes())
+        .context("record verified Windows package")
 }

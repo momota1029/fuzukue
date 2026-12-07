@@ -71,6 +71,10 @@ pub struct Component {
     pub previous: Option<String>,
 }
 
+/// The signed public release source used by an ordinary installation.
+pub const DEFAULT_FEED: &str = "github:momota1029/fuzukue";
+pub const DEFAULT_CHANNEL: &str = "stable";
+
 /// Locator persisted by an installation initialized from a GitHub release.
 pub const FEED_SOURCE_FILE: &str = "update-feed-source";
 

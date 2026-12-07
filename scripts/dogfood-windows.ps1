@@ -61,19 +61,23 @@ $updateToryo = if ($FollowUpdates -and $env:FUZUKUE_WINDOWS_UPDATER) {
     Join-Path $root 'update-bootstrap\toryo.exe'
 }
 $workerInstall = Join-Path $root 'toryo-install'
-$feedSource = Join-Path $updateInstall 'update-feed-source'
-$updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) {
-    $env:FUZUKUE_DOGFOOD_FEED
-} elseif (Test-Path -LiteralPath $feedSource -PathType Leaf) {
-    [IO.File]::ReadAllText($feedSource)
-} else {
-    Join-Path $root 'update-feed'
-}
 $managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
 $supervised = $RemoteUpdate -or $FollowUpdates -or $managed
 $updateChannel = if ($managed) {
     (Get-Content -LiteralPath (Join-Path $updateInstall 'state.json') -Raw | ConvertFrom-Json).channel
 } else { 'dogfood' }
+$feedSource = Join-Path $updateInstall 'update-feed-source'
+$updateFeed = if ($env:FUZUKUE_UPDATE_FEED) {
+    $env:FUZUKUE_UPDATE_FEED
+} elseif ($env:FUZUKUE_DOGFOOD_FEED) {
+    $env:FUZUKUE_DOGFOOD_FEED
+} elseif (Test-Path -LiteralPath $feedSource -PathType Leaf) {
+    [IO.File]::ReadAllText($feedSource)
+} elseif ($updateChannel -eq 'stable') {
+    'github:momota1029/fuzukue'
+} else {
+    Join-Path $root 'update-feed'
+}
 $updateWslArgs = @('--distribution', $Distro, '--user', $WslUser, '--exec',
     'bash', $WslScript, '--state', $WslState)
 if ($WslWorkspace) { $updateWslArgs += @('--workspace', $WslWorkspace) }

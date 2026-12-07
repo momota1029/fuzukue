@@ -7,7 +7,7 @@ if [[ ${1:-} == --source ]]; then
     shift
 fi
 if [[ $# -ne 4 ]]; then
-    echo "usage: $0 [--source] REPOSITORY_OR_SOURCE REVISION BUILD_ROOT TORYO" >&2
+    echo "usage: $0 [--source] REPOSITORY_OR_SOURCE REVISION BUILD_ROOT RELEASE_TOOL" >&2
     exit 2
 fi
 repo=$(realpath -- "$1")
@@ -20,7 +20,7 @@ else
 fi
 mkdir -p -- "$3"
 root=$(realpath -- "$3")
-toryo=$4
+release_tool=$4
 
 mkdir -p -- "$root/tmp" "$root/link"
 export TMPDIR="$root/tmp" TMP="$root/tmp" TEMP="$root/tmp"
@@ -45,7 +45,7 @@ cargo build --locked --offline --release --manifest-path "$source/Cargo.toml" \
     -p fuzukue-server -p fuzukue-git-watch -p toryo-core --bins
 cargo build --locked --offline --release --manifest-path "$source/crates/fuzukue/Cargo.toml" \
     --features fuzukue-client --bin fuzukue-client
-"$toryo" update package "$source" "$revision" "$CARGO_TARGET_DIR/release" "$root/linux-x64-$revision"
+"$release_tool" package "$source" "$revision" "$CARGO_TARGET_DIR/release" "$root/linux-x64-$revision"
 client="$root/linux-x64-$revision/artifacts/client/linux-x64/fuzukue-client"
 if [[ $("$client" --build-id) != "$revision" ]] || ! grep -aFq -- "$revision" "$client"; then
     echo "Packaged client build ID does not match $revision" >&2

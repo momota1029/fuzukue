@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Source')][string]$Source,
     [Parameter(Mandatory = $true)][string]$Revision,
     [Parameter(Mandatory = $true)][string]$BuildRoot,
-    [string]$Toryo,
+    [Alias('Toryo')][string]$ReleaseTool,
     [string]$TargetDirectory
 )
 
@@ -24,7 +24,6 @@ $bundle = Join-Path $job 'source.tar'
 if (!$fromArchive) { $Source = Join-Path $job 'tree' }
 $bin = Join-Path $job 'bin'
 $package = Join-Path $root "windows-x64-$commit"
-$stagedPackage = Join-Path $job 'package'
 if (Test-Path -LiteralPath $package) { throw "Package already exists: $package" }
 $null = New-Item -ItemType Directory -Force -Path $job
 $packaged = $false
@@ -37,11 +36,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
     }
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
-    & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
-    if (!$Toryo) { $Toryo = Join-Path $bin 'toryo.exe' }
-    & $Toryo update package $source $commit $bin $stagedPackage
+    & (Join-Path $Source 'scripts\build-dogfood-windows.ps1') -Root $root -Source $Source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
+    if (!$ReleaseTool) {
+        & cargo.exe build --locked --offline --release --manifest-path (Join-Path $Source 'Cargo.toml') -p toryo-core --features developer-release --bin fuzukue-release
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot build the development release tool.' }
+        $ReleaseTool = Join-Path $env:CARGO_TARGET_DIR 'release\fuzukue-release.exe'
+    }
+    & $ReleaseTool package $Source $commit $bin $package
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
-    $client = Join-Path $stagedPackage 'artifacts\client\windows-x64\fuzukue-client.exe'
+    $client = Join-Path $package 'artifacts\client\windows-x64\fuzukue-client.exe'
     $bytes = [IO.File]::ReadAllBytes($client)
     if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($commit)) { throw 'Packaged client build ID is missing.' }
     # The GUI subsystem still writes to explicitly redirected standard handles.
@@ -66,7 +69,7 @@ try {
     }
     if ($fromArchive) {
         foreach ($component in @('server\windows-x64\fuzukue-server.exe','toryo\windows-x64\toryo.exe','toryo\windows-x64\toryo-server.exe')) {
-            $actualId = & (Join-Path $stagedPackage ("artifacts\" + $component)) --build-id
+            $actualId = & (Join-Path $package ("artifacts\" + $component)) --build-id
             if ($LASTEXITCODE -ne 0 -or $actualId -cne $commit) {
                 throw "Packaged $component build ID does not match the revision."
             }
@@ -80,7 +83,7 @@ try {
         if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
             throw 'Packaged launcher is missing the Windows GUI subsystem.'
         }
-        $enrollment = Join-Path $stagedPackage 'enrollment'
+        $enrollment = Join-Path $package 'enrollment'
         $null = New-Item -ItemType Directory -Path $enrollment
         $files = @(
             $launcher
@@ -91,7 +94,6 @@ try {
         )
         Copy-Item -LiteralPath $files -Destination $enrollment
     }
-    [IO.Directory]::Move($stagedPackage, $package)
     $packaged = $true
 } finally {
     if ($packaged) { Remove-Item -LiteralPath $job -Recurse -Force }

@@ -1,5 +1,8 @@
 use super::*;
-use fuzukue_server_protocol::update::operator::{self, State as UpdateResult};
+use fuzukue_server_protocol::update::{
+    operator::{self, State as UpdateResult},
+    DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE,
+};
 use std::{
     net::{SocketAddr, TcpStream},
     process::{Child, ExitStatus, Stdio},
@@ -11,14 +14,30 @@ use std::{
 #[serde(deny_unknown_fields)]
 struct Config {
     install: PathBuf,
+    #[serde(default)]
     feed: PathBuf,
     state: PathBuf,
+    #[serde(default)]
     channel: String,
     address: SocketAddr,
 }
 
 pub(in crate::update_channel) fn supervise(path: &Path) -> Result<()> {
-    let config: Config = toml::from_str(&fs::read_to_string(path)?)?;
+    let mut config: Config = toml::from_str(&fs::read_to_string(path)?)?;
+    if config.channel.is_empty() {
+        config.channel = load(&config.install)?.channel;
+    }
+    if config.feed.as_os_str().is_empty() {
+        config.feed = std::env::var_os("FUZUKUE_UPDATE_FEED").map(PathBuf::from)
+            .or_else(|| fs::read_to_string(config.install.join(FEED_SOURCE_FILE)).ok().map(PathBuf::from))
+            .unwrap_or_else(|| {
+                if config.channel == DEFAULT_CHANNEL {
+                    PathBuf::from(DEFAULT_FEED)
+                } else {
+                    config.install.with_file_name("update-feed")
+                }
+            });
+    }
     ensure!(config.install.is_absolute() && config.state.is_absolute(),
         "managed install and state paths must be absolute");
     fs::create_dir_all(&config.state)?;

@@ -1,17 +1,23 @@
 param(
     [string]$Bootstrap = (Join-Path $PSScriptRoot 'toryo.exe'),
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
+    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue'),
     [string]$StartupDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
-    [switch]$AutoStart
+    [switch]$AutoStart,
+    [string]$TrustedPublicKey = (Join-Path $PSScriptRoot 'trusted-public-key')
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($Root)
-if (!(Test-Path -LiteralPath (Join-Path $root 'update-install\state.json') -PathType Leaf)) {
-    throw "Missing managed Fuzukue installation in $root."
-}
 $bootstrapPath = (Resolve-Path -LiteralPath $Bootstrap).ProviderPath
+$install = Join-Path $root 'update-install'
+if (!(Test-Path -LiteralPath (Join-Path $install 'state.json') -PathType Leaf)) {
+    if (!(Test-Path -LiteralPath $TrustedPublicKey -PathType Leaf)) {
+        throw 'The installer is missing its release verification key.'
+    }
+    & $bootstrapPath update init $install (Resolve-Path -LiteralPath $TrustedPublicKey).ProviderPath
+    if ($LASTEXITCODE) { throw 'Could not initialize the signed Fuzukue release.' }
+}
 $launcherSource = Join-Path (Split-Path -Parent $bootstrapPath) 'fuzukue-launcher.exe'
 $iconSource = Join-Path $PSScriptRoot 'fuzukue.ico'
 if (!(Test-Path -LiteralPath $iconSource -PathType Leaf)) {

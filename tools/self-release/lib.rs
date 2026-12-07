@@ -1,0 +1,32 @@
+//! Development commands for building and signing a release from a repository checkout.
+
+use super::*;
+
+mod build;
+mod publish;
+
+pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
+    // Archived packagers can still pass their original subcommand prefix.
+    let args = if args.first().is_some_and(|arg| arg == "update") { &args[1..] } else { args };
+    let Some((op, args)) = args.split_first() else { bail!("{USAGE}") };
+    let path = |index: usize| Path::new(&args[index]);
+    let string = |index: usize| args[index].to_str().context("argument must be UTF-8");
+    match (op.to_str(), args.len()) {
+        (Some("build"), 1) => build::build(path(0)),
+        #[cfg(windows)]
+        (Some("worker"), 2) => build::windows_worker(path(0), path(1)),
+        (Some("keygen"), 2) => publish::keygen(path(0), path(1)),
+        (Some("package"), 4) => publish::package(path(0), string(1)?, path(2), path(3)),
+        (Some("publish"), 7) => publish::publish(
+            path(0), path(1), path(2), path(3), string(4)?, string(5)?.parse()?, path(6),
+        ),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+const USAGE: &str = "usage: fuzukue-release <command>
+  build CONFIG
+  worker SPOOL BUILD_MANAGEMENT (Windows)
+  keygen PRIVATE PUBLIC
+  package SOURCE REVISION BIN OUTPUT
+  publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE CHANNEL SEQUENCE PRIVATE";

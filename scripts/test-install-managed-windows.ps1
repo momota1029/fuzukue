@@ -80,7 +80,23 @@ try {
     $failed = $false
     try { & $registrar @arguments -AutoStart | Out-Null } catch { $failed = $true }
     if (!$failed) { throw 'Opt-in accepted a missing Startup directory' }
-    Write-Output 'PASS: enrollment inputs, default and opt-in shortcuts, ICO, legacy shortcut migration, directory validation'
+    $fresh = Join-Path $testRoot 'fresh'
+    $mock = Join-Path $kit 'mock-bootstrap.ps1'
+    Set-Content -LiteralPath (Join-Path $kit 'trusted-public-key') -Value 'mock public key'
+    Set-Content -LiteralPath $mock -Value @'
+if ($args.Count -ne 4 -or $args[0] -ne 'update' -or $args[1] -ne 'init' -or
+        (Split-Path -Leaf $args[3]) -ne 'trusted-public-key') {
+    throw 'Expected the default release initialization with the bundled public key'
+}
+$null = New-Item -ItemType Directory -Path $args[2]
+Set-Content -LiteralPath (Join-Path $args[2] 'state.json') -Value '{"channel":"stable"}'
+$global:LASTEXITCODE = 0
+'@
+    & $registrar -Bootstrap $mock -Root $fresh -ProgramsDirectory $programs -StartupDirectory $startup | Out-Null
+    if (!(Test-Path -LiteralPath (Join-Path $fresh 'update-install\state.json'))) {
+        throw 'Default enrollment did not initialize the signed stable release'
+    }
+    Write-Output 'PASS: default release initialization, enrollment inputs, shortcuts, ICO, legacy migration, directory validation'
 } finally {
     if (Test-Path -LiteralPath $testRoot) { Remove-Item -LiteralPath $testRoot -Recurse -Force }
 }
