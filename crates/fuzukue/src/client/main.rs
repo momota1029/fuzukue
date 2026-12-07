@@ -1327,14 +1327,6 @@ impl Client {
                                     ),
                             ),
                     )
-                    .when(self.transcript.as_ref().is_some_and(|t| t.permission_mode == PermissionMode::AllowAll),
-                        |composer| composer.child(h_flex().justify_end().child(
-                            Button::new("chat-allow-all").ghost().xsmall()
-                                .label(permission_label(&self.locale, PermissionMode::AllowAll))
-                                .tooltip(self.locale.text("chat-settings-title"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_chat_settings(window, cx);
-                                })))))
             }))
     }
 }
