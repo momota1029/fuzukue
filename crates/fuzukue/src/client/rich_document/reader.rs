@@ -702,13 +702,6 @@ impl Viewer {
 
     pub(super) fn reader_filter_controls(&self, element: &Element, cx: &Context<Self>) -> Div {
         let locale = self.locale();
-        let comparison_text = |english, japanese| {
-            if locale == fuzukue_i18n::Locale::JAPANESE {
-                japanese
-            } else {
-                english
-            }
-        };
         let key = element.range.start;
         let draft = self.comparison.draft.as_ref();
         let controls = div().flex().flex_wrap().min_w_0().gap_2().children(
@@ -774,9 +767,9 @@ impl Viewer {
         let edit_focus = self.reader_control_focus(&edit_id, cx);
         let edit = Button::new(edit_id.clone())
             .label(if draft.is_some() {
-                comparison_text("Save comparison", "比較セットを保存")
+                locale.text("editor-reader-save-comparison")
             } else {
-                comparison_text("Edit comparison", "比較セットを編集")
+                locale.text("editor-reader-edit-comparison")
             })
             .small()
             .outline()
@@ -798,7 +791,7 @@ impl Viewer {
                 actions
                     .child(
                         Button::new(format!("reader-comparison-all-{key}"))
-                            .label(comparison_text("Select all", "すべて選択"))
+                            .label(locale.text("editor-reader-select-all"))
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -810,7 +803,7 @@ impl Viewer {
                     )
                     .child(
                         Button::new(format!("reader-comparison-cancel-{key}"))
-                            .label(comparison_text("Cancel", "取消"))
+                            .label(locale.text("editor-reader-cancel-comment"))
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -827,9 +820,9 @@ impl Viewer {
                     actions.child(
                         Button::new(format!("reader-comparison-show-{key}"))
                             .label(if enabled {
-                                comparison_text("✓ Show comparison", "✓ 比較セットを表示")
+                                format!("✓ {}", locale.text("editor-reader-show-comparison"))
                             } else {
-                                comparison_text("Show comparison", "比較セットを表示")
+                                locale.text("editor-reader-show-comparison")
                             })
                             .small()
                             .outline()
@@ -869,7 +862,7 @@ impl Viewer {
                 panel.child(
                     div()
                         .font_semibold()
-                        .child(comparison_text("Comparison set", "比較セット")),
+                        .child(locale.text("editor-reader-comparison-set")),
                 )
             })
             .child(controls)
