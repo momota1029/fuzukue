@@ -10,6 +10,8 @@ use tokio::io::AsyncWrite;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
+    EnvironmentInfo,
+    OpenDirectory { path: String, #[serde(default)] allow_network: bool, approval_workspace: Option<crate::WorkspaceId> },
     Capabilities {
         runtime: crate::AgentRuntime,
         provider: crate::ModelProvider,
@@ -31,7 +33,10 @@ pub enum AgentCall {
         relative_path: String,
     },
     ListFiles { workspace: crate::WorkspaceId, relative_path: String },
+    ListEnvironmentFiles { directory: String, path: String },
     InspectSource { workspace: crate::WorkspaceId, query: super::SourceQuery },
+    InspectEnvironmentSource { directory: Option<String>, query: super::SourceQuery },
+    EnvironmentGitHistory { directory: String },
     PublishDocuments { job: JobId, generation: fuzukue_server_protocol::DocumentGeneration },
     ReadFileChunk { workspace: crate::WorkspaceId, relative_path: String, offset: u64 },
     StageAttachment {
@@ -131,6 +136,13 @@ pub(super) async fn serve(
     durable_replay: bool,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
+        AgentCall::EnvironmentInfo => Ok(Response::EnvironmentReady(crate::policy::host_identity().map(|host| {
+            let distro = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
+            format!("{}:{host}:{distro}", std::env::consts::OS)
+        }))),
+        AgentCall::OpenDirectory { path, allow_network, approval_workspace } => session
+            .call(move |core, actor| core.open_directory(actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref()))
+            .await.map(Response::WorkspaceInfo),
         AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
             crate::agent_capabilities(runtime, provider),
         )),
@@ -183,9 +195,23 @@ pub(super) async fn serve(
         AgentCall::ListFiles { workspace, relative_path } => session
             .call(move |core, actor| core.list_files(actor, &workspace, &relative_path))
             .await.map(Response::FileEntries),
+        AgentCall::ListEnvironmentFiles { directory, path } => session
+            .call(move |_, _| {
+                let directory = std::path::Path::new(&directory);
+                if !directory.is_absolute() { return Err(Error::InvalidInput); }
+                let path = directory.join(path);
+                crate::documents::list_native_files(path.to_str().ok_or(Error::InvalidInput)?)
+            })
+            .await.map(Response::FileEntries),
         AgentCall::InspectSource { workspace, query } => session
             .call(move |core, actor| core.inspect_source(actor, &workspace, query))
             .await.map(Response::SourceInspection),
+        AgentCall::InspectEnvironmentSource { directory, query } => session
+            .call(move |core, actor| core.inspect_source_at(actor, None, directory.as_deref(), query))
+            .await.map(Response::SourceInspection),
+        AgentCall::EnvironmentGitHistory { directory } => session
+            .call(move |core, actor| core.git_history_at(actor, None, Some(&directory), 0, None))
+            .await.map(|(commits, github_url)| Response::GitHistory { commits, github_url }),
         AgentCall::ReadFileChunk { workspace, relative_path, offset } => session
             .call(move |core, actor| core.read_file_chunk(actor, &workspace, &relative_path, offset))
             .await.map(Response::FileChunk),

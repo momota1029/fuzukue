@@ -1,6 +1,6 @@
 //! Bounded source queries on the registered repository, without creating a job or snapshot.
 
-use super::{document_path, read_error, relative_document_path};
+use super::{document_path, native_path, read_error, relative_document_path};
 use crate::{git, ActorId, Error, ToryoCore, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -60,32 +60,37 @@ impl ToryoCore {
         workspace: &WorkspaceId,
         query: SourceQuery,
     ) -> Result<SourceInspection, Error> {
-        let root = self.document_root(actor, workspace)?;
+        self.inspect_source_at(actor, Some(workspace), None, query)
+    }
+
+    pub(crate) fn inspect_source_at(
+        &self, actor: &ActorId, workspace: Option<&WorkspaceId>, directory: Option<&str>, query: SourceQuery,
+    ) -> Result<SourceInspection, Error> {
+        if let SourceQuery::Read { path, start_line, end_line } = &query {
+            if Path::new(path).is_absolute() && workspace.is_none() {
+                return read_source(native_path(path)?, *start_line, *end_line);
+            }
+            let root = self.source_root(actor, workspace, directory)?;
+            let path = if directory.is_some() {
+                native_path(root.join(path).to_str().ok_or(Error::InvalidInput)?)?
+            } else {
+                document_path(&root, path)?
+            };
+            return read_source(path, *start_line, *end_line);
+        }
+        let root = self.source_root(actor, workspace, directory)?;
         let mut command = git::read_command(&root);
         let (path, allow_no_matches) = match &query {
-            SourceQuery::Read {
-                path,
-                start_line,
-                end_line,
-            } => {
-                return read_source(&root, path, *start_line, *end_line);
-            }
+            SourceQuery::Read { .. } => unreachable!("read handled above"),
             SourceQuery::Search { query, path } => {
                 if query.is_empty() || query.contains(['\0', '\r', '\n']) {
                     return Err(Error::InvalidInput);
                 }
-                command.args([
-                    "-c",
-                    "core.quotePath=false",
-                    "grep",
-                    "--line-number",
-                    "--fixed-strings",
-                    "--no-textconv",
-                    "--untracked",
-                    "-I",
-                    "-e",
-                    query,
-                ]);
+                command.args(["-c", "core.quotePath=false", "grep", "--line-number", "--fixed-strings", "--no-textconv"]);
+                let in_worktree = directory.is_none() || git::read_command(&root)
+                    .args(["rev-parse", "--is-inside-work-tree"]).output()
+                    .is_ok_and(|result| result.status.success() && result.stdout.starts_with(b"true"));
+                command.args([if in_worktree { "--untracked" } else { "--no-index" }, "-I", "-e", query]);
                 (path, true)
             }
             SourceQuery::Status { path } => {
@@ -171,15 +176,13 @@ impl ToryoCore {
 }
 
 fn read_source(
-    root: &Path,
-    path: &str,
+    path: std::path::PathBuf,
     start_line: u32,
     end_line: u32,
 ) -> Result<SourceInspection, Error> {
     if start_line == 0 || end_line < start_line {
         return Err(Error::InvalidInput);
     }
-    let path = document_path(root, path)?;
     if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() {
         return Err(Error::InvalidInput);
     }

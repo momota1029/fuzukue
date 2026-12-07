@@ -2,16 +2,17 @@ use std::net::SocketAddr;
 
 use anyhow::Result;
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::{DocumentLocator, DocumentRoot, FileEntry, Request, Response};
+use fuzukue_server_protocol::{is_environment_path, DocumentLocator, DocumentRoot, FileEntry, Request, Response, ENVIRONMENT_DOCUMENT_ROOT};
 use gpui_kit::{
     base::StyledExt as _,
     component::{
         button::{Button, ButtonVariants as _},
+        input::{Input, InputState},
         h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
     },
     div,
     prelude::*,
-    px, Context, Window,
+    px, Context, Entity, Window,
 };
 
 use super::{document_content::DocumentFile, unexpected, wire, Client};
@@ -29,9 +30,17 @@ pub(super) struct DocumentBrowser {
     entries: Vec<FileEntry>,
     error: Option<String>,
     pending: Option<u128>,
+    path_input: Entity<InputState>,
 }
 
 pub(super) async fn document_roots(address: SocketAddr) -> Result<Vec<DocumentRoot>> {
+    if let Ok(Response::DocumentRoots { roots }) = wire::command(address, &Request::ListEnvironments).await {
+        return Ok(roots);
+    }
+    legacy_document_roots(address).await
+}
+
+pub(super) async fn legacy_document_roots(address: SocketAddr) -> Result<Vec<DocumentRoot>> {
     match wire::command(address, &Request::ListDocumentRoots).await? {
         Response::DocumentRoots { roots } => Ok(roots),
         response => Err(unexpected(response)),
@@ -47,6 +56,15 @@ pub(super) async fn list_folder(
         toryo_id: toryo.into(),
         relative_path: folder.into(),
     };
+    list_entries(address, toryo, folder, request).await
+}
+
+pub(super) async fn list_environment_files(address: SocketAddr, toryo: &str, path: &str) -> Result<Vec<FileEntry>> {
+    let request = Request::ListEnvironmentFiles { toryo_id: toryo.into(), path: path.into() };
+    list_entries(address, toryo, path, request).await
+}
+
+async fn list_entries(address: SocketAddr, toryo: &str, folder: &str, request: Request) -> Result<Vec<FileEntry>> {
     match wire::command(address, &request).await? {
         Response::FileEntries {
             toryo_id,
@@ -85,7 +103,7 @@ impl DocumentBrowser {
         cx: &mut gpui_kit::App,
         select: impl FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App) + 'static,
     ) {
-        let browser = cx.new(|_| Self {
+        let browser = cx.new(|cx| Self {
             address,
             locale,
             select: Some(Box::new(select)),
@@ -95,6 +113,7 @@ impl DocumentBrowser {
             entries: Vec::new(),
             error: None,
             pending: None,
+            path_input: cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-absolute-path"))),
         });
         browser.update(cx, |browser, cx| {
             browser.load_document_folder(None, window, cx)
@@ -112,9 +131,10 @@ impl DocumentBrowser {
         address: SocketAddr, locale: Locale, window: &mut Window, cx: &mut gpui_kit::App,
         select: impl FnOnce(fuzukue_server_protocol::ReferenceFolder, &mut Window, &mut gpui_kit::App) + 'static,
     ) {
-        let browser = cx.new(|_| Self {
+        let browser = cx.new(|cx| Self {
             address, locale, select: None, select_folder: Some(Box::new(select)),
             roots: Vec::new(), folder: None, entries: Vec::new(), error: None, pending: None,
+            path_input: cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-absolute-path"))),
         });
         browser.update(cx, |browser, cx| browser.load_document_folder(None, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
@@ -127,13 +147,18 @@ impl DocumentBrowser {
         window: &mut Window, cx: &mut Context<Client>,
         select: impl FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App) + 'static,
     ) {
-        let browser = cx.new(|_| Self {
+        let browser = cx.new(|cx| Self {
             address, locale, select: Some(Box::new(select)), select_folder: None,
             roots: Vec::new(), folder: None, entries: Vec::new(), error: None, pending: None,
+            path_input: cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-absolute-path"))),
         });
         let view = browser.downgrade();
         cx.spawn_in(window, async move |_, cx| {
-            let roots = document_roots(address).await;
+            let roots = if is_environment_path(&folder.path) {
+                document_roots(address).await
+            } else {
+                legacy_document_roots(address).await
+            };
             let _ = view.update_in(cx, |browser, window, cx| {
                 if let Ok(roots) = roots {
                     browser.roots = roots;
@@ -157,9 +182,10 @@ impl DocumentBrowser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let toryo = folder
-            .as_ref()
-            .map(|(index, _)| self.roots[*index].toryo_id.clone());
+        let root = folder.as_ref().map(|(index, path)| {
+            self.path_input.update(cx, |input, cx| input.set_value(path, window, cx));
+            self.roots[*index].clone()
+        });
         let request_id = rand::random();
         self.pending = Some(request_id);
         self.folder = folder.clone();
@@ -170,8 +196,12 @@ impl DocumentBrowser {
         let address = self.address;
         cx.spawn_in(window, async move |view, cx| {
             let mut roots = None;
-            let result = if let (Some(toryo), Some((_, folder))) = (toryo, folder) {
-                list_folder(address, &toryo, &folder).await
+            let result = if let (Some(root), Some((_, folder))) = (root, folder) {
+                if root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+                    list_environment_files(address, &root.toryo_id, &folder).await
+                } else {
+                    list_folder(address, &root.toryo_id, &folder).await
+                }
             } else {
                 document_roots(address).await.map(|loaded| {
                     roots = Some(loaded);
@@ -197,6 +227,25 @@ impl DocumentBrowser {
     }
 }
 
+fn environment_parent(path: &str) -> Option<String> {
+    if path.is_empty() { return None; }
+    let path = if path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\") {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    if path == "/" || path.strip_prefix("//").is_some_and(|path| path.trim_end_matches('/').matches('/').count() < 2) {
+        return Some(String::new());
+    }
+    let parent = path.trim_end_matches('/').rsplit_once('/').map(|(parent, _)| parent);
+    Some(match parent {
+        Some("") => "/".into(),
+        Some(drive) if drive.ends_with(':') => format!("{drive}/"),
+        Some(parent) => parent.into(),
+        None => String::new(),
+    })
+}
+
 impl gpui_kit::Render for DocumentBrowser {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.folder.clone();
@@ -207,7 +256,9 @@ impl gpui_kit::Render for DocumentBrowser {
             .overflow_y_scroll();
         let (heading, listing) = if let Some((index, path)) = &folder {
             let root = &self.roots[*index];
-            let parent = if let Some((parent, _)) = path.rsplit_once('/') {
+            let parent = if root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+                environment_parent(path).map(|parent| (*index, parent))
+            } else if let Some((parent, _)) = path.rsplit_once('/') {
                 Some((*index, parent.into()))
             } else if path.is_empty() {
                 None
@@ -234,7 +285,11 @@ impl gpui_kit::Render for DocumentBrowser {
                     .min_w_0()
                     .truncate()
                     .font_semibold()
-                    .child(format!("{} / {path}", root.name)),
+                    .child(if root.root_id == ENVIRONMENT_DOCUMENT_ROOT || path.is_empty() {
+                        root.name.clone()
+                    } else {
+                        format!("{} / {path}", root.name)
+                    }),
             );
             let index = *index;
             let listing = listing.children(self.entries.iter().filter(|entry| self.select_folder.is_none() || entry.is_directory).map(|entry| {
@@ -299,11 +354,25 @@ impl gpui_kit::Render for DocumentBrowser {
         } else {
             None
         };
+        let path_field = folder.as_ref().and_then(|(index, _)| {
+            let index = *index;
+            (self.roots[index].root_id == ENVIRONMENT_DOCUMENT_ROOT).then(|| {
+                h_flex().gap_2()
+                    .child(div().flex_1().child(Input::new(&self.path_input).id("environment-path")))
+                    .child(Button::new("open-environment-path").small()
+                        .label(self.locale.text("fuzukue-client-open-path"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let path = this.path_input.read(cx).value().to_string();
+                            this.load_document_folder(Some((index, path)), window, cx);
+                        })))
+            })
+        });
         v_flex()
             .gap_2()
             .h(px(320.))
             .min_h_0()
             .child(heading)
+            .children(path_field)
             .child(listing.children(status.map(|status| {
                 div()
                     .p_2()
@@ -315,7 +384,7 @@ impl gpui_kit::Render for DocumentBrowser {
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .when(self.error.is_some(), |row| {
+                    .when(self.error.is_some() || (folder.is_none() && self.roots.is_empty() && self.pending.is_none()), |row| {
                         row.child(
                             Button::new("document-browser-retry")
                                 .small()
@@ -326,7 +395,10 @@ impl gpui_kit::Render for DocumentBrowser {
                         )
                     })
                     .when(self.select_folder.is_some() && self.folder.is_some()
-                        && self.pending.is_none() && self.error.is_none(), |row| row.child(
+                        && self.pending.is_none() && self.error.is_none()
+                        && self.folder.as_ref().is_some_and(|(index, path)| {
+                            self.roots[*index].root_id != ENVIRONMENT_DOCUMENT_ROOT || is_environment_path(path)
+                        }), |row| row.child(
                         Button::new("confirm-reference-folder").primary().small()
                             .label(self.locale.text("fuzukue-client-add-folder"))
                             .on_click(cx.listener(|this, _, window, cx| {

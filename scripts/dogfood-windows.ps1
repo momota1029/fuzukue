@@ -99,6 +99,7 @@ $toryoBin = if ($env:FUZUKUE_UPDATE_TORYO_DIR) { $env:FUZUKUE_UPDATE_TORYO_DIR }
 $serverBin = if ($env:FUZUKUE_UPDATE_SERVER_DIR) { $env:FUZUKUE_UPDATE_SERVER_DIR } else { $bin }
 $clientBin = if ($env:FUZUKUE_UPDATE_CLIENT_DIR) { $env:FUZUKUE_UPDATE_CLIENT_DIR } else { $bin }
 $serverHome = Join-Path $root 'server'
+$environmentRoutes = Join-Path $root 'worker-routes.toml'
 $watchState = Join-Path $root 'git-watch'
 $lockPath = Join-Path $root 'session.lock'
 $remoteChildLockPath = Join-Path $root 'remote-child.lock'
@@ -668,10 +669,6 @@ try {
             Write-Warning "WSL Toryo could not start. See $root\toryo.err"
         }
         try {
-            Assert-CleanWorkspace
-            # A Toryo integration trial checks out the repository several directories deeper.
-            Invoke-WorkspaceGit config --local core.longpaths true
-            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood | Out-Host
             foreach ($path in $key, $endpoint) {
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
             }
@@ -679,15 +676,19 @@ try {
             $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
             if ($SelfUpdateToryo) { $nativeArgs += ' --windows-test-runner unelevated' }
             $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
-            $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
+            $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $nativeState
             for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
                 if (Test-Path -LiteralPath $stopPath) { return }
                 if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
                 Start-Sleep -Milliseconds 250
             }
+            Assert-CleanWorkspace
+            # A Toryo integration trial checks out the repository several directories deeper.
+            Invoke-WorkspaceGit config --local core.longpaths true
+            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood | Out-Host
             Open-NativeWorkspace
         } catch {
-            Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
+            Write-Warning "Windows default project setup did not finish. $_ See $root\toryo-windows.err"
         }
 
         $wslReady = $null
@@ -731,25 +732,35 @@ try {
         }
 
         $routes = @{}
-        if ($wslReady) {
+        $wslKey = ConvertTo-Json -InputObject (Join-Path $wslShare 'owner-key') -Compress
+        $nativeDirectory = ConvertTo-Json -InputObject $management -Compress
+        $nativeKey = ConvertTo-Json -InputObject $key -Compress
+        $projectTest = ''
+        if ($wslReady.test) {
             $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
-            $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
-            $checkoutSetting = ''
-            if ($SelfUpdateToryo -and $WslLocalWorkspace -and $WslWorkspace) {
-                try {
-                    $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
-                    $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
-                    if ($enrolledRef.Length -le 'refs/heads/'.Length -or
-                        !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
-                        throw 'The WSL source checkout has no valid enrolled branch.'
-                    }
-                    $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
-                    $checkoutSetting = "integration_checkout_branch = $branch"
-                } catch {
-                    Write-Warning "Could not configure promotion to the enrolled branch. $_"
+            $projectTest = @"
+[toryo.test]
+argv = $argv
+timeout = $($wslReady.test.timeout)
+"@
+        }
+        $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/environment-bridge" }
+        $checkoutSetting = ''
+        if ($SelfUpdateToryo -and $WslLocalWorkspace -and $WslWorkspace) {
+            try {
+                $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
+                $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
+                if ($enrolledRef.Length -le 'refs/heads/'.Length -or
+                    !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
+                    throw 'The WSL source checkout has no valid enrolled branch.'
                 }
+                $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
+                $checkoutSetting = "integration_checkout_branch = $branch"
+            } catch {
+                Write-Warning "Could not configure promotion to the enrolled branch. $_"
             }
-            $routes.wsl = @"
+        }
+        $routes.wsl = @"
 [[toryo]]
 name = "wsl"
 host = "dogfood-wsl"
@@ -757,43 +768,38 @@ distro = "$Distro"
 user = "$WslUser"
 bridge = "$bridge"
 socket = "$WslState/socket"
-owner_key_file = '$wslShare\owner-key'
+owner_key_file = $wslKey
 project_workspace = "$($wslReady.workspace)"
 project_model = "$Model"
 writable = true
 $checkoutSetting
-
-[toryo.test]
-argv = $argv
-timeout = $($wslReady.test.timeout)
+$projectTest
 "@
-        }
-        if (Test-Path -LiteralPath $nativeId) {
-            $workspace = [IO.File]::ReadAllText($nativeId).Trim()
-            $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
-            $routes.windows = @"
+        $workspace = if (Test-Path -LiteralPath $nativeId) { [IO.File]::ReadAllText($nativeId).Trim() } else { '' }
+        $sharePolicy = ($approveIsolation -and $workspace -ne '').ToString().ToLowerInvariant()
+        $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
+        $routes.windows = @"
 [[toryo]]
 name = "windows"
 host = "dogfood-windows"
-management_directory = '..\windows\toryo'
-owner_key_file = '..\windows\owner-key'
+management_directory = $nativeDirectory
+owner_key_file = $nativeKey
 project_workspace = "$workspace"
+environment_policy_from_project = $sharePolicy
 project_model = "$WindowsModel"
 writable = $writable
 "@
-            if (!$WindowsReadOnly) {
-                $test = Get-Json $nativeTest
-                $argv = ConvertTo-Json -InputObject @($test.argv) -Compress
-                $routes.windows += @"
+        if (!$WindowsReadOnly -and $workspace -and (Test-Path -LiteralPath $nativeTest)) {
+            $test = Get-Json $nativeTest
+            $argv = ConvertTo-Json -InputObject @($test.argv) -Compress
+            $routes.windows += @"
 
 [toryo.test]
 argv = $argv
 timeout = $($test.timeout)
 "@
-            }
         }
-        if (!$routes.Count) { throw 'Neither Toryo host has a registered workspace.' }
-        $default = if ($routes.ContainsKey('wsl')) { 'wsl' } else { 'windows' }
+        $default = if ($wslReady -or !(Test-Path -LiteralPath $endpoint)) { 'wsl' } else { 'windows' }
         $config = @"
 port = $port
 listen_address = "$listenAddress"
@@ -812,13 +818,20 @@ $($routes.wsl)
 $($routes.windows)
 "@
     }
+    if (!$KeepToryo -or $RemoteToryoOwner) {
+        [IO.File]::WriteAllText($environmentRoutes, $config, $encoding)
+    }
     if ($RemoteToryoOwner) {
-        [IO.File]::WriteAllText((Join-Path $serverHome 'worker-routes.toml'), $config, $encoding)
         $null = New-Item -ItemType File -Force -Path $workerReadyPath
         while (!(Test-Path -LiteralPath $stopPath)) { Start-Sleep -Milliseconds 500 }
         return
     }
-    if ($KeepToryo) { $config = [IO.File]::ReadAllText((Join-Path $serverHome 'worker-routes.toml')) }
+    if ($KeepToryo) {
+        if (!(Test-Path -LiteralPath $environmentRoutes)) {
+            $environmentRoutes = Join-Path $serverHome 'worker-routes.toml'
+        }
+        $config = [IO.File]::ReadAllText($environmentRoutes)
+    }
     if ($EnableGitWatch) {
         $watchCommand = ConvertTo-Json -InputObject $watchExe -Compress
         $watchArgs = ConvertTo-Json -InputObject @('mcp', '--state', $watchState) -Compress
@@ -834,7 +847,10 @@ tool_timeout_sec = 3600
 approval_mode = "approve"
 "@
     }
-    [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)
+    # The managed installer can still launch a server that predates the endpoint sidecar.
+    $legacyConfig = $config -replace '(?m)^environment_policy_from_project = (true|false)\r?\n', ''
+    [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $legacyConfig, $encoding)
+    $env:FUZUKUE_ENVIRONMENT_ROUTES = $environmentRoutes
     $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
     if ($Tailscale -and $LoopbackWithTailscale) {
         $env:FUZUKUE_DOGFOOD_TAILSCALE_LISTEN = $tailscaleAddress

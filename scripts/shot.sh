@@ -470,6 +470,7 @@ fi
             mkdir "$run/restart"
             export FUZUKUE_SHOT_RESTART_RUN="$run/restart" FUZUKUE_SHOT_RESTART_BIN="$client_target/debug"
         fi
+        if [[ -z $attachment_address ]]; then export FUZUKUE_SHOT_DOCUMENT_ROOT="$run/document"; fi
         if [[ $editor_fixture == true ]]; then capture+=(--document-workspace); fi
         if [[ $tabs_fixture == true || $editor_fixture == true ]]; then
             mkdir -p "$XDG_CONFIG_HOME/fuzukue/client"

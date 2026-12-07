@@ -201,29 +201,32 @@ impl Runner {
             window.has_active_dialog(cx)
         })?);
         self.click(cx, "title-add")?;
-        self.click(cx, "add-development-environment")?;
-        self.capture(cx, "dogfood-development-environment.png")?;
-        self.assert_visible(cx, "add-environment-address", false)?;
-        self.click(cx, "development-environment-details")?;
-        self.click(cx, "add-environment-address")?;
-        self.capture(cx, "dogfood-development-environment-details.png")?;
-        self.click(cx, "development-environment-details")?;
+        self.assert_visible(cx, "add-development-environment", false)?;
+        self.assert_visible(cx, "add-server-connection", true)?;
         let connection_profile = tempfile::tempdir()?;
         let connection_file = connection_profile.path().join(super::connections::FILE_NAME);
-        // Reopen the dialog with an isolated connection profile before submitting it.
-        self.key(cx, "escape")?;
         self.update(cx, |view, _, _| view.connection_file = connection_file.clone())?;
-        self.click(cx, "title-add")?;
-        self.click(cx, "add-development-environment")?;
+        self.click(cx, "add-server-connection")?;
         self.click(cx, "connection-name")?;
         self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Fixture server".into())))?;
         self.key(cx, "ctrl-v")?;
         self.click(cx, "connection-address")?;
         self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(address.to_string())))?;
         self.key(cx, "ctrl-v")?;
-        self.click(cx, "confirm-development-environment")?;
+        self.click(cx, "save-server-connection")?;
         let saved = std::fs::read_to_string(connection_file)?;
         ensure!(saved.contains("Fixture server") && saved.contains(&address.to_string()));
+        self.key(cx, "ctrl-o")?;
+        self.wait_visible(cx, "document-toryo:fixture-toryo").await?;
+        self.click(cx, "document-toryo:fixture-toryo")?;
+        let directory = std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?;
+        self.click(cx, "environment-path")?;
+        self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(directory.clone())))?;
+        self.key(cx, "ctrl-v")?;
+        self.click(cx, "open-environment-path")?;
+        self.wait_visible(cx, &format!("document-entry:{directory}/AGENTS.md")).await?;
+        self.capture(cx, "dogfood-environment-file-browser.png")?;
+        self.key(cx, "escape")?;
         self.click(cx, "title-settings")?;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
         self.click(cx, "notification-sounds")?;
@@ -1433,7 +1436,7 @@ impl Runner {
     }
 
     async fn verify_references(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
-        let roots = super::document_browser::document_roots(address).await?;
+        let roots = super::document_browser::legacy_document_roots(address).await?;
         let root = roots.first().context("Missing reference fixture root")?;
         let entries = super::document_browser::list_folder(address, &root.toryo_id, "").await?;
         let visible: Vec<_> = entries.iter().filter_map(|entry| entry.document_id.as_ref()).collect();
@@ -1470,6 +1473,17 @@ impl Runner {
         }
         self.capture(cx, "fuzukue-client-references.png")?;
         Ok(())
+    }
+
+    async fn wait_visible(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.assert_visible(cx, id, true) {
+                Ok(()) => return Ok(()),
+                Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+                Err(_) => smol::Timer::after(Duration::from_millis(20)).await,
+            };
+        }
     }
 
     fn assert_visible(&self, cx: &mut AsyncApp, id: &str, visible: bool) -> Result<()> {

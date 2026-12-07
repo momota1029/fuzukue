@@ -10,8 +10,8 @@ use std::{
 };
 
 impl ToryoCore {
-    /// Replace an authorized document at the expected content revision, retaining
-    /// the displaced file if it cannot be confirmed to match that revision.
+    /// Save an authorized document at the expected content revision. An absolute
+    /// path with the empty document revision can create a new file.
     pub fn write_document(
         &self,
         actor: &ActorId,
@@ -25,9 +25,43 @@ impl ToryoCore {
             .document_write_lock
             .lock()
             .map_err(|_| Error::Unavailable)?;
+        if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            match super::native_path(relative_path) {
+                Ok(path) => {
+                    let parent = path.parent().ok_or(Error::InvalidInput)?;
+                    return write_recoverably(parent, &path, expected_revision, text, || {}, || {});
+                }
+                Err(Error::NotFound) if expected_revision == DocumentSnapshot::new(String::new()).revision => {
+                    return create_document(Path::new(relative_path), text);
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let root = self.document_root(actor, workspace)?;
         let path = document_path(&root, relative_path)?;
         write_recoverably(&root, &path, expected_revision, text, || {}, || {})
+    }
+}
+
+fn create_document(path: &Path, text: String) -> Result<DocumentWriteOutcome, Error> {
+    if !valid_document_text(&text) { return Err(Error::InvalidInput); }
+    let name = path.file_name().ok_or(Error::InvalidInput)?;
+    if cfg!(windows) && name.to_string_lossy().contains(':') { return Err(Error::InvalidInput); }
+    let parent = path.parent().and_then(Path::to_str).ok_or(Error::InvalidInput)?;
+    let parent = super::native_path(parent)?;
+    let path = parent.join(name);
+    let mut staged = tempfile::NamedTempFile::new_in(&parent).map_err(read_error)?;
+    staged.write_all(text.as_bytes()).map_err(read_error)?;
+    staged.as_file().sync_all().map_err(read_error)?;
+    match staged.persist_noclobber(&path) {
+        Ok(_) => {
+            crate::store::sync_directory(&parent).map_err(read_error)?;
+            Ok(DocumentWriteOutcome::Saved { revision: DocumentSnapshot::new(text).revision, concurrent_save: None })
+        }
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            Ok(DocumentWriteOutcome::RevisionChanged { current_revision: read_snapshot(&path)?.revision })
+        }
+        Err(error) => Err(read_error(error.error)),
     }
 }
 

@@ -285,6 +285,8 @@ pub(crate) struct WorkspaceEntry {
     pub(crate) owner: ActorId,
     pub(crate) identity: Identity,
     #[serde(default)]
+    pub(crate) per_request: bool,
+    #[serde(default)]
     pub(crate) opened_with: Option<String>,
     #[serde(default)]
     pub(crate) approvals: Vec<ExecutionPolicy>,

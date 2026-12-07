@@ -51,7 +51,17 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
-/// A configured Toryo project workspace available for document selection.
+/// Identifies a path on the Toryo host independently of a registered project.
+pub const ENVIRONMENT_DOCUMENT_ROOT: &str = "environment";
+
+/// Recognize an absolute Unix or Windows path independently of the client OS.
+/// Toryo still validates the path with its own platform's filesystem rules.
+pub fn is_environment_path(path: &str) -> bool {
+    !path.contains('\0') && (path.starts_with('/') || path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic()))
+}
+
+/// An environment or a legacy project workspace available for document selection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentRoot {
     pub toryo_id: String,
@@ -89,7 +99,8 @@ pub struct DocumentSummary {
     pub locator: DocumentLocator,
 }
 
-/// A canonical relative path supplied by the Toryo that owns the authorized root.
+/// A path on the selected Toryo. Legacy project locators are relative to their root.
+/// Environment locators carry an absolute path on the owning host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentLocator {
     pub toryo_id: String,
@@ -332,6 +343,8 @@ pub enum Request {
         edit: DocumentEditContext,
     },
     ListDocumentRoots,
+    ListEnvironments,
+    ListEnvironmentFiles { toryo_id: String, path: String },
     ListFiles { toryo_id: String, relative_path: String },
     ListLegacyTabDocuments { toryo_id: String },
     /// Move an old client-local selection into a verified Toryo workspace.

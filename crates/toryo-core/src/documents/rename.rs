@@ -31,7 +31,8 @@ impl ToryoCore {
             .lock()
             .map_err(|_| Error::Unavailable)?;
         let mut runtime = self.inner.lock()?;
-        let workspace_entry = runtime.state.workspace(actor, workspace)?;
+        let native = workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
+        let workspace_entry = if native { None } else { Some(runtime.state.workspace(actor, workspace)?) };
         let operation = Operation::RenameDocument {
             workspace: workspace.clone(),
             source: source.into(),
@@ -58,17 +59,33 @@ impl ToryoCore {
             None
         };
 
-        let root = workspace_entry.workspace.root.clone();
-        let verified = crate::git::verify(&root, &workspace_entry.identity);
+        let native_paths = |source: &str, destination: &str| -> Result<_, Error> {
+            let source = Path::new(source);
+            let destination = Path::new(destination);
+            if !source.is_absolute() || !destination.is_absolute() || source.parent() != destination.parent() {
+                return Err(Error::OutsideWorkspace);
+            }
+            let parent = source.parent().and_then(Path::to_str).ok_or(Error::InvalidInput)?;
+            let source = source.file_name().and_then(|name| name.to_str()).ok_or(Error::InvalidInput)?.to_owned();
+            let destination = destination.file_name().and_then(|name| name.to_str()).ok_or(Error::InvalidInput)?.to_owned();
+            Ok((super::native_path(parent)?, source, destination))
+        };
+        let paths = if let Some(entry) = workspace_entry {
+            let root = entry.workspace.root.clone();
+            crate::git::verify(&root, &entry.identity).map(|()| (root, source.to_owned(), destination.to_owned()))
+        } else {
+            native_paths(source, destination)
+        };
+        let (root, source, destination) = paths.map_err(|error| {
+            if pending.is_some() { Error::DocumentRenameUnconfirmed } else { error }
+        })?;
         if let Some(identity) = pending {
-            verified.map_err(|_| Error::DocumentRenameUnconfirmed)?;
-            let result = reconcile(&root, source, destination, expected_revision, identity);
+            let result = reconcile(&root, &source, &destination, expected_revision, identity);
             finish(self, &mut runtime, actor, request, &result)?;
             return result;
         }
 
-        verified?;
-        let prepared = prepare(&root, source, destination, expected_revision);
+        let prepared = prepare(&root, &source, &destination, expected_revision);
         let mut state = runtime.state.clone();
         state.accept(
             actor,

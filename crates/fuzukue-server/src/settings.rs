@@ -18,10 +18,13 @@ pub struct Settings {
     pub models: Models,
     #[serde(default)]
     pub desk: DeskSettings,
+    #[serde(default)]
     toryo: ToryoRoutes,
     default_workspace: Option<String>,
     #[serde(skip)]
     added: std::sync::RwLock<Vec<(DevelopmentEnvironment, Toryo)>>,
+    #[serde(skip)]
+    environment_registry: Option<PathBuf>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
     #[serde(default = "default_active_jobs")]
@@ -76,6 +79,16 @@ enum ToryoRoutes {
     Legacy(Box<Toryo>),
 }
 
+impl Default for ToryoRoutes {
+    fn default() -> Self { Self::Multiple(Vec::new()) }
+}
+
+#[derive(Deserialize)]
+struct EnvironmentRoutes {
+    toryo: ToryoRoutes,
+    default_workspace: Option<String>,
+}
+
 impl ToryoRoutes {
     fn as_slice(&self) -> &[Toryo] {
         match self {
@@ -106,7 +119,6 @@ pub struct Toryo {
     pub bridge: String,
     #[serde(default)]
     pub socket: String,
-    #[serde(skip)]
     pub connection: Option<EnvironmentConnection>,
     pub owner_key_file: PathBuf,
     #[serde(skip)]
@@ -116,7 +128,10 @@ pub struct Toryo {
     _desk_workspace: Option<String>,
     #[serde(rename = "desk_snapshot")]
     _desk_snapshot: Option<String>,
+    #[serde(default)]
     pub project_workspace: String,
+    #[serde(default)]
+    pub environment_policy_from_project: bool,
     pub project_model: String,
     pub project_adapter: Option<toryo_core::AgentAdapter>,
     pub project_effort: Option<String>,
@@ -149,11 +164,23 @@ pub struct Recurring {
 
 impl Settings {
     pub fn load(home: &Path) -> Result<Self> {
+        let endpoints = env::var_os("FUZUKUE_ENVIRONMENT_ROUTES").map(PathBuf::from);
+        Self::load_with_routes(home, endpoints.as_deref())
+    }
+
+    pub(crate) fn load_with_routes(home: &Path, endpoints: Option<&Path>) -> Result<Self> {
         let path = home.join("config.toml");
         let mut settings: Self = toml::from_str(
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
         .context("Invalid fuzukue-server configuration")?;
+        let route_home = if let Some(path) = endpoints {
+            let routes: EnvironmentRoutes = toml::from_str(&fs::read_to_string(path)
+                .with_context(|| format!("Read Toryo endpoints from {}", path.display()))?)?;
+            settings.toryo = routes.toryo;
+            settings.default_workspace = routes.default_workspace.or(settings.default_workspace);
+            path.parent().unwrap_or(home)
+        } else { home };
         ensure!(!settings.models.front.trim().is_empty(), "The front desk model must be nonempty");
         let mut hosts = HashSet::new();
         let mut workspaces = HashSet::new();
@@ -168,24 +195,34 @@ impl Settings {
                 settings.default_workspace = Some(route.name().to_owned());
             }
         }
-        settings.workspace(None)?;
         for route in settings.toryo.as_mut_slice() {
             route
-                .validate(home)
+                .validate(route_home)
                 .with_context(|| format!("Toryo workspace {}", route.name()))?;
         }
         let added_file = home.join("development-environments.json");
-        let added: Vec<DevelopmentEnvironment> = match fs::read(&added_file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error.into()),
-        };
-        for environment in added {
-            let route = settings.environment_route(home, &environment)?;
-            ensure!(hosts.insert(environment.name.clone()) && workspaces.insert(environment.name.clone()),
-                "Duplicate development environment");
-            settings.added.get_mut().unwrap().push((environment, route));
+        let registry = route_home.join("development-environments.json");
+        let mut added = read_environment_registry(&registry)?;
+        if registry != added_file {
+            let before = added.len();
+            for mut environment in read_environment_registry(&added_file)? {
+                if added.iter().any(|existing| existing.name == environment.name) { continue; }
+                environment.owner_key_file = std::path::absolute(home)?.join(&environment.owner_key_file)
+                    .to_str().context("Toryo owner key path must be UTF-8")?.to_owned();
+                added.push(environment);
+            }
+            if added.len() != before {
+                write_environment_registry(&registry, &added.iter().collect::<Vec<_>>())?;
+            }
         }
+        settings.environment_registry = Some(registry);
+        for environment in added {
+            let route = settings.environment_route(route_home, &environment)?;
+            if hosts.insert(route.host.clone()) {
+                settings.added.get_mut().unwrap().push((environment, route));
+            }
+        }
+        settings.workspace(None)?;
         let mut names = HashSet::new();
         for job in &settings.recurring {
             ensure!(
@@ -211,6 +248,37 @@ impl Settings {
             .collect()
     }
 
+    pub(crate) async fn available_environments(&self) -> Vec<fuzukue_server_protocol::DocumentRoot> {
+        use fuzukue_server_protocol::{DocumentRoot, ENVIRONMENT_DOCUMENT_ROOT};
+        use serde_json::json;
+        let mut probes = tokio::task::JoinSet::new();
+        for (index, route) in self.workspaces().into_iter().enumerate() {
+            probes.spawn(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+                    let (root_id, identity) = match route.agent(json!({"op":"environment_info"}), "environment_ready").await {
+                        Ok(identity) => (ENVIRONMENT_DOCUMENT_ROOT.into(), identity.as_str().map(str::to_owned)),
+                        Err(_) if !route.project_workspace.is_empty() => {
+                            route.agent(json!({"op":"list_files", "workspace":route.project_workspace, "relative_path":""}), "file_entries").await.ok()?;
+                            (route.project_workspace.clone(), None)
+                        }
+                        Err(_) => return None,
+                    };
+                    Some((index, (DocumentRoot { toryo_id: route.host.clone(), root_id, name: route.name().into() }, identity)))
+                }).await.ok().flatten()
+            });
+        }
+        let mut roots = BTreeMap::new();
+        while let Some(result) = probes.join_next().await {
+            if let Ok(Some((index, root))) = result {
+                roots.insert(index, root);
+            }
+        }
+        let mut seen = HashSet::new();
+        roots.into_values().filter_map(|(root, identity)| {
+            identity.is_none_or(|id| seen.insert(id)).then_some(root)
+        }).collect()
+    }
+
     pub fn workspace(&self, name: Option<&str>) -> Result<Toryo> {
         let mut routes = self.workspaces();
         if let Some(name) = name.or(self.default_workspace.as_deref()) {
@@ -219,7 +287,7 @@ impl Settings {
         } else if routes.len() == 1 {
             Ok(routes.remove(0))
         } else {
-            bail!("Configure Toryo workspaces and name one as default_workspace")
+            bail!("Configure Toryo environments and name one as default_workspace")
         }
     }
 
@@ -255,25 +323,46 @@ impl Settings {
             bridge, socket: String::new(), connection: Some(environment.connection.clone()),
             owner_key_file: home.join(&environment.owner_key_file), stdin_owner_key: None,
             _desk_workspace: None, _desk_snapshot: None, project_workspace: environment.project.clone(),
+            environment_policy_from_project: false,
             project_model: environment.model.clone(), project_adapter: None, project_effort: None,
             project_skills: None, allow_network: false, writable: true, test: None,
             integration_branch: None, integration_checkout_branch: None, protected_paths: Vec::new(),
         })
     }
 
-    pub(crate) fn add_environment(&self, home: &Path, environment: DevelopmentEnvironment, route: Toryo) -> Result<()> {
+    pub(crate) fn add_environment(&self, home: &Path, mut environment: DevelopmentEnvironment, route: Toryo) -> Result<()> {
         let mut added = self.added.write().unwrap();
         ensure!(!self.toryo.as_slice().iter().any(|r| r.host == route.host || r.name() == route.name())
             && !added.iter().any(|(_, r)| r.host == route.host), "Development environment already exists");
-        let file = tempfile::NamedTempFile::new_in(home)?;
+        let local = home.join("development-environments.json");
+        let registry = self.environment_registry.as_deref().unwrap_or(&local);
+        if registry != local {
+            environment.owner_key_file = route.owner_key_file.to_str()
+                .context("Toryo owner key path must be UTF-8")?.to_owned();
+        }
         let environments: Vec<_> = added.iter().map(|(environment, _)| environment)
             .chain(std::iter::once(&environment)).collect();
-        serde_json::to_writer(file.as_file(), &environments)?;
-        file.as_file().sync_all()?;
-        file.persist(home.join("development-environments.json"))?;
+        write_environment_registry(registry, &environments)?;
         added.push((environment, route));
         Ok(())
     }
+}
+
+fn read_environment_registry(path: &Path) -> Result<Vec<DevelopmentEnvironment>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_environment_registry(path: &Path, environments: &[&DevelopmentEnvironment]) -> Result<()> {
+    let parent = path.parent().context("Toryo registry needs a parent directory")?;
+    let file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(file.as_file(), environments)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 impl Toryo {
@@ -287,14 +376,25 @@ impl Toryo {
             [
                 route.name(),
                 &route.host,
-                &route.project_workspace,
                 &route.project_model
             ]
             .into_iter()
             .all(|value| !value.trim().is_empty()),
             "Toryo route and model fields must be nonempty"
         );
-        if let Some(directory) = &mut route.management_directory {
+        if let Some(connection) = &route.connection {
+            ensure!(route.management_directory.is_none(), "Use one Toryo connection per route");
+            match connection {
+                EnvironmentConnection::ThisPc { endpoint } => ensure!(Path::new(endpoint).is_absolute(), "Use an absolute Toryo endpoint"),
+                EnvironmentConnection::Wsl { distro, user, socket } => {
+                    ensure!(!distro.is_empty() && !user.is_empty() && socket.starts_with('/'), "Invalid WSL Toryo endpoint");
+                    if route.bridge.is_empty() { route.bridge = "toryo-server".into(); }
+                }
+                EnvironmentConnection::Address { address, socket } => ensure!(
+                    !address.is_empty() && !address.starts_with('-') && socket.starts_with('/'), "Invalid SSH Toryo endpoint"
+                ),
+            }
+        } else if let Some(directory) = &mut route.management_directory {
             ensure!(cfg!(windows), "Native Toryo requires Windows");
             ensure!(
                 !directory.as_os_str().is_empty()

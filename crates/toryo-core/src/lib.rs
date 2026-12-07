@@ -280,7 +280,19 @@ impl ToryoCore {
         });
         Inner::start_dispatcher(wakeups)?;
         Inner::start_copy_maintenance(&inner)?;
-        Ok(Self { inner })
+        let core = Self { inner };
+        let waiting = {
+            let runtime = core.inner.lock()?;
+            runtime.state.workspaces.values().filter(|entry| {
+                entry.per_request && entry.workspace.state == WorkspaceState::Closed
+                    && runtime.state.jobs.values().any(|job| job.job.ws == entry.workspace.id && job.job.state == JobState::Queued)
+            }).map(|entry| (entry.owner.clone(), entry.workspace.id.clone())).collect::<Vec<_>>()
+        };
+        for (owner, workspace) in waiting {
+            // If the path or its approved execution policy changed, leave the job held.
+            let _ = core.reopen_directory(&owner, &workspace);
+        }
+        Ok(core)
     }
 
     /// Stop dispatching once active jobs, integrations and pushes have finished.

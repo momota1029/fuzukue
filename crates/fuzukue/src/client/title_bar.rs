@@ -1,13 +1,10 @@
-use fuzukue_server_protocol::{
-    DevelopmentEnvironment, EnvironmentConnection, ReferenceFolder, Request, Response,
-};
+use fuzukue_server_protocol::{ReferenceFolder, Request, Response};
 use gpui_kit::{
     assets::IconName,
     base::{Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputState},
         popover::{Popover, PopoverState},
         v_flex, ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     },
@@ -21,26 +18,6 @@ use super::{
     document_browser::{document_roots, DocumentBrowser},
     unexpected, wire, Client, RightArea,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EnvironmentKind {
-    ThisPc,
-    Wsl,
-    Address,
-}
-
-#[derive(Default)]
-struct EnvironmentDetails {
-    expanded: bool,
-    kind: Option<EnvironmentKind>,
-    error: Option<String>,
-}
-
-const ENVIRONMENT_KINDS: [(EnvironmentKind, &str, &str); 3] = [
-    (EnvironmentKind::ThisPc, "add-environment-local", "fuzukue-client-environment-local"),
-    (EnvironmentKind::Wsl, "add-environment-wsl", "fuzukue-client-environment-wsl"),
-    (EnvironmentKind::Address, "add-environment-address", "fuzukue-client-environment-address"),
-];
 
 impl Client {
     pub(super) fn title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -152,12 +129,12 @@ impl Client {
                     })),
             )
             .child(
-                Button::new("add-development-environment")
+                Button::new("add-server-connection")
                     .ghost()
                     .small()
-                    .label(locale.text("fuzukue-client-add-environment"))
+                    .label(locale.text("fuzukue-client-add-server-connection"))
                     .on_click(self.add_action(popup, cx, |this, window, cx| {
-                        this.environment_dialog(window, cx);
+                        this.connection_dialog(window, cx);
                     })),
             )
             .child(
@@ -203,6 +180,35 @@ impl Client {
             let _ = popup.update(cx, |menu, cx| menu.dismiss(window, cx));
             let _ = view.update(cx, |this, cx| action(this, window, cx));
         }
+    }
+
+    fn connection_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        let path = self.connection_file.clone();
+        let form = ConnectionForm::new(window, cx);
+        let error: Entity<Option<String>> = cx.new(|_| None);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let current_error = error.read(cx).clone();
+            let error = error.clone();
+            let save = form.clone();
+            let path = path.clone();
+            dialog.title(locale.text("fuzukue-client-add-server-connection"))
+                .on_ok(|_, _, _| false)
+                .child(v_flex().gap_2()
+                    .child(form.name_field(locale))
+                    .child(form.address_field(locale))
+                    .children(current_error.map(|message| div().text_sm().text_color(cx.theme().danger).child(message)))
+                    .child(h_flex().justify_end().child(Button::new("save-server-connection")
+                        .primary()
+                        .label(locale.text("fuzukue-client-connection-save"))
+                        .on_click(move |_, window, cx| match save.save(&path, locale, cx) {
+                            Ok(()) => window.close_dialog(cx),
+                            Err(message) => error.update(cx, |error, cx| {
+                                *error = Some(message);
+                                cx.notify();
+                            }),
+                        }))))
+        });
     }
 
     fn global_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,152 +322,6 @@ impl Client {
                         ),
                 )
         });
-    }
-
-    fn environment_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.locale;
-        let form = ConnectionForm::new(window, cx);
-        let path = self.connection_file.clone();
-        let details = cx.new(|_| EnvironmentDetails::default());
-        let fields = [
-            "fuzukue-client-environment-project",
-            "fuzukue-client-worker-model",
-            "fuzukue-client-owner-key-file",
-            "fuzukue-client-local-endpoint",
-            "fuzukue-client-wsl-distribution",
-            "fuzukue-client-wsl-user",
-            "fuzukue-client-ssh-address",
-            "fuzukue-client-environment-socket",
-        ];
-        let inputs = fields.map(|_| cx.new(|cx| InputState::new(window, cx)));
-        let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let state = details.read(cx);
-            let expanded = state.expanded;
-            let kind = state.kind;
-            let error = state.error.clone();
-            let active_fields: &[usize] = match kind {
-                None => &[],
-                Some(EnvironmentKind::ThisPc) => &[0, 1, 2, 3],
-                Some(EnvironmentKind::Wsl) => &[0, 1, 2, 4, 5, 7],
-                Some(EnvironmentKind::Address) => &[0, 1, 2, 6, 7],
-            };
-            let toggle = details.clone();
-            let select = details.clone();
-            let submit = details.clone();
-            let form_for_submit = form.clone();
-            let path = path.clone();
-            let inputs_for_submit = inputs.clone();
-            let view = view.clone();
-            dialog
-                .title(locale.text("fuzukue-client-add-environment"))
-                .w(px(460.))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(form.name_field(locale))
-                        .when(kind.is_none(), |body| body.child(form.address_field(locale)))
-                        .child(
-                            Button::new("development-environment-details")
-                                .ghost().small()
-                                .label(locale.text(if expanded {
-                                    "fuzukue-client-hide-environment-details"
-                                } else {
-                                    "fuzukue-client-environment-details"
-                                }))
-                                .on_click(move |_, _, cx| toggle.update(cx, |state, cx| {
-                                    state.expanded = !state.expanded;
-                                    state.kind = None;
-                                    state.error = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(expanded, |body| {
-                            body.child(div().text_sm().child(locale.text("fuzukue-client-worker-setup")))
-                                .child(h_flex().flex_wrap().gap_1().children(
-                                    ENVIRONMENT_KINDS.into_iter().map(|(option, id, label)| {
-                                        let select = select.clone();
-                                        Button::new(id).ghost().small()
-                                            .label(locale.text(label)).selected(kind == Some(option))
-                                            .on_click(move |_, _, cx| select.update(cx, |state, cx| {
-                                                state.kind = (state.kind != Some(option)).then_some(option);
-                                                state.error = None;
-                                                cx.notify();
-                                            }))
-                                    }),
-                                ))
-                        })
-                        .children(active_fields.iter().map(|&index| {
-                            v_flex().gap_1()
-                                .child(div().text_sm().child(locale.text(fields[index])))
-                                .child(Input::new(&inputs[index]))
-                        }))
-                        .children(error.map(|error| div().text_sm().text_color(cx.theme().danger).child(error))),
-                )
-                .footer(
-                    h_flex().justify_end().child(
-                        Button::new("confirm-development-environment")
-                            .primary()
-                            .label(locale.text("fuzukue-client-add"))
-                            .on_click(move |_, window, cx| {
-                                if let Some(kind) = kind {
-                                    let value = |index: usize| inputs_for_submit[index].read(cx).value().trim().to_owned();
-                                    let name = form_for_submit.name.read(cx).value().trim().to_owned();
-                                    if name.is_empty() || active_fields.iter().any(|&index| value(index).is_empty()) {
-                                        submit.update(cx, |state, cx| {
-                                            state.error = Some(locale.text("fuzukue-client-worker-fields-required").into());
-                                            cx.notify();
-                                        });
-                                        return;
-                                    }
-                                    let connection = match kind {
-                                        EnvironmentKind::ThisPc => EnvironmentConnection::ThisPc { endpoint: value(3) },
-                                        EnvironmentKind::Wsl => EnvironmentConnection::Wsl {
-                                            distro: value(4), user: value(5), socket: value(7),
-                                        },
-                                        EnvironmentKind::Address => EnvironmentConnection::Address {
-                                            address: value(6), socket: value(7),
-                                        },
-                                    };
-                                    let environment = DevelopmentEnvironment {
-                                        name, project: value(0), model: value(1), owner_key_file: value(2), connection,
-                                    };
-                                    let _ = view.update(cx, |this, cx| this.register_environment(environment, cx));
-                                } else if let Err(error) = form_for_submit.save(&path, locale, cx) {
-                                    submit.update(cx, |state, cx| {
-                                        state.error = Some(error);
-                                        cx.notify();
-                                    });
-                                    return;
-                                }
-                                window.close_dialog(cx);
-                            }),
-                    ),
-                )
-        });
-    }
-
-    fn register_environment(
-        &mut self,
-        environment: DevelopmentEnvironment,
-        cx: &mut Context<Self>,
-    ) {
-        let address = self.address;
-        cx.spawn(async move |view, cx| {
-            let response =
-                wire::command(address, &Request::AddDevelopmentEnvironment { environment }).await;
-            let _ = view.update(cx, |this, cx| {
-                this.document_error = Some(match response {
-                    Ok(Response::DevelopmentEnvironmentAdded) => {
-                        this.locale.text("fuzukue-client-environment-added").into()
-                    }
-                    Ok(response) => unexpected(response).to_string(),
-                    Err(error) => error.to_string(),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn pick_reference_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {

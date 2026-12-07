@@ -172,13 +172,11 @@ impl Toryo {
     }
 
     async fn call(&self, scope: &str, call: Value, reply: &str) -> Result<Value> {
-        // On Windows these calls copy and fingerprint the full working tree.
-        // Keep the connection deadline short while allowing that disk work to finish.
-        let copies_tree = self.management_directory.is_some()
-            && matches!(
-                call["op"].as_str(),
-                Some("observe_workspace" | "submit" | "develop")
-            );
+        // Snapshotting the selected folder can outlast a connection deadline.
+        let copies_tree = matches!(
+            call["op"].as_str(),
+            Some("observe_workspace" | "submit" | "develop")
+        );
         let mut session = timeout(DEADLINE, self.connect(scope, call))
             .await
             .context("Timed out connecting to Toryo")??;

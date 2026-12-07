@@ -16,6 +16,8 @@ pub(crate) struct Identity {
     pub(crate) common: PathBuf,
     root_key: EntryKey,
     common_key: EntryKey,
+    #[serde(default)]
+    pub(crate) plain_directory: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -90,12 +92,39 @@ fn identify_inner(input: &Path) -> Result<(PathBuf, Identity), Error> {
         root_key: EntryKey::of(fs::metadata(&root)?),
         common_key: EntryKey::of(fs::metadata(&common)?),
         common,
+        plain_directory: false,
+    };
+    Ok((root, identity))
+}
+
+pub(crate) fn identify_directory(input: &Path) -> Result<(PathBuf, Identity), Error> {
+    if !input.is_absolute() { return Err(Error::InvalidRoot); }
+    let root = input.canonicalize()?;
+    if let Ok(identity) = identify(&root) {
+        return Ok(identity);
+    }
+    if root.join(".git").symlink_metadata().is_ok() {
+        return Err(Error::InvalidRoot);
+    }
+    plain_identity(root)
+}
+
+fn plain_identity(root: PathBuf) -> Result<(PathBuf, Identity), Error> {
+    let metadata = fs::metadata(&root)?;
+    if !metadata.is_dir() { return Err(Error::InvalidRoot); }
+    let key = EntryKey::of(metadata);
+    let identity = Identity {
+        common: root.clone(), root_key: key.clone(), common_key: key, plain_directory: true,
     };
     Ok((root, identity))
 }
 
 pub(crate) fn verify(root: &Path, expected: &Identity) -> Result<(), Error> {
-    let (actual_root, actual) = identify(root)?;
+    let (actual_root, actual) = if expected.plain_directory {
+        plain_identity(root.canonicalize()?)?
+    } else {
+        identify(root)?
+    };
     if root != actual_root || expected != &actual {
         return Err(Error::InvalidRoot);
     }
@@ -131,6 +160,8 @@ pub(crate) fn command(root: &Path) -> Command {
         "core.hooksPath=/dev/null",
         "--literal-pathspecs",
     ]);
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     for (name, _) in
         std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
     {
@@ -236,58 +267,62 @@ pub(crate) fn capture(
     settings: &RunSettings,
     destination: &Path,
 ) -> Result<Capture, Error> {
-    capture_inner(root, settings, Some(destination))
+    capture_inner(root, settings, Some(destination), false)
 }
 
 /// Fingerprint the same eligible files without creating a temporary copy.
 #[cfg(any(windows, test))]
 pub(crate) fn fingerprint(root: &Path, settings: &RunSettings) -> Result<Capture, Error> {
-    capture_inner(root, settings, None)
+    capture_inner(root, settings, None, false)
+}
+
+pub(crate) fn capture_directory(root: &Path, settings: &RunSettings, destination: Option<&Path>) -> Result<Capture, Error> {
+    capture_inner(root, settings, destination, true)
 }
 
 fn capture_inner(
     root: &Path,
     settings: &RunSettings,
     destination: Option<&Path>,
+    plain_directory: bool,
 ) -> Result<Capture, Error> {
-    let base = base_commit(root)?;
-    let listed = git_bytes(
-        root,
-        &[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-    )?;
     let mut files = BTreeSet::new();
-    add_paths(&mut files, &listed)?;
-    if !settings.allowed_ignored_inputs.is_empty() {
-        let ignored = git(
-            root,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-                "--",
-            ],
-            &settings.allowed_ignored_inputs,
-        )?;
-        if !ignored.status.success() {
-            return Err(Error::InvalidRoot);
+    let mut subdirectories = BTreeSet::new();
+    let base = if plain_directory {
+        let mut directories = vec![PathBuf::new()];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(root.join(directory))? {
+                let entry = entry?;
+                let path = entry.path().strip_prefix(root).map_err(|_| Error::OutsideWorkspace)?.to_owned();
+                if !relative(&path) || excluded_input(settings, &path) || crate::build_copies::generated(&path) {
+                    continue;
+                }
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    subdirectories.insert(path.clone());
+                    directories.push(path);
+                } else if kind.is_file() {
+                    files.insert((path.as_os_str().as_encoded_bytes().to_vec(), path));
+                }
+            }
         }
-        add_paths(&mut files, &ignored.stdout)?;
-    }
-
+        None
+    } else {
+        git_capture_files(root, settings, &mut files)?
+    };
     #[cfg(windows)]
-    if let Some(destination) = destination {
+    if let Some(destination) = destination.filter(|_| !plain_directory) {
         return capture_parallel(root, settings, destination, base, files);
     }
 
     let mut digest = Sha256::new();
+    for directory in subdirectories {
+        let name = directory.as_os_str().as_encoded_bytes();
+        digest.update(b"directory\0");
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name);
+        if let Some(destination) = destination { fs::create_dir_all(destination.join(directory))?; }
+    }
     let mut stamps = Vec::new();
     for (name, path) in files {
         if excluded_input(settings, &path) || crate::build_copies::generated(&path) {
@@ -329,7 +364,7 @@ fn capture_inner(
         });
     }
 
-    if base != base_commit(root)? {
+    if !plain_directory && base != base_commit(root)? {
         return Err(Error::StaleVersion);
     }
     Ok(Capture {
@@ -339,6 +374,21 @@ fn capture_inner(
         },
         files: stamps,
     })
+}
+
+fn git_capture_files(root: &Path, settings: &RunSettings, files: &mut BTreeSet<(Vec<u8>, PathBuf)>) -> Result<Option<CommitId>, Error> {
+    let base = base_commit(root)?;
+    let listed = git_bytes(root, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
+    add_paths(files, &listed)?;
+    if !settings.allowed_ignored_inputs.is_empty() {
+        let ignored = git(
+            root, &["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"],
+            &settings.allowed_ignored_inputs,
+        )?;
+        if !ignored.status.success() { return Err(Error::InvalidRoot); }
+        add_paths(files, &ignored.stdout)?;
+    }
+    Ok(base)
 }
 
 // Copy independent files concurrently, then hash the actual copies in Git path order.

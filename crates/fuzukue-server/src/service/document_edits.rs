@@ -15,7 +15,21 @@ use serde_json::json;
 
 impl Server {
     pub(super) async fn document_request(&self, request: Request) -> Response {
+        use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
         match request {
+            Request::ListEnvironments => Response::DocumentRoots {
+                roots: self.settings.available_environments().await,
+            },
+            Request::ListEnvironmentFiles { toryo_id, path } => {
+                let _paths = self.document_paths.read().await;
+                let Some(route) = self.settings.host(&toryo_id) else {
+                    return error("toryo_unavailable", "The selected Toryo is unavailable");
+                };
+                match list_at(&route, ENVIRONMENT_DOCUMENT_ROOT, &path).await {
+                    Ok(entries) => registered_entries(&self.store, toryo_id, ENVIRONMENT_DOCUMENT_ROOT, path, entries),
+                    Err(response) => response,
+                }
+            }
             Request::ListDocumentRoots => Response::DocumentRoots {
                 roots: self.settings.workspaces().iter().map(|route| DocumentRoot {
                     toryo_id: route.host.clone(),
@@ -228,8 +242,12 @@ impl Server {
 }
 
 async fn list_folder(route: &Toryo, relative_path: &str) -> Result<Vec<FileEntry>, Response> {
+    list_at(route, &route.project_workspace, relative_path).await
+}
+
+async fn list_at(route: &Toryo, workspace: &str, relative_path: &str) -> Result<Vec<FileEntry>, Response> {
     let value = route.agent(json!({
-        "op": "list_files", "workspace": route.project_workspace, "relative_path": relative_path,
+        "op": "list_files", "workspace": workspace, "relative_path": relative_path,
     }), "file_entries").await.map_err(|_| {
         error("toryo_unavailable", "Toryo could not list this folder")
     })?;

@@ -199,6 +199,33 @@ fn result(core: &ToryoCore, job: &JobId) -> JobResult {
 }
 
 #[test]
+fn environment_directory_jobs_use_isolated_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, received) = core(&dir.path().join("management"));
+    for (index, name) in ["plain folder", "unregistered repository"].into_iter().enumerate() {
+        let path = dir.path().join(name);
+        if index == 0 {
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("source.txt"), "original").unwrap();
+        } else {
+            repo(&path);
+        }
+        let workspace = core.open_directory(&owner(), &path, false, None).unwrap();
+        assert_eq!(workspace.root, path.canonicalize().unwrap());
+        assert_eq!(workspace.id, core.open_directory(&owner(), &path, false, None).unwrap().id);
+        let snapshot = core.observe_workspace(&owner(), &workspace.id).unwrap();
+        let job = submit(&core, &workspace.id, &snapshot, name, Mode::Writable, Placement::Auto);
+        let started = received.recv_timeout(WAIT).unwrap();
+        assert_eq!(started.input, "original");
+        assert_eq!(started.job, job);
+        started.finish.send(RunOutcome::Exit(0)).unwrap();
+        assert_eq!(result(&core, &job).end, JobEnd::Exit(0));
+        assert_eq!(fs::read_to_string(path.join("source.txt")).unwrap(), "original");
+        assert!(!path.join("saved.txt").exists());
+    }
+}
+
+#[test]
 fn network_permissions_default_off_for_new_and_legacy_workspaces() {
     let dir = tempfile::tempdir().unwrap();
     let management = dir.path().join("management");

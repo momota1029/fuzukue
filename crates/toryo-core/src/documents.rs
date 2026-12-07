@@ -44,7 +44,14 @@ impl ToryoCore {
     pub fn git_history(
         &self, actor: &ActorId, workspace: &WorkspaceId, skip: usize, head: Option<&str>,
     ) -> Result<(Vec<fuzukue_server_protocol::HistoryCommit>, Option<String>), Error> {
-        let root = self.document_root(actor, workspace)?;
+        self.git_history_at(actor, Some(workspace), None, skip, head)
+    }
+
+    pub(crate) fn git_history_at(
+        &self, actor: &ActorId, workspace: Option<&WorkspaceId>, directory: Option<&str>,
+        skip: usize, head: Option<&str>,
+    ) -> Result<(Vec<fuzukue_server_protocol::HistoryCommit>, Option<String>), Error> {
+        let root = self.source_root(actor, workspace, directory)?;
         let remote = git::read_command(&root).args(["remote", "get-url", "origin"]).output()?;
         let github = remote.status.success().then(|| String::from_utf8_lossy(&remote.stdout))
             .and_then(|remote| github_url(remote.trim()));
@@ -76,12 +83,14 @@ impl ToryoCore {
         workspace: &WorkspaceId,
         relative_path: &str,
     ) -> Result<DocumentSnapshot, Error> {
-        let root = self.document_root(actor, workspace)?;
-        read_snapshot(&document_path(&root, relative_path)?)
+        read_snapshot(&self.resolve_document_path(actor, workspace, relative_path)?)
     }
 
     /// List immediate entries of a directory in the actor's registered workspace.
     pub fn list_files(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<Vec<FileEntry>, Error> {
+        if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            return list_native_files(relative_path);
+        }
         let root = self.document_root(actor, workspace)?;
         let dir = if relative_path.is_empty() { root.clone() } else { document_path(&root, relative_path)? };
         let mut entries = Vec::new();
@@ -100,8 +109,7 @@ impl ToryoCore {
 
     /// Read a bounded base64 chunk with a revision of the entire file.
     pub fn read_file_chunk(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str, offset: u64) -> Result<FileChunk, Error> {
-        let root = self.document_root(actor, workspace)?;
-        let path = document_path(&root, relative_path)?;
+        let path = self.resolve_document_path(actor, workspace, relative_path)?;
         if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
         let media_type = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
             "pdf" => "application/pdf", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg",
@@ -116,6 +124,22 @@ impl ToryoCore {
             size: bytes.len() as u64, offset, data: STANDARD.encode(&bytes[start..end]) })
     }
 
+    fn source_root(&self, actor: &ActorId, workspace: Option<&WorkspaceId>, directory: Option<&str>) -> Result<PathBuf, Error> {
+        if let Some(directory) = directory {
+            let root = native_path(directory)?;
+            return root.is_dir().then_some(root).ok_or(Error::InvalidRoot);
+        }
+        self.document_root(actor, workspace.ok_or(Error::InvalidRoot)?)
+    }
+
+    fn resolve_document_path(&self, actor: &ActorId, workspace: &WorkspaceId, path: &str) -> Result<PathBuf, Error> {
+        if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            native_path(path)
+        } else {
+            document_path(&self.document_root(actor, workspace)?, path)
+        }
+    }
+
     fn document_root(&self, actor: &ActorId, workspace: &WorkspaceId) -> Result<PathBuf, Error> {
         let (root, identity) = {
             let runtime = self.inner.lock()?;
@@ -125,6 +149,52 @@ impl ToryoCore {
         git::verify(&root, &identity)?;
         Ok(root)
     }
+}
+
+fn native_path(path: &str) -> Result<PathBuf, Error> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(Error::InvalidInput);
+    }
+    path.canonicalize().map_err(read_error)
+}
+
+fn home_directory() -> Result<PathBuf, Error> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable).map(PathBuf::from).ok_or(Error::Unavailable)
+}
+
+pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
+    let path = if path.is_empty() { home_directory()? } else { native_path(path)? };
+    let entry = |path: PathBuf, is_directory| -> Option<FileEntry> {
+        let name = path.file_name()?.to_str()?.to_owned();
+        let display = path.to_str()?;
+        #[cfg(not(windows))]
+        let relative_path = display.to_owned();
+        #[cfg(windows)]
+        let relative_path = if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+            format!("//{}", unc.replace('\\', "/"))
+        } else {
+            display.strip_prefix(r"\\?\").unwrap_or(display).replace('\\', "/")
+        };
+        Some(FileEntry { name, relative_path, is_directory, document_id: None })
+    };
+    let kind = fs::metadata(&path).map_err(read_error)?;
+    if kind.is_file() {
+        return Ok(entry(path, false).into_iter().collect());
+    }
+    let mut entries = Vec::new();
+    for item in fs::read_dir(path).map_err(read_error)? {
+        let item = item.map_err(read_error)?;
+        if let Ok(kind) = fs::metadata(item.path()) {
+            if kind.is_dir() || kind.is_file() {
+                let path = if kind.is_file() { item.path().canonicalize().map_err(read_error)? } else { item.path() };
+                entries.extend(entry(path, kind.is_dir()));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
 }
 
 fn relative_document_path(relative_path: &str) -> Result<&Path, Error> {

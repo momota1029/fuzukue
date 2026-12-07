@@ -36,7 +36,7 @@ impl ToryoCore {
         {
             return Err(Error::InvalidRoot);
         }
-        for entry in runtime.state.workspaces.values() {
+        for entry in runtime.state.workspaces.values().filter(|entry| !entry.per_request) {
             if git::overlaps(&entry.workspace.root, &root) {
                 return Err(Error::RootOverlap);
             }
@@ -69,6 +69,7 @@ impl ToryoCore {
                 workspace: workspace.clone(),
                 owner: actor.clone(),
                 identity,
+                per_request: false,
                 opened_with: None,
                 approvals: Vec::new(),
                 pending_interruptions: Vec::new(),
@@ -85,6 +86,86 @@ impl ToryoCore {
         );
         self.inner.commit(&mut runtime, state)?;
         Ok(receipt.workspace())
+    }
+
+    /// Select a directory for job input without requiring a project registration.
+    /// The internal workspace owns the pinned input, slots, and durable job state.
+    /// An owner-selected approval source only applies to an identical host and runner policy.
+    pub fn open_directory(
+        &self, actor: &ActorId, path: &Path, allow_network: bool, approval_workspace: Option<&WorkspaceId>,
+    ) -> Result<Workspace, Error> {
+        let (root, identity) = git::identify_directory(path)?;
+        if [&root, &identity.common].into_iter().any(|path| path.starts_with(&self.inner.store.root)) {
+            return Err(Error::InvalidRoot);
+        }
+        let mut runtime = self.inner.lock()?;
+        if runtime.shutting_down { return Err(Error::Unavailable); }
+        let matching = |entry: &&WorkspaceEntry| {
+            &entry.owner == actor && entry.workspace.root == root && entry.identity == identity
+        };
+        if let Some(entry) = runtime.state.workspaces.values().filter(matching).find(|entry| {
+            entry.workspace.settings.allow_network == allow_network
+                && (entry.per_request || entry.workspace.state == WorkspaceState::Open)
+        }) {
+            if entry.workspace.state == WorkspaceState::Open {
+                return Ok(entry.workspace.clone());
+            }
+            let id = entry.workspace.id.clone();
+            drop(runtime);
+            return self.reopen_directory(actor, &id);
+        }
+        let mut settings = runtime.state.workspaces.values().find(matching)
+            .map(|entry| entry.workspace.settings.clone()).unwrap_or_default();
+        settings.allow_network = allow_network;
+        if let Ok(relative) = self.inner.store.root.strip_prefix(&root) {
+            settings.excluded_inputs.push(relative.into());
+        }
+        let mut state = runtime.state.clone();
+        let workspace = Workspace {
+            id: WorkspaceId(state.allocate("workspace")),
+            repo: RepoId(state.allocate("repo")),
+            root,
+            settings,
+            state: WorkspaceState::Closed,
+        };
+        let slots = (0..workspace.settings.slots.get()).map(|_| Slot {
+            reference: SlotRef { id: SlotId(state.allocate("slot")), generation: 0 },
+            ws: workspace.id.clone(),
+            state: SlotState::Idle,
+        }).collect();
+        let mut entry = WorkspaceEntry {
+            workspace: workspace.clone(), owner: actor.clone(), identity, per_request: true,
+            opened_with: None,
+            approvals: Vec::new(), pending_interruptions: Vec::new(), slots,
+        };
+        if let Some(id) = approval_workspace {
+            let approved = runtime.state.workspace(actor, id)?;
+            for mode in [Mode::ReadOnly, Mode::Writable] {
+                let previous = self.inner.workspace_execution(approved, mode);
+                let next = self.inner.workspace_execution(&entry, mode);
+                let mut comparable = previous.policy;
+                comparable.workspace = workspace.id.clone();
+                if previous.approved && comparable == next.policy {
+                    entry.approvals.push(next.policy);
+                }
+            }
+        }
+        self.validate_open(&entry)?;
+        state.workspaces.insert(workspace.id.clone(), entry);
+        self.inner.commit(&mut runtime, state)?;
+        drop(runtime);
+        self.reopen_directory(actor, &workspace.id)
+    }
+
+    pub(crate) fn reopen_directory(&self, actor: &ActorId, id: &WorkspaceId) -> Result<Workspace, Error> {
+        let request = RequestId(format!("open-directory:{:032x}", rand::random::<u128>()));
+        self.open_workspace(actor, &request, id)?;
+        let workspace = self.get_workspace(actor, id)?;
+        match workspace.state {
+            WorkspaceState::Open => Ok(workspace),
+            WorkspaceState::RecoveryRequired => Err(Error::RecoveryRequired),
+            _ => Err(Error::Unavailable),
+        }
     }
 
     /// Look up a workspace owned by the actor.

@@ -3,7 +3,7 @@
 mod claude;
 mod codex;
 pub(crate) mod memory;
-mod source;
+pub(crate) mod source;
 
 pub(crate) use source::INSTRUCTIONS as SOURCE_INSTRUCTIONS;
 

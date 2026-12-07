@@ -11,7 +11,7 @@ use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{document_browser::list_folder, unexpected, wire};
+use super::{document_browser::{list_environment_files, list_folder}, unexpected, wire};
 
 pub(super) fn recovery_notice(locale: Locale, key: &str, notice: DocumentRecoveryNotice) -> String {
     let mut args = FluentArgs::new();
@@ -103,9 +103,12 @@ impl DocumentFile {
             .relative_path
             .rsplit_once('/')
             .map_or("", |(folder, _)| folder);
-        let id = list_folder(address, &locator.toryo_id, folder)
-            .await?
-            .into_iter()
+        let entries = if locator.root_id == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            list_environment_files(address, &locator.toryo_id, &locator.relative_path).await?
+        } else {
+            list_folder(address, &locator.toryo_id, folder).await?
+        };
+        let id = entries.into_iter()
             .find(|entry| entry.relative_path == locator.relative_path)
             .and_then(|entry| entry.document_id)
             .with_context(|| locator.relative_path.clone())?;

@@ -58,16 +58,19 @@ start_worker() {
     mkdir -p "$state/tmp"
     exec 9>"$state/worker.lock"
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
-    if [[ -f $state/workspace-repository ]]; then
-        [[ $(<"$state/workspace-repository") == "$repo" ]] ||
-            { echo 'The Windows profile and WSL workspace enrollment disagree.' >&2; return 1; }
-        local repository_key
-        repository_key=$(printf %s "$repo" | sha256sum)
-        management="$state/toryo-workspaces/${repository_key%% *}"
-    fi
-    if ! $local_workspace; then
-        check_checkout
-        git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
+    # Preserve the existing Toryo journal when migrating a previously enrolled checkout.
+    local saved_management="$state/environment-management"
+    if [[ -f $saved_management ]]; then
+        IFS= read -r management <"$saved_management"
+    else
+        if [[ -f $state/workspace-repository ]]; then
+            local repository_key
+            repository_key=$(printf %s "$(<"$state/workspace-repository")" | sha256sum)
+            local previous="$state/toryo-workspaces/${repository_key%% *}"
+            if [[ -d $previous ]]; then management=$previous; fi
+        fi
+        printf '%s\n' "$management" >"$saved_management.new"
+        mv -- "$saved_management.new" "$saved_management"
     fi
     rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" \
         "$state/start-client" "$state/client-ready" "$state/toryo.endpoint" "$socket" "$key"
@@ -98,51 +101,66 @@ start_worker() {
     read -r endpoint <"$state/toryo.endpoint"
     [[ -S $endpoint ]] || { echo 'Toryo did not publish a socket' >&2; return 1; }
     ln -s -- "$endpoint" "$socket"
+    ln -sfn -- "$bin/toryo-server" "$state/environment-bridge"
 
-    if [[ -f $state/workspace-id ]]; then
-        read -r workspace <"$state/workspace-id"
-    else
-        registered=$(jq -nc --argjson root "$(printf %s "$repo" | od -An -tu1 -v |
-            jq -Rs '[splits("\\s+") | select(length > 0) | tonumber]')" \
-            '{op:"register_workspace",request:"dogfood-register",root:$root,settings:{slots:1,allowed_ignored_inputs:[]}}' |
-            call_toryo owner)
-        workspace=$(jq -er '.accepted.id' <<<"$registered")
-        printf '%s\n' "$workspace" >"$state/workspace-id.new"
-        mv -- "$state/workspace-id.new" "$state/workspace-id"
-    fi
-    jq -nc --arg workspace "$workspace" '{op:"workspace_execution",workspace:$workspace,mode:"Writable"}' |
-        call_toryo owner | jq -e '.approval_required == false and .policy.unavailable == null' >/dev/null ||
-        { echo 'Dogfood requires a working Bubblewrap runner' >&2; return 1; }
-    workspace_state=$(jq -nc --arg workspace "$workspace" '{op:"get_workspace",workspace:$workspace}' |
-        call_toryo owner | jq -er '.state')
-    if [[ $workspace_state != Open ]]; then
-        jq -nc --arg workspace "$workspace" --arg request "dogfood-open-$run_id" \
-            '{op:"open_workspace",workspace:$workspace,request:$request}' | call_toryo owner >/dev/null
-    fi
-
-    local repo_hash cargo_cache destination
-    # Toryo keys shared builds by the bytes of the canonical repository path.
-    repo_hash=$(realpath --zero -- "$repo" | tr -d '\000' | sha256sum)
-    cargo_cache="$management/build-cache/repo-${repo_hash%% *}/cargo"
-    # Seed the public crates.io cache and the Git source pinned in Cargo.lock.
-    for kind in cache index; do
-        mkdir -p "$cargo_cache/registry/$kind"
-        for source in "$HOME/.cargo/registry/$kind"/index.crates.io-*; do
-            if [[ -d $source ]]; then cp -au -- "$source" "$cargo_cache/registry/$kind/"; fi
-        done
-    done
-    mkdir -p "$cargo_cache/git/db"
-    for source in "$HOME/.cargo/git/db"/tojihimo-*; do
-        [[ -d $source ]] || continue
-        destination="$cargo_cache/git/db/${source##*/}"
-        if [[ -d $destination ]]; then
-            git -C "$destination" fetch --quiet "$source" '+refs/*:refs/*'
-        else
-            git clone --quiet --mirror --no-hardlinks "$source" "$destination"
+    open_default_workspace() {
+        if [[ -f $state/workspace-repository && $(<"$state/workspace-repository") != "$repo" ]]; then
+            return 1
         fi
-    done
+        if ! $local_workspace; then
+            check_checkout && git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target" || return 1
+        fi
+        if [[ -f $state/workspace-id ]]; then
+            read -r workspace <"$state/workspace-id" || return 1
+        else
+            registered=$(jq -nc --argjson root "$(printf %s "$repo" | od -An -tu1 -v |
+                jq -Rs '[splits("\\s+") | select(length > 0) | tonumber]')" \
+                '{op:"register_workspace",request:"dogfood-register",root:$root,settings:{slots:1,allowed_ignored_inputs:[]}}' |
+                call_toryo owner) || return 1
+            workspace=$(jq -er '.accepted.id' <<<"$registered") || return 1
+            printf '%s\n' "$workspace" >"$state/workspace-id.new" || return 1
+            mv -- "$state/workspace-id.new" "$state/workspace-id" || return 1
+        fi
+        jq -nc --arg workspace "$workspace" '{op:"workspace_execution",workspace:$workspace,mode:"Writable"}' |
+            call_toryo owner | jq -e '.approval_required == false and .policy.unavailable == null' >/dev/null ||
+            { echo 'Dogfood requires a working Bubblewrap runner' >&2; return 1; }
+        workspace_state=$(jq -nc --arg workspace "$workspace" '{op:"get_workspace",workspace:$workspace}' |
+            call_toryo owner | jq -er '.state') || return 1
+        if [[ $workspace_state != Open ]]; then
+            jq -nc --arg workspace "$workspace" --arg request "dogfood-open-$run_id" \
+                '{op:"open_workspace",workspace:$workspace,request:$request}' | call_toryo owner >/dev/null || return 1
+        fi
+    }
+
+    if ! open_default_workspace; then
+        echo 'The default WSL project is unavailable. Toryo can still open paths on this host.' >&2
+        workspace=
+    fi
+    if [[ -n $workspace ]]; then
+        local repo_hash cargo_cache destination
+        # Toryo keys shared builds by the bytes of the canonical repository path.
+        repo_hash=$(realpath --zero -- "$repo" | tr -d '\000' | sha256sum)
+        cargo_cache="$management/build-cache/repo-${repo_hash%% *}/cargo"
+        # Seed the public crates.io cache and the Git source pinned in Cargo.lock.
+        for kind in cache index; do
+            mkdir -p "$cargo_cache/registry/$kind"
+            for source in "$HOME/.cargo/registry/$kind"/index.crates.io-*; do
+                if [[ -d $source ]]; then cp -au -- "$source" "$cargo_cache/registry/$kind/"; fi
+            done
+        done
+        mkdir -p "$cargo_cache/git/db"
+        for source in "$HOME/.cargo/git/db"/tojihimo-*; do
+            [[ -d $source ]] || continue
+            destination="$cargo_cache/git/db/${source##*/}"
+            if [[ -d $destination ]]; then
+                git -C "$destination" fetch --quiet "$source" '+refs/*:refs/*'
+            else
+                git clone --quiet --mirror --no-hardlinks "$source" "$destination"
+            fi
+        done
+    fi
     jq -n --arg run "$run_id" --arg workspace "$workspace" --arg bridge "$bin/toryo-server" \
-        --slurpfile test "$test_file" '{run:$run,workspace:$workspace,bridge:$bridge,test:$test[0]}' >"$state/ready.json.new"
+        --slurpfile test "$test_file" '{run:$run,workspace:$workspace,bridge:$bridge,test:(if $workspace != "" then $test[0] else null end)}' >"$state/ready.json.new"
     mv -- "$state/ready.json.new" "$state/ready.json"
     while [[ ! -e $state/stop-worker ]]; do
         if [[ -n $client_address && -z $client && -f $state/start-client ]]; then

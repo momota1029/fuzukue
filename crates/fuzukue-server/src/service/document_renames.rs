@@ -4,7 +4,7 @@ use crate::{
     settings::Toryo,
     store::document_renames::{DocumentRename, RenameAdmission, RENAMED, UNCONFIRMED},
 };
-use fuzukue_server_protocol::{DocumentLocator, Response};
+use fuzukue_server_protocol::{is_environment_path, DocumentLocator, Response, ENVIRONMENT_DOCUMENT_ROOT};
 use serde_json::json;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -19,7 +19,7 @@ impl Server {
         expected_revision: &str,
     ) -> Response {
         if !valid_request_id(operation_id)
-            || !valid_relative_path(destination)
+            || !(valid_relative_path(destination) || is_environment_path(destination))
             || expected_revision.is_empty()
         {
             return error(
@@ -36,7 +36,14 @@ impl Server {
             operation_id,
             destination,
             expected_revision,
-            |locator| self.rename_route(locator).is_some(),
+            |locator| {
+                let valid = if locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+                    is_environment_path(destination)
+                } else {
+                    valid_relative_path(destination)
+                };
+                valid && self.rename_route(locator).is_some()
+            },
         ) {
             Ok(RenameAdmission::Recorded(rename)) => rename,
             Ok(RenameAdmission::Missing) => return missing_document(),
@@ -116,7 +123,7 @@ impl Server {
     fn rename_route(&self, locator: &DocumentLocator) -> Option<Toryo> {
         self.settings
             .host(&locator.toryo_id)
-            .filter(|route| route.project_workspace == locator.root_id)
+            .filter(|route| locator.root_id == ENVIRONMENT_DOCUMENT_ROOT || route.project_workspace == locator.root_id)
     }
 }
 

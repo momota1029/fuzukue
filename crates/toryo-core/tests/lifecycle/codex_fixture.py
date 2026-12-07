@@ -107,7 +107,10 @@ for line in sys.stdin:
             else:
                 report_instruction, host_instructions = instructions.split("\n\n", 1)
                 assert report_instruction.startswith("Call report_milestone")
-                assert host_instructions == expected_instructions
+                if host_instructions.startswith("You are the project worker."):
+                    assert "Selected skill snapshots" in host_instructions
+                else:
+                    assert host_instructions == expected_instructions
             fast_models = {"fixture-fast", "fast-bad-echo"}
             expected_tier = "priority" if params["model"] in fast_models else "default"
             assert params["serviceTier"] == expected_tier
@@ -188,7 +191,7 @@ for line in sys.stdin:
                     assert sandbox == "workspace-write" and scoped
                     pathlib.Path("recovery-evidence").write_text("interrupted work")
                 notify("item/agentMessage/delta", turnId="turn", delta="waiting")
-            elif text == "report integration result":
+            elif text == "report integration result" or text.startswith('{"command":"check environment fixture",'):
                 import urllib.request
                 pathlib.Path("candidate.txt").write_text("worker change")
                 headers = servers["toryo"]["http_headers"] | {"Content-Type": "application/json"}

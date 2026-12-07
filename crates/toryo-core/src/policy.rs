@@ -229,12 +229,12 @@ fn control(name: &str, applied: bool, description: &str, limitation: &str) -> Co
 }
 
 #[cfg(windows)]
-fn host_identity() -> Option<String> {
+pub(crate) fn host_identity() -> Option<String> {
     crate::windows::host_identity().ok()
 }
 
 #[cfg(unix)]
-fn host_identity() -> Option<String> {
+pub(crate) fn host_identity() -> Option<String> {
     let mut name = [0u8; 256];
     // The buffer is large enough for the platform hostname and is valid for this call.
     if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {

@@ -115,7 +115,15 @@ impl Client {
                 .detach();
                 self.reference_roots = None;
                 self.reference_roots_task = Some(cx.spawn(async move |view, cx| {
-                    let roots = super::document_browser::document_roots(address).await;
+                    use super::document_browser::{document_roots, legacy_document_roots};
+                    let mut roots = document_roots(address).await;
+                    if let (Ok(roots), Ok(legacy)) = (&mut roots, legacy_document_roots(address).await) {
+                        for root in legacy {
+                            if !roots.iter().any(|candidate| candidate.toryo_id == root.toryo_id && candidate.root_id == root.root_id) {
+                                roots.push(root);
+                            }
+                        }
+                    }
                     let _ = view.update(cx, |this, cx| {
                         this.reference_roots = Some(roots.map_err(|error| error.to_string()));
                         this.reference_roots_task = None;

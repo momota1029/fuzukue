@@ -131,6 +131,7 @@ pub enum Request {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Authenticated,
+    EnvironmentReady(Option<String>),
     HelloAck(HelloAck),
     IncompatibleVersion(String),
     CursorExpired(ReplaySnapshot),

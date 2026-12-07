@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::{
     collections::HashSet,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -39,6 +39,8 @@ mod document_renames;
 
 #[cfg(test)]
 mod document_tests;
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod environment_tests;
 #[cfg(test)]
 mod protocol_tests;
 #[cfg(test)]
@@ -603,9 +605,12 @@ impl Server {
                     send(&mut output, response).await?;
                 }
                 Ok(Request::AddReferenceFolder { folder }) => {
-                    let response = match self.document_request(Request::ListFiles {
-                        toryo_id: folder.toryo_id.clone(), relative_path: folder.path.clone(),
-                    }).await {
+                    let request = if fuzukue_server_protocol::is_environment_path(&folder.path) {
+                        Request::ListEnvironmentFiles { toryo_id: folder.toryo_id.clone(), path: folder.path.clone() }
+                    } else {
+                        Request::ListFiles { toryo_id: folder.toryo_id.clone(), relative_path: folder.path.clone() }
+                    };
+                    let response = match self.document_request(request).await {
                         Response::FileEntries { .. } => match self.store.add_reference_folder(&folder)
                             .and_then(|_| self.store.reference_folders()) {
                             Ok(folders) => Response::ReferenceFolders { folders },
@@ -631,7 +636,7 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
-                Ok(request @ (Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
@@ -947,7 +952,7 @@ impl Server {
             }
             Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
-            | Request::ListDocumentRoots | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }
@@ -1269,9 +1274,19 @@ pub struct FixtureEditorTabs {
 }
 
 struct FixtureDocumentRoot {
+    root: PathBuf,
     core: toryo_core::ToryoCore,
     actor: toryo_core::ActorId,
     workspace: toryo_core::WorkspaceId,
+}
+
+impl FixtureDocumentRoot {
+    fn relative_path(&self, path: &str) -> Option<String> {
+        if path.is_empty() { return Some(String::new()); }
+        let relative = Path::new(path).strip_prefix(&self.root).ok()?.to_str()?;
+        let relative = if cfg!(windows) { relative.replace('\\', "/") } else { relative.into() };
+        (relative.is_empty() || valid_relative_path(&relative)).then_some(relative)
+    }
 }
 
 impl FixtureEditorTabs {
@@ -1289,7 +1304,7 @@ impl FixtureEditorTabs {
         let workspace = core.register_workspace(
             &actor, &RequestId("fixture-files".into()), root, RunSettings::default(),
         )?.accepted.id;
-        self.files = Some(FixtureDocumentRoot { core, actor, workspace });
+        self.files = Some(FixtureDocumentRoot { root: root.canonicalize()?, core, actor, workspace });
         Ok(self)
     }
 
@@ -1351,13 +1366,28 @@ impl FixtureEditorTabs {
         };
         let unavailable = || error("toryo_unavailable", "Fixture Toryo folder is unavailable");
         let response = match request {
-            Request::ListDocumentRoots => Response::DocumentRoots {
+            Request::ListDocumentRoots | Request::ListEnvironments => Response::DocumentRoots {
                 roots: self.files.iter().map(|_| fuzukue_server_protocol::DocumentRoot {
                     toryo_id: TORYO.into(),
-                    root_id: ROOT.into(),
-                    name: "Research workspace".into(),
+                    root_id: if matches!(request, Request::ListEnvironments) {
+                        fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT.into()
+                    } else { ROOT.into() },
+                    name: "Research environment".into(),
                 }).collect(),
             },
+            Request::ListEnvironmentFiles { toryo_id, path } if toryo_id == TORYO => {
+                let Some(files) = &self.files else { return Ok(Some(unavailable())); };
+                let Some(relative) = files.relative_path(path) else { return Ok(Some(unavailable())); };
+                match list(&relative) {
+                    Some(mut entries) => {
+                        for entry in &mut entries {
+                            entry.relative_path = files.root.join(&entry.relative_path).to_string_lossy().into_owned();
+                        }
+                        registered_entries(&self.store, toryo_id.clone(), fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT, path.clone(), entries)
+                    }
+                    None => unavailable(),
+                }
+            }
             Request::ListFiles { toryo_id, relative_path } if toryo_id == TORYO => {
                 match list(relative_path.as_str()) {
                     Some(entries) => registered_entries(&self.store, toryo_id.clone(), ROOT, relative_path.clone(), entries),
@@ -1424,8 +1454,14 @@ impl FixtureEditorTabs {
         let Some(files) = &self.files else { return Ok(None) };
         Ok(self.store.document(id)?.and_then(|document| {
             let locator = document.locator;
-            (locator.toryo_id == "fixture-toryo" && locator.root_id == "documents")
-                .then_some((files, locator.relative_path))
+            if locator.toryo_id != "fixture-toryo" { return None; }
+            match locator.root_id.as_str() {
+                "documents" => Some((files, locator.relative_path)),
+                fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT => {
+                    files.relative_path(&locator.relative_path).map(|path| (files, path))
+                }
+                _ => None,
+            }
         }))
     }
 
@@ -1469,7 +1505,11 @@ fn valid_locator(locator: &DocumentLocator) -> bool {
         && !locator.toryo_id.contains('\0')
         && !locator.root_id.trim().is_empty()
         && !locator.root_id.contains('\0')
-        && valid_relative_path(&locator.relative_path)
+        && if locator.root_id == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            fuzukue_server_protocol::is_environment_path(&locator.relative_path)
+        } else {
+            valid_relative_path(&locator.relative_path)
+        }
 }
 
 fn valid_relative_path(path: &str) -> bool {

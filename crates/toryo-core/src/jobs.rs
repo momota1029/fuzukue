@@ -402,14 +402,33 @@ fn read_bytes(mut file: File, range: ByteRange) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
+fn capture_workspace(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Capture, Error> {
+    let workspace = &entry.workspace;
+    if entry.identity.plain_directory {
+        git::capture_directory(&workspace.root, &workspace.settings, Some(destination))
+    } else {
+        git::capture(&workspace.root, &workspace.settings, destination)
+    }
+}
+
+#[cfg(windows)]
+fn fingerprint_workspace(entry: &WorkspaceEntry) -> Result<git::Capture, Error> {
+    let workspace = &entry.workspace;
+    if entry.identity.plain_directory {
+        git::capture_directory(&workspace.root, &workspace.settings, None)
+    } else {
+        git::fingerprint(&workspace.root, &workspace.settings)
+    }
+}
+
 // Observation retains only the fingerprint, so Windows need not create a copy.
 #[cfg(windows)]
 fn observe(entry: &WorkspaceEntry) -> Result<git::Fingerprint, Error> {
     let workspace = &entry.workspace;
     for _ in 0..3 {
         git::verify(&workspace.root, &entry.identity)?;
-        let first = git::fingerprint(&workspace.root, &workspace.settings);
-        let second = git::fingerprint(&workspace.root, &workspace.settings);
+        let first = fingerprint_workspace(entry);
+        let second = fingerprint_workspace(entry);
         git::verify(&workspace.root, &entry.identity)?;
         match (first, second) {
             (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
@@ -439,10 +458,10 @@ fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprin
         fs::create_dir(&probe)?;
         git::verify(&workspace.root, &entry.identity)?;
         #[cfg(not(windows))]
-        let first = git::capture(&workspace.root, &workspace.settings, &probe);
+        let first = capture_workspace(entry, &probe);
         #[cfg(windows)]
-        let first = git::fingerprint(&workspace.root, &workspace.settings);
-        let second = git::capture(&workspace.root, &workspace.settings, destination);
+        let first = fingerprint_workspace(entry);
+        let second = capture_workspace(entry, destination);
         git::verify(&workspace.root, &entry.identity)?;
         match (first, second) {
             (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
@@ -914,7 +933,9 @@ impl Inner {
 
         let mut git = None;
         let mut changed = None;
-        if end == JobEnd::Exit(0) && output_saved && entry.agent.is_some() {
+        if end == JobEnd::Exit(0) && output_saved && entry.agent.is_some()
+            && !runtime.state.workspaces[&entry.job.ws].identity.plain_directory
+        {
             match git_result::publish(&runtime.state.workspaces[&entry.job.ws], &entry, &directory)
             {
                 Ok((result, has_changes)) => {
