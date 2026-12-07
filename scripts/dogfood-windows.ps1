@@ -127,7 +127,10 @@ function Start-LoggedProcess($Executable, $Arguments, $Label, $WorkingDirectory)
     if ($Label -ne 'client') {
         $options.WindowStyle = 'Hidden'
     }
-    Start-Process $Executable @options
+    $process = Start-Process $Executable @options
+    # Windows PowerShell needs an open handle to read the exit code after a drain.
+    $null = $process.Handle
+    $process
 }
 
 function Stop-LoggedProcess($Process) {
