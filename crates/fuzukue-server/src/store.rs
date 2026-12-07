@@ -4,7 +4,10 @@ use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::{path::Path, sync::Mutex};
-use fuzukue_server_protocol::{Attachment, Event, EventBody, Pending, PermissionMode, PromptKind, Thread, ThreadSummary};
+use fuzukue_server_protocol::{
+    Attachment, ConversationBackend, ConversationModelSelection, Event, EventBody, Pending,
+    PermissionMode, PromptKind, Thread, ThreadSummary,
+};
 
 mod attachments;
 mod history_pages;
@@ -17,7 +20,23 @@ pub(crate) use jobs::{DocumentPublication, WorkerJob, WorkerOutcome};
 pub(crate) mod memory;
 pub(crate) mod todos;
 
+const SCHEMA_VERSION: u32 = 17;
+
 pub struct Store(Mutex<Connection>);
+
+fn model_backend(runtime: Option<&str>) -> Option<ConversationBackend> {
+    match runtime {
+        Some("codex") => Some(ConversationBackend::Codex),
+        Some("claude") => Some(ConversationBackend::Claude),
+        _ => None,
+    }
+}
+
+pub(crate) fn valid_model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/' | b'[' | b']')
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversation {
@@ -150,8 +169,8 @@ impl Store {
                     PRAGMA user_version = 1;",
                 )?;
             }
-            (APPLICATION_ID, 1..=history_pages::SCHEMA_VERSION) => {
-                if version < history_pages::SCHEMA_VERSION {
+            (APPLICATION_ID, 1..=SCHEMA_VERSION) => {
+                if version < SCHEMA_VERSION {
                     back_up_before_migration(path, version)?;
                 }
             }
@@ -261,12 +280,26 @@ impl Store {
         if version < history_pages::SCHEMA_VERSION {
             history_pages::migrate(&tx)?;
         }
+        if version < SCHEMA_VERSION {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_conversations') WHERE name = 'resumable')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
+                tx.execute_batch(
+                    "ALTER TABLE conversation_models ADD COLUMN backend TEXT;
+                     ALTER TABLE conversation_models ADD COLUMN effort TEXT;
+                     ALTER TABLE desk_conversations ADD COLUMN resumable INTEGER NOT NULL DEFAULT 1;",
+                )?;
+            }
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
 
     pub(crate) fn conversation_model(&self, thread: &str) -> Result<Option<String>> {
-        Ok(self.conversation_model_setting(thread)?.flatten())
+        Ok(self.conversation_selection(thread)?.map(|selection| selection.model))
     }
 
     pub(crate) fn conversation_model_setting(&self, thread: &str) -> Result<Option<Option<String>>> {
@@ -280,6 +313,30 @@ impl Store {
         })
     }
 
+    pub(crate) fn conversation_selection(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT backend, model, effort FROM conversation_models WHERE thread_id = ?1",
+            [thread],
+            |row| Ok(ConversationModelSelection {
+                backend: model_backend(row.get::<_, Option<String>>(0)?.as_deref()),
+                model: row.get(1)?,
+                effort: row.get(2)?,
+            }),
+        ).optional()?))
+    }
+
+    pub(crate) fn last_conversation_model(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT runtime, model, effort FROM desk_conversations WHERE thread_id = ?1 AND model IS NOT NULL",
+            [thread],
+            |row| Ok(ConversationModelSelection {
+                backend: model_backend(Some(&row.get::<_, String>(0)?)),
+                model: row.get(1)?,
+                effort: row.get(2)?,
+            }),
+        ).optional()?))
+    }
+
     pub(crate) fn conversation_models(
         &self, thread: &str, runtime: &str,
     ) -> Result<Option<(Option<String>, Option<String>)>> {
@@ -287,7 +344,7 @@ impl Store {
             Ok(conn.query_row(
                 "SELECT preference.model, session.model FROM threads
                  LEFT JOIN conversation_models AS preference ON threads.id = preference.thread_id
-                 LEFT JOIN desk_conversations AS session ON threads.id = session.thread_id AND session.runtime = ?2
+                 LEFT JOIN desk_conversations AS session ON threads.id = session.thread_id AND session.runtime = ?2 AND session.resumable = 1
                  WHERE threads.id = ?1",
                 params![thread, runtime],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -296,25 +353,45 @@ impl Store {
     }
 
     pub(crate) fn set_conversation_model(&self, thread: &str, model: Option<&str>) -> Result<()> {
-        anyhow::ensure!(model.is_none_or(|id| !id.is_empty() && id.len() <= 128 &&
-            id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))),
-            "Invalid model ID");
+        let selection = model.map(|model| ConversationModelSelection {
+            backend: None,
+            model: model.to_owned(),
+            effort: None,
+        });
+        self.set_conversation_selection(thread, selection.as_ref())
+    }
+
+    pub(crate) fn set_conversation_selection(
+        &self, thread: &str, selection: Option<&ConversationModelSelection>,
+    ) -> Result<()> {
         self.write(|tx| {
             anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", [thread], |r| r.get::<_, bool>(0))?,
                 "Unknown conversation");
             anyhow::ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id = ?1 AND finished = 0)", [thread], |r| r.get::<_, bool>(0))?,
                 "The conversation is busy");
-            let before: Option<String> = tx.query_row(
-                "SELECT model FROM conversation_models WHERE thread_id = ?1", [thread], |row| row.get(0)
+            let values = selection.map(|choice| {
+                let backend = choice.backend.map(|backend| backend.as_str());
+                (choice.model.as_str(), backend, choice.effort.as_deref())
+            });
+            anyhow::ensure!(values.is_none_or(|(model, _, effort)| valid_model_id(model)
+                && effort.is_none_or(valid_model_id)), "Invalid model or effort");
+            let before: Option<(String, Option<String>, Option<String>)> = tx.query_row(
+                "SELECT model, backend, effort FROM conversation_models WHERE thread_id = ?1",
+                [thread],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional()?;
-            if before.as_deref() == model {
+            if before.as_ref().map(|(model, backend, effort)| {
+                (model.as_str(), backend.as_deref(), effort.as_deref())
+            }) == values {
                 return Ok(());
             }
-            // The next turn imports the stored transcript into a fresh model session.
-            tx.execute("DELETE FROM desk_conversations WHERE thread_id = ?1", [thread])?;
-            if let Some(model) = model {
-                tx.execute("INSERT INTO conversation_models(thread_id, model) VALUES (?1, ?2)
-                    ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model", params![thread, model])?;
+            // Import transcript history on the next turn while retaining the last model for display.
+            tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [thread])?;
+            if let Some((model, backend, effort)) = values {
+                tx.execute("INSERT INTO conversation_models(thread_id, model, backend, effort) VALUES (?1, ?2, ?3, ?4)
+                    ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model,
+                    backend = excluded.backend, effort = excluded.effort",
+                    params![thread, model, backend, effort])?;
             } else {
                 tx.execute("DELETE FROM conversation_models WHERE thread_id = ?1", [thread])?;
             }
@@ -345,7 +422,7 @@ impl Store {
             Ok(conn
                 .query_row(
                     "SELECT conversation_id, runtime, model_provider, model, effort
-                     FROM desk_conversations WHERE thread_id = ?1",
+                     FROM desk_conversations WHERE thread_id = ?1 AND resumable = 1",
                     [thread_id],
                     |row| {
                         Ok(Conversation {
@@ -369,7 +446,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(thread_id) DO UPDATE SET conversation_id = excluded.conversation_id,
                      runtime = excluded.runtime, model_provider = excluded.model_provider,
-                     model = excluded.model, effort = excluded.effort",
+                     model = excluded.model, effort = excluded.effort, resumable = 1",
                 params![
                     thread_id,
                     conversation.id,
@@ -558,7 +635,7 @@ impl Store {
             })?;
             record_turn(tx, id, cursor, &request_id, text)?;
             // The previous model session includes the answer being replaced.
-            tx.execute("DELETE FROM desk_conversations WHERE thread_id = ?1", [id])?;
+            tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [id])?;
             Ok(Action::Accepted(cursor as u64))
         })
     }
@@ -1309,6 +1386,7 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
+             DROP TABLE conversation_models;
              DROP TABLE attachments;
              PRAGMA user_version = 1;",
         )?;
@@ -1337,6 +1415,7 @@ mod tests {
         conn.execute_batch(
             "DROP TABLE external_events;
              DROP TABLE desk_conversations;
+             DROP TABLE conversation_models;
              CREATE TABLE codex_threads (thread_id TEXT PRIMARY KEY, codex_id TEXT NOT NULL);
              DROP TABLE attachments;
              PRAGMA user_version = 2;",

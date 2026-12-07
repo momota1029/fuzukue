@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the resident desk over fuzukue-server's real socket with a local Codex fixture."""
+"""Exercise the resident desk over the real server socket with local CLI fixtures."""
 
 from concurrent.futures import ThreadPoolExecutor
 import base64
@@ -23,7 +23,6 @@ from restart_client import recv, replay, request, send, terminal
 
 
 def codex_fixture():
-    Path("app-server.pid").write_text(str(os.getpid()))
     state_file = Path("mock-codex.json")
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     held = {}
@@ -70,7 +69,18 @@ def codex_fixture():
             continue
         if method == "initialize":
             result = {"userAgent": "fixture"}
+        elif method == "account/read":
+            assert params == {"refreshToken": False}
+            result = {"account": {"type": "chatgpt"} if not Path("codex-signed-out").exists() else None}
+        elif method == "model/list":
+            assert params["includeHidden"] is False
+            model = "fixture-front" if params["cursor"] is None else "fixture-consult"
+            result = {"data": [{
+                "model": model, "displayName": "Fixture Codex" if params["cursor"] is None else "Fixture Consult",
+                "supportedReasoningEfforts": [{"reasoningEffort": effort} for effort in ("low", "high")],
+            }], "nextCursor": "next-page" if params["cursor"] is None else None}
         elif method == "config/read":
+            Path("app-server.pid").write_text(str(os.getpid()))
             result = {"config": {"mcp_servers": {"registered": {}}}}
         elif method in {"thread/start", "thread/resume"}:
             configured = params["config"]["mcp_servers"].copy()
@@ -204,6 +214,8 @@ def codex_fixture():
             if original == "new":
                 assert received["memory_index"]["items"][0]["title"] == "Fixture preference"
                 assert "Synthetic preference body" not in json.dumps(received["memory_index"])
+            if original == "Return from Claude":
+                assert any(event.get("text") == "Claude native reply" for event in received["history"])
             if original == "Report fixture model":
                 answer(thread, turn, "Running model: " + state[thread][0])
                 continue
@@ -326,6 +338,47 @@ def check_attachments(address, create, finish, stop, start):
     assert inbox() == [file] and read(image) == png and read(file) == large
 
 
+def claude_fixture(args):
+    if args == ["auth", "status"]:
+        sys.exit(1 if Path("claude-signed-out").exists() else 0)
+
+    def emit(**frame):
+        print(json.dumps(frame), flush=True)
+
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request["type"] == "control_request":
+            assert request["request"]["subtype"] == "initialize"
+            assert "--no-session-persistence" in args
+            emit(type="control_response", response={
+                "subtype": "success", "request_id": request["request_id"],
+                "response": {"models": [
+                    {"value": "fixture-sonnet", "displayName": "Fixture Sonnet",
+                     "supportsEffort": True, "supportedEffortLevels": ["low", "high"]},
+                    {"value": "fixture-haiku", "displayName": "Fixture Haiku", "supportsEffort": False},
+                ]},
+            })
+            assert not sys.stdin.readline(), "catalog discovery must not send a prompt"
+            return
+
+        assert request["type"] == "user"
+        received = json.loads(request["message"]["content"])
+        model = args[args.index("--model") + 1]
+        assert model == "fixture-sonnet", model
+        assert args[args.index("--effort") + 1] == "high"
+        session = "513af9b4-08ec-4a78-8be1-2c5b844e0458"
+        if "--resume" in args:
+            assert args[args.index("--resume") + 1] == session
+            assert "history" not in received
+        else:
+            assert any(event.get("text") in {"Switch from Codex", "Attachments received."}
+                       for event in received["history"]), received
+        emit(type="system", subtype="init", session_id=session, model=model,
+             mcp_servers=[{"name": "fuzukue_memory", "status": "connected"}])
+        emit(type="assistant", message={"model": "fixture-sonnet-actual", "content": []})
+        emit(type="result", subtype="success", is_error=False, result="Claude native reply")
+
+
 def exercise(server_binary, shots=None):
     with tempfile.TemporaryDirectory(prefix="fuzukue-server-resident-") as directory:
         home = Path(directory)
@@ -360,12 +413,19 @@ project_model = "fixture-worker"
             + " 2>>" + shlex.quote(str(fixture_log)) + "\n"
         )
         fixture.chmod(0o700)
+        claude = home / "mock-claude"
+        claude.write_text(
+            "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--claude-fixture"])
+            + ' "$@" 2>>' + shlex.quote(str(fixture_log)) + "\n"
+        )
+        claude.chmod(0o700)
         process = None
 
         def start():
             nonlocal process
             process = subprocess.Popen([server_binary, "serve", "--home", home],
-                                       env={**os.environ, "FUZUKUE_SERVER_CODEX": str(fixture)})
+                                       env={**os.environ, "FUZUKUE_SERVER_CODEX": str(fixture),
+                                            "FUZUKUE_SERVER_CLAUDE": str(claude)})
             for _ in range(150):
                 try:
                     request(address, op="list_threads")
@@ -499,7 +559,54 @@ project_model = "fixture-worker"
                              client_request_id="model-reset", text="Report fixture model")["cursor"]
             finish(a, cursor, reply="Running model: changed-front")
 
-            new_pid = int(saved(a)[0].split("-")[0])
+            switch = create("Backend switching")
+            finish(switch, post(switch, "Switch from Codex"), reply="Switch from Codex")
+
+            def settings(thread=switch, discover=False):
+                return request(address, op="get_conversation_model_settings", thread_id=thread,
+                               discover=discover)
+
+            def choose(selection, expect_error=False):
+                with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+                    send(conn, op="set_conversation_model_settings", thread_id=switch, selection=selection)
+                    result = recv(reader)
+                    assert result["type"] == ("error" if expect_error else "conversation_model_settings"), result
+                    return result
+
+            catalog = settings(discover=True)["catalog"]
+            assert [(row["backend"], row["model"], row["efforts"]) for row in catalog] == [
+                ("codex", "fixture-front", ["low", "high"]),
+                ("codex", "fixture-consult", ["low", "high"]),
+                ("claude", "fixture-sonnet", ["low", "high"]),
+                ("claude", "fixture-haiku", []),
+            ], catalog
+            for backend in ["codex", "claude"]:
+                signed_out = home / (backend + "-signed-out")
+                signed_out.touch()
+                available = {row["backend"] for row in settings(discover=True)["catalog"]}
+                assert available == {"codex", "claude"} - {backend}, available
+                signed_out.unlink()
+
+            chosen = dict(backend="claude", model="fixture-sonnet", effort="high")
+            choose({**chosen, "effort": "unsupported"}, expect_error=True)
+            choose({**chosen, "model": "fixture-haiku"}, expect_error=True)
+            chosen_settings = choose(chosen)
+            assert chosen_settings["next"] == chosen
+            assert chosen_settings["last_used"]["backend"] == "codex"
+            assert settings(new)["selection"] is None
+            stop()
+            start()
+            assert settings()["selection"] == chosen
+
+            finish(switch, post(switch, "First Claude turn"), reply="Claude native reply")
+            assert settings()["last_used"] == {**chosen, "model": "fixture-sonnet-actual"}
+            finish(switch, post(switch, "Resume Claude turn"), reply="Claude native reply")
+            codex = dict(backend="codex", model="fixture-consult", effort="low")
+            assert choose(codex)["last_used"]["model"] == "fixture-sonnet-actual"
+            finish(switch, post(switch, "Return from Claude"), reply="Return from Claude")
+            assert settings()["last_used"] == codex
+
+            new_pid = int(saved(switch)[0].split("-")[0])
             event_thread = create("External events")
             busy = post(event_thread, "cancel")
             event = dict(op="external_event", thread_id=event_thread,
@@ -549,11 +656,14 @@ project_model = "fixture-worker"
         finally:
             stop()
 
-    print("Resident desk: attachment transfers, native images, inbox, concurrent replies, cancel, crash, restart, history fallback, MCP memory and approvals, external event replay, shutdown passed")
+    print("Resident desk: model discovery, backend switching, history handoff, attachments, "
+          "concurrent replies, cancel, crash, restart, MCP memory and approvals, and shutdown passed")
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--fixture":
         codex_fixture()
+    elif sys.argv[1] == "--claude-fixture":
+        claude_fixture(sys.argv[2:])
     else:
         exercise(str(Path(sys.argv[1]).resolve()), *(sys.argv[2:3]))

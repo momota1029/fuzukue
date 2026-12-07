@@ -11,7 +11,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
-    DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab, EventBody, Request, Response,
+    ConversationModelSelection, DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab,
+    EventBody, Request, Response,
 };
 use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
@@ -409,6 +410,7 @@ impl Server {
                         negotiation::UPDATE_STATUS,
                         negotiation::CLIENT_PUSH_UPDATE,
                         negotiation::CONVERSATION_MODEL_CHOICES,
+                        negotiation::CONVERSATION_MODEL_SETTINGS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::THREAD_HISTORY_PAGES,
@@ -639,7 +641,21 @@ impl Server {
                             if negotiated_documents == Some(false) => Request::GetThread { thread_id },
                         request => request,
                     };
-                    let response = match self.dispatch(request) {
+                    let result = match request {
+                        Request::GetConversationModelSettings { thread_id, discover } => {
+                            let catalog = if discover && self.store.conversation_model_setting(&thread_id)?.is_some() {
+                                Some(self.desk.catalog(self).await)
+                            } else {
+                                None
+                            };
+                            self.conversation_model_settings(&thread_id, catalog)
+                        }
+                        Request::SetConversationModelSettings { thread_id, selection } => {
+                            self.set_conversation_model_settings(&thread_id, selection.as_ref()).await
+                        }
+                        request => self.dispatch(request),
+                    };
+                    let response = match result {
                         Ok(response) => response,
                         Err(error) => {
                             eprintln!("fuzukue-server conversation database: {error:#}");
@@ -677,6 +693,44 @@ impl Server {
             self.store.post_document_instruction(document_id, client_request_id, route, text, edit)?,
             |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
         ))
+    }
+
+    fn conversation_model_settings(
+        &self,
+        thread: &str,
+        catalog: Option<Vec<fuzukue_server_protocol::ConversationModelOption>>,
+    ) -> Result<Response> {
+        if self.store.conversation_model_setting(thread)?.is_none() {
+            return Ok(missing());
+        }
+        let selection = self.store.conversation_selection(thread)?;
+        Ok(Response::ConversationModelSettings {
+            next: Desk::next_model(self, thread, selection.as_ref())?,
+            selection,
+            default: Desk::default_model(self),
+            last_used: self.store.last_conversation_model(thread)?,
+            catalog,
+        })
+    }
+
+    async fn set_conversation_model_settings(
+        &self, thread: &str, selection: Option<&ConversationModelSelection>,
+    ) -> Result<Response> {
+        if let Some(choice) = selection {
+            let Some(backend) = choice.backend else {
+                return Ok(error("conversation_model", "Choose a backend for the model"));
+            };
+            let available = self.desk.models(self, backend).await.unwrap_or_default();
+            if !available.iter().any(|model| model.model == choice.model &&
+                choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort)))
+            {
+                return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+            }
+        }
+        match self.store.set_conversation_selection(thread, selection) {
+            Ok(()) => self.conversation_model_settings(thread, None),
+            Err(err) => Ok(error("conversation_model", &err.to_string())),
+        }
     }
 
     fn dispatch(&self, request: Request) -> Result<Response> {
@@ -900,6 +954,7 @@ impl Server {
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
             | Request::WatchConversationAlerts
+            | Request::GetConversationModelSettings { .. } | Request::SetConversationModelSettings { .. }
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
             | Request::ApplyManagedUpdate { .. } | Request::ManagedUpdateStatus
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }

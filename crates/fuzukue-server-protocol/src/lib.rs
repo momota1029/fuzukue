@@ -164,7 +164,17 @@ pub struct EditorTabProtection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
-    /// Read configured desk-model choices and the thread's override.
+    /// Read the thread's model settings and optionally discover models through the CLIs.
+    GetConversationModelSettings {
+        thread_id: String,
+        #[serde(default)]
+        discover: bool,
+    },
+    SetConversationModelSettings {
+        thread_id: String,
+        selection: Option<ConversationModelSelection>,
+    },
+    /// Read configured desk-model choices for clients using the original picker.
     GetConversationModelChoices { thread_id: String },
     GetConversationModel { thread_id: String },
     SetConversationModel { thread_id: String, model: Option<String> },
@@ -452,6 +462,40 @@ pub struct Pending {
     pub kind: PromptKind,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationBackend {
+    Codex,
+    Claude,
+}
+
+impl ConversationBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationModelSelection {
+    // A model saved by an older client uses the configured desk backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<ConversationBackend>,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationModelOption {
+    pub backend: ConversationBackend,
+    pub model: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerModel {
     pub workspace: String,
@@ -679,6 +723,14 @@ pub enum Response {
     ClientUpdateChunk { data: String },
     ClientUpdateComplete,
     ConversationAlert,
+    ConversationModelSettings {
+        selection: Option<ConversationModelSelection>,
+        default: ConversationModelSelection,
+        next: ConversationModelSelection,
+        last_used: Option<ConversationModelSelection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog: Option<Vec<ConversationModelOption>>,
+    },
     ConversationModelChoices {
         models: Vec<String>,
         model: Option<String>,

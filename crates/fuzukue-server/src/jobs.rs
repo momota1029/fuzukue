@@ -168,8 +168,6 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
             turn,
             desk::Request {
                 developer: &developer,
-                model: server.store.conversation_model(&turn.thread_id)?.as_deref().unwrap_or(&server.settings.models.front),
-                effort: server.settings.models.front_effort.as_deref(),
                 input,
             },
         )

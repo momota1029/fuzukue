@@ -269,13 +269,16 @@ mod tests {
         }
         let original = serde_json::to_value(store.get(&id)?.unwrap())?;
         store.write(|tx| {
-            // These are the only schema additions in v16.
+            // Remove the later schema additions to build the old database fixture.
             tx.execute_batch(
                 "DROP INDEX event_turn_starts;
                  DROP INDEX event_prompts;
                  DROP TRIGGER queue_unopened_chat_document;
                  DROP TRIGGER dequeue_opened_chat_document;
                  DROP TABLE unopened_chat_documents;
+                 ALTER TABLE conversation_models DROP COLUMN backend;
+                 ALTER TABLE conversation_models DROP COLUMN effort;
+                 ALTER TABLE desk_conversations DROP COLUMN resumable;
                  PRAGMA user_version = 15;",
             )?;
             Ok(())
@@ -337,7 +340,7 @@ mod tests {
         assert_eq!(serde_json::to_value(reconstructed)?, original["events"]);
         store.read(|conn| {
             let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(version, crate::store::SCHEMA_VERSION);
             let violation = conn.prepare("PRAGMA foreign_key_check")?.exists([])?;
             assert!(!violation);
             let plan: String = conn.query_row(

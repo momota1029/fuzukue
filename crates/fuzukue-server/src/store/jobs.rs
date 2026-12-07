@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(db.active_workers()?[0].id, id);
         assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "queued");
         let version = db.read(|conn| Ok(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?))?;
-        assert_eq!(version, i64::from(super::super::history_pages::SCHEMA_VERSION));
+        assert_eq!(version, i64::from(crate::store::SCHEMA_VERSION));
         Ok(())
     }
 

@@ -9,7 +9,7 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
-        v_flex, ActiveTheme as _, Icon, Sizable as _,
+        v_flex, ActiveTheme as _, Sizable as _,
     },
     div,
     prelude::*,
@@ -89,25 +89,6 @@ impl Client {
                         }))
                 }),
             )
-            .child(self.chat_settings_button(cx))
-    }
-
-    fn chat_settings_button(&self, cx: &Context<Self>) -> Button {
-        let label = self.locale.text("fuzukue-client-conversation-model");
-        Button::new("chat-settings")
-            .ghost().small()
-            .icon(Icon::default().path("icons/cpu.svg"))
-            .tooltip(label)
-            .accessibility_label(label)
-            .selected(self.right_area == Some(RightArea::ChatSettings))
-            .disabled(self.selected.is_none())
-            .on_click(cx.listener(|this, _, window, cx| {
-                if this.right_area == Some(RightArea::ChatSettings) {
-                    this.select_right_area(None, cx);
-                } else {
-                    this.open_chat_settings(window, cx);
-                }
-            }))
     }
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {

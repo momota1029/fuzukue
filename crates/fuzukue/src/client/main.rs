@@ -371,7 +371,7 @@ impl Client {
         self.work_details_page = 0;
         self.work_overview.reset(0);
         self.chat_models = None;
-        self.load_chat_models(window, cx);
+        self.load_chat_models(self.right_area == Some(RightArea::ChatSettings), window, cx);
         let work_id = id.clone();
         let work_tab = opening.clone();
         self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
@@ -511,6 +511,11 @@ impl Client {
                                     }
                                     this.queue_created_document(&opening, &id, &event);
                                     this.apply_transcript_event(event.clone(), cx);
+                                    if boundary {
+                                        let discovering = this.chat_models_task.is_some()
+                                            && this.right_area == Some(RightArea::ChatSettings);
+                                        this.load_chat_models(discovering, window, cx);
+                                    }
                                     if !matches!(event.body, EventBody::Progress {
                                         worker_report: Some(fuzukue_server_protocol::WorkerReport::Activity { .. }
                                             | fuzukue_server_protocol::WorkerReport::AllowedCommand { .. }
@@ -896,9 +901,25 @@ impl Client {
                                 models.model = model;
                                 models.default = default;
                             } else {
-                                this.load_chat_models(window, cx);
+                                this.load_chat_models(false, window, cx);
                             }
                         }
+                    }
+                    Ok(Response::ConversationModelSettings { selection, default, next, last_used, catalog }) => {
+                        if this.selected.as_deref() == Some(&id) {
+                            this.chat_models_task = None;
+                            if let Some(Ok(models)) = &mut this.chat_models {
+                                models.update_settings(chat_settings::ModelSettings {
+                                    selection, default, next, last_used, catalog,
+                                });
+                            } else {
+                                this.load_chat_models(true, window, cx);
+                            }
+                        }
+                    }
+                    Ok(Response::Error { code, .. }) if code == "conversation_model"
+                        && matches!(request, Request::SetConversationModelSettings { .. }) => {
+                        draft.error = Some(this.locale.text("fuzukue-client-model-selection-failed").into());
                     }
                     Ok(response) => draft.error = Some(unexpected(response).to_string()),
                     Err(err) => draft.error = Some(err.to_string()),
@@ -1254,6 +1275,7 @@ impl Client {
                     .gap_2()
                     .px_6()
                     .pb_5()
+                    .child(self.chat_model_control(cx))
                     .when(answering_worker, |composer| {
                         composer.child(
                             h_flex()

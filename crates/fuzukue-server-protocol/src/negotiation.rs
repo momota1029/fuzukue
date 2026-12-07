@@ -12,6 +12,7 @@ pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
+pub const CONVERSATION_MODEL_SETTINGS: &str = "conversation_model_settings";
 pub const REGENERATE_REPLY: &str = "regenerate_reply";
 pub const CONVERSATION_ALERTS: &str = "conversation_alerts";
 pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";

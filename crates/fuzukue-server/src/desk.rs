@@ -8,7 +8,10 @@ use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
-use fuzukue_server_protocol::{Event, EventBody, PermissionMode};
+use fuzukue_server_protocol::{
+    ConversationBackend, ConversationModelOption, ConversationModelSelection, Event, EventBody,
+    PermissionMode,
+};
 
 #[derive(Default)]
 pub struct Desk {
@@ -17,18 +20,72 @@ pub struct Desk {
 
 pub struct Request<'a> {
     pub developer: &'a str,
-    pub model: &'a str,
-    pub effort: Option<&'a str>,
     pub input: Value,
 }
 
 impl Desk {
     pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
+        Self::backend(adapter).as_str()
+    }
+
+    fn backend(adapter: Option<toryo_core::AgentAdapter>) -> ConversationBackend {
         if adapter == Some(toryo_core::AgentAdapter::Claude) {
-            claude::RUNTIME
+            ConversationBackend::Claude
         } else {
-            codex::RUNTIME
+            ConversationBackend::Codex
         }
+    }
+
+    pub(crate) fn default_model(server: &Server) -> ConversationModelSelection {
+        ConversationModelSelection {
+            backend: Some(Self::backend(server.settings.desk.adapter)),
+            model: server.settings.models.front.clone(),
+            effort: server.settings.models.front_effort.clone(),
+        }
+    }
+
+    pub(crate) fn next_model(
+        server: &Server, thread: &str, selection: Option<&ConversationModelSelection>,
+    ) -> Result<ConversationModelSelection> {
+        let mut next = Self::default_model(server);
+        if let Some(selection) = selection {
+            next.model.clone_from(&selection.model);
+            if selection.backend.is_some() {
+                next.backend = selection.backend;
+                next.effort.clone_from(&selection.effort);
+            }
+        }
+        // Codex resumes its pinned model and effort; Claude applies the requested flags.
+        if next.backend == Some(ConversationBackend::Codex) {
+            if let Some(saved) = server.store.conversation(thread)?.filter(|saved| saved.runtime == codex::RUNTIME) {
+                if let Some(model) = saved.model {
+                    next.model = model;
+                    next.effort = saved.effort;
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    pub(crate) async fn catalog(&self, server: &Server) -> Vec<ConversationModelOption> {
+        let (codex, claude) = tokio::join!(
+            self.models(server, ConversationBackend::Codex),
+            self.models(server, ConversationBackend::Claude),
+        );
+        codex.unwrap_or_default().into_iter().chain(claude.unwrap_or_default()).collect()
+    }
+
+    pub(crate) async fn models(
+        &self, server: &Server, backend: ConversationBackend,
+    ) -> Result<Vec<ConversationModelOption>> {
+        let list = async {
+            match backend {
+                ConversationBackend::Codex => codex::models(&server.home).await,
+                ConversationBackend::Claude => claude::models(&server.home).await,
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), list)
+            .await.context("Model discovery timed out")?
     }
 
     pub async fn reply(
@@ -48,10 +105,14 @@ impl Desk {
                 })).collect()
             );
         }
+        let choice = store.conversation_selection(&turn.thread_id)?;
+        let next = Self::next_model(server, &turn.thread_id, choice.as_ref())?;
+        let model = next.model.as_str();
+        let effort = next.effort.as_deref();
         let saved = store.conversation(&turn.thread_id)?;
-        if server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
+        if next.backend == Some(ConversationBackend::Claude) {
             let saved = saved.as_ref().filter(|c| c.runtime == claude::RUNTIME);
-            return claude::reply(server, turn, request, saved).await;
+            return claude::reply(server, turn, request, saved, model, effort).await;
         }
         let saved = saved.filter(|c| c.runtime == codex::RUNTIME);
         let servers = memory::codex_servers(server, turn)?;
@@ -62,8 +123,8 @@ impl Desk {
                 ThreadSettings {
                     cwd: home,
                     developer: request.developer,
-                    model: request.model,
-                    effort: request.effort,
+                    model,
+                    effort,
                     ephemeral: false,
                     mode: turn.permission_mode,
                     mcp_servers,
@@ -74,9 +135,6 @@ impl Desk {
         let conversation = opened.conversation;
 
         let result = async {
-            if saved.as_ref() != Some(&conversation) {
-                store.set_conversation(&turn.thread_id, &conversation)?;
-            }
             if !opened.resumed {
                 request.input["history"] = serde_json::to_value(history(store, turn)?)?;
             }
@@ -85,6 +143,12 @@ impl Desk {
                 .await
         }
         .await;
+        if matches!(&result, Ok(Some(_))) && saved.as_ref() != Some(&conversation) {
+            if let Err(error) = store.set_conversation(&turn.thread_id, &conversation) {
+                connection.disconnect(conversation.id).await;
+                return Err(error);
+            }
+        }
         if result.is_ok() {
             connection.keep(conversation.id, turn.permission_mode);
         } else {

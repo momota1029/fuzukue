@@ -1,21 +1,77 @@
 //! A Claude Code front turn over the same supervised CLI transport used by Toryo.
 
 use super::{Request, history, memory};
-use fuzukue_server_protocol::PermissionMode;
+use fuzukue_server_protocol::{ConversationBackend, ConversationModelOption, PermissionMode};
 use crate::{
     service::Server,
     store::{Conversation, Turn},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::{collections::HashSet, ffi::OsString, io::Write, time::Duration};
+use std::{collections::HashSet, ffi::OsString, io::Write, path::Path, process::Stdio, time::Duration};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 use toryo_core::{ClaudeLaunch, ClaudePermissionMode, ClaudeProcess};
 
 pub(super) const RUNTIME: &str = "claude";
 
+fn executable() -> OsString {
+    std::env::var_os("FUZUKUE_SERVER_CLAUDE").unwrap_or_else(|| OsString::from("claude"))
+}
+
+pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
+    let executable = executable();
+    let signed_in = tokio::process::Command::new(&executable)
+        .args(["auth", "status"])
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .status().await?.success();
+    if !signed_in {
+        return Ok(Vec::new());
+    }
+
+    // This is the Agent SDK's initialize handshake. No user message or model turn is sent.
+    let launch = ClaudeLaunch {
+        model: "default".into(),
+        permission_mode: Some(ClaudePermissionMode::DontAsk),
+        no_session_persistence: true,
+        mcp_only: true,
+        ..Default::default()
+    };
+    let mut process = ClaudeProcess::start(&executable, home, &launch).map_err(anyhow::Error::msg)?;
+    process.write_frame(&json!({
+        "type":"control_request", "request_id":"model-catalog",
+        "request":{"subtype":"initialize"},
+    })).await.map_err(anyhow::Error::msg)?;
+    while let Some(frame) = process.next().await.map_err(anyhow::Error::msg)? {
+        let response = &frame["response"];
+        if frame["type"] != "control_response" || response["request_id"] != "model-catalog" {
+            if frame["type"] == "result" {
+                break;
+            }
+            continue;
+        }
+        let rows = response["response"]["models"].as_array().context("Claude omitted the model catalog")?;
+        let models = rows.iter().filter_map(|row| {
+            let model = row["value"].as_str().filter(|value| crate::store::valid_model_id(value))?;
+            Some(ConversationModelOption {
+                backend: ConversationBackend::Claude,
+                model: model.to_owned(),
+                label: row["displayName"].as_str().unwrap_or(model).to_owned(),
+                efforts: row["supportedEffortLevels"].as_array().into_iter().flatten()
+                    .filter_map(|effort| effort.as_str().map(str::to_owned)).collect(),
+            })
+        }).collect();
+        process.shutdown().await.map_err(anyhow::Error::msg)?;
+        return Ok(models);
+    }
+    bail!("Claude Code did not return a model catalog")
+}
+
 pub(super) async fn consult(server: &Server, question: &str, instruction: &str) -> Result<String> {
-    let executable = std::env::var_os("FUZUKUE_SERVER_CLAUDE").unwrap_or_else(|| OsString::from("claude"));
+    let executable = executable();
     let launch = ClaudeLaunch {
         model: server.settings.consult_model().to_owned(),
         permission_mode: Some(ClaudePermissionMode::DontAsk),
@@ -50,15 +106,12 @@ pub(super) async fn reply(
     turn: &Turn,
     mut request: Request<'_>,
     saved: Option<&Conversation>,
+    model: &str,
+    effort: Option<&str>,
 ) -> Result<Option<String>> {
     let mut prompt = tempfile::NamedTempFile::new()?;
     prompt.write_all(request.developer.as_bytes())?;
-    let executable =
-        std::env::var_os("FUZUKUE_SERVER_CLAUDE").unwrap_or_else(|| OsString::from("claude"));
-    let model = saved
-        .and_then(|c| c.model.as_deref())
-        .unwrap_or(request.model);
-    let effort = saved.map_or(request.effort, |c| c.effort.as_deref());
+    let executable = executable();
     let servers = memory::claude_servers(server, turn)?;
     let mode = match turn.permission_mode {
         PermissionMode::Confirm => ClaudePermissionMode::Manual,
@@ -112,7 +165,7 @@ pub(super) async fn reply(
         }
         .await;
         match result {
-            Ok(Outcome::Finished { session, output }) => {
+            Ok(Outcome::Finished { session, model: actual_model, output }) => {
                 process.finish().await.map_err(|error| anyhow!(error))?;
                 server.store.set_conversation(
                     &turn.thread_id,
@@ -120,7 +173,7 @@ pub(super) async fn reply(
                         id: session,
                         runtime: RUNTIME.to_owned(),
                         model_provider: None,
-                        model: Some(model.to_owned()),
+                        model: actual_model,
                         effort: effort.map(str::to_owned),
                     },
                 )?;
@@ -142,7 +195,7 @@ pub(super) async fn reply(
 }
 
 enum Outcome {
-    Finished { session: String, output: String },
+    Finished { session: String, model: Option<String>, output: String },
     Cancelled,
     ResumeMissing,
 }
@@ -154,6 +207,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seen_tools = HashSet::new();
     let mut session = None;
+    let mut model = None;
     loop {
         let frame = tokio::select! {
             frame = process.next() => frame.map_err(|error| anyhow!(error))?
@@ -169,6 +223,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
         match (frame["type"].as_str(), frame["subtype"].as_str()) {
             (Some("system"), Some("init")) => {
                 session = frame["session_id"].as_str().map(str::to_owned);
+                model = frame["model"].as_str().map(str::to_owned);
                 let connected = frame["mcp_servers"].as_array().is_some_and(|servers| {
                     servers
                         .iter()
@@ -180,6 +235,11 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
                 handle_request(server, turn, process, &frame).await?;
             }
             (Some("assistant"), _) => {
+                if frame["parent_tool_use_id"].is_null() {
+                    if let Some(actual) = frame["message"]["model"].as_str().filter(|id| !id.starts_with('<')) {
+                        model = Some(actual.to_owned());
+                    }
+                }
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
                     let Some(name) = block["name"]
                         .as_str()
@@ -203,6 +263,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
                     .context("Claude Code omitted its desk reply")?;
                 return Ok(Outcome::Finished {
                     session,
+                    model,
                     output: output.to_owned(),
                 });
             }

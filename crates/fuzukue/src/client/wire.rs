@@ -38,6 +38,7 @@ impl Connection {
             negotiation::DOCUMENT_EVENTS,
             negotiation::DURABLE_REPLAY,
             negotiation::CONVERSATION_MODEL_CHOICES,
+            negotiation::CONVERSATION_MODEL_SETTINGS,
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,
             negotiation::THREAD_HISTORY_PAGES,

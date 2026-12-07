@@ -1072,54 +1072,63 @@ impl Runner {
     }
 
     async fn verify_chat_model_flow(&self, thread: &str, other: &str, cx: &mut AsyncApp) -> Result<()> {
-        self.click(cx, "chat-settings")?;
-        self.wait(cx, "front desk model and alternate choice", |view| {
-            view.chat_models_task.is_none()
-                && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                    .is_some_and(|models| models.current() == "fixture-front"
-                        && models.choices.as_ref().is_some_and(|choices| choices.len() == 2))
-        }).await?;
-        self.click(cx, "chat-model-1")?;
-        self.wait(cx, "chat model saved", |view| {
-            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
-        }).await?;
+        fn models(view: &Client) -> Option<&super::chat_settings::ModelSettings> {
+            view.chat_models.as_ref()?.as_ref().ok()?.settings.as_ref()
+        }
 
         self.click(cx, "chat-settings")?;
-        for (chat, preference, expected) in [
-            (other, None, "fixture-front"),
-            (thread, Some("fixture-consult"), "fixture-consult"),
-        ] {
-            self.find_thread(cx, chat).await?;
-            self.wait(cx, "chat selected", |view| {
-                view.selected.as_deref() == Some(chat)
-                    && view.transcript.as_ref().is_some_and(|transcript| !transcript.active)
-            }).await?;
-            self.click(cx, "chat-settings")?;
-            self.wait(cx, "chat model reloaded", |view| {
-                view.chat_models_task.is_none()
-                    && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                        .is_some_and(|models| models.model.as_deref() == preference && models.current() == expected)
-            }).await?;
-            if preference.is_some() {
-                self.capture(cx, "chat-model-reopened.png")?;
-            }
-            self.click(cx, "chat-settings")?;
-            self.update(cx, |view, window, cx| {
-                view.drafts[chat].input.update(cx, |input, cx| {
-                    input.set_value("Report fixture model", window, cx);
-                });
-            })?;
-            self.click(cx, "send")?;
-            let reply = format!("Running model: {expected}");
-            self.wait(cx, "desk replied with its runtime model", |view| {
-                view.transcript.as_ref().is_some_and(|transcript| {
-                    !transcript.active && transcript.lines.last().is_some_and(|line| {
-                        line.role == Role::Reply && line.text == reply
-                    })
+        self.wait(cx, "the CLI model catalogs", |view| {
+            view.chat_models_task.is_none() && models(view)
+                .and_then(|models| models.catalog.as_ref()).is_some_and(|options| options.len() == 4)
+        }).await?;
+        self.click(cx, "chat-model-claude-fixture-sonnet")?;
+        self.wait(cx, "Claude model saved", |view| {
+            models(view).is_some_and(|models| models.next.model == "fixture-sonnet")
+        }).await?;
+        self.click(cx, "chat-model-claude-fixture-sonnet-effort-high")?;
+        self.wait(cx, "Claude effort saved", |view| {
+            models(view).is_some_and(|models| models.next.effort.as_deref() == Some("high"))
+        }).await?;
+        self.capture(cx, "chat-model-picker.png")?;
+        self.click(cx, "chat-settings")?;
+
+        self.find_thread(cx, other).await?;
+        self.wait(cx, "other conversation keeps the server default", |view| {
+            view.selected.as_deref() == Some(other) && models(view).is_some_and(|models| {
+                models.selection.is_none() && models.next.model == "fixture-front"
+            })
+        }).await?;
+        self.find_thread(cx, thread).await?;
+        self.wait(cx, "saved model and effort on reopening the conversation", |view| {
+            view.selected.as_deref() == Some(thread)
+                && view.transcript.as_ref().is_some_and(|transcript| !transcript.active)
+                && models(view).is_some_and(|models| {
+                    models.next.model == "fixture-sonnet" && models.next.effort.as_deref() == Some("high")
                 })
-            }).await?;
-        }
+        }).await?;
+        self.update(cx, |view, window, cx| {
+            view.drafts[thread].input.update(cx, |input, cx| {
+                input.set_value("Report fixture model", window, cx);
+            });
+        })?;
+        self.click(cx, "send")?;
+        self.wait(cx, "the actual Claude model was reported", |view| {
+            view.transcript.as_ref().is_some_and(|transcript| {
+                !transcript.active && transcript.lines.last().is_some_and(|line| {
+                    line.role == Role::Reply && line.text == "Claude native reply"
+                })
+            }) && models(view).and_then(|models| models.last_used.as_ref())
+                .is_some_and(|model| model.model == "fixture-sonnet-actual")
+        }).await?;
+        self.capture(cx, "chat-model-used.png")?;
+
+        self.click(cx, "chat-settings")?;
+        self.wait(cx, "model list refreshed", |view| view.chat_models_task.is_none()).await?;
+        self.click(cx, "chat-model-default")?;
+        self.wait(cx, "server default restored", |view| {
+            models(view).is_some_and(|models| models.selection.is_none() && models.next.model == "fixture-front")
+        }).await?;
+        self.click(cx, "chat-settings")?;
         Ok(())
     }
 

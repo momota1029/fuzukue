@@ -1,6 +1,6 @@
 use crate::{service::Server, store::{Conversation, Turn}};
 use anyhow::{bail, ensure, Context, Result};
-use fuzukue_server_protocol::PermissionMode;
+use fuzukue_server_protocol::{ConversationBackend, ConversationModelOption, PermissionMode};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,6 +17,46 @@ use tokio::{
 use toryo_core::{CodexApproval, CodexTransport};
 
 pub const RUNTIME: &str = "codex";
+
+pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
+    let mut rpc = CodexTransport::start_resident(&executable(), home).map_err(anyhow::Error::msg)?;
+    rpc.initialize_as("fuzukue-server").await.map_err(anyhow::Error::msg)?;
+    let account = rpc.call("account/read", json!({"refreshToken":false}), None)
+        .await.map_err(anyhow::Error::msg)?;
+    if !account["account"].is_object() {
+        return Ok(Vec::new());
+    }
+    let mut models: Vec<ConversationModelOption> = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = rpc.call("model/list", json!({"cursor":cursor, "includeHidden":false}), None)
+            .await.map_err(anyhow::Error::msg)?;
+        for row in page["data"].as_array().context("Codex omitted the model catalog")? {
+            let Some(model) = row["model"].as_str().or_else(|| row["id"].as_str())
+                .filter(|model| crate::store::valid_model_id(model)) else { continue };
+            if models.iter().any(|option| option.model == model) {
+                continue;
+            }
+            models.push(ConversationModelOption {
+                backend: ConversationBackend::Codex,
+                model: model.to_owned(),
+                label: row["displayName"].as_str().unwrap_or(model).to_owned(),
+                efforts: row["supportedReasoningEfforts"].as_array().into_iter().flatten()
+                    .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
+                    .collect(),
+            });
+        }
+        let next = page["nextCursor"].as_str().map(str::to_owned);
+        if next.is_none() || next == cursor {
+            return Ok(models);
+        }
+        cursor = next;
+    }
+}
+
+fn executable() -> OsString {
+    std::env::var_os("FUZUKUE_SERVER_CODEX").unwrap_or_else(|| OsString::from("codex"))
+}
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -88,9 +128,7 @@ impl CodexDesk {
             return Ok(instance.connection.clone());
         }
 
-        let executable =
-            std::env::var_os("FUZUKUE_SERVER_CODEX").unwrap_or_else(|| OsString::from("codex"));
-        let mut rpc = CodexTransport::start_resident(&executable, home)
+        let mut rpc = CodexTransport::start_resident(&executable(), home)
             .map_err(|_| anyhow::anyhow!("Could not launch the front desk Codex app-server"))?;
         rpc.initialize_as("fuzukue-server")
             .await
