@@ -9,7 +9,7 @@ use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
 
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
-const READ_CHUNK: u64 = 128 * 1024;
+const READ_CHUNK: u64 = 64 * 1024;
 
 pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
     revision(commit)?;
@@ -52,7 +52,7 @@ async fn submit(root: &Path, commit: &str) -> Result<()> {
     if result.end != JobEnd::Exit(0) {
         for artifact in &result.artifacts {
             if let Ok(Response::Log(bytes)) = endpoint.owner_call(key, Request::ReadLog {
-                artifact: artifact.id.clone(), bytes: 16 * 1024,
+                artifact: artifact.id.clone(), bytes: artifact.size.min(8192),
             }).await {
                 eprintln!("{}", String::from_utf8_lossy(&bytes));
             }
@@ -101,7 +101,7 @@ async fn start_job(endpoint: &Endpoint, key: &str, workspace: WorkspaceId, commi
         snapshot: observed.id,
         command: Command {
             argv: script.iter().map(|arg| (*arg).to_owned()).collect(),
-            cwd: ".".into(),
+            cwd: PathBuf::new(),
             mode: Mode::Writable,
             placement: Placement::ConfiguredBuild,
             timeout: BUILD_TIMEOUT.as_millis() as u64,
