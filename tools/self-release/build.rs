@@ -64,7 +64,7 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
         let copy = copies.acquire(&stop, &config.build_management.join("release-wait.log"))?
             .context("release build canceled")?;
         fs::copy(&source, copy.path.join("source.tar"))?;
-        let package = build_copy(&copy.path, commit)?;
+        let package = build_copy(&copy.path, commit, &config.build_management.join("cargo-target"))?;
         fs::rename(package, &linux)?;
         sync_directory(&job)?;
     }
@@ -108,7 +108,7 @@ fn run(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
+fn build_copy(root: &Path, commit: &str, target: &Path) -> Result<PathBuf> {
     let source = root.join("source");
     fs::create_dir(&source)?;
     run(Command::new("tar").arg("-xf").arg(root.join("source.tar")).arg("-C").arg(&source))?;
@@ -119,7 +119,7 @@ fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
         run(Command::new("bash")
             .arg(source.join("scripts/build-update-linux.sh"))
             .args(["--source"]).arg(&source).arg(commit).arg(&package_root).arg(std::env::current_exe()?)
-            .env("CARGO_TARGET_DIR", root.join("target")))?;
+            .env("CARGO_TARGET_DIR", target))?;
     } else {
         let packager = root.join("build-update-windows.ps1");
         fs::write(&packager, include_bytes!("../../scripts/build-update-windows.ps1"))?;
@@ -128,7 +128,7 @@ fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
             .arg(packager)
             .args(["-Source"]).arg(&source)
             .args(["-Revision", commit, "-BuildRoot"]).arg(&package_root)
-            .args(["-TargetDirectory"]).arg(root.join("target"))
+            .args(["-TargetDirectory"]).arg(target)
             .arg("-ReleaseTool").arg(std::env::current_exe()?))?;
     }
     Ok(package_root.join(format!("{platform_name}-{commit}")))
@@ -163,6 +163,7 @@ pub(super) fn windows_worker(spool: &Path, management: &Path, stop_file: Option<
     fs::create_dir_all(management)?;
     let _build_lock = install::exclusive(management)?;
     let copies = BuildCopies::open(management)?;
+    let target = management.join("cargo-target");
     loop {
         for request in fs::read_dir(spool)? {
             if stop_file.is_some_and(Path::exists) { return Ok(()); }
@@ -175,7 +176,7 @@ pub(super) fn windows_worker(spool: &Path, management: &Path, stop_file: Option<
             if !ready.is_file() || path.join("windows-ready").exists() || path.join("failed").exists() {
                 continue;
             }
-            if let Err(error) = build_request(&copies, &path, &ready) {
+            if let Err(error) = build_request(&copies, &path, &ready, &target) {
                 eprintln!("Windows release build {}: {error:#}", path.display());
                 if path.is_dir() {
                     atomic_write(&path.join("failed"), format!("{error:#}").as_bytes())?;
@@ -188,14 +189,14 @@ pub(super) fn windows_worker(spool: &Path, management: &Path, stop_file: Option<
 }
 
 #[cfg(windows)]
-fn build_request(copies: &BuildCopies, request: &Path, ready: &Path) -> Result<()> {
+fn build_request(copies: &BuildCopies, request: &Path, ready: &Path, target: &Path) -> Result<()> {
     let commit = fs::read_to_string(ready)?;
     revision(&commit)?;
     let stop = StopToken::default();
     let mut copy = copies.acquire(&stop, &request.join("wait.log"))?
         .context("release build canceled")?;
     fs::copy(request.join("source.tar"), copy.path.join("source.tar"))?;
-    if let Err(error) = build_copy(&copy.path, &commit) {
+    if let Err(error) = build_copy(&copy.path, &commit, target) {
         copy.keep();
         return Err(error).with_context(|| format!("build copy retained at {}", copy.path.display()));
     }

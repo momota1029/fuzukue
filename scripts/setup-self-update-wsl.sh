@@ -20,7 +20,7 @@ case "$action" in
         port=$5
         mkdir -p "$state/tmp" "$state/update-bootstrap" "$local_dir/bin" "$windows_root/release-spool"
         export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
-        export CARGO_TARGET_DIR="$state/bootstrap-target" CARGO_INCREMENTAL=0
+        export CARGO_TARGET_DIR="$state/release-work/cargo-target" CARGO_INCREMENTAL=0
         if [[ ! -x $tool || ! -x $toryo ]]; then
             cargo build --manifest-path "$repo/Cargo.toml" --locked --offline --release -j2 \
                 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo

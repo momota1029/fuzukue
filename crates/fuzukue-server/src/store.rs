@@ -94,8 +94,8 @@ fn back_up_before_migration(path: &Path, version: u32) -> Result<()> {
     let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     reader.execute("VACUUM INTO ?1", [destination.to_str().context("invalid backup path")?])
         .context("back up the conversation database before migration")?;
-    std::fs::File::open(&destination)?.sync_all()?;
-    backup.keep();
+    std::fs::OpenOptions::new().write(true).open(&destination)?.sync_all()?;
+    let _ = backup.keep();
     Ok(())
 }
 

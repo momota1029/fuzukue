@@ -98,7 +98,7 @@ try {
     if (!(Test-Path -LiteralPath $workerExe -PathType Leaf) -or !(Test-Path -LiteralPath $updater -PathType Leaf)) {
         $archive = Join-Path $root 'bootstrap-source.tar'
         $source = Join-Path $root ('bootstrap-' + [guid]::NewGuid().ToString('N'))
-        $env:CARGO_TARGET_DIR = Join-Path $root 'bootstrap-target'
+        $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
         $env:CARGO_INCREMENTAL = '0'
         $env:TEMP = Join-Path $root 'tmp'
         $env:TMP = $env:TEMP
