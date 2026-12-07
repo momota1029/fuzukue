@@ -207,7 +207,7 @@ Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerS
 
 Run the command in this desk turn with its normal permissions. The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
 
-Reply after the launch command returns. Report the run ID and both Toryo job IDs. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
+Reply after the launch command returns. Report the run ID and both Toryo job IDs. Say when the command returned an existing run. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
 
 When the user asks how the update went, look up the run ID from this conversation and replace RUN_ID in this command:
 

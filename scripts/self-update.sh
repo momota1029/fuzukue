@@ -102,6 +102,7 @@ if [[ -f $runs/latest ]]; then
             exit 1
         fi
         run=$latest
+        echo 'The selected commit already has an active self-update run.'
     fi
 fi
 if [[ -z ${run:-} ]]; then
