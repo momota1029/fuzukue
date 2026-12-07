@@ -76,7 +76,7 @@ This personal skill applies to this user's enrolled fuzukue installation. For an
 
 Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
 
-The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout.
+The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. Untracked files are left out of the build.
 
 When the user explicitly asks to update or build fuzukue, carry that request through integration and release admission. Delegate source edits, including Windows client changes, to the enrolled default workspace. Use `list_jobs` and `job_status` for related work, then check the enrolled checkout's branch, cleanliness and HEAD through the normal desk permissions. Verify that HEAD contains the intended commit or the tested promotion of its change before launching. When there is no pending change in the request or thread, use the current committed HEAD.
 
@@ -149,7 +149,7 @@ try {
             throw 'Choose a dedicated WSL self-update directory.'
         }
         $clone = Join-Path $root 'workspace-windows'
-        $dirty = & git.exe -C $clone status --porcelain
+        $dirty = & git.exe -C $clone status --porcelain --untracked-files=no
         if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean Windows clone at $clone." }
         $scriptDirectory = & wsl.exe --distribution $Distro --user $WslUser --exec /usr/bin/wslpath -u $PSScriptRoot
         if ($LASTEXITCODE -ne 0 -or !$scriptDirectory) { throw 'Cannot locate the WSL enrollment writer.' }
@@ -161,8 +161,10 @@ try {
         Write-EnrollmentFile $launcher ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'start-self-update-windows.ps1')))
         Write-EnrollmentFile $pending $Repository
         Invoke-WslSetup reenroll ([string]$profile.port) @($ReenrollFrom)
-        & git.exe -C $clone -c core.hooksPath=NUL checkout -B dogfood-work dogfood
+        & git.exe -C $clone -c core.hooksPath=NUL checkout --no-overwrite-ignore -B dogfood-work dogfood
         if ($LASTEXITCODE -ne 0) { throw 'Cannot select the new revision in the Windows clone.' }
+        $supervisor = Join-Path $root 'managed-dogfood-windows.ps1'
+        Write-EnrollmentFile $supervisor ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dogfood-windows.ps1')))
 
         $route = Join-Path $root 'wsl-route.json'
         if ([IO.File]::Exists($route)) { [IO.File]::Delete($route) }

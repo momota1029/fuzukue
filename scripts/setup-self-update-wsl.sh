@@ -75,7 +75,8 @@ case "$action" in
         port=$5
         lock_enrollment
         resolve_enrolled_ref
-        if [[ -n $(git -C "$repo" status --porcelain) ]]; then
+        dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
+        if [[ -n $dirty ]]; then
             echo 'Commit and integrate the intended release before enrolling this checkout.' >&2
             exit 1
         fi
@@ -132,7 +133,8 @@ case "$action" in
         previous_repo=$6
         lock_enrollment
         resolve_enrolled_ref
-        if [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then
+        dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
+        if [[ -n $dirty ]]; then
             echo 'Commit tracked changes to the destination before re-enrolling.' >&2
             exit 1
         fi

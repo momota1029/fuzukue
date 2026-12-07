@@ -1579,6 +1579,7 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
     // Advance the enrolled branch before integration to exercise the merge commit as well.
     fs::write(root.join("source.txt"), "enrolled change").unwrap();
     super::git(&root, &["commit", "-qam", "advance enrolled"]);
+    fs::write(root.join("local-untracked.txt"), "preserve").unwrap();
     core.close_workspace(&owner(), &"close-enrolled".into(), &ws).unwrap();
     assert_eq!(core.integration(&owner(), &job, config.clone(), 0).unwrap().state, IntegrationState::Pending);
     core.shutdown().unwrap();
@@ -1594,7 +1595,8 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
     assert_eq!(done.state, IntegrationState::Promoted);
     assert_eq!(git_text(&root, &["rev-parse", "main"]), main);
     assert_eq!(git_text(&root, &["symbolic-ref", "--short", "HEAD"]), "integration/dogfood");
-    assert_eq!(git_text(&root, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read_to_string(root.join("local-untracked.txt")).unwrap(), "preserve");
+    assert_eq!(git_text(&root, &["status", "--porcelain", "--untracked-files=no"]), "");
     assert_eq!(git_text(&root, &["show", "-s", "--format=%an <%ae>", "HEAD"]), "Toryo Test <test@example.test>");
     assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
 
@@ -1606,6 +1608,47 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
     assert_eq!(git_text(&root, &["rev-parse", "main"]), main);
     assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "uncommitted edit");
     assert!(builds.try_recv().is_err());
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn integration_refuses_to_overwrite_an_untracked_file_in_the_enrolled_checkout() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let management = temp.path().join("management");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "-M", "main"]);
+    super::git(&root, &["switch", "-c", "integration/dogfood"]);
+    let original = git_text(&root, &["rev-parse", "HEAD"]);
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "report integration result".into();
+    let accepted = session.submit_agent("enrolled-conflict".into(), input).await.unwrap();
+    let job = accepted.accepted.id;
+    timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+
+    let config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        checkout_branch: Some("integration/dogfood".into()),
+        ..IntegrationConfig::default()
+    };
+    let untracked = root.join("candidate.txt");
+    fs::write(&untracked, "local file").unwrap();
+    core.close_workspace(&owner(), &"close-conflict".into(), &ws).unwrap();
+    assert_eq!(core.integration(&owner(), &job, config.clone(), 0).unwrap().state, IntegrationState::Pending);
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&management);
+    open(&core, &ws, "reopen-conflict");
+    builds.recv_timeout(WAIT).unwrap().finish.send(RunOutcome::Exit(0)).unwrap();
+    let blocked = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(blocked.state, IntegrationState::NeedsUser);
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), original);
+    assert_eq!(fs::read_to_string(&untracked).unwrap(), "local file");
+    assert_eq!(git_text(&root, &["status", "--porcelain"]), "?? candidate.txt");
     core.shutdown().unwrap();
 }
 

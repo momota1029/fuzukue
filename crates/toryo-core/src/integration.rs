@@ -609,7 +609,7 @@ fn checkout_is_clean(root: &Path, target: &str) -> Result<bool, Error> {
     if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim_end() != target {
         return Ok(false);
     }
-    let status = checked(git::command(root).args(["status", "--porcelain", "--untracked-files=all"]))?;
+    let status = checked(git::command(root).args(["status", "--porcelain", "--untracked-files=no"]))?;
     Ok(status.stdout.is_empty())
 }
 

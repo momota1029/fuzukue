@@ -184,7 +184,7 @@ function Invoke-WorkspaceGit {
 
 function Assert-CleanWorkspace {
     if ((Invoke-WorkspaceGit symbolic-ref --short HEAD) -ne 'dogfood-work' -or
-        (Invoke-WorkspaceGit status --porcelain)) {
+        (Invoke-WorkspaceGit status --porcelain --untracked-files=no)) {
         throw "Expected a clean dogfood-work checkout at $repo."
     }
 }
@@ -252,7 +252,7 @@ function Invoke-Promotion([string]$JobId) {
                 throw 'The requested job was not promoted by Toryo.'
             }
         }
-        Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood
+        Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood
     } finally {
         $promotionLock.Dispose()
     }
@@ -671,7 +671,7 @@ try {
             Assert-CleanWorkspace
             # A Toryo integration trial checks out the repository several directories deeper.
             Invoke-WorkspaceGit config --local core.longpaths true
-            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
+            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood | Out-Host
             foreach ($path in $key, $endpoint) {
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
             }

@@ -83,7 +83,8 @@ test "$workspace" = "$(<"$state/workspace-id")" &&
 ```
 
 Check both generated skills and confirm that the TOML's `feed` points to
-the disposable Windows root. If dev has uncommitted or untracked files, the
-release entry point will still reject a build. Begin the update rehearsal
-only after the runtime checks agree, the expected commit is clean, and the
-disposable signed installation and feed are ready.
+the disposable Windows root. The release entry point rejects staged and
+unstaged changes to tracked files. Untracked files are left out of the build.
+Begin the update rehearsal once the runtime checks agree, the enrolled HEAD
+matches the expected commit, and the disposable signed installation and feed
+are ready.

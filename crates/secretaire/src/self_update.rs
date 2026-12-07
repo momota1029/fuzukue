@@ -1156,7 +1156,7 @@ impl Update {
                 &[
                     "status",
                     "--porcelain",
-                    "--untracked-files=all",
+                    "--untracked-files=no",
                     "--",
                     ".",
                     ":(exclude)threads",
@@ -2157,12 +2157,16 @@ mod tests {
 
         let untracked = source.join("crates/secretaire/new.rs");
         fs::write(&untracked, "// new source file")?;
-        let error = update.pipeline(&source, fake_build()).await.unwrap_err();
-        assert_eq!(error.to_string(), "self-update source has local changes");
+        let (checkout, _) = update.prepare_checkout(&source).await?;
+        assert!(!checkout.path().join("crates/secretaire/new.rs").exists());
         fs::remove_file(untracked)?;
 
         fs::write(source.join("crates/secretaire/Cargo.toml"), "# local edit")?;
-        let error = update.pipeline(&source, fake_build()).await.unwrap_err();
+        let error = update.prepare_checkout(&source).await.unwrap_err();
+        assert_eq!(error.to_string(), "self-update source has local changes");
+
+        git(&source, &["add", "crates/secretaire/Cargo.toml"]).await?;
+        let error = update.prepare_checkout(&source).await.unwrap_err();
         assert_eq!(error.to_string(), "self-update source has local changes");
         Ok(())
     }
