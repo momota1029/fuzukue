@@ -3,7 +3,8 @@ param(
     [string]$Bootstrap,
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$StartupDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup),
-    [string]$ProgramsDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
+    [string]$ProgramsDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
+    [switch]$AutoStart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,9 @@ $root = [IO.Path]::GetFullPath($Root)
 if (!(Test-Path -LiteralPath (Join-Path $root 'update-install\state.json') -PathType Leaf)) {
     throw "Missing managed Fuzukue installation in $root."
 }
-foreach ($directory in $StartupDirectory, $ProgramsDirectory) {
+$shortcutDirectories = @($ProgramsDirectory)
+if ($AutoStart) { $shortcutDirectories += $StartupDirectory }
+foreach ($directory in $shortcutDirectories) {
     if (!$directory -or !(Test-Path -LiteralPath $directory -PathType Container)) {
         throw "Missing shortcut directory: $directory"
     }
@@ -33,7 +36,7 @@ var powerShell = shell.ExpandEnvironmentStrings("%SystemRoot%\\System32\\Windows
 shell.Run('"' + powerShell + '" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + WScript.Arguments(0), 0, false);
 '@
 $shell = New-Object -ComObject WScript.Shell
-foreach ($directory in $StartupDirectory, $ProgramsDirectory) {
+foreach ($directory in $shortcutDirectories) {
     $path = Join-Path $directory 'Fuzukue.lnk'
     $link = $shell.CreateShortcut($path)
     $link.TargetPath = $scriptHost
