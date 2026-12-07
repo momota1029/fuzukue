@@ -1,5 +1,6 @@
 mod document_rename;
 mod editor;
+mod history_profile;
 mod restart;
 mod tabs;
 
@@ -22,6 +23,8 @@ use gpui_kit::{
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 
 use super::{composing, unexpected, window_options, wire, Client, Role};
+
+pub(super) use history_profile::profile_legacy_history;
 
 pub(super) fn run(
     output: PathBuf,
@@ -73,7 +76,9 @@ pub(super) fn run(
                     view,
                     output,
                 };
-                let result = if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
+                let result = if std::env::var_os("FUZUKUE_SHOT_HISTORY_PROFILE").is_some() {
+                    runner.profile_history(address, cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
                 } else if let Some(fixture) = memo_restart {
                     runner.verify_memo_restart(fixture, cx).await

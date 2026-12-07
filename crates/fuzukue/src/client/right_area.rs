@@ -112,6 +112,7 @@ impl Client {
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
         self.right_area = area;
+        self.load_history_for_right_area(cx);
         match area {
             Some(RightArea::References) => {
                 self.load_sidebar_items(cx);

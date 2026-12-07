@@ -23,6 +23,7 @@ pub(crate) enum WorkKind {
 }
 
 pub(crate) struct Line {
+    pub(super) cursor: u64,
     pub(crate) role: Role,
     pub(crate) text: String,
     pub(crate) result_id: Option<String>,
@@ -62,18 +63,19 @@ pub(crate) struct Transcript {
     creation_ids: HashSet<String>,
     generated_document_ids: HashSet<String>,
     pub(crate) work_details: Vec<(WorkKind, String)>,
+    pub(super) work_detail_cursors: Vec<u64>,
     pub(crate) work_links: HashMap<usize, usize>,
     automatic_summary: Option<(usize, u64)>,
 }
 
 impl Transcript {
-    pub(crate) fn from_history(thread: Thread, locale: Locale) -> Self {
+    pub(super) fn from_history_with_context(thread: &Thread, context: &[Event], locale: Locale) -> Self {
         let mut transcript = Self { locale: Some(locale), ..Self::default() };
-        for event in thread.events {
-            transcript.apply(event);
+        for event in context.iter().chain(&thread.events) {
+            transcript.apply(event.clone());
         }
         transcript.active = thread.active;
-        transcript.pending = thread.pending;
+        transcript.pending = thread.pending.clone();
         transcript.permission_mode = thread.permission_mode;
         transcript
     }
@@ -96,7 +98,7 @@ impl Transcript {
                 self.automatic_summary = None;
                 self.desk_progress.pending.clear();
                 if regenerates.is_none() {
-                    self.lines.push(Line { role: Role::User, text, attachments, result_id: None });
+                    self.lines.push(Line { cursor: self.cursor, role: Role::User, text, attachments, result_id: None });
                 }
             }
             EventBody::ReplyDelta { text, document_edit } => {
@@ -188,7 +190,7 @@ impl Transcript {
                 self.lines[row].text = self.locale().format("fuzukue-client-auto-approvals", &args);
                 self.changed_row = Some(row);
                 self.work_links.insert(row, self.work_details.len());
-                self.work_details.push((WorkKind::AutoApproval, text));
+                self.push_detail(WorkKind::AutoApproval, text);
             }
             EventBody::WorkerStatus { job_id, workspace, status } => {
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
@@ -335,7 +337,7 @@ impl Transcript {
                         text
                     }
                 };
-                self.work_details.push((WorkKind::Activity, text));
+                self.push_detail(WorkKind::Activity, text);
             }
             EventBody::JobLinked {
                 toryo_host,
@@ -352,6 +354,7 @@ impl Transcript {
                 self.progress = Some("Project job accepted".into());
             }
             EventBody::ResultLinked { result_id, .. } => self.lines.push(Line {
+                cursor: self.cursor,
                 role: Role::Status,
                 text: self.locale().text("fuzukue-client-project-result").into(),
                 result_id: Some(result_id),
@@ -379,7 +382,7 @@ impl Transcript {
 
     fn work_row(&mut self, role: Role, kind: WorkKind, label: &str, detail: String) {
         self.work_links.insert(self.lines.len(), self.work_details.len());
-        self.work_details.push((kind, detail));
+        self.push_detail(kind, detail);
         self.push(role, self.locale().text(label).into());
     }
 
@@ -393,8 +396,14 @@ impl Transcript {
         row.is_some()
     }
 
+    fn push_detail(&mut self, kind: WorkKind, text: String) {
+        self.work_details.push((kind, text));
+        self.work_detail_cursors.push(self.cursor);
+    }
+
     fn push(&mut self, role: Role, text: String) {
         self.lines.push(Line {
+            cursor: self.cursor,
             role,
             text,
             result_id: None,

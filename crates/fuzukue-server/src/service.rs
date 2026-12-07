@@ -314,6 +314,7 @@ impl Server {
         let mut update_status = false;
         let mut client_push = false;
         let mut negotiated_documents = None;
+        let mut thread_history_pages = false;
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -362,6 +363,7 @@ impl Server {
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
+                        negotiation::THREAD_HISTORY_PAGES,
                     ]);
                     let Some(ack) = local.negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
@@ -370,6 +372,7 @@ impl Server {
                     update_status = ack.supports(negotiation::UPDATE_STATUS);
                     client_push = ack.version >= 3 && ack.supports(negotiation::CLIENT_PUSH_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
+                    thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
                 Ok(Request::Hello { .. }) => {
@@ -420,6 +423,17 @@ impl Server {
                     return self
                         .stream(&mut input, &mut output, thread_id, None, None)
                         .await;
+                }
+                Ok(Request::GetThreadPage { thread_id, before, pending_request }) => {
+                    let response = if !thread_history_pages {
+                        error("unsupported_capability", "Negotiate thread_history_pages before requesting it")
+                    } else if before.is_some_and(|cursor| cursor == 0 || i64::try_from(cursor).is_err()) {
+                        error("invalid_cursor", "Invalid history page boundary")
+                    } else {
+                        self.store.thread_page(&thread_id, before, pending_request.as_deref())?
+                            .map_or_else(missing, |page| Response::ThreadPage { page })
+                    };
+                    send(&mut output, response).await?;
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
@@ -805,7 +819,8 @@ impl Server {
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
-            | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchConversationAlerts
+            | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
+            | Request::WatchConversationAlerts
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
             | Request::CloseEditorTabDraftSession { .. }

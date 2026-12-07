@@ -235,6 +235,15 @@ pub enum Request {
         thread_id: String,
         after: u64,
     },
+    /// Read the recent conversation or the page strictly before a prior boundary.
+    /// Requires thread_history_pages and returns typed document events.
+    GetThreadPage {
+        thread_id: String,
+        #[serde(default)]
+        before: Option<u64>,
+        #[serde(default)]
+        pending_request: Option<String>,
+    },
     /// Like SubscribeEditorTab, including typed document creation events.
     SubscribeEditorTabWithDocumentEvents {
         tab: EditorTab,
@@ -420,6 +429,19 @@ pub struct Thread {
     #[serde(default)]
     pub permission_mode: PermissionMode,
     pub events: Vec<Event>,
+}
+
+/// A chronological suffix or older segment of the event log.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThreadPage {
+    pub thread: Thread,
+    /// Pass this cursor as the exclusive upper bound of the next request.
+    pub older: Option<u64>,
+    /// Worker prompts preceding the segment that are still open or resolved within it.
+    pub worker_context: Vec<Event>,
+    /// Previously missed automatic document openings from before the initial segment.
+    pub unopened_documents: Vec<u64>,
+    pub confirmed_post: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -695,6 +717,7 @@ pub enum Response {
     AttachmentChunk { data: String, end: bool },
     AttachmentRemoved,
     Thread { thread: Thread },
+    ThreadPage { #[serde(flatten)] page: ThreadPage },
     ThreadRenamed { thread_id: String, title: String },
     Document { document: Document },
     Documents { documents: Vec<DocumentSummary> },

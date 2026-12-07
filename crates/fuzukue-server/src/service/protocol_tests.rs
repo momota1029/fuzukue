@@ -384,3 +384,82 @@ async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
     watcher.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn protocol_history_pages_preserve_legacy_snapshot_and_resume_after_live_append() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let id = server.store.create("Paged conversation")?.id;
+    for number in 0..40 {
+        server.store.admit(&id, &format!("old-{number}"), "An earlier question")?;
+        let turn = server.store.active_turn(&id)?.unwrap();
+        server.checkpoint(&turn, None, None, &[
+            EventBody::ReplyDelta { text: "An earlier reply".into(), document_edit: None },
+            EventBody::TurnFinished { outcome: "completed".into() },
+        ])?;
+    }
+    let page_request = json!({"op":"get_thread_page", "thread_id":id});
+    let mut legacy = connect(Arc::clone(&server)).await?;
+    request(&mut legacy, page_request.clone()).await?;
+    assert_eq!(reply(&mut legacy).await?["code"], "unsupported_capability");
+    request(&mut legacy, json!({"op":"get_thread", "thread_id":id})).await?;
+    assert_eq!(reply(&mut legacy).await?["thread"]["events"].as_array().unwrap().len(), 120);
+
+    let offer = Hello::local(&[
+        negotiation::DOCUMENT_EVENTS, negotiation::DURABLE_REPLAY, negotiation::THREAD_HISTORY_PAGES,
+    ]);
+    let mut client = connect(Arc::clone(&server)).await?;
+    let Response::HelloAck { ack } = serde_json::from_value(hello(&mut client, offer.clone()).await?)? else {
+        panic!("Missing HelloAck");
+    };
+    assert_eq!(ack.version, 3);
+    assert!(ack.supports(negotiation::THREAD_HISTORY_PAGES));
+    request(&mut client, page_request).await?;
+    let Response::ThreadPage { page } = serde_json::from_value(reply(&mut client).await?)? else {
+        panic!("Missing initial history page");
+    };
+    assert_eq!(page.older, Some(25));
+    assert_eq!(page.thread.events.len(), 96);
+    assert_eq!(page.thread.events.last().unwrap().cursor, 120);
+
+    request(&mut client, serde_json::to_value(Request::OpenEditorTab {
+        target: fuzukue_server_protocol::EditorTabTarget::Conversation { thread_id: id.clone() },
+        client_request_id: "open".into(),
+    })?).await?;
+    let Response::EditorTabChanged { tab: Some(tab) } = serde_json::from_value(reply(&mut client).await?)? else {
+        panic!("Missing editor tab");
+    };
+    server.store.admit(&id, "new", "Stream while opening")?;
+    let turn = server.store.active_turn(&id)?.unwrap();
+    server.checkpoint(&turn, None, None, &[
+        EventBody::ReplyDelta { text: "First delta".into(), document_edit: None },
+    ])?;
+    let subscribe = |after| serde_json::to_value(Request::SubscribeEditorTabWithDocumentEvents {
+        tab: tab.clone(), thread_id: id.clone(), after,
+    });
+    request(&mut client, subscribe(120)?).await?;
+    assert_eq!(reply(&mut client).await?["event"]["cursor"], 121);
+    assert_eq!(reply(&mut client).await?["event"]["cursor"], 122);
+    drop(client);
+
+    let mut older = connect(Arc::clone(&server)).await?;
+    hello(&mut older, offer.clone()).await?;
+    request(&mut older, json!({"op":"get_thread_page", "thread_id":id, "before":page.older})).await?;
+    let Response::ThreadPage { page } = serde_json::from_value(reply(&mut older).await?)? else {
+        panic!("Missing older page");
+    };
+    assert!(page.older.is_none());
+    assert_eq!(page.thread.events.len(), 24);
+    assert_eq!(page.thread.events.last().unwrap().cursor, 24);
+
+    let mut resumed = connect(server.clone()).await?;
+    hello(&mut resumed, offer).await?;
+    request(&mut resumed, subscribe(122)?).await?;
+    server.checkpoint(&turn, None, None, &[
+        EventBody::ReplyDelta { text: " after reconnect".into(), document_edit: None },
+        EventBody::TurnFinished { outcome: "completed".into() },
+    ])?;
+    assert_eq!(reply(&mut resumed).await?["event"]["cursor"], 123);
+    assert_eq!(reply(&mut resumed).await?["event"]["cursor"], 124);
+    Ok(())
+}
