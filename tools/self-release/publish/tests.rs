@@ -138,6 +138,10 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         if sequence == 1 {
             for root in [&install_root, &apps_root, &worker_root, &client_root] {
                 install::init(root, &feed, &public, "dogfood").unwrap();
+                assert_eq!(
+                    fs::read_to_string(root.join(fuzukue_server_protocol::update::FEED_SOURCE_FILE)).unwrap(),
+                    feed.to_str().unwrap(),
+                );
             }
         }
     }

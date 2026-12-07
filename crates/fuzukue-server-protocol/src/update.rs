@@ -75,7 +75,7 @@ pub struct Component {
 pub const DEFAULT_FEED: &str = "github:momota1029/fuzukue";
 pub const DEFAULT_CHANNEL: &str = "stable";
 
-/// Locator persisted by an installation initialized from a GitHub release.
+/// Locator for the release source selected at installation time.
 pub const FEED_SOURCE_FILE: &str = "update-feed-source";
 
 /// Commit embedded by the native release build.

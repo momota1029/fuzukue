@@ -1,12 +1,21 @@
 use super::*;
+use std::path::PathBuf;
 
 fn http_url(feed: &Path) -> Option<&str> {
     feed.to_str()
         .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
 }
 
-pub(super) fn github_repository(feed: &Path) -> Option<&str> {
+fn github_repository(feed: &Path) -> Option<&str> {
     feed.to_str()?.strip_prefix("github:")
+}
+
+pub(super) fn locator(feed: &Path) -> Result<PathBuf> {
+    if github_repository(feed).is_some() || http_url(feed).is_some() {
+        Ok(feed.to_owned())
+    } else {
+        Ok(std::path::absolute(feed)?)
+    }
 }
 
 fn github_asset(base: &url::Url, repository: &str, relative: &Path) -> Result<url::Url> {
@@ -106,7 +115,7 @@ pub(super) fn open_published(feed: &Path, relative: &Path) -> Result<Box<dyn Rea
 mod tests {
     use super::*;
     use std::io::{BufRead as _, BufReader};
-    use std::{net::TcpListener, path::PathBuf, time::Duration};
+    use std::{net::TcpListener, time::Duration};
 
     #[test]
     fn github_feed_downloads_channel_and_revision_assets() -> Result<()> {
