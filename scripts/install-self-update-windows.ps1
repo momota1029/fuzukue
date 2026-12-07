@@ -31,7 +31,12 @@ if ($root.TrimEnd('\') -in $legacy.TrimEnd('\'), $production, $defaultLegacy -or
     throw 'Choose dedicated Windows and WSL self-update directories.'
 }
 
-$null = Get-Command cargo.exe, git.exe, codex.exe -CommandType Application
+$null = Get-Command cargo.exe, codex.exe -CommandType Application
+$git = Get-Command git.exe -CommandType Application | Select-Object -First 1
+$gitBash = Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) 'bin\bash.exe'
+if (!(Test-Path -LiteralPath $gitBash -PathType Leaf)) { throw 'Git for Windows Bash was not found next to git.exe.' }
+$wslWindowsPath = (Join-Path $env:SystemRoot 'System32\wsl.exe').Replace('\', '/')
+$wslBashPath = '/' + $wslWindowsPath.Substring(0, 1).ToLowerInvariant() + $wslWindowsPath.Substring(2)
 $windowsPath = $root.Replace('\', '/')
 $wslBase = @('--distribution', $Distro, '--user', $WslUser, '--exec')
 $setup = "$Repository/scripts/setup-self-update-wsl.sh"
@@ -194,18 +199,25 @@ name: fuzukue-local-self-update
 description: Run this user's enrolled fuzukue self-update when they explicitly say __TRIGGER__ or explicitly request a build of fuzukue itself.
 ---
 
-This personal skill applies to this user's enrolled fuzukue installation. For an explicit __TRIGGER__ in the fuzukue conversation, use the front desk's Windows host shell to run:
+This personal skill applies to this user's enrolled fuzukue installation. For an explicit __TRIGGER__ in the fuzukue conversation, run this exact command from the front desk's Windows PowerShell:
 
-    wsl.exe --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh
+    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh"
+
+Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
 
 Run the command in this desk turn with its normal permissions. The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
 
 Reply after the launch command returns. Report the run ID and both Toryo job IDs. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
 
-When the user asks how the update went, look up the run ID from this conversation and call the same Windows host command with --status RUN_ID appended. If no run ID appears in the conversation, --status without an ID reads the latest enrolled run. Report the actual result and job IDs. Tell the user to press __UPDATE_BUTTON__ when publication succeeds. Status never starts a new build. Run a build only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
+When the user asks how the update went, look up the run ID from this conversation and replace RUN_ID in this command:
+
+    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh --status RUN_ID"
+
+If no run ID appears in the conversation, omit RUN_ID to read the latest enrolled run. Report the actual result and job IDs. Tell the user to press __UPDATE_BUTTON__ when publication succeeds. Status never starts a new build. Run a build only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
 '@
     $trigger = -join (0x66F4, 0x65B0, 0x3057, 0x3066 | ForEach-Object { [char]$_ })
     $updateButton = -join (0x518D, 0x8D77, 0x52D5, 0x3057, 0x3066, 0x66F4, 0x65B0 | ForEach-Object { [char]$_ })
+    $skill = $skill.Replace('__GIT_BASH__', $gitBash.Replace('\', '/').Replace("'", "''")).Replace('__GIT_WSL__', $wslBashPath)
     $skill = $skill.Replace('__DISTRO__', $Distro).Replace('__USER__', $WslUser).Replace('__REPOSITORY__', $Repository)
     $skill = $skill.Replace('__TRIGGER__', $trigger).Replace('__UPDATE_BUTTON__', $updateButton)
     foreach ($directory in 'skills\fuzukue-local-self-update', '.agents\skills\fuzukue-local-self-update') {

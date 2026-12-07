@@ -1,6 +1,6 @@
 # 開発用の自己ビルド
 
-`scripts/install-self-update-windows.ps1` を通常権限の PowerShell から実行すると、ローカルの dogfood feed と Windows / WSL の導入先を作成し、スタートメニューに **Fuzukue Self Update** を登録する。初回のリリースは一時起動した Windows と WSL の Toryo に投入する。以後は管理起動に含まれる両方の Toryo を使う。Windows の Git、Codex CLI、Rust、MSVC / SDK、両 OS の Cargo オフラインキャッシュ、WSL の `python3`・`jq`・Bubblewrap が必要。
+`scripts/install-self-update-windows.ps1` を通常権限の PowerShell から実行すると、ローカルの dogfood feed と Windows / WSL の導入先を作成し、スタートメニューに **Fuzukue Self Update** を登録する。初回のリリースは一時起動した Windows と WSL の Toryo に投入する。以後は管理起動に含まれる両方の Toryo を使う。Windows の Git for Windows（Git Bash を含む）、Codex CLI、Rust、MSVC / SDK、両 OS の Cargo オフラインキャッシュ、WSL の `python3`・`jq`・Bubblewrap が必要。
 
 利用者が fuzukue の会話で「更新して」と依頼したときは、導入時にそのサーバーホームに置いた個人用 skill が、登録済みリポジトリで次のコマンドを実行する。対象の変更は登録ブランチへの統合と検証を済ませる。
 
