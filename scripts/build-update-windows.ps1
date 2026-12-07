@@ -16,6 +16,9 @@ $job = Join-Path $root ("source-" + [guid]::NewGuid().ToString('N'))
 $bundle = Join-Path $job 'source.tar'
 $source = Join-Path $job 'tree'
 $bin = Join-Path $job 'bin'
+$package = Join-Path $root "windows-x64-$commit"
+$stagedPackage = Join-Path $job 'package'
+if (Test-Path -LiteralPath $package) { throw "Package already exists: $package" }
 $null = New-Item -ItemType Directory -Force -Path $source
 $packaged = $false
 try {
@@ -26,9 +29,9 @@ try {
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
     if (!$Toryo) { $Toryo = Join-Path $bin 'toryo.exe' }
-    & $Toryo update package $source $commit $bin (Join-Path $root "windows-x64-$commit")
+    & $Toryo update package $source $commit $bin $stagedPackage
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
-    $client = Join-Path $root "windows-x64-$commit\artifacts\client\windows-x64\fuzukue-client.exe"
+    $client = Join-Path $stagedPackage 'artifacts\client\windows-x64\fuzukue-client.exe'
     $bytes = [IO.File]::ReadAllBytes($client)
     if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($commit)) { throw 'Packaged client build ID is missing.' }
     # The GUI subsystem still writes to explicitly redirected standard handles.
@@ -51,6 +54,26 @@ try {
     if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
         throw 'Packaged client is missing the Windows GUI subsystem.'
     }
+    # Older promoted snapshots predate the enrollment kit.
+    $launcherSource = Join-Path $source 'crates\toryo-core\src\bin\fuzukue-launcher.rs'
+    if (Test-Path -LiteralPath $launcherSource -PathType Leaf) {
+        $launcher = Join-Path $bin 'fuzukue-launcher.exe'
+        $bytes = [IO.File]::ReadAllBytes($launcher)
+        if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
+            throw 'Packaged launcher is missing the Windows GUI subsystem.'
+        }
+        $enrollment = Join-Path $stagedPackage 'enrollment'
+        $null = New-Item -ItemType Directory -Path $enrollment
+        $files = @(
+            $launcher
+            (Join-Path $bin 'toryo.exe')
+            (Join-Path $source 'scripts\install-managed-windows.ps1')
+            (Join-Path $source 'scripts\dogfood-windows.ps1')
+            (Join-Path $source 'crates\fuzukue\assets\app-icon\windows\fuzukue.ico')
+        )
+        Copy-Item -LiteralPath $files -Destination $enrollment
+    }
+    [IO.Directory]::Move($stagedPackage, $package)
     $packaged = $true
 } finally {
     if ($packaged) { Remove-Item -LiteralPath $job -Recurse -Force }

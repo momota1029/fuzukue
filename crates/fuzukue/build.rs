@@ -12,26 +12,12 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Link the app icon into the Windows executable.
-fn embed_windows_icon() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-        return;
-    }
-    let resources = Path::new("assets/app-icon/windows");
-    for file in ["fuzukue.rc", "fuzukue.ico"] {
-        println!("cargo:rerun-if-changed={}", resources.join(file).display());
-    }
-    embed_resource::compile(
-        resources.join("fuzukue.rc"),
-        embed_resource::ParamsIncludeDirs([resources]),
-    )
-    .manifest_required()
-    .expect("compile the Windows icon resource");
-}
+#[path = "assets/app-icon/windows/embed.rs"]
+mod app_icon;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    embed_windows_icon();
+    app_icon::embed_windows_icon(Path::new("assets/app-icon/windows"));
     // Document viewer startup in debug builds exceeds Windows' 1 MiB default
     // main-thread stack. GPUI must run on that thread, so set the PE
     // stack reservation rather than moving the event loop to a worker thread.

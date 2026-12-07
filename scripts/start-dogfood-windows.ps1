@@ -131,7 +131,9 @@ if ($InstallShortcut) {
     $link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}"' -f $launcher, $root
     if ($Tailscale) { $link.Arguments += ' -Tailscale' }
     $link.WorkingDirectory = $root
-    $link.IconLocation = "$clientExe,0"
+    $managedIcon = Join-Path $root 'update-bootstrap\managed\fuzukue.ico'
+    $icon = if ($managed -and (Test-Path -LiteralPath $managedIcon -PathType Leaf)) { $managedIcon } else { $clientExe }
+    $link.IconLocation = "$icon,0"
     $link.Description = 'Open Fuzukue Dogfood'
     $link.Save()
     Write-Output $linkPath

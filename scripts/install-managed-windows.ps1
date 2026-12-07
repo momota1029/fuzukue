@@ -1,6 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$Bootstrap,
+    [string]$Bootstrap = (Join-Path $PSScriptRoot 'toryo.exe'),
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$StartupDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
@@ -12,6 +11,19 @@ $root = [IO.Path]::GetFullPath($Root)
 if (!(Test-Path -LiteralPath (Join-Path $root 'update-install\state.json') -PathType Leaf)) {
     throw "Missing managed Fuzukue installation in $root."
 }
+$bootstrapPath = (Resolve-Path -LiteralPath $Bootstrap).ProviderPath
+$launcherSource = Join-Path (Split-Path -Parent $bootstrapPath) 'fuzukue-launcher.exe'
+$iconSource = Join-Path $PSScriptRoot 'fuzukue.ico'
+if (!(Test-Path -LiteralPath $iconSource -PathType Leaf)) {
+    $iconSource = Join-Path $PSScriptRoot '..\crates\fuzukue\assets\app-icon\windows\fuzukue.ico'
+}
+$supervisor = Join-Path $PSScriptRoot 'dogfood-windows.ps1'
+foreach ($source in $bootstrapPath, $launcherSource, $iconSource, $supervisor) {
+    if (!(Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Missing enrollment file: $source"
+    }
+}
+
 $shortcutDirectories = @($ProgramsDirectory)
 if ($AutoStart) { $shortcutDirectories += $StartupDirectory }
 foreach ($directory in $shortcutDirectories) {
@@ -21,27 +33,37 @@ foreach ($directory in $shortcutDirectories) {
 }
 
 $bootstrapDirectory = Join-Path $root 'update-bootstrap\managed'
+$launcherPath = Join-Path $bootstrapDirectory 'fuzukue-launcher.exe'
+$iconPath = Join-Path $bootstrapDirectory 'fuzukue.ico'
 $null = New-Item -ItemType Directory -Force -Path $bootstrapDirectory
-Copy-Item -LiteralPath $Bootstrap -Destination (Join-Path $bootstrapDirectory 'toryo.exe')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dogfood-windows.ps1') -Destination (Join-Path $root 'managed-dogfood-windows.ps1')
+Copy-Item -LiteralPath $bootstrapPath -Destination (Join-Path $bootstrapDirectory 'toryo.exe')
+Copy-Item -LiteralPath $launcherSource -Destination $launcherPath
+Copy-Item -LiteralPath $iconSource -Destination $iconPath
+Copy-Item -LiteralPath $supervisor -Destination (Join-Path $root 'managed-dogfood-windows.ps1')
 
-$command = '& .\update-bootstrap\managed\toryo.exe update start-windows .\update-install .\managed-dogfood-windows.ps1 -Root $PWD.Path -Tailscale *>> .\fuzukue-launch.log'
-$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-$launcher = Join-Path $bootstrapDirectory 'launch.js'
-$scriptHost = Join-Path $env:SystemRoot 'System32\wscript.exe'
-# Explorer starts a GUI host, which launches PowerShell hidden from its first frame.
-Set-Content -LiteralPath $launcher -Encoding Ascii -Value @'
-var shell = new ActiveXObject("WScript.Shell");
-var powerShell = shell.ExpandEnvironmentStrings("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
-shell.Run('"' + powerShell + '" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + WScript.Arguments(0), 0, false);
-'@
 $shell = New-Object -ComObject WScript.Shell
+if (!$AutoStart -and $StartupDirectory) {
+    $startupPath = Join-Path $StartupDirectory 'Fuzukue.lnk'
+    if (Test-Path -LiteralPath $startupPath -PathType Leaf) {
+        $startupLink = $shell.CreateShortcut($startupPath)
+        $scriptHost = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $legacyLauncher = '"' + (Join-Path $bootstrapDirectory 'launch.js') + '"'
+        $legacyTarget = ($startupLink.TargetPath -eq $scriptHost) -and
+            ($startupLink.Arguments -match [regex]::Escape($legacyLauncher))
+        # Refresh an existing opt-in for this installation.
+        if ($startupLink.WorkingDirectory -eq $root -and ($legacyTarget -or $startupLink.TargetPath -eq $launcherPath)) {
+            $shortcutDirectories += $StartupDirectory
+        }
+    }
+}
+
 foreach ($directory in $shortcutDirectories) {
     $path = Join-Path $directory 'Fuzukue.lnk'
     $link = $shell.CreateShortcut($path)
-    $link.TargetPath = $scriptHost
-    $link.Arguments = '//B //NoLogo "{0}" "{1}"' -f $launcher, $encoded
+    $link.TargetPath = $launcherPath
+    $link.Arguments = ''
     $link.WorkingDirectory = $root
+    $link.IconLocation = "$iconPath,0"
     $link.Description = 'Open Fuzukue'
     $link.Save()
     Write-Output $path

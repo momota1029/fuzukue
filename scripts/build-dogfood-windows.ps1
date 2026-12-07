@@ -32,7 +32,11 @@ try {
     if ($LASTEXITCODE) { throw "fuzukue-client build failed ($LASTEXITCODE)" }
     cargo.exe build --locked --offline --release -p toryo-core --bins
     if ($LASTEXITCODE) { throw "Toryo build failed ($LASTEXITCODE)" }
-    foreach ($name in 'fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo.exe', 'toryo-server.exe') {
+    $executables = @('fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo.exe', 'toryo-server.exe')
+    if (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-launcher.rs' -PathType Leaf) {
+        $executables += 'fuzukue-launcher.exe'
+    }
+    foreach ($name in $executables) {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "release\$name") -Destination $bin
     }
 } finally {

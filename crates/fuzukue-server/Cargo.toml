@@ -20,5 +20,8 @@ sha2 = "0.10"
 
 toryo-core = { path = "../toryo-core" }
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 ring = "0.17"

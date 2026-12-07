@@ -166,6 +166,7 @@ if ($Shortcut) {
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut((Join-Path $programs 'fuzukue.lnk'))
     $link.TargetPath = $client
+    $link.IconLocation = "$client,0"
     $link.WorkingDirectory = Split-Path -Parent $client
     $link.Save()
 }
