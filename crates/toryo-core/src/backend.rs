@@ -126,7 +126,9 @@ impl WorkspaceBackend for CopyBackend {
     fn save(&self, working_tree: &Path, output: &Path) -> io::Result<()> {
         #[cfg(target_os = "macos")]
         return crate::macos::save_working_tree(working_tree, output);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        return crate::windows::retry_cleanup(|| fs::rename(working_tree, output));
+        #[cfg(not(any(target_os = "macos", windows)))]
         fs::rename(working_tree, output)
     }
 
@@ -166,6 +168,36 @@ fn copy_backend_retries_a_locked_working_file() {
     release.join().unwrap();
     result.unwrap();
     assert!(!work.exists());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn copy_backend_publishes_after_a_directory_handle_closes() {
+    use std::{os::windows::fs::OpenOptionsExt, thread, time::Duration};
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+    const FILE_SHARE_READ_WRITE: u32 = 3;
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    let output = temp.path().join("output");
+    fs::create_dir(&work).unwrap();
+    fs::write(work.join("artifact"), b"saved output").unwrap();
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&work)
+        .unwrap();
+    assert!(fs::rename(&work, &output).is_err());
+
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(handle);
+    });
+    let result = CopyBackend.save(&work, &output);
+    release.join().unwrap();
+    result.unwrap();
+    assert_eq!(fs::read(output.join("artifact")).unwrap(), b"saved output");
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {

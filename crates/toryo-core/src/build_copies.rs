@@ -557,7 +557,11 @@ fn strip_generated(work: &Path, trash: &Path, next: &mut usize) -> io::Result<()
     for entry in fs::read_dir(work)? {
         let entry = entry?;
         if generated(Path::new(&entry.file_name())) {
-            fs::rename(entry.path(), trash.join(next.to_string()))?;
+            let retire = || fs::rename(entry.path(), trash.join(next.to_string()));
+            #[cfg(windows)]
+            crate::windows::retry_cleanup(retire)?;
+            #[cfg(not(windows))]
+            retire()?;
             *next += 1;
         } else if crate::paths::relative(Path::new(&entry.file_name()))
             && entry.file_type()?.is_dir()

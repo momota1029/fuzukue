@@ -850,11 +850,27 @@ impl Inner {
             }
         } else if !unknown {
             if writable {
-                output_saved = (self.backend.name() != CopyBackend.name()
-                    || self.build_copies.detach_outputs(&work).is_ok())
-                    && self.backend.save(&work, &output).is_ok()
-                    && sync_tree(&output).is_ok()
-                    && sync_directory(&directory).is_ok();
+                let saved = (|| {
+                    if self.backend.name() == CopyBackend.name() {
+                        self.build_copies
+                            .detach_outputs(&work)
+                            .map_err(|error| ("detach generated output", error))?;
+                    }
+                    self.backend
+                        .save(&work, &output)
+                        .map_err(|error| ("save output tree", error))?;
+                    sync_tree(&output).map_err(|error| ("flush output tree", error))?;
+                    sync_directory(&directory).map_err(|error| ("flush job directory", error))
+                })();
+                if let Err((operation, error)) = &saved {
+                    let message = format!("Toryo {} could not {operation}: {error}", entry.job.id.0);
+                    eprintln!("{message}");
+                    if let Ok(mut log) = File::options().append(true).open(&stderr) {
+                        use std::io::Write;
+                        let _ = writeln!(log, "{message}");
+                    }
+                }
+                output_saved = saved.is_ok();
                 quarantine = !output_saved;
             }
             if !quarantine {
