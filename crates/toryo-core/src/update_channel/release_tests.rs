@@ -259,3 +259,38 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     assert!(status.components.iter().all(|c| c.current == old));
     assert!(install_root.join("versions").join(new).is_dir());
 }
+
+#[test]
+fn update_channel_self_build_retries_a_signed_revision_at_the_same_sequence() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-qb", "main"]);
+    commit(&repo, 1);
+    git(&repo, &["checkout", "-qb", "self-build"]);
+    let feed = root.join("feed");
+    let linux = root.join("linux");
+    let windows = root.join("windows");
+    let private = root.join("private");
+    let public = root.join("public");
+    keygen(&private, &public).unwrap();
+
+    let first = commit(&repo, 2);
+    let protocol = git_protocol(&repo, &first).unwrap();
+    fixture(&linux, &first, protocol, LINUX_X64);
+    fixture(&windows, &first, protocol, WINDOWS_X64);
+    let publish = |revision| publish_self(&repo, &feed, &linux, &windows, "dogfood", revision, &private);
+    assert_eq!(publish(&first).unwrap(), 1);
+    assert_eq!(publish(&first).unwrap(), 1);
+
+    let second = commit(&repo, 3);
+    let protocol = git_protocol(&repo, &second).unwrap();
+    fixture(&linux, &second, protocol, LINUX_X64);
+    fixture(&windows, &second, protocol, WINDOWS_X64);
+    assert!(publish(&first).is_err());
+    assert_eq!(publish(&second).unwrap(), 2);
+    let channel = read_channel(&feed, "dogfood", &fs::read(public).unwrap()).unwrap();
+    assert_eq!(channel.revision, second);
+    assert_eq!(channel.sequence, 2);
+}

@@ -36,27 +36,44 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
     let commit = std::str::from_utf8(&output.stdout)?.trim();
     revision(commit)?;
 
-    let copies = BuildCopies::open(&config.build_management)?;
-    let stop = StopToken::default();
-    let copy = copies.acquire(&stop, &config.build_management.join("release-wait.log"))?
-        .context("release build canceled")?;
-    let source = copy.path.join("source.tar");
-    run(git(&config.repository).args(["archive", "--format=tar"]).arg(commit)
-        .stdout(fs::File::create(&source)?))?;
+    // Keep the handoff and completed packages available if the release command is interrupted.
+    let job = config.build_management.join("release-packages").join(commit);
+    let request = config.windows_spool.join(format!("build-{commit}"));
+    fs::create_dir_all(&job)?;
+    fs::create_dir_all(&request)?;
+    let source = request.join("source.tar");
+    if !request.join("revision").is_file() {
+        let archive = tempfile::NamedTempFile::new_in(&request)?;
+        run(git(&config.repository).args(["archive", "--format=tar"]).arg(commit)
+            .stdout(archive.reopen()?))?;
+        archive.as_file().sync_all()?;
+        archive.persist(&source)?;
+        atomic_write(&request.join("revision"), commit.as_bytes())?;
+    }
+    ensure!(fs::read_to_string(request.join("revision"))? == commit, "Windows request revision changed");
+    let failed = request.join("failed");
+    if failed.is_file() {
+        fs::remove_file(&failed)?;
+    }
 
-    fs::create_dir_all(&config.windows_spool)?;
-    let request = tempfile::Builder::new().prefix("build-").tempdir_in(&config.windows_spool)?;
-    fs::copy(&source, request.path().join("source.tar"))?;
-    atomic_write(&request.path().join("revision"), commit.as_bytes())?;
-
-    let linux = build_copy(&copy.path, commit)?;
-    let windows = request.path().join("windows-x64").join(format!("windows-x64-{commit}"));
+    let linux = job.join("linux-x64");
+    if !linux.join("manifest.json").is_file() {
+        let copies = BuildCopies::open(&config.build_management)?;
+        let stop = StopToken::default();
+        let copy = copies.acquire(&stop, &config.build_management.join("release-wait.log"))?
+            .context("release build canceled")?;
+        fs::copy(&source, copy.path.join("source.tar"))?;
+        let package = build_copy(&copy.path, commit)?;
+        fs::rename(package, &linux)?;
+        sync_directory(&job)?;
+    }
+    let windows = request.join("windows-x64").join(format!("windows-x64-{commit}"));
     let started = Instant::now();
     loop {
         if windows.join("manifest.json").is_file() {
             break;
         }
-        if let Ok(error) = fs::read_to_string(request.path().join("failed")) {
+        if let Ok(error) = fs::read_to_string(&failed) {
             bail!("Windows release build failed: {error}");
         }
         ensure!(started.elapsed() < Duration::from_secs(6 * 60 * 60),
@@ -68,6 +85,11 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
         &config.repository, &config.feed, &linux, &windows,
         &config.channel, commit, &config.signing_key,
     )?;
+    for directory in [&job, &request] {
+        if let Err(error) = fs::remove_dir_all(directory) {
+            eprintln!("Could not remove completed release staging at {}: {error}", directory.display());
+        }
+    }
     println!("Released {commit} to {} at sequence {sequence}", config.channel);
     Ok(())
 }

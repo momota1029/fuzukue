@@ -280,14 +280,14 @@ fn publish_packages(
     fs::create_dir_all(feed)?;
     let _lock = super::install::exclusive(feed)?;
     let key = parse_private(&read_bytes(private)?)?;
-    let previous = if channel_path.exists() {
-        read_channel(feed, name, key.public_key().as_ref())?.sequence
-    } else {
-        0
-    };
+    let current = channel_path.exists()
+        .then(|| read_channel(feed, name, key.public_key().as_ref()))
+        .transpose()?;
+    let previous = current.as_ref().map_or(0, |value| value.sequence);
     let sequence = match sequence {
         Some(sequence) if sequence > previous => sequence,
         Some(_) => bail!("channel sequence must advance"),
+        None if current.as_ref().is_some_and(|channel| Some(channel.revision.as_str()) == commit) => previous,
         None => previous.checked_add(1).context("channel sequence exhausted")?,
     };
 
