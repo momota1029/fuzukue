@@ -268,6 +268,7 @@ async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
         protocol: Protocol { current: negotiation::CURRENT, min: negotiation::LEGACY, max: negotiation::CURRENT },
         artifacts: Vec::new(),
         windows_launcher: None,
+        windows_enrollment: Vec::new(),
     };
     for platform in [LINUX_X64, WINDOWS_X64] {
         for role in ORDER {

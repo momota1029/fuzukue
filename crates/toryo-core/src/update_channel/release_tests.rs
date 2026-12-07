@@ -71,6 +71,7 @@ fn fixture(root: &Path, revision: &str, protocol: Protocol, platform: Platform) 
             protocol,
             artifacts,
             windows_launcher: None,
+            windows_enrollment: Vec::new(),
         },
     )
     .unwrap();
@@ -114,6 +115,14 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
                 Role::Server,
                 WINDOWS_LAUNCHER.into(),
             ).unwrap());
+            for name in ["fuzukue-launcher.exe", "fuzukue.ico"] {
+                let file = temp.path().join(name);
+                fs::write(&file, name).unwrap();
+                package.windows_enrollment.push(package_file(
+                    fs::File::open(&file).unwrap(), &file, &windows,
+                    WINDOWS_X64, Role::Server, name.into(),
+                ).unwrap());
+            }
             write_json(&path, &package).unwrap();
         }
         publish(
@@ -189,12 +198,26 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     assert!(install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).is_err());
     assert!(!installed_launcher.exists());
     fs::write(&launcher_path, "exit 0").unwrap();
+    let icon = release.windows_enrollment.iter().find(|a| a.file == "fuzukue.ico").unwrap();
+    let icon_path = icon.path(&feed.join(&relative));
+    fs::write(&icon_path, "tampered").unwrap();
+    assert!(install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).is_err());
+    fs::write(&icon_path, "fuzukue.ico").unwrap();
     install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).unwrap();
     assert_eq!(fs::read_to_string(&installed_launcher).unwrap(), "exit 0");
+    assert_eq!(release.windows_enrollment.len(), 2);
+    for artifact in &release.windows_enrollment {
+        let installed = installed_launcher.parent().unwrap().join(&artifact.file);
+        assert_eq!(fs::read_to_string(&installed).unwrap(), artifact.file);
+        fs::remove_file(&installed).unwrap();
+    }
     // An old updater may have already installed the binary set for this revision.
     fs::remove_file(&installed_launcher).unwrap();
     install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).unwrap();
-    assert_eq!(fs::read_to_string(installed_launcher).unwrap(), "exit 0");
+    assert_eq!(fs::read_to_string(&installed_launcher).unwrap(), "exit 0");
+    for artifact in &release.windows_enrollment {
+        assert_eq!(fs::read_to_string(installed_launcher.parent().unwrap().join(&artifact.file)).unwrap(), artifact.file);
+    }
 
     let platform = Platform::native().unwrap();
     let entry = release

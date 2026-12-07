@@ -165,6 +165,8 @@ pub struct Release {
     // Older readers still see the same binary artifact set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_launcher: Option<Artifact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows_enrollment: Vec<Artifact>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -248,6 +250,20 @@ pub fn validate(manifest: &Release, platforms: &[Platform]) -> Result<()> {
             bail!("invalid Windows launcher artifact");
         }
     }
+    let mut enrollment_names = BTreeSet::new();
+    for artifact in &manifest.windows_enrollment {
+        if !platforms.contains(&WINDOWS_X64)
+            || artifact.platform != WINDOWS_X64
+            || artifact.role != Role::Server
+            || !["fuzukue-launcher.exe", "fuzukue.ico"].contains(&artifact.file.as_str())
+            || !enrollment_names.insert(&artifact.file)
+            || !(1..=MAX_ARTIFACT).contains(&artifact.size)
+            || artifact.sha256.len() != 64
+            || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            bail!("invalid Windows enrollment artifact");
+        }
+    }
     Ok(())
 }
 
@@ -298,7 +314,10 @@ pub fn read_metadata(input: impl Read) -> Result<Vec<u8>> {
 
 impl Release {
     pub fn files(&self) -> impl Iterator<Item = &Artifact> {
-        self.artifacts.iter().chain(self.windows_launcher.iter())
+        self.artifacts
+            .iter()
+            .chain(self.windows_launcher.iter())
+            .chain(self.windows_enrollment.iter())
     }
 
     pub fn client_artifact(&self, platform: Platform) -> Option<&Artifact> {

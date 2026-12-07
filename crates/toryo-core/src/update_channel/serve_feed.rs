@@ -49,7 +49,7 @@ fn published_path(path: &str) -> Option<&Path> {
             let names = platform.files(role);
             let windows_launcher = platform == WINDOWS_X64
                 && role == Role::Server
-                && *file == WINDOWS_LAUNCHER;
+                && [WINDOWS_LAUNCHER, "fuzukue-launcher.exe", "fuzukue.ico"].contains(file);
             if !names.iter().any(|name| name == file) && !windows_launcher {
                 return None;
             }

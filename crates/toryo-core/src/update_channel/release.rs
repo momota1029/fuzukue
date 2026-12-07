@@ -170,6 +170,22 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
     } else {
         None
     };
+    let mut windows_enrollment = Vec::new();
+    if windows_launcher.is_some()
+        && source.join("crates/toryo-core/src/bin/fuzukue-launcher.rs").is_file()
+    {
+        for (input, name) in [
+            (bin.join("fuzukue-launcher.exe"), "fuzukue-launcher.exe"),
+            (
+                source.join("crates/fuzukue/assets/app-icon/windows/fuzukue.ico"),
+                "fuzukue.ico",
+            ),
+        ] {
+            windows_enrollment.push(package_file(
+                fs::File::open(&input)?, &input, stage.path(), platform, Role::Server, name.into(),
+            )?);
+        }
+    }
     write_json(
         &stage.path().join("manifest.json"),
         &Release {
@@ -178,6 +194,7 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
             protocol,
             artifacts,
             windows_launcher,
+            windows_enrollment,
         },
     )?;
     fs::rename(stage.path(), output)?;
@@ -261,6 +278,7 @@ pub(super) fn publish(
 
     release.artifacts.extend(other.artifacts);
     release.windows_launcher = other.windows_launcher;
+    release.windows_enrollment = other.windows_enrollment;
     let bytes = serde_json::to_vec(&release)?;
     let releases = feed.join("releases");
     fs::create_dir_all(&releases)?;
@@ -372,9 +390,11 @@ pub(super) fn install_release(
     if target.exists() {
         for artifact in artifacts {
             let destination = target.join(artifact.role.name()).join(&artifact.file);
-            if artifact.file == WINDOWS_LAUNCHER && !destination.exists() {
+            if [WINDOWS_LAUNCHER, "fuzukue-launcher.exe", "fuzukue.ico"]
+                .contains(&artifact.file.as_str()) && !destination.exists()
+            {
                 let stage = tempfile::tempdir_in(destination.parent().expect("role directory"))?;
-                let verified = stage.path().join(WINDOWS_LAUNCHER);
+                let verified = stage.path().join(&artifact.file);
                 verify_stream(
                     feed::open(feed, &artifact.path(source))?,
                     Some(&verified),
