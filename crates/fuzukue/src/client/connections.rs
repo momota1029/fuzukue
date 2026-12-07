@@ -14,7 +14,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
-        v_flex, ActiveTheme as _, TitleBar,
+        v_flex, ActiveTheme as _, Sizable as _, TitleBar,
     },
     div,
     prelude::*,
@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{client_locale, unexpected, wire, Client};
+use super::{client_locale, client_push, unexpected, wire, Client};
 
 pub(super) const FILE_NAME: &str = "connections.toml";
 
@@ -161,6 +161,7 @@ pub(super) struct Launcher {
     form: ConnectionForm,
     config_error: Option<String>,
     error: Option<String>,
+    update_error: Option<String>,
     pending: Option<Task<()>>,
     client: Option<Entity<Client>>,
 }
@@ -181,6 +182,7 @@ impl Launcher {
             form: ConnectionForm::new(window, cx),
             config_error: None,
             error: None,
+            update_error: client_push::startup_error(),
             pending: None,
             client: None,
         };
@@ -244,6 +246,10 @@ impl Launcher {
                     this.client = Some(cx.new(|cx| {
                         let mut client = Client::new(address, document, window, cx);
                         client.connection_file = this.path.clone();
+                        client.client_update.error = this.update_error.take();
+                        if let Err(error) = client_push::connected() {
+                            client.client_update.error = Some(format!("{error:#}"));
+                        }
                         client
                     }));
                 }
@@ -272,7 +278,17 @@ impl Render for Launcher {
         let locale = self.locale;
         let theme = cx.theme();
         let connecting = self.pending.is_some();
+        let update_popup = self.update_error.clone().map(|error| {
+            let dismiss = Button::new("client-update-dismiss").small()
+                .label(locale.text("fuzukue-client-update-dismiss"))
+                .on_click(cx.listener(|launcher, _, _, cx| {
+                    launcher.update_error = None;
+                    cx.notify();
+                }));
+            client_push::popup(locale.text("fuzukue-client-update-error"), Some(error), h_flex().justify_end().child(dismiss), cx)
+        });
         v_flex()
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -349,6 +365,7 @@ impl Render for Launcher {
                             ),
                     ),
             )
+            .children(update_popup)
             .into_any_element()
     }
 }

@@ -73,7 +73,9 @@ pub(super) fn run(
                     view,
                     output,
                 };
-                let result = if let Some(fixture) = memo_restart {
+                let result = if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
+                    runner.verify_client_update(cx).await
+                } else if let Some(fixture) = memo_restart {
                     runner.verify_memo_restart(fixture, cx).await
                 } else if let Some(saved) = saved {
                     runner.verify_saved(address, saved, cx).await
@@ -116,6 +118,31 @@ struct Runner {
 }
 
 impl Runner {
+    async fn verify_client_update(&self, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::{signed_update::LINUX_X64, update::{ClientIdentity, ClientUpdate}};
+        self.wait(cx, "initial thread list", |view| !view.fetching).await?;
+        self.update(cx, |view, _, cx| {
+            let client = ClientIdentity {
+                platform: LINUX_X64, sequence: 7, revision: "a".repeat(40), build_id: "a".repeat(40),
+            };
+            view.client_update.receive(&client, Response::UpdateAvailable { update: ClientUpdate {
+                platform: client.platform, sequence: 8, revision: "b".repeat(40),
+                sha256: "c".repeat(64), location: "fuzukue-client".into(),
+            } })?;
+            cx.notify();
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "client-update-available.png")?;
+        self.click(cx, "client-update-dismiss")?;
+        self.assert_visible(cx, "client-update-popup", false)?;
+        self.update(cx, |view, _, cx| {
+            view.client_update.error = Some("SHA-256 mismatch for fuzukue-client".into());
+            cx.notify();
+        })?;
+        self.capture(cx, "client-update-error.png")?;
+        Ok(())
+    }
+
     async fn verify(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
         const NOTES: &str = "Does fuzukue-server keep the conversation history?";
         const REVIEW: &str = "The sidebar and composer are ready for review.";

@@ -245,3 +245,131 @@ async fn conversation_alerts_follow_live_completion_and_approvals_across_threads
     assert!(!server.store.has_conversation_alert(before_progress, server.store.conversation_event_tail()?)?);
     Ok(())
 }
+
+#[tokio::test]
+async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use fuzukue_server_protocol::{
+        signed_update::{hash, Artifact, Channel, Protocol, Release, SignedChannel, LINUX_X64, ORDER, SCHEMA, WINDOWS_X64},
+        update::ClientIdentity,
+    };
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use std::fs;
+
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let feed = home.path().join("feed");
+    let revision = "b".repeat(40);
+    let root = feed.join("releases").join(&revision);
+    let platform_bytes = |platform| if platform == WINDOWS_X64 { b"windows".as_slice() } else { b"linux".as_slice() };
+    let mut release = Release {
+        schema: SCHEMA,
+        revision: revision.clone(),
+        protocol: Protocol { current: negotiation::CURRENT, min: negotiation::LEGACY, max: negotiation::CURRENT },
+        artifacts: Vec::new(),
+    };
+    for platform in [LINUX_X64, WINDOWS_X64] {
+        for role in ORDER {
+            for file in platform.files(role) {
+                let bytes = platform_bytes(platform);
+                let artifact = Artifact {
+                    platform, role, file, size: bytes.len() as u64, sha256: hash(bytes),
+                };
+                let path = artifact.path(&root);
+                fs::create_dir_all(path.parent().unwrap())?;
+                fs::write(path, bytes)?;
+                release.artifacts.push(artifact);
+            }
+        }
+    }
+    let manifest = serde_json::to_vec(&release)?;
+    fs::write(root.join("manifest.json"), &manifest)?;
+    let key = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
+    let public = home.path().join("trusted-public-key");
+    fs::write(&public, key.public_key().as_ref())?;
+    let pointer = feed.join("channels/dogfood/manifest.json");
+    fs::create_dir_all(pointer.parent().unwrap())?;
+    let payload = serde_json::to_vec(&Channel {
+        schema: SCHEMA, name: "dogfood".into(), sequence: 8,
+        revision: revision.clone(), manifest_sha256: hash(&manifest),
+    })?;
+    let envelope = SignedChannel {
+        payload: STANDARD.encode(&payload), signature: STANDARD.encode(key.sign(&payload).as_ref()),
+    };
+
+    let identity = |platform, sequence| ClientIdentity {
+        platform, sequence, revision: "a".repeat(40), build_id: "a".repeat(40),
+    };
+    let mut windows = connect(Arc::clone(&server)).await?;
+    let mut linux = connect(Arc::clone(&server)).await?;
+    for (socket, platform) in [(&mut windows, WINDOWS_X64), (&mut linux, LINUX_X64)] {
+        let ack = hello(socket, Hello::local(&[negotiation::CLIENT_PUSH_UPDATE])).await?;
+        assert_eq!(ack["version"], 3);
+        request(socket, serde_json::to_value(Request::WatchClientUpdates { client: identity(platform, 7) })?).await?;
+        assert_eq!(reply(socket).await?, json!({"type":"client_updates_ready","update":null}));
+    }
+
+    fs::write(&pointer, serde_json::to_vec(&envelope)?)?;
+    let config = serde_json::from_value(json!({
+        "feed": feed, "trusted_public_key": public, "channel": "dogfood"
+    }))?;
+    let watcher = {
+        let server = Arc::clone(&server);
+        tokio::spawn(async move { server.client_updates.watch_feed(config).await })
+    };
+    for (socket, platform) in [(&mut windows, WINDOWS_X64), (&mut linux, LINUX_X64)] {
+        let response: Response = serde_json::from_value(reply(socket).await?)?;
+        let Response::UpdateAvailable { update } = response else { panic!("Missing update push") };
+        assert_eq!(update.platform, platform);
+        assert_eq!(update.sequence, 8);
+        assert_eq!(update.revision, revision);
+        assert_eq!(update.sha256, hash(platform_bytes(platform)));
+        assert!(update.location.ends_with(&platform.files(fuzukue_server_protocol::signed_update::Role::Client)[0]));
+    }
+
+    for (sequence, available) in [(7, true), (8, false)] {
+        let mut offline = connect(Arc::clone(&server)).await?;
+        hello(&mut offline, Hello::local(&[negotiation::CLIENT_PUSH_UPDATE])).await?;
+        request(&mut offline, serde_json::to_value(Request::WatchClientUpdates { client: identity(WINDOWS_X64, sequence) })?).await?;
+        let response = reply(&mut offline).await?;
+        assert_eq!(response["type"], "client_updates_ready");
+        assert_eq!(!response["update"].is_null(), available);
+    }
+
+    let mut v2 = connect(Arc::clone(&server)).await?;
+    let ack = hello(&mut v2, Hello {
+        protocol_current: 2, protocol_max: 2,
+        ..Hello::local(&[negotiation::DURABLE_REPLAY])
+    }).await?;
+    assert_eq!(ack["version"], 2);
+    assert_eq!(ack["enabled_capabilities"], json!([negotiation::DURABLE_REPLAY]));
+    request(&mut v2, json!({"op":"list_threads"})).await?;
+    assert_eq!(reply(&mut v2).await?["type"], "threads");
+
+    let mut download = connect(server).await?;
+    hello(&mut download, Hello::local(&[negotiation::CLIENT_PUSH_UPDATE])).await?;
+    request(&mut download, serde_json::to_value(Request::FetchClientUpdate { platform: WINDOWS_X64, sequence: 8 })?).await?;
+    let Response::ClientUpdateMetadata { metadata } = serde_json::from_value(reply(&mut download).await?)? else {
+        panic!("Missing signed metadata");
+    };
+    assert!(metadata.verify("dogfood", &[0; 32]).unwrap_err().to_string().contains("invalid channel signature"));
+    let mut tampered = metadata.clone();
+    tampered.release.push(' ');
+    assert!(tampered.verify("dogfood", key.public_key().as_ref()).unwrap_err().to_string().contains("manifest SHA-256 mismatch"));
+    let (_, release) = metadata.verify("dogfood", key.public_key().as_ref())?;
+    let artifact = release.client_artifact(WINDOWS_X64).unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        match serde_json::from_value(reply(&mut download).await?)? {
+            Response::ClientUpdateChunk { data } => bytes.extend(STANDARD.decode(data)?),
+            Response::ClientUpdateComplete => break,
+            response => panic!("Unexpected download response: {response:?}"),
+        }
+    }
+    artifact.copy_verified(bytes.as_slice(), std::io::sink())?;
+    assert_eq!(bytes, b"windows");
+    bytes[0] ^= 1;
+    assert!(artifact.copy_verified(bytes.as_slice(), std::io::sink()).unwrap_err().to_string().contains("SHA-256 mismatch"));
+    watcher.abort();
+    Ok(())
+}

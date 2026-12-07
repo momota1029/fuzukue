@@ -29,6 +29,7 @@ use tokio::{
     time::{interval, sleep, MissedTickBehavior},
 };
 
+pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
 mod tab_inactivity;
@@ -78,6 +79,7 @@ pub struct Server {
     pub desk: Desk,
     pub(crate) memory_mcp: toryo_core::AgentMcpConnection,
     changed: watch::Sender<()>,
+    client_updates: client_updates::Updates,
     wake_jobs: Notify,
     draft_sessions: tab_inactivity::DraftSessions,
     document_paths: RwLock<()>,
@@ -101,6 +103,7 @@ pub fn run() -> Result<()> {
                 desk: Desk::default(),
                 memory_mcp,
                 changed,
+                client_updates: Default::default(),
                 wake_jobs: Notify::new(),
                 draft_sessions: Default::default(),
                 document_paths: RwLock::new(()),
@@ -131,6 +134,10 @@ impl Server {
         };
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
+        if let Some(feed) = client_updates::Feed::configured(&self.settings) {
+            let server = Arc::clone(&self);
+            connections.spawn(async move { server.client_updates.watch_feed(feed).await });
+        }
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
@@ -305,6 +312,7 @@ impl Server {
         let mut first = true;
         let mut durable_replay = false;
         let mut update_status = false;
+        let mut client_push = false;
         let mut negotiated_documents = None;
         loop {
             let mut frame = Vec::new();
@@ -337,7 +345,8 @@ impl Server {
             if matches!(request, Ok(Request::WatchEditorTabDrafts { .. }
                 | Request::WatchOpenWork { .. } | Request::Subscribe { .. }
                 | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
-                | Request::WatchConversationAlerts
+                | Request::WatchConversationAlerts | Request::WatchClientUpdates { .. }
+                | Request::FetchClientUpdate { .. }
                 | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchFile { .. }))
             {
                 // A long-lived read stream must not prevent the server from draining.
@@ -349,6 +358,7 @@ impl Server {
                         negotiation::DOCUMENT_EVENTS,
                         negotiation::DURABLE_REPLAY,
                         negotiation::UPDATE_STATUS,
+                        negotiation::CLIENT_PUSH_UPDATE,
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
@@ -358,11 +368,21 @@ impl Server {
                     };
                     durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
                     update_status = ack.supports(negotiation::UPDATE_STATUS);
+                    client_push = ack.version >= 3 && ack.supports(negotiation::CLIENT_PUSH_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
                 Ok(Request::Hello { .. }) => {
                     return send(&mut output, error("invalid_request", "Hello must be the first request")).await;
+                }
+                Ok(Request::WatchClientUpdates { client }) if client_push => {
+                    return self.client_updates.subscribe(client, &mut input, &mut output).await;
+                }
+                Ok(Request::FetchClientUpdate { platform, sequence }) if client_push => {
+                    return self.client_updates.send_artifact(platform, sequence, &mut output).await;
+                }
+                Ok(Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }) => {
+                    send(&mut output, error("unsupported_capability", "Negotiate client_push_update before requesting it")).await?;
                 }
                 Ok(Request::UpdateStatus) => {
                     let response = if update_status {
@@ -786,6 +806,7 @@ impl Server {
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchConversationAlerts
+            | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
             | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }

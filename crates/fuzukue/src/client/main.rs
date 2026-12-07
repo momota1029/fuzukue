@@ -14,6 +14,7 @@ mod i18n;
 #[allow(dead_code)]
 mod test_app;
 mod alerts;
+mod client_push;
 mod attachments;
 mod chat_settings;
 mod connections;
@@ -124,6 +125,8 @@ struct Client {
     sidebar_search: sidebar::Search,
     sound_setting: Entity<alerts::SoundSetting>,
     _alert_watch: Task<()>,
+    _update_watch: Task<()>,
+    client_update: client_push::Panel,
     main_menu_open: bool,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     reference_roots: Option<Result<Vec<fuzukue_server_protocol::DocumentRoot>, String>>,
@@ -169,6 +172,8 @@ impl Client {
             sidebar_search,
             sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
             _alert_watch: alerts::watch(address, window, cx),
+            _update_watch: client_push::watch(address, window, cx),
+            client_update: Default::default(),
             main_menu_open: false,
             reference_folders: Vec::new(),
             reference_roots: None,
@@ -1323,6 +1328,7 @@ impl Render for Client {
             .child(self.right_area_switch(cx)))
             .children(self.tab_notice(cx))
             .children(minor_notice)
+            .children(self.client_update_popup(cx))
     }
 }
 
@@ -1387,8 +1393,11 @@ fn main() -> Result<()> {
     if client_profile().is_some_and(|path| !path.is_absolute()) {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
-    let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let mut args = std::env::args_os().skip(1).peekable();
+    if let Some(flag) = args.next_if(client_push::init_requested) {
+        return client_push::command(flag, args);
+    }
+    let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     if let Some(flag) = args.next_if(|arg| arg == "--apply-update" || arg == "--update-status") {
         return update_operator::run(&flag.to_string_lossy(), args);
     }

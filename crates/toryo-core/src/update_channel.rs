@@ -12,163 +12,11 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-
-const SCHEMA: u32 = 1;
-const MAX_METADATA: u64 = 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Role {
-    Toryo,
-    Server,
-    Client,
-}
-
-const ORDER: [Role; 3] = [Role::Toryo, Role::Server, Role::Client];
-
-impl Role {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Toryo => "toryo",
-            Self::Server => "server",
-            Self::Client => "client",
-        }
-    }
-
-    fn parse(name: &str) -> Result<Self> {
-        ORDER
-            .into_iter()
-            .find(|role| role.name() == name)
-            .with_context(|| format!("unknown component {name}"))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-struct Platform {
-    os: Os,
-    arch: Arch,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Os {
-    Windows,
-    Linux,
-    Macos,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Arch {
-    X64,
-    Arm64,
-}
-
-const LINUX_X64: Platform = Platform {
-    os: Os::Linux,
-    arch: Arch::X64,
-};
-const WINDOWS_X64: Platform = Platform {
-    os: Os::Windows,
-    arch: Arch::X64,
-};
-
-impl Platform {
-    fn native() -> Result<Self> {
-        match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("windows", "x86_64") => Ok(WINDOWS_X64),
-            ("linux", "x86_64") => Ok(LINUX_X64),
-            ("macos", "aarch64") => Ok(Self {
-                os: Os::Macos,
-                arch: Arch::Arm64,
-            }),
-            (os, arch) => bail!("unsupported update target {os}/{arch}"),
-        }
-    }
-
-    fn name(self) -> String {
-        let os = match self.os {
-            Os::Windows => "windows",
-            Os::Linux => "linux",
-            Os::Macos => "macos",
-        };
-        let arch = match self.arch {
-            Arch::X64 => "x64",
-            Arch::Arm64 => "arm64",
-        };
-        format!("{os}-{arch}")
-    }
-
-    fn files(self, role: Role) -> Vec<String> {
-        let names: &[&str] = match role {
-            Role::Toryo => &["toryo", "toryo-server"],
-            Role::Server => &["fuzukue-server", "fuzukue-git-watch"],
-            Role::Client => &["fuzukue-client"],
-        };
-        let suffix = if self.os == Os::Windows { ".exe" } else { "" };
-        names.iter().map(|name| format!("{name}{suffix}")).collect()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-struct Protocol {
-    current: u32,
-    min: u32,
-    max: u32,
-}
-
-impl Protocol {
-    fn valid(self) -> bool {
-        self.min > 0 && (self.min..=self.max).contains(&self.current)
-    }
-
-    fn compatible(self, peer: Self) -> bool {
-        self.current.abs_diff(peer.current) <= 1 && self.max.min(peer.max) >= self.min.max(peer.min)
-    }
-
-    fn parse(value: &str) -> Result<Self> {
-        let fields: Vec<_> = value
-            .split(':')
-            .map(str::parse::<u32>)
-            .collect::<std::result::Result<_, _>>()?;
-        let [current, min, max] = fields.as_slice() else {
-            bail!("expected a peer protocol in current:min:max form");
-        };
-        let protocol = Self {
-            current: *current,
-            min: *min,
-            max: *max,
-        };
-        if !protocol.valid() {
-            bail!("invalid peer protocol window");
-        }
-        Ok(protocol)
-    }
-}
-
-fn revision(value: &str) -> Result<()> {
-    if ![40, 64].contains(&value.len())
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        bail!("expected a full lowercase Git commit ID");
-    }
-    Ok(())
-}
+use fuzukue_server_protocol::signed_update::*;
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
     read_metadata(file).with_context(|| format!("read {}", path.display()))
-}
-
-fn read_metadata(input: impl Read) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    input.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_METADATA {
-        bail!("update metadata exceeds the size limit");
-    }
-    Ok(bytes)
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -291,3 +139,37 @@ const USAGE: &str = "usage: toryo update <command>
   launch-client INSTALL [ARGS...]
   follow-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX ADDRESS [ARGS...]
   server-path INSTALL";
+
+pub struct ClientRelease {
+    channel: Channel,
+    release: Release,
+    pub metadata: fuzukue_server_protocol::update::ClientUpdateMetadata,
+    feed: std::path::PathBuf,
+    root: std::path::PathBuf,
+}
+
+impl ClientRelease {
+    pub fn read(feed: &Path, channel: &str, public_key: &Path) -> Result<Self> {
+        release::client_release(feed, channel, &read_bytes(public_key)?)
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.channel.sequence
+    }
+
+    pub fn offer(&self, platform: Platform) -> Option<fuzukue_server_protocol::update::ClientUpdate> {
+        let artifact = self.release.client_artifact(platform)?;
+        Some(fuzukue_server_protocol::update::ClientUpdate {
+            platform,
+            sequence: self.sequence(),
+            revision: self.release.revision.clone(),
+            location: artifact.path(&self.root).to_string_lossy().replace('\\', "/"),
+            sha256: artifact.sha256.clone(),
+        })
+    }
+
+    pub fn open_client(&self, platform: Platform) -> Result<(Box<dyn Read>, u64)> {
+        let artifact = self.release.client_artifact(platform).context("No client artifact for this platform")?;
+        Ok((feed::open_published(&self.feed, &artifact.path(&self.root))?, artifact.size))
+    }
+}

@@ -1,11 +1,13 @@
 use super::*;
 
+fn http_url(feed: &Path) -> Option<&str> {
+    feed.to_str()
+        .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
+}
+
 // HTTP transports immutable files. The publication signature authenticates their content.
 pub(super) fn open(feed: &Path, relative: &Path) -> Result<Box<dyn Read>> {
-    if let Some(url) = feed
-        .to_str()
-        .filter(|value| value.starts_with("https://") || value.starts_with("http://"))
-    {
+    if let Some(url) = http_url(feed) {
         let mut url = url::Url::parse(url)?;
         if !url.username().is_empty()
             || url.password().is_some()
@@ -39,4 +41,16 @@ pub(super) fn open(feed: &Path, relative: &Path) -> Result<Box<dyn Read>> {
         bail!("update source is not a regular file: {}", path.display());
     }
     Ok(Box::new(file))
+}
+
+pub(super) fn open_published(feed: &Path, relative: &Path) -> Result<Box<dyn Read>> {
+    if http_url(feed).is_some() {
+        return open(feed, relative);
+    }
+    let root = fs::canonicalize(feed)?;
+    let path = root.join(relative);
+    if fs::canonicalize(&path)? != path {
+        bail!("update source is outside its published path");
+    }
+    open(&root, relative)
 }

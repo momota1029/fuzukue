@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::{sync::OnceLock, time::SystemTime};
 
 pub const LEGACY: u32 = 1;
-pub const CURRENT: u32 = 2;
+pub const CURRENT: u32 = 3;
+pub const CLIENT_PUSH_UPDATE: &str = "client_push_update";
 pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";
@@ -59,7 +60,7 @@ impl Hello {
         let version = self.protocol_max.min(peer.protocol_max);
         if !(self.protocol_min..=self.protocol_max).contains(&self.protocol_current)
             || !(peer.protocol_min..=peer.protocol_max).contains(&peer.protocol_current)
-            || self.protocol_current.abs_diff(peer.protocol_current) > 1
+            || (version > LEGACY && self.protocol_current.abs_diff(peer.protocol_current) > 1)
             || version < self.protocol_min.max(peer.protocol_min)
         {
             return None;

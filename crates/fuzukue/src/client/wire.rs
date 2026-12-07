@@ -40,6 +40,7 @@ impl Connection {
             negotiation::CONVERSATION_MODEL_CHOICES,
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,
+            negotiation::CLIENT_PUSH_UPDATE,
         ]);
         match connection
             .exchange(&Request::Hello {

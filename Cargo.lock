@@ -1138,6 +1138,7 @@ dependencies = [
  "base64 0.22.1",
  "fuzukue-server-protocol",
  "rand 0.8.8",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1152,6 +1153,9 @@ dependencies = [
 name = "fuzukue-server-protocol"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

@@ -82,3 +82,45 @@ pub fn runtime_lease() -> std::io::Result<Option<std::fs::File>> {
     file.lock_shared()?;
     Ok(Some(file))
 }
+
+use crate::signed_update::{self, Channel, Platform, Release};
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClientIdentity {
+    pub platform: Platform,
+    pub sequence: u64,
+    pub revision: String,
+    pub build_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClientUpdate {
+    pub platform: Platform,
+    pub sequence: u64,
+    pub revision: String,
+    pub location: String,
+    pub sha256: String,
+}
+
+impl ClientUpdate {
+    pub fn is_newer_than(&self, client: &ClientIdentity) -> bool {
+        self.platform == client.platform
+            && self.sequence > client.sequence
+            && self.revision != client.revision
+            && self.revision != client.build_id
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ClientUpdateMetadata {
+    pub channel: String,
+    pub release: String,
+}
+
+impl ClientUpdateMetadata {
+    pub fn verify(&self, channel: &str, key: &[u8]) -> anyhow::Result<(Channel, Release)> {
+        let channel = signed_update::verify_channel(self.channel.as_bytes(), channel, key)?;
+        let release = signed_update::verify_release(self.release.as_bytes(), &channel)?;
+        Ok((channel, release))
+    }
+}

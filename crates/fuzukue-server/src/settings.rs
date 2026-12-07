@@ -12,6 +12,7 @@ use std::{
 pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
+    pub(crate) client_update: Option<crate::service::client_updates::Feed>,
     #[serde(default = "default_listen_address", deserialize_with = "deserialize_listen_address")]
     pub listen_address: std::net::Ipv4Addr,
     pub models: Models,

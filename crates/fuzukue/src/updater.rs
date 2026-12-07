@@ -13,6 +13,8 @@ use fuzukue_proto::{ClientManifest, CLIENT_PLATFORMS};
 use crate::conn::HttpTarget;
 
 mod download;
+mod replace;
+use replace::replace_with;
 pub(super) use download::{download, prepare, DownloadPhase, DownloadProgress};
 
 pub const BUILD_ID: &str = env!("FUZUKUE_CLIENT_BUILD_ID");
@@ -219,7 +221,8 @@ pub fn helper(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         });
         if let Err(err) = result {
             fs::write(sidecar(&exe, ".rejected"), &commit)?;
-            start(&exe, &args, None)?;
+            let previous = if err.is::<replace::RestoreFailure>() { &backup } else { &exe };
+            start(previous, &args, None)?;
             return Err(err);
         }
         remove_if_exists(&sidecar(&exe, ".rejected"))?;
@@ -239,40 +242,7 @@ fn confirm(marker: &Path, build_id: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn replace_with(
-    exe: &Path,
-    staged: &Path,
-    backup: &Path,
-    check_start: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    install(exe, staged, backup)?;
-    if let Err(err) = check_start() {
-        fs::rename(backup, exe).context("restoring previous executable")?;
-        return Err(err);
-    }
-    Ok(())
-}
 
-fn install(exe: &Path, staged: &Path, backup: &Path) -> Result<()> {
-    #[cfg(windows)]
-    {
-        remove_if_exists(backup)?;
-        fs::rename(exe, backup)?;
-    }
-    #[cfg(not(windows))]
-    {
-        let previous =
-            tempfile::NamedTempFile::new_in(exe.parent().context("missing executable directory")?)?;
-        fs::copy(exe, previous.path())?;
-        previous.persist(backup)?;
-    }
-    if let Err(err) = fs::rename(staged, exe) {
-        #[cfg(windows)]
-        fs::rename(backup, exe).context("restoring executable after failed replacement")?;
-        return Err(err.into());
-    }
-    Ok(())
-}
 
 fn start(exe: &Path, args: &[OsString], pending: Option<&str>) -> Result<Child> {
     let mut command = Command::new(exe);
