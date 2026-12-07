@@ -146,6 +146,22 @@ const USAGE: &str = "usage: toryo update <command>
   follow-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX ADDRESS [ARGS...]
   server-path INSTALL";
 
+#[cfg(test)]
+mod tests {
+    use super::{run, USAGE};
+    use std::ffi::OsString;
+
+    #[test]
+    fn product_cli_rejects_development_release_commands() {
+        for (command, operands) in [("build", 1), ("keygen", 2), ("package", 4), ("publish", 7)] {
+            let mut arguments = vec![OsString::from(command)];
+            arguments.resize_with(operands + 1, OsString::new);
+            let error = run(&arguments).unwrap_err();
+            assert_eq!(error.to_string(), USAGE, "{command}");
+        }
+    }
+}
+
 pub struct ClientRelease {
     channel: Channel,
     release: Release,

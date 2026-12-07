@@ -319,4 +319,3 @@ fn publish_packages(
     )?;
     Ok(sequence)
 }
-
