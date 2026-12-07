@@ -19,6 +19,7 @@ pub(super) struct BuildJob<'a> {
     pub endpoint: Endpoint,
     pub owner_key: &'a str,
     pub workspace: WorkspaceId,
+    pub repository: &'a Path,
     pub commit: &'a str,
     pub platform: Platform,
     pub placement: Placement,
@@ -142,6 +143,7 @@ impl BuildJob<'_> {
     async fn start(&self) -> Result<JobId> {
         let commit = self.commit;
         let platform = self.platform.name();
+        self.ensure_clean_checkout()?;
         println!("Observing the Toryo {platform} checkout at {commit}");
         let observe = Request::ObserveWorkspace {
             workspace: self.workspace.clone(),
@@ -161,6 +163,7 @@ impl BuildJob<'_> {
                 .is_some_and(|base| base.0 == commit),
             "Toryo {platform} observed a different commit"
         );
+        self.ensure_clean_checkout()?;
         let request = Request::Submit {
             request: RequestId(format!("release-{commit}-{:032x}", rand::random::<u128>())),
             workspace: self.workspace.clone(),
@@ -182,6 +185,24 @@ impl BuildJob<'_> {
             bail!("Toryo {platform} did not accept the release build");
         };
         Ok(receipt.accepted.id)
+    }
+
+    fn ensure_clean_checkout(&self) -> Result<()> {
+        let status = super::build::git(self.repository)
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .output()?;
+        ensure!(
+            status.status.success(),
+            "Could not check the Toryo {} release checkout",
+            self.platform.name()
+        );
+        ensure!(
+            status.stdout.is_empty(),
+            "The Toryo {} release checkout has uncommitted changes:\n{}",
+            self.platform.name(),
+            String::from_utf8_lossy(&status.stdout)
+        );
+        Ok(())
     }
 
     async fn read_file(

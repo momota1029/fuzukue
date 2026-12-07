@@ -198,9 +198,9 @@ This personal skill applies to this user's enrolled fuzukue installation. For an
 
     wsl.exe --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh
 
-Run the command in this desk turn with its normal permissions. The command submits the Windows part to the running Windows Toryo. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
+Run the command in this desk turn with its normal permissions. The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
 
-Wait for the command result. On success, report the revision and tell the user to press __UPDATE_BUTTON__. On failure, report the actual error and Windows Toryo job ID if available. Run this skill only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
+Wait for the command result. On success, report the revision and tell the user to press __UPDATE_BUTTON__. On failure, report the actual error and any available Toryo job IDs. Run this skill only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
 '@
     $trigger = -join (0x66F4, 0x65B0, 0x3057, 0x3066 | ForEach-Object { [char]$_ })
     $updateButton = -join (0x518D, 0x8D77, 0x52D5, 0x3057, 0x3066, 0x66F4, 0x65B0 | ForEach-Object { [char]$_ })

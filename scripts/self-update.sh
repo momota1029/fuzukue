@@ -20,9 +20,10 @@ if [[ $(git -C "$repo" symbolic-ref -q HEAD || true) != "$recorded" ]]; then
     echo "The enrolled branch is ${recorded#refs/heads/}. Integrate the intended changes there before building." >&2
     exit 1
 fi
-if [[ -n $(git -C "$repo" status --porcelain) ]]; then
+dirty=$(git -C "$repo" status --porcelain --untracked-files=all)
+if [[ -n $dirty ]]; then
     echo 'The enrolled checkout has uncommitted changes. Commit and verify them explicitly before building.' >&2
-    git -C "$repo" status --short >&2
+    printf '%s\n' "$dirty" >&2
     exit 1
 fi
 export PATH="$HOME/.cargo/bin:$PATH"

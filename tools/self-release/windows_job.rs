@@ -13,7 +13,8 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
             .trim()
             .to_owned(),
     );
-    sync_workspace(&root.join("workspace-windows"), commit)?;
+    let repository = root.join("workspace-windows");
+    sync_workspace(&repository, commit)?;
     let release_tool = std::env::current_exe()?;
     let argv = [
         "powershell.exe",
@@ -43,6 +44,7 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
         endpoint,
         owner_key: owner_key.trim(),
         workspace,
+        repository: &repository,
         commit,
         platform: WINDOWS_X64,
         placement: Placement::ConfiguredBuild,
@@ -57,7 +59,7 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
 
 fn sync_workspace(clone: &Path, commit: &str) -> Result<()> {
     let output = super::build::git(clone)
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain", "--untracked-files=all"])
         .output()?;
     ensure!(
         output.status.success() && output.stdout.is_empty(),

@@ -148,6 +148,7 @@ fn submit_linux(config: &Config, commit: &str, output: &Path) -> Result<()> {
         endpoint: Endpoint::Unix(config.wsl_state.join("socket")),
         owner_key: owner_key.trim(),
         workspace,
+        repository: &config.repository,
         commit,
         platform: LINUX_X64,
         placement: Placement::SharedBuild,
