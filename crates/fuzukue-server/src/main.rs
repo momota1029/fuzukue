@@ -643,8 +643,19 @@ fn client(
     Ok(())
 }
 fn main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "serve") {
-        return fuzukue_server::service::run();
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--build-id") => {
+            println!("{}", fuzukue_server_protocol::update::BUILD_ID);
+            return Ok(());
+        }
+        Some("serve") => return fuzukue_server::service::run(),
+        Some("self-build") => {
+            let config = args.next().filter(|_| args.next().is_none())
+                .ok_or_else(|| anyhow::anyhow!("usage: fuzukue-server self-build CONFIG"))?;
+            return toryo_core::update_channel::self_build_release(std::path::Path::new(&config));
+        }
+        _ => {}
     }
     fixture()?;
     Ok(())

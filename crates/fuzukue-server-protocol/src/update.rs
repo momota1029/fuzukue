@@ -70,7 +70,13 @@ pub struct Component {
     pub previous: Option<String>,
 }
 
-/// Keep an opted-in managed process leased even if its launcher exits early.
+/// Commit embedded by the native release build.
+pub const BUILD_ID: &str = match option_env!("FUZUKUE_CLIENT_BUILD_ID") {
+    Some(id) => id,
+    None => "development",
+};
+
+/// Hold the managed installation lease for the lifetime of the process.
 pub fn runtime_lease() -> std::io::Result<Option<std::fs::File>> {
     let Some(root) = std::env::var_os("FUZUKUE_UPDATE_INSTALL") else {
         return Ok(None);

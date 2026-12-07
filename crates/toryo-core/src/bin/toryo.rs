@@ -16,6 +16,10 @@ async fn main() -> anyhow::Result<()> {
     let usage = format!("usage: toryo {ENDPOINT} <owner-key-file|-> <owner|agent>\n\
         Read one JSON request from stdin. With '-', read the owner key from its first line.");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--build-id") {
+        println!("{}", fuzukue_server_protocol::update::BUILD_ID);
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "update") {
         if args.get(1).is_some_and(|arg| arg == "serve-feed") {
             return toryo_core::update_channel::serve_feed(&args[2..]).await;

@@ -3,6 +3,7 @@
 mod feed;
 mod install;
 mod release;
+mod self_build;
 mod serve_feed;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -66,6 +67,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (start..args.len()).map(|index| Protocol::parse(string(index)?)).collect()
     };
     match (op.to_str(), args.len()) {
+        (Some("self-build"), 1) => self_build_release(path(0)),
+        #[cfg(windows)]
+        (Some("self-build-worker"), 2) => self_build::windows_worker(path(0), path(1)),
         (Some("keygen"), 2) => release::keygen(path(0), path(1)),
         (Some("package"), 4) => release::package(path(0), string(1)?, path(2), path(3)),
         (Some("publish"), 7) => release::publish(
@@ -115,6 +119,11 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
     }
 }
 
+/// Build and sign the current commit for the local release feed.
+pub fn self_build_release(config: &Path) -> Result<()> {
+    self_build::build(config)
+}
+
 /// Serve published update files over a dedicated loopback or Tailscale listener.
 pub async fn serve_feed(args: &[std::ffi::OsString]) -> Result<()> {
     let [root, address] = args else { bail!("{USAGE}") };
@@ -128,6 +137,8 @@ pub fn status(root: &Path) -> Result<fuzukue_server_protocol::update::Status> {
 }
 
 const USAGE: &str = "usage: toryo update <command>
+  self-build CONFIG
+  self-build-worker SPOOL BUILD_MANAGEMENT (Windows)
   keygen PRIVATE PUBLIC
   package SOURCE REVISION BIN OUTPUT
   publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE CHANNEL SEQUENCE PRIVATE

@@ -95,7 +95,15 @@ fn promoted_protocol(repo: &Path, commit: &str) -> Result<Protocol> {
     {
         bail!("{commit} is outside the first-parent history of local main");
     }
-    let negotiation = git()
+    git_protocol(repo, commit)
+}
+
+fn git_protocol(repo: &Path, commit: &str) -> Result<Protocol> {
+    let negotiation = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stdin(Stdio::null())
         .args([
             "show",
             &format!("{commit}:crates/fuzukue-server-protocol/src/negotiation.rs"),
@@ -254,27 +262,50 @@ pub(super) fn publish(
     sequence: u64,
     private: &Path,
 ) -> Result<()> {
+    publish_packages(repo, feed, linux, windows, name, Some(sequence), private, None).map(|_| ())
+}
+
+pub(super) fn publish_self(
+    repo: &Path, feed: &Path, linux: &Path, windows: &Path,
+    name: &str, commit: &str, private: &Path,
+) -> Result<u64> {
+    publish_packages(repo, feed, linux, windows, name, None, private, Some(commit))
+}
+
+fn publish_packages(
+    repo: &Path, feed: &Path, linux: &Path, windows: &Path,
+    name: &str, sequence: Option<u64>, private: &Path, commit: Option<&str>,
+) -> Result<u64> {
     let channel_path = channel_path(feed, name)?;
     fs::create_dir_all(feed)?;
     let _lock = super::install::exclusive(feed)?;
     let key = parse_private(&read_bytes(private)?)?;
-    if sequence == 0
-        || (channel_path.exists()
-            && sequence <= read_channel(feed, name, key.public_key().as_ref())?.sequence)
-    {
-        bail!("channel sequence must advance");
-    }
+    let previous = if channel_path.exists() {
+        read_channel(feed, name, key.public_key().as_ref())?.sequence
+    } else {
+        0
+    };
+    let sequence = match sequence {
+        Some(sequence) if sequence > previous => sequence,
+        Some(_) => bail!("channel sequence must advance"),
+        None => previous.checked_add(1).context("channel sequence exhausted")?,
+    };
 
     let mut release: Release = read_json(&linux.join("manifest.json"))?;
     let other: Release = read_json(&windows.join("manifest.json"))?;
     validate(&release, &[LINUX_X64])?;
     validate(&other, &[WINDOWS_X64])?;
-    if release.revision != other.revision
-        || release.protocol != other.protocol
-        || release.protocol != promoted_protocol(repo, &release.revision)?
-    {
-        bail!("packages must agree on the promoted commit and protocol window");
-    }
+    let expected = if let Some(commit) = commit {
+        ensure!(release.revision == commit, "package is for a different release commit");
+        git_protocol(repo, commit)?
+    } else {
+        promoted_protocol(repo, &release.revision)?
+    };
+    ensure!(
+        release.revision == other.revision && release.protocol == other.protocol
+            && release.protocol == expected,
+        "packages must agree on the release commit and protocol window"
+    );
 
     release.artifacts.extend(other.artifacts);
     release.windows_launcher = other.windows_launcher;
@@ -327,7 +358,8 @@ pub(super) fn publish(
             signature: STANDARD.encode(key.sign(&payload).as_ref()),
             payload: STANDARD.encode(payload),
         },
-    )
+    )?;
+    Ok(sequence)
 }
 
 fn sync_tree(path: &Path) -> Result<()> {

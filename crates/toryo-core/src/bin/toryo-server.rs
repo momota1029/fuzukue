@@ -1,8 +1,10 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = std::env::args_os().skip(1);
-    #[cfg(unix)]
-    let mut args = args.peekable();
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--build-id") {
+        println!("{}", fuzukue_server_protocol::update::BUILD_ID);
+        return Ok(());
+    }
     #[cfg(unix)]
     if args.peek().is_some_and(|arg| arg == "--bridge") {
         args.next();

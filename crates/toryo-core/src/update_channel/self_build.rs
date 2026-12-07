@@ -1,0 +1,185 @@
+use super::*;
+use crate::{build_copies::BuildCopies, runner::StopToken};
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    repository: PathBuf,
+    feed: PathBuf,
+    signing_key: PathBuf,
+    build_management: PathBuf,
+    windows_spool: PathBuf,
+    channel: String,
+}
+
+pub(super) fn build(config_path: &Path) -> Result<()> {
+    let config: Config = toml::from_str(&fs::read_to_string(config_path)?)?;
+    for path in [
+        &config.repository, &config.feed, &config.signing_key,
+        &config.build_management, &config.windows_spool,
+    ] {
+        ensure!(path.is_absolute(), "self-build paths must be absolute: {}", path.display());
+    }
+    ensure!(Platform::native()? == LINUX_X64, "coordinate the release from Linux or WSL");
+    fs::create_dir_all(&config.build_management)?;
+    let _build_lock = install::exclusive(&config.build_management)?;
+    let output = git(&config.repository)
+        .args(["rev-parse", "--verify", "HEAD^{commit}"])
+        .output()?;
+    ensure!(output.status.success(), "cannot resolve the release commit");
+    let commit = std::str::from_utf8(&output.stdout)?.trim();
+    revision(commit)?;
+
+    let copies = BuildCopies::open(&config.build_management)?;
+    let stop = StopToken::default();
+    let copy = copies.acquire(&stop, &config.build_management.join("release-wait.log"))?
+        .context("release build canceled")?;
+    let source = copy.path.join("source.tar");
+    run(git(&config.repository).args(["archive", "--format=tar"]).arg(commit)
+        .stdout(fs::File::create(&source)?))?;
+
+    fs::create_dir_all(&config.windows_spool)?;
+    let request = tempfile::Builder::new().prefix("build-").tempdir_in(&config.windows_spool)?;
+    fs::copy(&source, request.path().join("source.tar"))?;
+    atomic_write(&request.path().join("revision"), commit.as_bytes())?;
+
+    let linux = build_copy(&copy.path, commit)?;
+    let windows = request.path().join("windows-x64").join(format!("windows-x64-{commit}"));
+    let started = Instant::now();
+    loop {
+        if windows.join("manifest.json").is_file() {
+            break;
+        }
+        if let Ok(error) = fs::read_to_string(request.path().join("failed")) {
+            bail!("Windows release build failed: {error}");
+        }
+        ensure!(started.elapsed() < Duration::from_secs(6 * 60 * 60),
+            "no completed Windows release build for {commit}");
+        thread::sleep(Duration::from_secs(1));
+    }
+
+    let sequence = release::publish_self(
+        &config.repository, &config.feed, &linux, &windows,
+        &config.channel, commit, &config.signing_key,
+    )?;
+    println!("Released {commit} to {} at sequence {sequence}", config.channel);
+    Ok(())
+}
+
+fn git(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo).env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let status = command.stdin(Stdio::null()).status()
+        .with_context(|| format!("start {:?}", command.get_program()))?;
+    ensure!(status.success(), "{:?} exited with {status}", command.get_program());
+    Ok(())
+}
+
+fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
+    let source = root.join("source");
+    fs::create_dir(&source)?;
+    run(Command::new("tar").arg("-xf").arg(root.join("source.tar")).arg("-C").arg(&source))?;
+    let platform = Platform::native()?;
+    let platform_name = platform.name();
+    let package_root = root.join(&platform_name);
+    if platform == LINUX_X64 {
+        run(Command::new("bash")
+            .arg(source.join("scripts/build-update-linux.sh"))
+            .args(["--source"]).arg(&source).arg(commit).arg(&package_root).arg(root.join("target/release/toryo"))
+            .env("CARGO_TARGET_DIR", root.join("target")))?;
+    } else {
+        run(Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(source.join("scripts/build-update-windows.ps1"))
+            .args(["-Source"]).arg(&source)
+            .args(["-Revision", commit, "-BuildRoot"]).arg(&package_root)
+            .args(["-TargetDirectory"]).arg(root.join("target")))?;
+    }
+    Ok(package_root.join(format!("{platform_name}-{commit}")))
+}
+
+/// Serve build requests from the Windows user's session.
+#[cfg(windows)]
+pub(super) fn windows_worker(spool: &Path, management: &Path) -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    let mut token = std::ptr::null_mut();
+    // OpenProcessToken transfers ownership of the handle on success.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0;
+    let ok = unsafe {
+        GetTokenInformation(token.as_raw_handle(), TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut size)
+    };
+    ensure!(ok != 0, "cannot determine Windows build worker token: {}", std::io::Error::last_os_error());
+    ensure!(elevation.TokenIsElevated == 0, "start the build worker from a normal Windows session");
+    fs::create_dir_all(spool)?;
+    let _worker_lock = install::exclusive(spool)?;
+    fs::create_dir_all(management)?;
+    let _build_lock = install::exclusive(management)?;
+    let copies = BuildCopies::open(management)?;
+    loop {
+        for request in fs::read_dir(spool)? {
+            let request = request?;
+            if !request.file_type()?.is_dir() || !request.file_name().to_string_lossy().starts_with("build-") {
+                continue;
+            }
+            let path = request.path();
+            let ready = path.join("revision");
+            if !ready.is_file() || path.join("windows-x64").exists() || path.join("failed").exists() {
+                continue;
+            }
+            if let Err(error) = build_request(&copies, &path, &ready) {
+                eprintln!("Windows release build {}: {error:#}", path.display());
+                if path.is_dir() {
+                    atomic_write(&path.join("failed"), format!("{error:#}").as_bytes())?;
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(windows)]
+fn build_request(copies: &BuildCopies, request: &Path, ready: &Path) -> Result<()> {
+    let commit = fs::read_to_string(ready)?;
+    revision(&commit)?;
+    let stop = StopToken::default();
+    let mut copy = copies.acquire(&stop, &request.join("wait.log"))?
+        .context("release build canceled")?;
+    fs::copy(request.join("source.tar"), copy.path.join("source.tar"))?;
+    if let Err(error) = build_copy(&copy.path, &commit) {
+        copy.keep();
+        return Err(error).with_context(|| format!("build copy retained at {}", copy.path.display()));
+    }
+    // The spool and the Windows build directory can be on different drives.
+    let package = tempfile::tempdir_in(request)?;
+    let directory = format!("windows-x64-{commit}");
+    let copied = Command::new("robocopy.exe")
+        .arg(copy.path.join("windows-x64").join(&directory))
+        .arg(package.path().join(&directory))
+        .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
+        .status()?;
+    ensure!(copied.code().is_some_and(|code| (0..8).contains(&code)), "copy Windows package: {copied}");
+    fs::rename(package.path(), request.join("windows-x64"))?;
+    Ok(())
+}

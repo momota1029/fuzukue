@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][string]$Repository,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Repository')][string]$Repository,
+    [Parameter(Mandatory = $true, ParameterSetName = 'Source')][string]$Source,
     [Parameter(Mandatory = $true)][string]$Revision,
     [Parameter(Mandatory = $true)][string]$BuildRoot,
     [string]$Toryo,
@@ -7,25 +8,34 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$commit = & git.exe -C $Repository rev-parse --verify "${Revision}^{commit}"
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the build revision.' }
-$main = & git.exe -C $Repository rev-list --first-parent refs/heads/main
-if ($LASTEXITCODE -ne 0 -or $commit -cnotin $main) { throw 'The revision is outside the first-parent history of local main.' }
+$fromArchive = $PSCmdlet.ParameterSetName -eq 'Source'
+if ($fromArchive) {
+    $commit = $Revision
+    if ($commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected an archived commit ID.' }
+} else {
+    $commit = & git.exe -C $Repository rev-parse --verify "${Revision}^{commit}"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the build revision.' }
+    $main = & git.exe -C $Repository rev-list --first-parent refs/heads/main
+    if ($LASTEXITCODE -ne 0 -or $commit -cnotin $main) { throw 'The revision is outside the first-parent history of local main.' }
+}
 $root = [IO.Path]::GetFullPath($BuildRoot)
 $job = Join-Path $root ("source-" + [guid]::NewGuid().ToString('N'))
 $bundle = Join-Path $job 'source.tar'
-$source = Join-Path $job 'tree'
+if (!$fromArchive) { $Source = Join-Path $job 'tree' }
 $bin = Join-Path $job 'bin'
 $package = Join-Path $root "windows-x64-$commit"
 $stagedPackage = Join-Path $job 'package'
 if (Test-Path -LiteralPath $package) { throw "Package already exists: $package" }
-$null = New-Item -ItemType Directory -Force -Path $source
+$null = New-Item -ItemType Directory -Force -Path $job
 $packaged = $false
 try {
-    & git.exe -C $Repository archive --format=tar "--output=$bundle" $commit
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot export the promoted revision.' }
-    & tar.exe -xf $bundle -C $source
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
+    if (!$fromArchive) {
+        $null = New-Item -ItemType Directory -Path $Source
+        & git.exe -C $Repository archive --format=tar "--output=$bundle" $commit
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot export the promoted revision.' }
+        & tar.exe -xf $bundle -C $Source
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
+    }
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
     if (!$Toryo) { $Toryo = Join-Path $bin 'toryo.exe' }
@@ -53,6 +63,14 @@ try {
     }
     if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
         throw 'Packaged client is missing the Windows GUI subsystem.'
+    }
+    if ($fromArchive) {
+        foreach ($component in @('server\windows-x64\fuzukue-server.exe','toryo\windows-x64\toryo.exe','toryo\windows-x64\toryo-server.exe')) {
+            $actualId = & (Join-Path $stagedPackage ("artifacts\" + $component)) --build-id
+            if ($LASTEXITCODE -ne 0 -or $actualId -cne $commit) {
+                throw "Packaged $component build ID does not match the revision."
+            }
+        }
     }
     # Older promoted snapshots predate the enrollment kit.
     $launcherSource = Join-Path $source 'crates\toryo-core\src\bin\fuzukue-launcher.rs'
