@@ -56,6 +56,53 @@ mod workspaces;
 #[cfg(test)]
 mod observation_tests;
 
+#[cfg(test)]
+mod dispatcher_ownership_tests {
+    use super::*;
+    use std::fs::{OpenOptions, TryLockError};
+    use std::thread;
+    use std::time::Instant;
+
+    #[test]
+    fn queued_dispatch_wake_owns_store_until_processed_after_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = ToryoCore::with_components(
+            dir.path(),
+            Arc::new(CopyBackend),
+            Arc::new(ProcessRunner),
+            Retention::default(),
+        ).unwrap();
+        core.shutdown().unwrap();
+
+        // Hold a wake in a controlled receiver so its ownership is deterministic.
+        let (send, receive) = mpsc::sync_channel(1);
+        send.send(Arc::clone(&core.inner)).unwrap();
+        let weak = Arc::downgrade(&core.inner);
+        drop(core);
+        drop(send);
+        let lock = OpenOptions::new().read(true).write(true)
+            .open(dir.path().join("core.lock")).unwrap();
+        assert!(weak.upgrade().is_some());
+        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+
+        // Processing the wake releases its last owner and therefore the store.
+        Inner::start_dispatcher(receive).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    assert!(Instant::now() < deadline, "dispatcher retained the store");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("could not lock the store: {error}"),
+            }
+        }
+        assert!(weak.upgrade().is_none());
+        lock.unlock().unwrap();
+    }
+}
+
 pub use agent::*;
 pub use backend::{BackendError, CopyBackend, IsolationCapabilities, WorkspaceBackend};
 pub use command_session::{CommandSession, EventCursor, JobProgress, ProgressSubscription};

@@ -27,14 +27,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
         .with_context(|| format!("invalid metadata at {}", path.display()))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+fn stage_write(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let parent = path.parent().context("metadata path has no parent")?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    sync_directory(parent)
+    Ok(temp)
+}
+
+fn commit_write(stage: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    stage.persist(path)?;
+    sync_directory(path.parent().context("metadata path has no parent")?)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    commit_write(stage_write(path, bytes)?, path)
 }
 
 fn sync_directory(path: &Path) -> Result<()> {
@@ -118,6 +126,24 @@ pub async fn serve_feed(args: &[std::ffi::OsString]) -> Result<()> {
     let [root, address] = args else { bail!("{USAGE}") };
     let address = address.to_str().context("invalid feed address")?.parse()?;
     serve_feed::serve(Path::new(root), address).await
+}
+
+/// Resolve the installed source, preferring the native Dogfood feed once published.
+pub fn installed_feed(install: &Path, channel: &str) -> std::path::PathBuf {
+    use fuzukue_server_protocol::update::{DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE, LOCAL_FEED_DIR};
+
+    let local = install.with_file_name(LOCAL_FEED_DIR);
+    if channel == "dogfood" && release::channel_path(&local, channel).is_ok_and(|path| path.exists()) {
+        return local;
+    }
+    if let Ok(source) = fs::read_to_string(install.join(FEED_SOURCE_FILE)) {
+        return source.into();
+    }
+    if channel == DEFAULT_CHANNEL {
+        DEFAULT_FEED.into()
+    } else {
+        local
+    }
 }
 
 /// Read the last committed local update state for protocol reporting.

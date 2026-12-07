@@ -1,4 +1,6 @@
 use crate::local::{Request, Response};
+#[cfg(any(test, feature = "developer-release"))]
+use crate::local::OwnedJobRequest;
 use crate::{
     Command, Error, ExecutionPolicy, JobId, JobResult, Mode, Placement, RequestId, RunSettings,
     WorkspaceExecution, WorkspaceId,
@@ -11,6 +13,12 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(any(test, feature = "developer-release"))]
+pub(crate) struct OwnedJob {
+    pub(crate) id: JobId,
+    _connection: Box<dyn AsyncWrite + Unpin + Send>,
+}
 const RESULT_TIMEOUT: Duration = Duration::from_secs(75);
 const LOG_PREVIEW_BYTES: u64 = 8192;
 
@@ -126,6 +134,41 @@ impl Endpoint {
             command: Box::new(command),
         };
         self.call_value(serde_json::to_value(request)?, timeout).await
+    }
+
+    /// Keep the command job owned until the returned connection is dropped.
+    #[cfg(any(test, feature = "developer-release"))]
+    pub(crate) async fn own_job(
+        &self,
+        owner_key: &str,
+        target: OwnedJobRequest,
+        timeout: Duration,
+    ) -> Result<OwnedJob> {
+        let request = serde_json::to_value(Request::OwnJob {
+            owner_key: owner_key.to_owned(),
+            target,
+        })?;
+        tokio::time::timeout(timeout, async {
+            match self {
+                #[cfg(unix)]
+                Self::Unix(path) => {
+                    let socket = tokio::net::UnixStream::connect(path).await
+                        .with_context(|| format!("Cannot connect to {}", path.display()))?;
+                    let (reader, writer) = socket.into_split();
+                    owned_exchange(reader, writer, request).await
+                }
+                #[cfg(windows)]
+                Self::Windows(path) => {
+                    let pipe = crate::local::connect_pipe(path).await
+                        .with_context(|| format!("Cannot connect to {}", path.display()))?;
+                    let (reader, writer) = tokio::io::split(pipe);
+                    owned_exchange(reader, writer, request).await
+                }
+                _ => bail!("Owning a Toryo job requires a native local connection"),
+            }
+        })
+        .await
+        .context("Timed out waiting for Toryo job ownership")?
     }
 
     /// Send an agent operation using the server's owner key.
@@ -321,6 +364,19 @@ pub fn describe_policy(policy: &ExecutionPolicy) -> String {
 
 fn request_id() -> RequestId {
     RequestId(format!("fuzukue-{:032x}", rand::random::<u128>()))
+}
+
+#[cfg(any(test, feature = "developer-release"))]
+async fn owned_exchange(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin + Send + 'static,
+    request: Value,
+) -> Result<OwnedJob> {
+    match exchange(reader, &mut writer, request).await? {
+        Response::JobOwned(id) => Ok(OwnedJob { id, _connection: Box::new(writer) }),
+        Response::Error(error) => Err(error.into()),
+        _ => bail!("Toryo did not confirm ownership of the job"),
+    }
 }
 
 async fn exchange(

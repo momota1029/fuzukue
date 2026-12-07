@@ -26,7 +26,7 @@ Windows のエクスプローラーで `%LOCALAPPDATA%\Fuzukue-Dogfood` を開�
 | 名前 | 作業用 clone | 既定のテスト |
 | --- | --- | --- |
 | `wsl` | `~/fuzukue-dogfood` | `cargo test --locked --offline -p fuzukue-i18n supported_tags_and_plural_rules` |
-| `windows` | `%LOCALAPPDATA%\Fuzukue-Dogfood\workspace-windows` | PowerShell でルートの `Cargo.toml` に `[workspace]` があることを確認 |
+| `windows` | `$env:USERPROFILE\fuzukue` | PowerShell でルートの `Cargo.toml` に `[workspace]` があることを確認 |
 
 テストを変更する場合は停止してから、WSL の `~/.local/state/fuzukue-dogfood/project-test.json` または Windows の `windows\project-test.json` の `argv` とミリ秒単位の `timeout` を編集します。WSL の Cargo テストは Toryo の専用キャッシュを使います。新しい依存関係を使う場合は、その依存関係が WSL の Cargo キャッシュに揃っている必要があります。
 
@@ -49,9 +49,9 @@ $root = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\dogfood-windows.ps1" -Action Promote -Job JOB_ID
 ```
 
-Toryo が試行マージを作り、設定したテストを再実行して対象の clone の `dogfood` ブランチを進めます。コマンドが続けて同じ clone の `dogfood-work` を fast-forward するので、次の作業は昇格後の内容から始まります。作業が終わってから昇格し、clone の作業ツリーはクリーンに保ちます。テストが失敗したジョブはクライアントで結果を確認します。統合キューの先頭が失敗や競合で止まった場合は、その項目を解決してから次を昇格します。
+Toryo が試行マージを作り、設定したテストを再実行します。Windows では Windows ローカルの `main` が昇格先です。従来の WSL Dogfood では作業用 clone の `dogfood` ブランチを進め、`dogfood-work` を fast-forward します。テストの失敗や統合時の競合は、次の昇格を行う前にクライアントの結果から確認して解決します。
 
-本流へ取り込みたい変更は、普段の統合作業用 worktree から対象の clone を指定して取得し、レビューします。Toryo が作ったマージコミットには、第一親との差分にそのジョブの変更がまとまっています。
+従来の WSL Dogfood から本流へ取り込みたい変更は、統合作業用 worktree で作業用 clone を指定して取得し、レビューします。Toryo が作ったマージコミットには、第一親との差分にそのジョブの変更がまとまっています。
 
 ```bash
 git fetch WORKSPACE_CLONE dogfood
@@ -63,18 +63,9 @@ git commit
 
 ## 初回セットアップとバイナリ更新
 
-Windows の `workspace-windows` は、ローカルの `main` から作る Windows ローカルの専用 clone です。WSL 側に置いたローカル Git bundle から用意する場合、Windows PowerShell で次を実行します。
+Windows では、ローカルの `main` を持つ `$env:USERPROFILE\fuzukue` を既定のプロジェクトにします。別の場所にある場合は `dogfood-windows.ps1` に `-WindowsRepository PATH` を指定します。Windows と WSL はそれぞれ独立した Toryo 環境です。ジョブでは環境を選び、その環境で作業するフォルダーを開きます。
 
-```powershell
-$root = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
-$workspace = Join-Path $root 'workspace-windows'
-git.exe clone -c core.autocrlf=false -c core.longpaths=true --branch main BUNDLE_PATH $workspace
-git.exe -C $workspace branch dogfood main
-git.exe -C $workspace switch -c dogfood-work main
-git.exe -C $workspace remote remove origin
-```
-
-初回起動時に、対応する Toryo が clone を登録します。標準の `%LOCALAPPDATA%\Fuzukue-Dogfood` では、利用者が承認した Windows の専用 clone に限り、ランチャーが Toryo の所有者操作で書き込みと読み取り専用の両方の実行ポリシーを承認して開きます。書き込み可能なルートの確認モードでは、Codex または Claude Code が求める操作の承認をクライアントに中継します。計画モードと書き込み不可のルートは、読み取り専用のポリシーを使います。WSL の Bubblewrap は、この構成では所有者承認を要求しません。隔離した検証用フォルダーで、その clone のポリシーを所有者が承認済みの場合は、起動時に `-ApproveWindowsIsolation` を指定します。Toryo の Windows コマンドランナーはファイルシステム、資格情報、ネットワークの分離を完全には保証していません。構成済みテストは既定の elevated Codex サンドボックスで実行します。この Toryo の承認操作に UAC は必要ありません。
+初回起動時に、対応する Toryo が clone を登録します。標準の `%LOCALAPPDATA%\Fuzukue-Dogfood` では、利用者が承認した Windows の既定プロジェクトについて、ランチャーが Toryo の所有者操作で書き込みと読み取り専用の両方の実行ポリシーを承認して開きます。書き込み可能なルートの確認モードでは、Codex または Claude Code が求める操作の承認をクライアントに中継します。計画モードと書き込み不可のルートは、読み取り専用のポリシーを使います。WSL の Bubblewrap は、この構成では所有者承認を要求しません。隔離した検証用フォルダーで、その clone のポリシーを所有者が承認済みの場合は、起動時に `-ApproveWindowsIsolation` を指定します。Toryo の Windows コマンドランナーはファイルシステム、資格情報、ネットワークの分離を完全には保証していません。構成済みテストは既定の elevated Codex サンドボックスで実行します。この Toryo の承認操作に UAC は必要ありません。
 
 この操作は、Windows ホスト、ユーザー、登録 ID、実行モード、ランナーとそのポリシーの組み合わせを `windows\toryo\state.json` に記録します。既存のディレクトリの ACL、Codex の設定、ネットワーク設定は変更しません。通常の AppContainer コマンドの書き込み先はジョブごとのプロファイル内のコピーです。登録済み clone に変更を入れるには別途昇格します。ネットワークをオプトインしていない AppContainer にはネットワーク capability が付与されません。既存の ACL で許可されたファイルや IPC へのアクセスまで完全に制限する保証はありません。別に起動される elevated Codex テストランナーは、現在の Toryo では外部 TCP とホストのループバックへの接続を許します。既定のテストコマンド自体はネットワークを使いません。
 

@@ -220,27 +220,50 @@ pub(super) fn publish(
     sequence: u64,
     private: &Path,
 ) -> Result<()> {
-    publish_packages(repo, feed, linux, windows, name, Some(sequence), private, None).map(|_| ())
+    publish_packages(repo, &[feed], linux, windows, name, Some(sequence), private, None).map(|_| ())
 }
 
 pub(super) fn publish_self(
-    repo: &Path, feed: &Path, linux: &Path, windows: &Path,
+    repo: &Path, feeds: [&Path; 2], linux: &Path, windows: &Path,
     name: &str, commit: &str, private: &Path,
 ) -> Result<u64> {
-    publish_packages(repo, feed, linux, windows, name, None, private, Some(commit))
+    publish_packages(repo, &feeds, linux, windows, name, None, private, Some(commit))
 }
 
 fn publish_packages(
-    repo: &Path, feed: &Path, linux: &Path, windows: &Path,
+    repo: &Path, feeds: &[&Path], linux: &Path, windows: &Path,
     name: &str, sequence: Option<u64>, private: &Path, commit: Option<&str>,
 ) -> Result<u64> {
-    let channel_path = channel_path(feed, name)?;
-    fs::create_dir_all(feed)?;
-    let _lock = super::install::exclusive(feed)?;
+    let mut roots = Vec::new();
+    for feed in feeds {
+        channel_path(feed, name)?;
+        fs::create_dir_all(feed)?;
+        roots.push(fs::canonicalize(feed)?);
+    }
+    roots.sort();
+    roots.dedup();
+    ensure!(roots.len() == feeds.len(), "update feeds must use distinct directories");
+    let _locks = roots.iter().map(|feed| super::install::exclusive(feed)).collect::<Result<Vec<_>>>()?;
     let key = parse_private(&read_bytes(private)?)?;
-    let current = channel_path.exists()
-        .then(|| read_channel(feed, name, key.public_key().as_ref()))
-        .transpose()?;
+
+    let mut current: Option<Channel> = None;
+    for feed in &roots {
+        if !channel_path(feed, name)?.try_exists()? {
+            continue;
+        }
+        let channel = read_channel(feed, name, key.public_key().as_ref())?;
+        if let Some(head) = &current {
+            if head.sequence == channel.sequence {
+                ensure!(
+                    head.revision == channel.revision && head.manifest_sha256 == channel.manifest_sha256,
+                    "signed feeds disagree at sequence {}", head.sequence
+                );
+            }
+        }
+        if current.as_ref().is_none_or(|head| channel.sequence > head.sequence) {
+            current = Some(channel);
+        }
+    }
     let previous = current.as_ref().map_or(0, |value| value.sequence);
     let sequence = match sequence {
         Some(sequence) if sequence > previous => sequence,
@@ -269,6 +292,39 @@ fn publish_packages(
     release.windows_launcher = other.windows_launcher;
     release.windows_enrollment = other.windows_enrollment;
     let bytes = serde_json::to_vec(&release)?;
+    let manifest_sha256 = hash(&bytes);
+    if let Some(head) = current.filter(|head| head.sequence == sequence) {
+        ensure!(head.manifest_sha256 == manifest_sha256, "the signed revision has changed contents");
+    }
+
+    // A channel pointer must never refer to a release that is still being copied.
+    for feed in &roots {
+        stage_release(feed, linux, windows, &release, &bytes)?;
+    }
+    let payload = serde_json::to_vec(&Channel {
+        schema: SCHEMA,
+        sequence,
+        name: name.into(),
+        revision: release.revision,
+        manifest_sha256,
+    })?;
+    let envelope = SignedChannel {
+        signature: STANDARD.encode(key.sign(&payload).as_ref()),
+        payload: STANDARD.encode(payload),
+    };
+    let envelope = serde_json::to_vec(&envelope)?;
+    let mut heads = Vec::new();
+    for feed in &roots {
+        let path = channel_path(feed, name)?;
+        heads.push((stage_write(&path, &envelope)?, path));
+    }
+    for (stage, path) in heads {
+        commit_write(stage, &path)?;
+    }
+    Ok(sequence)
+}
+
+fn stage_release(feed: &Path, linux: &Path, windows: &Path, release: &Release, bytes: &[u8]) -> Result<()> {
     let releases = feed.join("releases");
     fs::create_dir_all(&releases)?;
     let target = releases.join(&release.revision);
@@ -297,25 +353,11 @@ fn publish_packages(
         }
     }
     if let Some(stage) = stage {
-        write_json(&stage.path().join("manifest.json"), &release)?;
+        atomic_write(&stage.path().join("manifest.json"), bytes)?;
         sync_tree(stage.path())?;
         fs::rename(stage.path(), &target)?;
         sync_directory(&releases)?;
     }
 
-    let payload = serde_json::to_vec(&Channel {
-        schema: SCHEMA,
-        sequence,
-        name: name.into(),
-        revision: release.revision,
-        manifest_sha256: hash(&bytes),
-    })?;
-    write_json(
-        &channel_path,
-        &SignedChannel {
-            signature: STANDARD.encode(key.sign(&payload).as_ref()),
-            payload: STANDARD.encode(payload),
-        },
-    )?;
-    Ok(sequence)
+    Ok(())
 }

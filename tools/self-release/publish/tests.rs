@@ -288,17 +288,199 @@ fn update_channel_self_build_retries_a_signed_revision_at_the_same_sequence() {
     let protocol = git_protocol(&repo, &first).unwrap();
     fixture(&linux, &first, protocol, LINUX_X64);
     fixture(&windows, &first, protocol, WINDOWS_X64);
-    let publish = |revision| publish_self(&repo, &feed, &linux, &windows, "dogfood", revision, &private);
+    let other_feed = root.join("other-feed");
+    // Existing enrollments start with a single signed feed.
+    publish_packages(&repo, &[&feed], &linux, &windows, "dogfood", None, &private, Some(&first)).unwrap();
+    let publish = |revision| {
+        publish_self(&repo, [&feed, &other_feed], &linux, &windows, "dogfood", revision, &private)
+    };
     assert_eq!(publish(&first).unwrap(), 1);
     assert_eq!(publish(&first).unwrap(), 1);
+    let install = root.join("install");
+    install::init(&install, &feed, &public, "dogfood").unwrap();
+    let other_head = channel_path(&other_feed, "dogfood").unwrap();
+    let first_head = fs::read(&other_head).unwrap();
 
     let second = commit(&repo, 3);
     let protocol = git_protocol(&repo, &second).unwrap();
     fixture(&linux, &second, protocol, LINUX_X64);
     fixture(&windows, &second, protocol, WINDOWS_X64);
     assert!(publish(&first).is_err());
+    let incomplete = other_feed.join("releases").join(&second);
+    fs::create_dir(&incomplete).unwrap();
+    assert!(publish(&second).is_err());
+    assert_eq!(fs::read(channel_path(&feed, "dogfood").unwrap()).unwrap(), first_head);
+    assert_eq!(fs::read(&other_head).unwrap(), first_head);
+    fs::remove_dir(incomplete).unwrap();
+    #[cfg(unix)]
+    let readers = [&feed, &other_feed].map(|root| {
+        fs::File::open(channel_path(root, "dogfood").unwrap()).unwrap()
+    });
     assert_eq!(publish(&second).unwrap(), 2);
-    let channel = read_channel(&feed, "dogfood", &fs::read(public).unwrap()).unwrap();
-    assert_eq!(channel.revision, second);
-    assert_eq!(channel.sequence, 2);
+    #[cfg(unix)]
+    for mut reader in readers {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, first_head);
+    }
+
+    // Simulate interruption between the two atomic channel replacements.
+    atomic_write(&other_head, &first_head).unwrap();
+    assert_eq!(publish(&second).unwrap(), 2);
+    let key = fs::read(&public).unwrap();
+    for root in [&feed, &other_feed] {
+        let channel = read_channel(root, "dogfood", &key).unwrap();
+        assert_eq!(channel.revision, second);
+        assert_eq!(channel.sequence, 2);
+        let release = crate::update_channel::ClientRelease::read(root, "dogfood", &public).unwrap();
+        for platform in [LINUX_X64, WINDOWS_X64] {
+            assert!(release.open_client(platform).is_ok());
+        }
+    }
+    install::apply(&install, &feed, "dogfood", None).unwrap();
+
+    let third = commit(&repo, 4);
+    let protocol = git_protocol(&repo, &third).unwrap();
+    fixture(&linux, &third, protocol, LINUX_X64);
+    fixture(&windows, &third, protocol, WINDOWS_X64);
+    assert_eq!(publish(&third).unwrap(), 3);
+    install::apply(&install, &other_feed, "dogfood", None).unwrap();
+    let versions = install.join("versions");
+    let mut retained: Vec<_> = fs::read_dir(&versions).unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    retained.sort();
+    let mut expected = [second.clone(), third];
+    expected.sort();
+    assert_eq!(retained, expected);
+    install::revert(&install, None).unwrap();
+    assert!(install::status(&install).unwrap().components.iter().all(|role| role.current == second));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // The enrollment script rejects percent signs in paths passed to Windows.
+    let temp = std::env::temp_dir();
+    let sandbox = if temp.to_string_lossy().contains('%') {
+        let executable = std::env::current_exe()?;
+        tempfile::tempdir_in(executable.parent().context("Missing Cargo test directory")?)?
+    } else {
+        tempfile::tempdir_in(temp)?
+    };
+    let root = sandbox.path().canonicalize()?;
+    let repo = root.join("repo");
+    fs::create_dir(&repo)?;
+    git(&repo, &["init", "-qb", "main"]);
+    let revision = commit(&repo, 2);
+    let windows_repo = root.join("windows-repo");
+    git(&root, &["clone", "-q", "repo", "windows-repo"]);
+    git(&repo, &["checkout", "-qb", "dev/v11"]);
+
+    let windows_root = root.join("windows");
+    let state = root.join("wsl");
+    let enrollment = repo.join("target/self-update");
+    let shared_feed = windows_root.join("update-feed");
+    let local_feed = state.join("update-feed");
+    let install = state.join("update-install");
+    let keys = state.join("keys");
+    fs::create_dir_all(&keys)?;
+    let private = keys.join("signing.pk8");
+    let public = keys.join("trusted-public-key");
+    keygen(&private, &public)?;
+    let original_key = fs::read(&public)?;
+    let linux = root.join("linux-package");
+    let windows = root.join("windows-package");
+    let protocol = git_protocol(&repo, &revision)?;
+    fixture(&linux, &revision, protocol, LINUX_X64);
+    fixture(&windows, &revision, protocol, WINDOWS_X64);
+    publish_packages(&repo, &[&shared_feed], &linux, &windows, "dogfood", None, &private, Some(&revision))?;
+    install::init(&install, &shared_feed, &public, "dogfood")?;
+    let original_state = fs::read(install.join("state.json"))?;
+    assert_eq!(crate::update_channel::installed_feed(&install, "dogfood"), shared_feed);
+
+    fs::create_dir_all(&enrollment)?;
+    let config = enrollment.join("dogfood.toml");
+    fs::write(&config, toml::to_string(&serde_json::json!({
+        "repository": repo, "feed": shared_feed, "signing_key": private,
+        "build_management": state.join("release-work"),
+        "windows_root": windows_root, "wsl_state": state, "channel": "dogfood",
+    }))?)?;
+    fs::write(enrollment.join("enrolled-ref"), "refs/heads/dev/v11\n")?;
+    fs::write(enrollment.join("bootstrap-revision"), &revision)?;
+    // The fixture already has a bootstrap. No cross-platform build is needed to
+    // exercise the config rewrite and the installed channel selection.
+    for binary in [
+        enrollment.join("bin/fuzukue-release"),
+        state.join("update-bootstrap/toryo"),
+        state.join("bin/toryo-server"),
+        windows_root.join("update-bootstrap/fuzukue-release.exe"),
+        windows_root.join("update-bootstrap/toryo.exe"),
+        windows_root.join("update-bootstrap/toryo-server.exe"),
+    ] {
+        fs::create_dir_all(binary.parent().unwrap())?;
+        fs::write(&binary, "#!/bin/sh\nexit 1\n")?;
+        fs::set_permissions(binary, fs::Permissions::from_mode(0o700))?;
+    }
+    fs::write(windows_root.join("update-bootstrap/revision"), &revision)?;
+    let scripts = repo.join("scripts");
+    fs::create_dir(&scripts)?;
+    let setup = scripts.join("setup-self-update-wsl.sh");
+    fs::write(&setup, include_bytes!("../../../scripts/setup-self-update-wsl.sh"))?;
+    let launcher = include_bytes!("../../../scripts/dogfood-wsl.sh");
+    fs::write(scripts.join("dogfood-wsl.sh"), launcher)?;
+
+    // Only WSL path translation is stubbed. Both repository paths are native
+    // paths inside the test fixture.
+    let bin = root.join("bin");
+    fs::create_dir(&bin)?;
+    let wslpath = bin.join("wslpath");
+    fs::write(&wslpath, "#!/bin/sh\nprintf '%s\\n' \"$2\"\n")?;
+    fs::set_permissions(wslpath, fs::Permissions::from_mode(0o700))?;
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
+    )?;
+    let prepared = Command::new("bash").env("PATH", path).arg(setup).arg("prepare")
+        .args([&repo, &state, &windows_root, &windows_repo]).arg("9876").output()?;
+    assert!(prepared.status.success(), "{}", String::from_utf8_lossy(&prepared.stderr));
+
+    let resolve_args = [
+        "resolve".into(), config.into_os_string(), revision.clone().into(),
+    ];
+    super::super::run(&resolve_args)?;
+    assert_eq!(git(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/dev/v11");
+    assert_eq!(fs::read(install.join("state.json"))?, original_state);
+    assert_eq!(fs::read(windows_root.join("trusted-public-key"))?, original_key);
+    assert_eq!(fs::read(public)?, original_key);
+    assert_eq!(fs::read(state.join("update-bootstrap/dogfood-wsl.sh"))?, launcher);
+
+    assert_eq!(
+        publish_self(&repo, [&shared_feed, &local_feed], &linux, &windows, "dogfood", &revision, &private)?,
+        1,
+    );
+    let source = crate::update_channel::installed_feed(&install, "dogfood");
+    assert_eq!(source, local_feed);
+    assert!(!install::check(&install, &source, "dogfood")?);
+    assert_eq!(fs::read(install.join("state.json"))?, original_state);
+
+    git(&repo, &["checkout", "-q", "main"]);
+    let next = commit(&repo, 3);
+    git(&repo, &["checkout", "-q", "dev/v11"]);
+    let protocol = git_protocol(&repo, &next)?;
+    fixture(&linux, &next, protocol, LINUX_X64);
+    fixture(&windows, &next, protocol, WINDOWS_X64);
+    assert_eq!(
+        publish_self(&repo, [&shared_feed, &local_feed], &linux, &windows, "dogfood", &next, &private)?,
+        2,
+    );
+    assert!(install::check(&install, &source, "dogfood")?);
+    install::apply(&install, &source, "dogfood", None)?;
+    let status = install::status(&install)?;
+    assert_eq!(status.sequence, 2);
+    assert!(status.components.iter().all(|role| {
+        role.current == next && role.previous.as_ref() == Some(&revision)
+    }));
+    Ok(())
 }

@@ -13,15 +13,10 @@ param(
     [ValidateRange(1024, 65535)][int]$Port = 49964,
     [switch]$LoopbackOnly,
     [switch]$NoLaunch,
-    [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
-    [string]$ReenrollFrom
+    [string]$WindowsRepository = (Join-Path $env:USERPROFILE 'fuzukue')
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ReenrollFrom -and (!$PSBoundParameters.ContainsKey('Root') -or
-    !$PSBoundParameters.ContainsKey('Repository') -or $Repository -ceq $ReenrollFrom)) {
-    throw 'Re-enrollment requires an explicit Windows root, old repository and different destination repository.'
-}
 $encoding = [Text.UTF8Encoding]::new($false)
 $root = [IO.Path]::GetFullPath($Root)
 $legacy = [IO.Path]::GetFullPath($LegacyRoot)
@@ -37,7 +32,13 @@ if ($root.TrimEnd('\') -in $legacy.TrimEnd('\'), $production, $defaultLegacy -or
     throw 'Choose dedicated Windows and WSL self-update directories.'
 }
 
-if (!$ReenrollFrom) { $null = Get-Command cargo.exe, codex.exe -CommandType Application }
+$null = Get-Command cargo.exe, codex.exe -CommandType Application
+$windowsRepo = [IO.Path]::GetFullPath($WindowsRepository)
+if ($windowsRepo -notmatch '^[A-Za-z]:\\' -or $windowsRepo.Contains('%')) {
+    throw 'Use a Windows-local Git checkout for the build source.'
+}
+& git.exe -C $windowsRepo show-ref --verify --quiet refs/heads/main
+if ($LASTEXITCODE -ne 0) { throw "Local main is missing from $windowsRepo." }
 $git = Get-Command git.exe -CommandType Application | Select-Object -First 1
 $gitBash = Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) 'bin\bash.exe'
 if (!(Test-Path -LiteralPath $gitBash -PathType Leaf)) { throw 'Git for Windows Bash was not found next to git.exe.' }
@@ -45,14 +46,14 @@ $wslWindowsPath = (Join-Path $env:SystemRoot 'System32\wsl.exe').Replace('\', '/
 $wslBashPath = '/' + $wslWindowsPath.Substring(0, 1).ToLowerInvariant() + $wslWindowsPath.Substring(2)
 $windowsPath = $root.Replace('\', '/')
 $setup = "$Repository/scripts/setup-self-update-wsl.sh"
-function Invoke-WslSetup([string]$Action, [string]$Value, [string[]]$Additional = @()) {
+function Invoke-WslSetup([string]$Action, [string]$Value) {
     $wslBase = @('--distribution', $Distro, '--user', $WslUser, '--exec')
-    & wsl.exe @wslBase /usr/bin/bash $setup $Action $Repository $WslState $windowsPath $Value @Additional
+    & wsl.exe @wslBase /usr/bin/bash $setup $Action $Repository $WslState $windowsPath ($windowsRepo.Replace('\', '/')) $Value
     if ($LASTEXITCODE -ne 0) { throw "WSL self-update setup failed during $Action ($LASTEXITCODE)." }
 }
 
-function Write-EnrollmentFile([string]$Path, [string]$Content) {
-    $temporary = "$Path.reenroll"
+function Write-SetupFile([string]$Path, [string]$Content) {
+    $temporary = "$Path.pending"
     [IO.File]::WriteAllText($temporary, $Content, $encoding)
     if ([IO.File]::Exists($Path)) {
         [IO.File]::Replace($temporary, $Path, [NullString]::Value)
@@ -61,7 +62,7 @@ function Write-EnrollmentFile([string]$Path, [string]$Content) {
     }
 }
 
-function Write-SelfUpdateSkills([switch]$Replace) {
+function Write-SelfUpdateSkills {
     # v2 catalogs server\skills. The Codex desk also reads the native skill
     # directory under its working directory, which is this same server home.
     $skill = @'
@@ -76,13 +77,11 @@ This personal skill applies to this user's enrolled fuzukue installation. For an
 
 Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
 
-The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. Untracked files are left out of the build.
+The command submits paired release jobs to the native Windows and WSL Toryos. Their sources are local main in __WINDOWS_REPOSITORY__ and __REPOSITORY__, respectively. Each job builds the same committed tree. Uncommitted changes stay in their checkouts.
 
-When the user explicitly asks to update or build fuzukue, carry that request through integration and release admission. Delegate source edits, including Windows client changes, to the enrolled default workspace. Use `list_jobs` and `job_status` for related work, then check the enrolled checkout's branch, cleanliness and HEAD through the normal desk permissions. Verify that HEAD contains the intended commit or the tested promotion of its change before launching. When there is no pending change in the request or thread, use the current committed HEAD.
+When the user asks to update or build fuzukue, select the worker environment by the command and toolchain it needs. Open the relevant folder in that environment. Use `list_jobs` and `job_status` to follow related jobs. Complete the requested integration before selecting its release SHA.
 
-If the intended change is already in a WSL integration job, follow that job and avoid submitting it twice. If a verified commit is still in a separate checkout or a failed Windows job, use the normal approved WSL project job to recover its exact change. Give the worker the commit and its verified diff when the object is unavailable in WSL. Use Toryo's configured tests and wait for its promotion receipt for the enrolled branch. Keep the explicit update request and recovery job ID in a thread TODO without closing it on integration. On completion, verify the resulting commit in the enrolled checkout, then start the requested build under the original permission rules. The user request authorizes the continuation and the worker's report provides evidence. If the source commit, intended scope, or required approval is missing, ask one concrete question or present the approval card for that step. For uncommitted work, ask which already committed revision to build or whether the user wants to finish and explicitly commit the change first.
-
-Once verified, append `--require-commit FULL_SHA` to the launch command, using the integrated commit (or the verified enrolled HEAD for a build of the current revision). Pass only a full hexadecimal commit ID. The launch waits for release admission and reports the receipts. If verification or integration fails, identify the exact blocked decision or step and keep the update pending.
+If a SHA was specified, resolve it against the two local main branches. Otherwise select WSL main, or the verified promotion commit for the requested change. Append `--require-commit FULL_SHA` to launch the exact selected commit. A checkout missing the object can retrieve it from its peer without changing branches or working files.
 
 For separate command jobs, use the same verified full SHA and an isolated source snapshot of that commit on each platform. Dispatch these commands in their respective environments with absolute paths and distinct writable build roots; use the platform's release tool and keep Cargo concurrency appropriate to the host:
 
@@ -103,26 +102,17 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
     $updateButton = -join (0x518D, 0x8D77, 0x52D5, 0x3057, 0x3066, 0x66F4, 0x65B0 | ForEach-Object { [char]$_ })
     $skill = $skill.Replace('__GIT_BASH__', $gitBash.Replace('\', '/').Replace("'", "''")).Replace('__GIT_WSL__', $wslBashPath)
     $skill = $skill.Replace('__DISTRO__', $Distro).Replace('__USER__', $WslUser).Replace('__REPOSITORY__', $Repository)
+    $skill = $skill.Replace('__WINDOWS_REPOSITORY__', $windowsRepo)
     $skill = $skill.Replace('__TRIGGER__', $trigger).Replace('__UPDATE_BUTTON__', $updateButton)
     foreach ($directory in 'skills\fuzukue-local-self-update', '.agents\skills\fuzukue-local-self-update') {
         $location = Join-Path (Join-Path $root 'server') $directory
         $null = New-Item -ItemType Directory -Force -Path $location
         $skillPath = Join-Path $location 'SKILL.md'
-        if ($Replace) {
-            Write-EnrollmentFile $skillPath $skill
-            continue
-        }
-        try {
-            $file = [IO.File]::Open($skillPath, 'CreateNew', 'Write', 'None')
-            try {
-                $bytes = $encoding.GetBytes($skill)
-                $file.Write($bytes, 0, $bytes.Length)
-            } finally { $file.Dispose() }
-        } catch [IO.IOException] {
-            if (!(Test-Path -LiteralPath $skillPath -PathType Leaf)) { throw }
-            if ([IO.File]::ReadAllText($skillPath) -cne $skill) {
-                Write-Warning "Existing personal skill preserved: $skillPath"
-            }
+        if (![IO.File]::Exists($skillPath) -or
+            [IO.File]::ReadAllText($skillPath) -match '\A---\r?\nname: fuzukue-local-self-update\r?\n') {
+            Write-SetupFile $skillPath $skill
+        } else {
+            Write-Warning "Existing personal skill preserved: $skillPath"
         }
     }
 }
@@ -132,63 +122,19 @@ $setupLock = [IO.File]::Open((Join-Path $root 'self-update-setup.lock'), 'OpenOr
 $running = $null
 try {
     $config = Join-Path $root 'self-update.json'
-    $pending = Join-Path $root 'self-update-reenrollment.pending'
-    if (!$ReenrollFrom -and [IO.File]::Exists($pending)) {
-        throw 'Finish the pending re-enrollment with -ReenrollFrom.'
-    }
-    if ($ReenrollFrom) {
-        $running = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-        $profile = [IO.File]::ReadAllText($config) | ConvertFrom-Json
-        if ($profile.repository -cne $ReenrollFrom -and $profile.repository -cne $Repository) {
-            throw 'The Windows profile belongs to a different enrollment.'
-        }
-        $Distro = $profile.distro
-        $WslUser = $profile.user
-        $WslState = $profile.state
-        if ($WslState -in "/home/$WslUser/.local/state/fuzukue-dogfood", "/home/$WslUser/.local/state/fuzukue") {
-            throw 'Choose a dedicated WSL self-update directory.'
-        }
-        $clone = Join-Path $root 'workspace-windows'
-        $dirty = & git.exe -C $clone status --porcelain --untracked-files=no
-        if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean Windows clone at $clone." }
-        $scriptDirectory = & wsl.exe --distribution $Distro --user $WslUser --exec /usr/bin/wslpath -u $PSScriptRoot
-        if ($LASTEXITCODE -ne 0 -or !$scriptDirectory) { throw 'Cannot locate the WSL enrollment writer.' }
-        $setup = "$scriptDirectory/setup-self-update-wsl.sh"
-        if ([IO.File]::Exists($pending) -and [IO.File]::ReadAllText($pending) -cne $Repository) {
-            throw 'Finish the pending re-enrollment with its original destination.'
-        }
-        $launcher = Join-Path $root 'start-self-update-windows.ps1'
-        Write-EnrollmentFile $launcher ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'start-self-update-windows.ps1')))
-        Write-EnrollmentFile $pending $Repository
-        Invoke-WslSetup reenroll ([string]$profile.port) @($ReenrollFrom)
-        & git.exe -C $clone -c core.hooksPath=NUL checkout --no-overwrite-ignore -B dogfood-work dogfood
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot select the new revision in the Windows clone.' }
-        $supervisor = Join-Path $root 'managed-dogfood-windows.ps1'
-        Write-EnrollmentFile $supervisor ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'dogfood-windows.ps1')))
-
-        $route = Join-Path $root 'wsl-route.json'
-        if ([IO.File]::Exists($route)) { [IO.File]::Delete($route) }
-        Write-SelfUpdateSkills -Replace
-        $profile.repository = $Repository
-        Write-EnrollmentFile $config (ConvertTo-Json -Compress $profile)
-        [IO.File]::Delete($pending)
-        Write-Output "Re-enrolled $root in $Repository"
-        return
-    }
     $settings = [ordered]@{
-        distro = $Distro; user = $WslUser; repository = $Repository; state = $WslState
-        port = $Port; tailscale = !$LoopbackOnly
+        distro = $Distro; user = $WslUser; repository = $Repository; windows_repository = $windowsRepo
+        state = $WslState; port = $Port; tailscale = !$LoopbackOnly
     }
     $profileJson = ConvertTo-Json -Compress $settings
     if (Test-Path -LiteralPath $config) {
-        if ([IO.File]::ReadAllText($config) -cne $profileJson) {
-            throw 'This directory already has a different self-update enrollment.'
+        $previous = [IO.File]::ReadAllText($config) | ConvertFrom-Json
+        if ($previous.distro -cne $Distro -or $previous.user -cne $WslUser -or $previous.state -cne $WslState -or
+            $previous.port -ne $Port -or $previous.tailscale -ne !$LoopbackOnly) {
+            throw 'Use the existing distro, user, state, port, and listener settings for this installation.'
         }
-    } else {
-        if (Test-Path -LiteralPath (Join-Path $root 'update-install\state.json')) {
-            throw 'This directory already contains a managed installation.'
-        }
-        [IO.File]::WriteAllText($config, $profileJson, $encoding)
+    } elseif (Test-Path -LiteralPath (Join-Path $root 'update-install\state.json')) {
+        throw 'This directory already contains a managed installation.'
     }
     $running = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $running.Dispose()
@@ -243,6 +189,8 @@ try {
     $bootstrapTools = @($updater, (Join-Path $bootstrapDir 'fuzukue-release.exe'), (Join-Path $bootstrapDir 'toryo-server.exe'))
     $null = New-Item -ItemType Directory -Force -Path $bootstrapDir
     $archive = Join-Path $root 'bootstrap-source.tar'
+    $needsBootstrap = !(Test-Path -LiteralPath (Join-Path $root 'update-feed\channels\dogfood\manifest.json') -PathType Leaf) -or
+        ($previous -and !$previous.windows_repository)
     if (Test-Path -LiteralPath $archive -PathType Leaf) {
         $source = Join-Path $root ('bootstrap-' + [guid]::NewGuid().ToString('N'))
         $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
@@ -270,20 +218,14 @@ try {
         Remove-Item -LiteralPath $archive
     }
 
-    $clone = Join-Path $root 'workspace-windows'
-    & git.exe -C $clone show-ref --quiet --verify refs/heads/dogfood-work
-    if ($LASTEXITCODE -ne 0) {
-        & git.exe -C $clone -c core.hooksPath=NUL checkout -B dogfood-work dogfood
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot populate the dedicated Windows Toryo clone.' }
-    }
-
     $launcher = Join-Path $root 'start-self-update-windows.ps1'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-self-update-windows.ps1') -Destination $launcher -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dogfood-windows.ps1') -Destination (Join-Path $root 'managed-dogfood-windows.ps1') -Force
     $feed = Join-Path $root 'update-feed'
-    if (!(Test-Path -LiteralPath (Join-Path $feed 'channels\dogfood\manifest.json') -PathType Leaf)) {
-        & $launcher -Root $root -Bootstrap
+    if ($needsBootstrap) {
+        & $launcher -Root $root -Bootstrap -SetupProfile $profileJson
     }
+    Write-SetupFile $config $profileJson
     Invoke-WslSetup install ''
     $install = Join-Path $root 'update-install'
     if (!(Test-Path -LiteralPath (Join-Path $install 'state.json') -PathType Leaf)) {

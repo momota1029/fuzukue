@@ -22,10 +22,13 @@ while [[ ${1:-} == --* ]]; do
 done
 update_root="$state/update-install"
 updater="$state/update-bootstrap/toryo"
-if [[ -z $update_feed && -f $update_root/update-feed-source ]]; then
+local_feed="$state/update-feed"
+if [[ -z $update_feed && $channel == dogfood && -f $local_feed/channels/dogfood/manifest.json ]]; then
+    update_feed=$local_feed
+elif [[ -z $update_feed && -f $update_root/update-feed-source ]]; then
     update_feed=$(<"$update_root/update-feed-source")
 fi
-update_feed=${update_feed:-"$state/update-feed"}
+update_feed=${update_feed:-"$local_feed"}
 bin=${FUZUKUE_UPDATE_TORYO_DIR:-"$state/bin"}
 management="$state/toryo"
 key="$state/owner-key"
@@ -104,12 +107,14 @@ start_worker() {
     ln -sfn -- "$bin/toryo-server" "$state/environment-bridge"
 
     open_default_workspace() {
-        if [[ -f $state/workspace-repository && $(<"$state/workspace-repository") != "$repo" ]]; then
-            return 1
+        if $local_workspace; then
+            workspace=$(jq -nc --arg path "$repo" '{op:"open_directory",path:$path}' |
+                call_toryo agent | jq -er '.id') || return 1
+            printf '%s\n' "$workspace" > "$state/workspace-id.new" || return 1
+            mv -- "$state/workspace-id.new" "$state/workspace-id"
+            return
         fi
-        if ! $local_workspace; then
-            check_checkout && git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target" || return 1
-        fi
+        check_checkout && git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target" || return 1
         if [[ -f $state/workspace-id ]]; then
             read -r workspace <"$state/workspace-id" || return 1
         else

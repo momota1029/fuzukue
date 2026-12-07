@@ -92,6 +92,16 @@ fn validate_versions(versions: &Versions) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct InstallationLease(File);
+
+impl Drop for InstallationLease {
+    fn drop(&mut self) {
+        // On Unix a child can retain the open file description until exec.
+        // Unlock explicitly so ending the lease does not depend on that child.
+        let _ = self.0.unlock();
+    }
+}
+
 fn lock_file(root: &Path) -> Result<File> {
     Ok(OpenOptions::new()
         .read(true)
@@ -101,16 +111,22 @@ fn lock_file(root: &Path) -> Result<File> {
         .open(root.join("installation.lock"))?)
 }
 
-fn try_exclusive(root: &Path) -> Result<Option<File>> {
+fn shared(root: &Path) -> Result<InstallationLease> {
+    let file = lock_file(root)?;
+    file.lock_shared()?;
+    Ok(InstallationLease(file))
+}
+
+fn try_exclusive(root: &Path) -> Result<Option<InstallationLease>> {
     let file = lock_file(root)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(InstallationLease(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
-pub(super) fn exclusive(root: &Path) -> Result<File> {
+pub(super) fn exclusive(root: &Path) -> Result<InstallationLease> {
     try_exclusive(root)?
         .context("installation is busy; close the managed processes before updating")
 }
@@ -350,14 +366,17 @@ fn apply_locked(
     let channel = checked_channel(root, feed, name, state)?;
     ensure!(expected.is_none_or(|sequence| channel.sequence == sequence),
         "the signed channel no longer offers the selected sequence");
-    if channel.sequence == state.sequence {
-        if state.held.as_ref() == Some(&channel.revision)
-            || roles.iter().all(|role| state.current[role].revision == channel.revision)
-        {
-            check_peers(&state.current, peers)?;
-            state.failure = None;
-            return write_json(&state_path(root), &state);
+    let held = state.held.as_ref() == Some(&channel.revision);
+    if channel.sequence == state.sequence
+        && (held || roles.iter().all(|role| state.current[role].revision == channel.revision))
+    {
+        check_peers(&state.current, peers)?;
+        state.failure = None;
+        write_json(&state_path(root), &state)?;
+        if !held {
+            prune_versions(root, state);
         }
+        return Ok(());
     }
     if state.held.as_ref() == Some(&channel.revision) {
         bail!("this revision is held after manual rollback");
@@ -520,7 +539,21 @@ fn finish(root: &Path, state: &mut State) -> Result<()> {
         Change::Revert => None,
     };
     state.failure = None;
-    write_json(&state_path(root), &state)
+    write_json(&state_path(root), &state)?;
+    if matches!(transaction.kind, Change::Apply) {
+        prune_versions(root, state);
+    }
+    Ok(())
+}
+
+fn prune_versions(root: &Path, state: &State) {
+    if let Err(error) = fuzukue_server_protocol::update::prune_installed_versions(root, |revision| {
+        state.current.values()
+            .chain(state.previous.iter().flat_map(|versions| versions.values()))
+            .any(|version| version.revision == revision)
+    }) {
+        eprintln!("Could not remove obsolete installed versions: {error}");
+    }
 }
 
 pub(super) fn run(root: &Path, args: &[std::ffi::OsString]) -> Result<()> {
@@ -620,10 +653,9 @@ pub(super) fn server_path(root: &Path) -> Result<PathBuf> {
     )
 }
 
-fn launch_state(root: &Path) -> Result<(PathBuf, File, State)> {
+fn launch_state(root: &Path) -> Result<(PathBuf, InstallationLease, State)> {
     let root = std::path::absolute(root)?;
-    let lock = lock_file(&root)?;
-    lock.lock_shared()?;
+    let lock = shared(&root)?;
     let state = load(&root)?;
     if state.transaction.is_some() {
         bail!("finish or revert the interrupted update before starting this installation");
@@ -738,10 +770,18 @@ mod tests {
     #[test]
     fn update_channel_excludes_mutations_while_a_launcher_has_a_lease() {
         let root = tempfile::tempdir().unwrap();
-        let lease = lock_file(root.path()).unwrap();
-        lease.lock_shared().unwrap();
+        let lease = shared(root.path()).unwrap();
+        // A duplicate shares the open file description inherited across fork.
+        #[cfg(unix)]
+        let _inherited_shared = lease.0.try_clone().unwrap();
         assert!(exclusive(root.path()).is_err());
         drop(lease);
+
+        let mutation = exclusive(root.path()).unwrap();
+        #[cfg(unix)]
+        let _inherited_exclusive = mutation.0.try_clone().unwrap();
+        assert!(exclusive(root.path()).is_err());
+        drop(mutation);
         assert!(exclusive(root.path()).is_ok());
     }
 }

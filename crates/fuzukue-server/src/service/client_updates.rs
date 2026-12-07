@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use fuzukue_server_protocol::{
     Response,
     signed_update::Platform,
-    update::{ClientIdentity, ClientUpdate, DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE},
+    update::{ClientIdentity, ClientUpdate, DEFAULT_CHANNEL},
 };
 use serde::Deserialize;
 use std::{io::Read as _, path::PathBuf, sync::Arc, time::Duration};
@@ -28,15 +28,7 @@ impl Feed {
             let feed = std::env::var_os("FUZUKUE_UPDATE_FEED")
                 .or_else(|| std::env::var_os("FUZUKUE_DOGFOOD_FEED"))
                 .map(PathBuf::from)
-                .or_else(|| std::fs::read_to_string(install.join(FEED_SOURCE_FILE))
-                    .ok().map(PathBuf::from))
-                .unwrap_or_else(|| {
-                    if channel == DEFAULT_CHANNEL {
-                        PathBuf::from(DEFAULT_FEED)
-                    } else {
-                        install.with_file_name("update-feed")
-                    }
-                });
+                .unwrap_or_else(|| toryo_core::update_channel::installed_feed(&install, &channel));
             Some(Self { feed, trusted_public_key: install.join("trusted-public-key"), channel })
         })
     }

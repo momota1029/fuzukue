@@ -7,13 +7,15 @@ action=$1
 repo=$2
 state=$3
 windows_root=$(wslpath -u "$4")
+windows_repo=$(wslpath -u "$5")
 local_dir="$repo/target/self-update"
 tool="$local_dir/bin/fuzukue-release"
 toryo="$state/update-bootstrap/toryo"
-feed="$windows_root/update-feed"
+feed="$state/update-feed"
 public="$state/keys/trusted-public-key"
-[[ $state == /* && $state != *%* && $windows_root != *%* ]]
+[[ $state == /* && $state != *%* && $windows_root != *%* && $windows_repo != *%* ]]
 [[ $(git -C "$repo" rev-parse --show-toplevel) == "$repo" ]]
+[[ $(git -C "$windows_repo" rev-parse --show-toplevel) == "$windows_repo" ]]
 
 lock_enrollment() {
     mkdir -p "$local_dir"
@@ -21,32 +23,23 @@ lock_enrollment() {
     flock -n 8 || { echo 'An enrollment is already in progress for this checkout.' >&2; return 1; }
 }
 
-resolve_enrolled_ref() {
-    enrolled_ref=$(git -C "$repo" symbolic-ref -q HEAD) ||
-        { echo 'Enroll a named integration branch, with the changes already committed.' >&2; return 1; }
-    if [[ -f $local_dir/enrolled-ref && $(<"$local_dir/enrolled-ref") != "$enrolled_ref" ]]; then
-        echo 'This checkout was enrolled on a different branch.' >&2
-        return 1
-    fi
-}
-
 write_enrollment() {
-    python3 - "$repo" "$state" "$windows_root" "$port" <<'PYTHON'
+    python3 - "$repo" "$state" "$windows_root" "$windows_repo" "$port" <<'PYTHON'
 import json
 import sys
 import tomllib
 from pathlib import Path
 
-repo, state, windows = map(Path, sys.argv[1:4])
+repo, state, windows, windows_repo = map(Path, sys.argv[1:5])
 config = {
-    "repository": repo, "feed": windows / "update-feed",
+    "repository": repo, "windows_repository": windows_repo, "feed": windows / "update-feed",
     "signing_key": state / "keys/signing.pk8",
     "build_management": state / "release-work",
-    "windows_root": windows, "wsl_state": state, "channel": "dogfood",
+    "windows_root": windows, "wsl_state": state,
 }
 supervise = {
     "install": state / "update-install", "state": state / "standalone",
-    "address": f"127.0.0.1:{sys.argv[4]}",
+    "address": f"127.0.0.1:{sys.argv[5]}",
 }
 
 def save(path, values):
@@ -60,46 +53,37 @@ if destination.exists():
     with destination.open("rb") as handle:
         previous = tomllib.load(handle)
     intended = {key: str(value) for key, value in config.items()}
-    previous.setdefault("wsl_state", str(state))
-    if previous != intended:
-        raise SystemExit("This checkout is already enrolled in a different self-update installation.")
+    for key in ("feed", "signing_key", "build_management", "windows_root", "wsl_state"):
+        if previous.get(key, intended[key]) != intended[key]:
+            raise SystemExit("This checkout already uses a different self-update installation.")
 save(destination, config)
 save(state / "supervise.toml", supervise)
 PYTHON
-    printf '%s\n' "$enrolled_ref" > "$local_dir/enrolled-ref.tmp"
-    mv -T -- "$local_dir/enrolled-ref.tmp" "$local_dir/enrolled-ref"
 }
 
 case "$action" in
     prepare)
-        port=$5
+        port=$6
         lock_enrollment
-        resolve_enrolled_ref
-        dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
-        if [[ -n $dirty ]]; then
-            echo 'Commit and integrate the intended release before enrolling this checkout.' >&2
-            exit 1
-        fi
+        export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
+        revision=$(git -C "$repo" rev-parse --verify 'refs/heads/main^{commit}')
+        git -C "$windows_repo" rev-parse --verify 'refs/heads/main^{commit}' >/dev/null
         mkdir -p "$state/tmp" "$state/update-bootstrap" "$state/bin" "$local_dir/bin"
-        clone="$windows_root/workspace-windows"
-        if [[ ! -d $clone/.git ]]; then
-            git init --quiet --initial-branch=dogfood-work "$clone"
-            git -C "$clone" config core.filemode false
-            git -C "$clone" config core.autocrlf false
-            git -C "$clone" config core.longpaths true
-        fi
-        git -C "$clone" -c protocol.file.allow=always fetch --no-tags "$repo" HEAD:refs/heads/dogfood
         export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
         export CARGO_TARGET_DIR="$state/release-work/cargo-target" CARGO_INCREMENTAL=0
-        revision=$(git -C "$repo" rev-parse --verify HEAD)
         linux_revision=
         if [[ -f $local_dir/bootstrap-revision ]]; then
             linux_revision=$(<"$local_dir/bootstrap-revision")
         fi
         if [[ ! -x $tool || ! -x $toryo || ! -x $state/bin/toryo-server ]] ||
-           [[ ! -f $state/update-install/state.json && $linux_revision != "$revision" ]]; then
-            cargo build --manifest-path "$repo/Cargo.toml" --locked --offline --release -j2 \
+           [[ $linux_revision != "$revision" ]]; then
+            bootstrap=$(mktemp -d "$state/bootstrap-source.XXXXXXXX")
+            trap 'rm -rf -- "$bootstrap"' EXIT
+            git -C "$repo" archive "$revision" | tar -x -C "$bootstrap"
+            cargo build --manifest-path "$bootstrap/Cargo.toml" --locked --offline --release -j2 \
                 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo --bin toryo-server
+            rm -rf -- "$bootstrap"
+            trap - EXIT
             install -m 700 "$CARGO_TARGET_DIR/release/fuzukue-release" "$tool"
             install -m 700 "$CARGO_TARGET_DIR/release/toryo" "$toryo"
             install -m 700 "$CARGO_TARGET_DIR/release/toryo" "$CARGO_TARGET_DIR/release/toryo-server" "$state/bin/"
@@ -123,51 +107,14 @@ case "$action" in
         fi
         if [[ ! -f $windows_bootstrap/fuzukue-release.exe || ! -f $windows_bootstrap/toryo.exe ||
               ! -f $windows_bootstrap/toryo-server.exe ]] ||
-           [[ ! -f $windows_root/update-install/state.json && $windows_revision != "$revision" ]]; then
-            git -C "$repo" archive --format=tar "$revision" > "$windows_root/bootstrap-source.tar"
-            printf '%s\n' "$revision" > "$windows_root/bootstrap-source.revision"
-        fi
-        ;;
-    reenroll)
-        port=$5
-        previous_repo=$6
-        lock_enrollment
-        resolve_enrolled_ref
-        dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
-        if [[ -n $dirty ]]; then
-            echo 'Commit tracked changes to the destination before re-enrolling.' >&2
-            exit 1
-        fi
-        exec 9>"$state/worker.lock"
-        flock -n 9 || { echo 'Close the disposable WSL Toryo before re-enrolling.' >&2; exit 1; }
-        registered_repo=
-        if [[ -f $state/workspace-repository ]]; then
-            registered_repo=$(<"$state/workspace-repository")
-            if [[ $registered_repo != "$previous_repo" && $registered_repo != "$repo" ]]; then
-                echo 'The WSL state belongs to a different enrollment.' >&2
-                exit 1
+           [[ $windows_revision != "$revision" ]]; then
+            revision=$("$tool" resolve "$local_dir/dogfood.toml" "$revision")
+            if ! git -C "$windows_repo" cat-file -e "$revision^{commit}"; then
+                git -C "$windows_repo" -c protocol.file.allow=always fetch --no-tags --no-write-fetch-head \
+                    --no-auto-maintenance --no-recurse-submodules "$repo" "$revision"
             fi
-        fi
-
-        # Reuse the existing release coordinator and keep the signed install and feed in place.
-        mkdir -p "$local_dir/bin"
-        if [[ ! -x $tool ]]; then
-            install -m 700 "$previous_repo/target/self-update/bin/fuzukue-release" "$tool.tmp"
-            mv -T -- "$tool.tmp" "$tool"
-        fi
-        write_enrollment
-        clone="$windows_root/workspace-windows"
-        git -C "$clone" -c protocol.file.allow=always fetch --no-tags "$repo" +HEAD:refs/heads/dogfood
-        runner="$state/update-bootstrap/dogfood-wsl.sh"
-        install -m 700 "$(dirname -- "$0")/dogfood-wsl.sh" "$runner.tmp"
-        mv -T -- "$runner.tmp" "$runner"
-
-        # Linked worktrees share a Git repository identity. Keep the old Toryo store
-        # and let the normal start path register the replacement in its own store.
-        if [[ $registered_repo != "$repo" ]]; then
-            rm -f -- "$state/workspace-id"
-            printf '%s\n' "$repo" > "$state/workspace-repository.tmp"
-            mv -T -- "$state/workspace-repository.tmp" "$state/workspace-repository"
+            git -C "$windows_repo" archive --format=tar "$revision" > "$windows_root/bootstrap-source.tar"
+            printf '%s\n' "$revision" > "$windows_root/bootstrap-source.revision"
         fi
         ;;
     bootstrap-build)
@@ -215,7 +162,11 @@ PYTHON
         ;;
     install)
         if [[ ! -f $state/update-install/state.json ]]; then
-            "$toryo" update init "$state/update-install" "$feed" "$public" dogfood
+            install_feed=$feed
+            if [[ ! -f $feed/channels/dogfood/manifest.json ]]; then
+                install_feed="$windows_root/update-feed"
+            fi
+            "$toryo" update init "$state/update-install" "$install_feed" "$public" dogfood
         fi
         ;;
     remote-client)

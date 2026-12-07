@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
-    [switch]$Bootstrap
+    [switch]$Bootstrap,
+    [string]$SetupProfile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,13 +15,17 @@ try {
 }
 $native = $null
 try {
-    if ([IO.File]::Exists((Join-Path $root 'self-update-reenrollment.pending'))) {
-        throw 'Finish the pending re-enrollment before launching Fuzukue.'
-    }
+
     if (!$Bootstrap -and !(Test-Path -LiteralPath (Join-Path $install 'state.json'))) {
         throw 'Complete the self-update installer before launching Fuzukue.'
     }
-    $enrollment = Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
+    $enrollment = if ($Bootstrap -and $SetupProfile) {
+        $SetupProfile | ConvertFrom-Json
+    } else {
+        Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
+    }
+    $windowsRepo = $enrollment.windows_repository
+    if (!$windowsRepo) { $windowsRepo = Join-Path $env:USERPROFILE 'fuzukue' }
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Run Fuzukue from a normal Windows session.'
@@ -40,7 +45,7 @@ try {
         $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $drain
         $options = @{
             ArgumentList = ('"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}" --windows-test-runner unelevated' -f $management, $ownerKey)
-            WorkingDirectory = Join-Path $root 'workspace-windows'
+            WorkingDirectory = $root
             RedirectStandardOutput = Join-Path $root 'toryo-bootstrap.log'
             RedirectStandardError = Join-Path $root 'toryo-bootstrap.err'
             WindowStyle = 'Hidden'
@@ -52,10 +57,10 @@ try {
             if ($native.HasExited -or $i -ge 120) { throw "Windows Toryo did not start. See $root\toryo-bootstrap.err." }
             Start-Sleep -Milliseconds 250
         }
-        & $supervisor -Action EnrollNativeWorkspace -Root $root -ApproveWindowsIsolation
+        & $supervisor -Action EnrollNativeWorkspace -Root $root -WindowsRepository $windowsRepo -ApproveWindowsIsolation
         $wslSetup = @('--distribution', $enrollment.distro, '--user', $enrollment.user, '--exec',
             '/usr/bin/bash', "$($enrollment.repository)/scripts/setup-self-update-wsl.sh", 'bootstrap-build',
-            $enrollment.repository, $enrollment.state, $root.Replace('\', '/'))
+            $enrollment.repository, $enrollment.state, $root.Replace('\', '/'), $windowsRepo.Replace('\', '/'))
         & wsl.exe @wslSetup
     } else {
         foreach ($name in 'FUZUKUE_UPDATE_FEED', 'FUZUKUE_DOGFOOD_FEED', 'FUZUKUE_UPDATE_WSL_FEED',
@@ -65,6 +70,7 @@ try {
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
         $env:FUZUKUE_CLIENT_STATE_DIR = Join-Path $root 'client-state'
+        $env:FUZUKUE_WINDOWS_REPOSITORY = $windowsRepo
         $launchArgs = @('update', 'start-windows', $install, $supervisor, '-Root', $root,
             '-Distro', $enrollment.distro, '-WslUser', $enrollment.user,
             '-WslState', $enrollment.state, '-WslWorkspace', $enrollment.repository,

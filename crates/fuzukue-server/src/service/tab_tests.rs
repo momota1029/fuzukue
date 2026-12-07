@@ -881,6 +881,126 @@ esac
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn two_worker_questions_close_in_cancel_and_complete_order_after_disconnect() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+
+    for cancel_first in [true, false] {
+        let home = tempfile::tempdir()?;
+        let bridge = home.path().join("bridge");
+        let socket = home.path().join("socket");
+        let key = home.path().join("key");
+        fs::write(&key, "fixture-key")?;
+        fs::write(&bridge, r#"#!/bin/sh
+printf '%s\n' '{"type":"authenticated"}'
+IFS= read -r request
+case "$request" in
+    *'"job":"agent-cancel"'*) job=cancel ;;
+    *'"job":"agent-complete"'*) job=complete ;;
+    *) exit 2 ;;
+esac
+case "$request" in
+    *'"op":"events"'*)
+        case "$request" in
+            *'"after":null'*)
+                printf '%s\n' '{"type":"agent_progress","value":{"cursor":1,"event":{"type":"question","question":{"id":7,"method":"item/tool/requestUserInput","details":{"questions":[{"id":"answer","question":"Continue?"}]}}}}}'
+                ;;
+            *'"after":1,'*|*'"after":1}'*)
+                if [ "$job" = cancel ]; then
+                    while [ ! -f "$2.cancelled" ]; do sleep 0.05; done
+                fi
+                printf '%s\n' \
+                    '{"type":"agent_progress","value":{"cursor":2,"event":{"type":"question_closed","question":999}}}' \
+                    '{"type":"agent_progress","value":{"cursor":3,"event":{"type":"question_closed","question":7}}}' \
+                    '{"type":"end"}'
+                ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *'"op":"cancel"'*)
+        [ "$job" = cancel ] || exit 2
+        touch "$2.cancelled"
+        printf '%s\n' '{"type":"accepted"}'
+        ;;
+    *'"op":"result"'*)
+        if [ "$job" = cancel ]; then end='"Cancelled"'; else end='{"Exit":0}'; fi
+        printf '{"type":"agent_result","value":{"job":{"end":%s,"changed":false}}}\n' "$end"
+        ;;
+    *) exit 2 ;;
+esac
+"#)?;
+        fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+        let config = format!(
+            "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\nbridge = {:?}\nsocket = {:?}\nowner_key_file = {:?}\nproject_workspace = 'fixture-root'\nproject_model = 'fixture'\n",
+            bridge, socket, key,
+        );
+        let mut server = fixture(home.path())?;
+        server.settings = toml::from_str(&config)?;
+        let thread = server.store.create("Two questions")?.id;
+        server.store.admit(&thread, "delegate", "Delegate two workers")?;
+        let mut job_ids = Vec::new();
+        for name in ["cancel", "complete"] {
+            let (id, _) = server.store.delegate(&thread, "fixture", &json!({"instruction":name}), 2)?;
+            let job = server.store.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+            let checkpoint = json!({
+                "host":"fixture-pc", "request":id, "input":{"workspace":"fixture-root"},
+                "job":format!("agent-{name}"), "after":null, "output":"",
+            });
+            server.store.checkpoint_worker(&job, Some(&checkpoint.to_string()), &[])?;
+            let job = server.store.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+            let error = jobs::run_worker(&server, &job, watch::channel(false).1).await.unwrap_err();
+            assert!(error.to_string().contains("bridge closed without a complete response"));
+            job_ids.push(id);
+        }
+        drop(server);
+
+        let mut server = fixture(home.path())?;
+        server.settings = toml::from_str(&config)?;
+        let job_ids: [String; 2] = job_ids.try_into().expect("two jobs");
+        let workers = server.store.active_workers()?;
+        let jobs = job_ids.each_ref().map(|id| workers.iter().find(|job| &job.id == id).unwrap());
+        let prompts = job_ids.each_ref().map(|id| format!("{id}-prompt-7-0"));
+        let history = server.store.get(&thread)?.unwrap();
+        let opened: Vec<_> = history.events.iter().filter_map(|event| match &event.body {
+            EventBody::WorkerPrompt { job_id, prompt_id, .. } => Some((job_id, prompt_id)),
+            _ => None,
+        }).collect();
+        assert_eq!(opened, vec![(&job_ids[0], &prompts[0]), (&job_ids[1], &prompts[1])]);
+
+        for prompt_id in [prompts[1].clone(), format!("{}-prompt-999-0", job_ids[0])] {
+            server.store.checkpoint_worker(
+                jobs[0], jobs[0].remote.as_deref(), &[EventBody::PromptClosed { prompt_id }],
+            )?;
+        }
+        server.store.cancel_worker(&thread, &job_ids[0])?;
+        let order = if cancel_first { [0, 1] } else { [1, 0] };
+        let statuses = ["cancelled", "completed"];
+        let mut expected = Vec::new();
+        for index in order {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                jobs::run_worker(&server, jobs[index], watch::channel(false).1),
+            ).await??;
+            expected.push(prompts[index].as_str());
+            expected.push(statuses[index]);
+            let history = server.store.get(&thread)?.unwrap();
+            let recorded: Vec<_> = history.events.iter().filter_map(|event| match &event.body {
+                EventBody::PromptClosed { prompt_id } => Some(prompt_id.as_str()),
+                EventBody::WorkerStatus { job_id, status, .. }
+                    if statuses.contains(&status.as_str()) => {
+                    assert_eq!(status, statuses[job_ids.iter().position(|id| id == job_id).unwrap()]);
+                    Some(status.as_str())
+                }
+                _ => None,
+            }).collect();
+            assert_eq!(recorded, expected, "cancel_first={cancel_first}");
+        }
+        assert!(server.store.active_workers()?.is_empty());
+    }
+    Ok(())
+}
+
 async fn draft_session(server: &Arc<Server>, window_id: &str) -> Result<BufReader<DuplexStream>> {
     let mut connection = connection(server, json!({
         "op": "watch_editor_tab_drafts", "window_id": window_id,

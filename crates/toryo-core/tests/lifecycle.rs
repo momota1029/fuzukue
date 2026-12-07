@@ -190,12 +190,56 @@ fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+fn wait_for_store_release(management: &Path) -> fs::File {
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(management.join("core.lock"))
+        .unwrap();
+    until(|| match lock.try_lock() {
+        Ok(()) => Some(()),
+        Err(fs::TryLockError::WouldBlock) => None,
+        Err(error) => panic!("could not lock the saved-job fixture: {error}"),
+    });
+    lock
+}
+
 fn result(core: &ToryoCore, job: &JobId) -> JobResult {
     until(|| match core.get_job_result(&owner(), job) {
         Ok(result) => Some(result),
         Err(Error::Pending) => None,
         Err(error) => panic!("{error}"),
     })
+}
+
+#[test]
+fn observe_commit_pins_an_older_tree_with_a_dirty_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let head = process::Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success());
+    let selected = CommitId(String::from_utf8(head.stdout).unwrap().trim().to_owned());
+    fs::write(root.join("source.txt"), "new main").unwrap();
+    git(&root, &["commit", "-qam", "advance"]);
+    git(&root, &["replace", &selected.0, "HEAD"]);
+    fs::write(root.join("source.txt"), "uncommitted edits").unwrap();
+
+    let (core, received) = core(&dir.path().join("management"));
+    let workspace = core.open_directory(&owner(), &root, false, None).unwrap();
+    let snapshot = core.observe_commit(&owner(), &workspace.id, &selected).unwrap();
+    assert_eq!(snapshot.base_commit, Some(selected));
+    let job = submit(&core, &workspace.id, &snapshot, "build-older-tree", Mode::Writable, Placement::Auto);
+    let started = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(started.input, "original");
+    started.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &job).end, JobEnd::Exit(0));
+    assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "uncommitted edits");
 }
 
 #[test]
@@ -2584,7 +2628,11 @@ fn mcp_configuration_is_pinned_to_job_and_request() {
     assert!(core.get_job_mcp(&"other".into(), &job).is_err());
     run.finish.send(RunOutcome::Exit(0)).unwrap();
     result(&core, &job);
+    core.shutdown().unwrap();
     drop(core);
+    // A pending dispatch wake may still own the core after shutdown returns.
+    let lock = wait_for_store_release(&management);
+    lock.unlock().unwrap();
     let (reopened, _) = self::core(&management);
     assert_eq!(reopened.get_job_mcp(&owner(), &job).unwrap(), config);
     assert!(McpSnapshot::new(vec![server.clone(), server]).is_err());
@@ -2654,16 +2702,7 @@ fn saved_jobs_restore_legacy_defaults_and_pinned_configuration() {
     drop(core);
 
     // Wait for the dispatcher to release the store before rewriting the fixture.
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(management.join("core.lock"))
-        .unwrap();
-    until(|| match lock.try_lock() {
-        Ok(()) => Some(()),
-        Err(fs::TryLockError::WouldBlock) => None,
-        Err(error) => panic!("could not lock the saved-job fixture: {error}"),
-    });
+    let lock = wait_for_store_release(&management);
 
     // Use the pre-configuration state format for the legacy job only.
     let path = management.join("state.json");

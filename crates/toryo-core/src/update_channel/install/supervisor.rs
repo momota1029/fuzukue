@@ -1,8 +1,5 @@
 use super::*;
-use fuzukue_server_protocol::update::{
-    operator::{self, State as UpdateResult},
-    DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE,
-};
+use fuzukue_server_protocol::update::operator::{self, State as UpdateResult};
 use std::{
     net::{SocketAddr, TcpStream},
     process::{Child, ExitStatus, Stdio},
@@ -29,14 +26,7 @@ pub(in crate::update_channel) fn supervise(path: &Path) -> Result<()> {
     }
     if config.feed.as_os_str().is_empty() {
         config.feed = std::env::var_os("FUZUKUE_UPDATE_FEED").map(PathBuf::from)
-            .or_else(|| fs::read_to_string(config.install.join(FEED_SOURCE_FILE)).ok().map(PathBuf::from))
-            .unwrap_or_else(|| {
-                if config.channel == DEFAULT_CHANNEL {
-                    PathBuf::from(DEFAULT_FEED)
-                } else {
-                    config.install.with_file_name("update-feed")
-                }
-            });
+            .unwrap_or_else(|| super::super::installed_feed(&config.install, &config.channel));
     }
     ensure!(config.install.is_absolute() && config.state.is_absolute(),
         "managed install and state paths must be absolute");
@@ -141,7 +131,7 @@ struct Session {
     server: Process,
     toryo: Process,
     client: Process,
-    _lease: File,
+    _lease: InstallationLease,
 }
 
 impl Session {

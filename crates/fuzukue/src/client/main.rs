@@ -1464,7 +1464,7 @@ fn main() -> Result<()> {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
     let mut args = std::env::args_os().skip(1).peekable();
-    if let Some(flag) = args.next_if(client_push::init_requested) {
+    if let Some(flag) = args.next_if(client_push::update_command_requested) {
         return client_push::command(flag, args);
     }
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;

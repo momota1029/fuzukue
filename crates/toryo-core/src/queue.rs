@@ -406,7 +406,11 @@ pub(crate) fn materialize(
     fs::create_dir(into)?;
     let private = tempfile::tempdir_in(into.parent().ok_or(Error::Unavailable)?)?;
     let index = private.path().join("index");
-    let git = || git::command_with_index(into, &ws.identity.common, &index);
+    let git = || {
+        let mut command = git::command_with_index(into, &ws.identity.common, &index);
+        command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        command
+    };
     checked(git().args(["read-tree", &commit.0]))?;
     let names = checked(git().args(["ls-files", "--stage", "-z"]))?;
     let mut outputs = Vec::new();

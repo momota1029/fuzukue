@@ -39,8 +39,50 @@ impl ToryoCore {
             version.id.clone(),
             Observed {
                 version: version.clone(),
-                fingerprint,
+                fingerprint: Some(fingerprint),
             },
+        );
+        self.inner.commit(&mut runtime, state)?;
+        Ok(version)
+    }
+
+    /// Observe a committed Git tree without reading the workspace files.
+    pub fn observe_commit(
+        &self,
+        actor: &ActorId,
+        workspace: &WorkspaceId,
+        commit: &CommitId,
+    ) -> Result<Version, Error> {
+        if !matches!(commit.0.len(), 40 | 64)
+            || !commit.0.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.workspace(actor, workspace)?;
+        if entry.identity.plain_directory {
+            return Err(Error::InvalidRoot);
+        }
+        git::verify(&entry.workspace.root, &entry.identity)?;
+        let typed = git::command(&entry.workspace.root)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["cat-file", "-t", &commit.0])
+            .output()?;
+        if !typed.status.success() || !matches!(typed.stdout.as_slice(), b"commit\n" | b"commit\r\n") {
+            return Err(Error::NotFound);
+        }
+        let mut state = runtime.state.clone();
+        let version = Version {
+            id: SnapshotId(state.allocate("snapshot")),
+            ws: workspace.clone(),
+            source: Source::GitCommit,
+            base_commit: Some(commit.clone()),
+            expires_at: expires(self.inner.retention.versions),
+        };
+        state.versions.insert(
+            version.id.clone(),
+            Observed { version: version.clone(), fingerprint: None },
         );
         self.inner.commit(&mut runtime, state)?;
         Ok(version)
@@ -541,9 +583,15 @@ impl Inner {
         }
         let staging = self.store.new_job()?;
         let input = staging.path().join("input");
-        fs::create_dir(&input)?;
-        if capture(entry, &input)? != observed.fingerprint {
-            return Err(Error::StaleVersion);
+        if observed.version.source == Source::GitCommit {
+            let commit = observed.version.base_commit.as_ref().ok_or(Error::StaleVersion)?;
+            queue::materialize(entry, commit, &input)?;
+        } else {
+            fs::create_dir(&input)?;
+            let fingerprint = observed.fingerprint.as_ref().ok_or(Error::StaleVersion)?;
+            if &capture(entry, &input)? != fingerprint {
+                return Err(Error::StaleVersion);
+            }
         }
         if !input.join(cwd).is_dir() {
             return Err(Error::OutsideWorkspace);

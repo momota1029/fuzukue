@@ -369,8 +369,13 @@ impl Store {
                         notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
                     }
                     EventBody::PromptClosed { prompt_id } => {
-                        tx.execute("UPDATE worker_prompts SET closed = 1 WHERE id = ?1", [prompt_id])?;
-                        append(tx, &job.thread_id, event)?;
+                        let changed = tx.execute(
+                            "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND id = ?2 AND closed = 0",
+                            params![job.id, prompt_id],
+                        )?;
+                        if changed == 1 {
+                            append(tx, &job.thread_id, event)?;
+                        }
                     }
                     _ => { append(tx, &job.thread_id, event)?; }
                 }

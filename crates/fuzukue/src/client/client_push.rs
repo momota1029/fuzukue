@@ -67,7 +67,7 @@ impl Panel {
     }
 }
 
-pub(super) fn init_requested(flag: &OsString) -> bool {
+pub(super) fn update_command_requested(flag: &OsString) -> bool {
     flag == install::INIT_ARG || flag == install::HELPER_ARG
 }
 
@@ -132,8 +132,14 @@ pub(super) fn watch(
     })
 }
 
+enum Restart {
+    Supervisor,
+    Helper(install::Handoff),
+    AlreadyUpdated,
+}
+
 impl Client {
-    fn apply_client_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sequence) = self
             .client_update
             .visible_offer()
@@ -149,26 +155,26 @@ impl Client {
         cx.notify();
         let address = self.address;
         let managed = self.client_update.managed;
-        let update = cx.background_spawn(async move {
-            let launched_by_supervisor = std::env::var_os("FUZUKUE_MANAGED_CLIENT").is_some();
-            let handoff = if launched_by_supervisor && managed {
-                None
-            } else {
-                Some(download(address, sequence).await?)
-            };
-            if managed {
-                request_managed_update(address, sequence).await?;
-            }
-            Ok::<_, anyhow::Error>(handoff)
-        });
+        let launched_by_supervisor = std::env::var_os("FUZUKUE_MANAGED_CLIENT").is_some();
+        let update = cx.background_spawn(prepare_restart(
+            address,
+            sequence,
+            managed,
+            launched_by_supervisor,
+        ));
         cx.spawn_in(window, async move |view, cx| {
             let result = update.await;
             let _ = view.update_in(cx, |client, _, cx| {
-                match result.and_then(|handoff| {
-                    handoff.map(install::Handoff::release).transpose()
+                match result.and_then(|restart| match restart {
+                    Restart::Supervisor => Ok(true),
+                    Restart::Helper(handoff) => {
+                        handoff.release()?;
+                        Ok(true)
+                    }
+                    Restart::AlreadyUpdated => Ok(false),
                 }) {
-                    Ok(Some(())) => cx.quit(),
-                    Ok(None) => {
+                    Ok(true) => cx.quit(),
+                    Ok(false) => {
                         client.client_update.busy = false;
                         client.client_update.dismiss();
                         cx.notify();
@@ -232,7 +238,7 @@ impl Client {
                         .primary()
                         .label(self.locale.text("fuzukue-client-update-apply"))
                         .on_click(cx.listener(|client, _, window, cx| {
-                            client.apply_client_update(window, cx)
+                            client.restart_to_update(window, cx)
                         })),
                 )
             });
@@ -267,14 +273,40 @@ pub(super) fn popup(
         .child(controls)
 }
 
-async fn request_managed_update(address: SocketAddr, sequence: u64) -> Result<()> {
-    use super::wire::command;
-    let result = command(address, &Request::ApplyManagedUpdate { sequence }).await?;
-    match result {
-        Response::ManagedUpdate { state: UpdateState::WaitingForIdle } => {}
-        Response::ManagedUpdate { state: UpdateState::Completed } => return Ok(()),
-        response => return Err(unexpected(response)),
+async fn prepare_restart(
+    address: SocketAddr,
+    sequence: u64,
+    managed: bool,
+    launched_by_supervisor: bool,
+) -> Result<Restart> {
+    if launched_by_supervisor && managed {
+        // The supervisor takes over once this process releases its runtime lease.
+        return Ok(if queue_managed_update(address, sequence).await? {
+            Restart::Supervisor
+        } else {
+            Restart::AlreadyUpdated
+        });
     }
+
+    let handoff = download(address, sequence).await?;
+    if managed && queue_managed_update(address, sequence).await? {
+        wait_for_managed_update(address).await?;
+    }
+    Ok(Restart::Helper(handoff))
+}
+
+async fn queue_managed_update(address: SocketAddr, sequence: u64) -> Result<bool> {
+    let result = super::wire::command(address, &Request::ApplyManagedUpdate { sequence }).await?;
+    match result {
+        Response::ManagedUpdate { state: UpdateState::WaitingForIdle } => Ok(true),
+        Response::ManagedUpdate { state: UpdateState::Completed } => Ok(false),
+        response => Err(unexpected(response)),
+    }
+}
+
+async fn wait_for_managed_update(address: SocketAddr) -> Result<()> {
+    use super::wire::command;
+
     loop {
         smol::Timer::after(Duration::from_secs(1)).await;
         match command(address, &Request::ManagedUpdateStatus).await {
@@ -344,6 +376,58 @@ async fn download(address: SocketAddr, sequence: u64) -> Result<install::Handoff
 mod tests {
     use super::*;
     use fuzukue_server_protocol::signed_update::{LINUX_X64, WINDOWS_X64};
+
+    #[test]
+    fn supervised_client_restarts_after_the_update_is_queued() -> Result<()> {
+        use smol::{
+            io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+            net::TcpListener,
+        };
+
+        smol::block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let address = listener.local_addr()?;
+            let server = async {
+                let (socket, _) = listener.accept().await?;
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                socket.read_line(&mut line).await?;
+                let Request::Hello { offer } = serde_json::from_str(&line)? else {
+                    bail!("Expected the client hello");
+                };
+                let ack = negotiation::Hello::local(&[negotiation::MANAGED_UPDATE])
+                    .negotiate(&offer)
+                    .expect("compatible client");
+                socket.get_mut().write_all(&serde_json::to_vec(&Response::HelloAck { ack })?).await?;
+                socket.get_mut().write_all(b"\n").await?;
+                line.clear();
+                socket.read_line(&mut line).await?;
+                assert!(matches!(
+                    serde_json::from_str::<Request>(&line)?,
+                    Request::ApplyManagedUpdate { sequence: 8 }
+                ));
+                let pending = Response::ManagedUpdate { state: UpdateState::WaitingForIdle };
+                socket.get_mut().write_all(&serde_json::to_vec(&pending)?).await?;
+                socket.get_mut().write_all(b"\n").await?;
+                Ok::<_, anyhow::Error>(())
+            };
+
+            smol::future::race(
+                async {
+                    let (served, restart) =
+                        smol::future::zip(server, prepare_restart(address, 8, true, true)).await;
+                    served?;
+                    assert!(matches!(restart?, Restart::Supervisor));
+                    Ok(())
+                },
+                async {
+                    smol::Timer::after(Duration::from_secs(5)).await;
+                    bail!("The supervised client waited for update completion before restarting")
+                },
+            )
+            .await
+        })
+    }
 
     #[test]
     fn update_panel_applies_initial_and_push_offers_in_sequence_order() -> Result<()> {

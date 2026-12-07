@@ -374,14 +374,11 @@ pub(in crate::client_push) fn helper(mut args: impl Iterator<Item = OsString>) -
                 .env(ERROR_ENV, format!("{error:#}"))
                 .spawn()
                 .context("Restarting the previous client")?;
-        } else if let Some(previous) = current
-            .previous
-            .as_ref()
-            .and_then(|versions| versions.get(&Role::Client))
-        {
-            if previous.revision != BUILD_ID {
-                let _ = fs::remove_file(install.backup(&previous.revision)?);
-            }
+        } else if let Err(error) = fuzukue_server_protocol::update::prune_installed_versions(
+            &install.root,
+            |revision| revision == BUILD_ID,
+        ) {
+            eprintln!("Could not remove obsolete client versions: {error}");
         }
         Ok(())
     })();

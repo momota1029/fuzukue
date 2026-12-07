@@ -78,6 +78,9 @@ pub const DEFAULT_CHANNEL: &str = "stable";
 /// Locator for the release source selected at installation time.
 pub const FEED_SOURCE_FILE: &str = "update-feed-source";
 
+/// Feed directory beside each managed installation.
+pub const LOCAL_FEED_DIR: &str = "update-feed";
+
 /// Commit embedded by the native release build.
 pub const BUILD_ID: &str = match option_env!("FUZUKUE_CLIENT_BUILD_ID") {
     Some(id) => id,
@@ -95,6 +98,30 @@ pub fn runtime_lease() -> std::io::Result<Option<std::fs::File>> {
         .open(std::path::PathBuf::from(root).join("installation.lock"))?;
     file.lock_shared()?;
     Ok(Some(file))
+}
+
+/// Remove obsolete revision directories after committing the installed state.
+pub fn prune_installed_versions(
+    install: &std::path::Path,
+    keep: impl Fn(&str) -> bool,
+) -> std::io::Result<()> {
+    use std::{fs, io};
+
+    let versions = match fs::read_dir(install.join("versions")) {
+        Ok(versions) => versions,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in versions {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(|name| {
+            signed_update::revision(name).is_ok() && !keep(name)
+        }) && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 use crate::signed_update::{self, Channel, Platform, Release};

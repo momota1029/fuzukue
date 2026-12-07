@@ -2,7 +2,7 @@ use super::job::BuildJob;
 use super::*;
 use crate::{client::Endpoint, Placement, WorkspaceId};
 
-pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
+pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: bool) -> Result<()> {
     revision(commit)?;
     let native = root.join("windows");
     let endpoint = Endpoint::windows_discover(&native.join("toryo"))
@@ -13,8 +13,6 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
             .trim()
             .to_owned(),
     );
-    let repository = root.join("workspace-windows");
-    sync_workspace(&repository, commit)?;
     let release_tool = std::env::current_exe()?;
     let argv = [
         "powershell.exe",
@@ -44,7 +42,7 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
         endpoint,
         owner_key: owner_key.trim(),
         workspace,
-        repository: &repository,
+        repository,
         commit,
         platform: WINDOWS_X64,
         placement: Placement::ConfiguredBuild,
@@ -54,30 +52,22 @@ pub(super) fn build(root: &Path, commit: &str) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(job.run())
-}
-
-fn sync_workspace(clone: &Path, commit: &str) -> Result<()> {
-    let output = super::build::git(clone)
-        .args(["status", "--porcelain", "--untracked-files=all"])
-        .output()?;
-    ensure!(
-        output.status.success() && output.stdout.is_empty(),
-        "The dedicated Windows clone must be clean"
-    );
-    let staged = super::build::git(clone)
-        .args(["rev-parse", "refs/heads/dogfood"])
-        .output()?;
-    ensure!(
-        staged.status.success() && std::str::from_utf8(&staged.stdout)?.trim() == commit,
-        "The Windows clone has not received the selected commit"
-    );
-    let status = super::build::git(clone)
-        .args(["-c", "core.hooksPath=NUL", "merge", "--ff-only", commit])
-        .status()?;
-    ensure!(
-        status.success(),
-        "Cannot fast-forward the Windows clone to {commit}"
-    );
-    Ok(())
+        .block_on(async {
+            if !coordinated {
+                return job.run().await;
+            }
+            let (closed, coordinator) = tokio::sync::oneshot::channel();
+            // A plain thread allows successful builds to exit with stdin open.
+            std::thread::Builder::new()
+                .name("release-coordinator".into())
+                .spawn(move || {
+                    let _ = std::io::stdin().read_exact(&mut [0]);
+                    let _ = closed.send(());
+                })?;
+            tokio::select! {
+                biased;
+                _ = coordinator => bail!("The release coordinator disconnected"),
+                result = job.run() => result,
+            }
+        })
 }

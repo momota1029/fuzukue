@@ -38,6 +38,7 @@ param(
     [string]$WslScript = "/home/$WslUser/fuzukue-dogfood-setup/scripts/dogfood-wsl.sh",
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
     [string]$WslWorkspace,
+    [string]$WindowsRepository = $env:FUZUKUE_WINDOWS_REPOSITORY,
     [string]$WslClientAddress = $env:FUZUKUE_UPDATE_WSL_CLIENT_ADDRESS,
     [string]$Job
 )
@@ -113,7 +114,8 @@ $remoteResult = Join-Path $root 'remote-update-result.json'
 $remoteLog = Join-Path $root 'remote-update.log'
 $startupFile = Join-Path $root 'update-startup.json'
 $clientReady = Join-Path $root 'update-client-ready'
-$repo = Join-Path $root 'workspace-windows'
+if (!$WindowsRepository) { $WindowsRepository = Join-Path $env:USERPROFILE 'fuzukue' }
+$repo = [IO.Path]::GetFullPath($WindowsRepository)
 $nativeState = Join-Path $root 'windows'
 $management = Join-Path $nativeState 'toryo'
 $key = Join-Path $nativeState 'owner-key'
@@ -178,32 +180,43 @@ function Invoke-Toryo([string]$Scope, [hashtable]$Request) {
     $reply.value
 }
 
-function Invoke-WorkspaceGit {
-    & git.exe -C $repo @args
-    if ($LASTEXITCODE -ne 0) { throw "Git failed in $repo ($LASTEXITCODE)." }
-}
-
-function Assert-CleanWorkspace {
-    if ((Invoke-WorkspaceGit symbolic-ref --short HEAD) -ne 'dogfood-work' -or
-        (Invoke-WorkspaceGit status --porcelain --untracked-files=no)) {
-        throw "Expected a clean dogfood-work checkout at $repo."
-    }
+function Get-WorkspaceRoot($Workspace) {
+    $path = -join ($Workspace.root | ForEach-Object { [char]$_ })
+    if ($path.StartsWith('\\?\')) { return $path.Substring(4) }
+    $path
 }
 
 function Open-NativeWorkspace {
+    & git.exe -C $repo show-ref --verify --quiet refs/heads/main
+    if ($LASTEXITCODE -ne 0) { throw "Local main is missing from $repo." }
+    $workspace = $null
     if (Test-Path -LiteralPath $nativeId) {
-        $id = [IO.File]::ReadAllText($nativeId).Trim()
-    } else {
+        try {
+            $id = [IO.File]::ReadAllText($nativeId).Trim()
+            $workspace = Invoke-Toryo owner @{ op = 'get_workspace'; workspace = $id }
+        } catch {
+            Write-Verbose "Reading the former Windows workspace failed. $_"
+        }
+    }
+    if (!$workspace -or (Get-WorkspaceRoot $workspace) -ne $repo) {
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            $pathHash = [BitConverter]::ToString($hasher.ComputeHash($encoding.GetBytes($repo))).Replace('-', '')
+        } finally {
+            $hasher.Dispose()
+        }
         $registered = Invoke-Toryo owner @{
             op = 'register_workspace'
-            request = 'dogfood-register'
+            request = "windows-project-$pathHash"
             root = @($repo.ToCharArray() | ForEach-Object { [int]$_ })
             settings = @{ slots = 1; allowed_ignored_inputs = @() }
         }
-        $id = $registered.accepted.id
-        [IO.File]::WriteAllText($nativeId, $id, $encoding)
+        $workspace = $registered.accepted
+        $id = $workspace.id
     }
-    $workspace = Invoke-Toryo owner @{ op = 'get_workspace'; workspace = $id }
+    if ((Get-WorkspaceRoot $workspace) -ne $repo) {
+        throw "Toryo registered a different Windows root: $(Get-WorkspaceRoot $workspace)"
+    }
     if ($workspace.state -ne 'Open') {
         # Confirm and plan turns use ReadOnly even on a writable route. Toryo
         # records separate isolation approvals for each execution mode.
@@ -217,9 +230,7 @@ function Open-NativeWorkspace {
                 if (!$approveIsolation) {
                     throw 'Toryo requires owner approval for Windows AppContainer isolation. See the dogfood guide.'
                 }
-                $registeredRoot = -join ($workspace.root | ForEach-Object { [char]$_ })
-                if ($registeredRoot.StartsWith('\\?\')) { $registeredRoot = $registeredRoot.Substring(4) }
-                if ($registeredRoot -ne $repo) { throw "Toryo registered a different Windows clone: $registeredRoot" }
+
                 $null = Invoke-Toryo owner @{
                     op = 'approve_weak_isolation'; workspace = $id
                     request = "dogfood-approve-$run-$mode"; reviewed = $execution.policy
@@ -230,6 +241,7 @@ function Open-NativeWorkspace {
             op = 'open_workspace'; workspace = $id; request = "dogfood-open-$run"
         }
     }
+    [IO.File]::WriteAllText($nativeId, $id, $encoding)
 }
 
 function Invoke-Promotion([string]$JobId) {
@@ -237,23 +249,16 @@ function Invoke-Promotion([string]$JobId) {
     $promotionLock = Get-FileLock (Join-Path $nativeState 'promote.lock')
     if (!$promotionLock) { throw 'Native Toryo promotion is already running.' }
     try {
-        Assert-CleanWorkspace
-        Invoke-WorkspaceGit merge-base --is-ancestor HEAD dogfood
-        $workspace = [IO.File]::ReadAllText($nativeId).Trim()
-        $items = @(Invoke-Toryo agent @{
-            op = 'enqueue'; job = $JobId; target = 'dogfood'; test = Get-Json $nativeTest
-        })
-        if ($items[0].status -ne 'promoted') {
-            $queue = @(Invoke-Toryo agent @{ op = 'queue'; workspace = $workspace; target = 'dogfood' })
-            $head = $queue | Where-Object { $_.status -notin 'promoted', 'returned' } | Select-Object -First 1
-            if ($head.job -ne $JobId) { throw "The integration queue must process $($head.job) before $JobId." }
-            $integrated = @(Invoke-Toryo agent @{ op = 'integrate_next'; workspace = $workspace; target = 'dogfood' })[0]
-            $integrated | Select-Object id, job, status, message
-            if ($integrated.job -ne $JobId -or $integrated.status -ne 'promoted') {
-                throw 'The requested job was not promoted by Toryo.'
-            }
+        $request = @{
+            op = 'integration'; job = $JobId
+            config = @{ test = Get-Json $nativeTest; checkout_branch = 'main' }
         }
-        Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood
+        do {
+            $report = Invoke-Toryo agent $request
+            if ($report.state -eq 'pending') { Start-Sleep -Seconds 1 }
+        } while ($report.state -eq 'pending')
+        $report
+        if ($report.state -ne 'promoted') { throw "Toryo promotion is $($report.state)." }
     } finally {
         $promotionLock.Dispose()
     }
@@ -432,7 +437,6 @@ function Start-IndependentToryo([string[]]$Arguments) {
 if ($Action -eq 'EnrollNativeWorkspace') {
     $toryoBin = Join-Path $root 'update-bootstrap'
     $run = [guid]::NewGuid().ToString('N')
-    Assert-CleanWorkspace
     Open-NativeWorkspace
     return
 }
@@ -682,10 +686,6 @@ try {
                 if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
                 Start-Sleep -Milliseconds 250
             }
-            Assert-CleanWorkspace
-            # A Toryo integration trial checks out the repository several directories deeper.
-            Invoke-WorkspaceGit config --local core.longpaths true
-            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only --no-overwrite-ignore dogfood | Out-Host
             Open-NativeWorkspace
         } catch {
             Write-Warning "Windows default project setup did not finish. $_ See $root\toryo-windows.err"
@@ -745,21 +745,7 @@ timeout = $($wslReady.test.timeout)
 "@
         }
         $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/environment-bridge" }
-        $checkoutSetting = ''
-        if ($SelfUpdateToryo -and $WslLocalWorkspace -and $WslWorkspace) {
-            try {
-                $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
-                $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
-                if ($enrolledRef.Length -le 'refs/heads/'.Length -or
-                    !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
-                    throw 'The WSL source checkout has no valid enrolled branch.'
-                }
-                $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
-                $checkoutSetting = "integration_checkout_branch = $branch"
-            } catch {
-                Write-Warning "Could not configure promotion to the enrolled branch. $_"
-            }
-        }
+        $checkoutSetting = if ($SelfUpdateToryo -and $WslLocalWorkspace) { 'integration_checkout_branch = "main"' } else { '' }
         $routes.wsl = @"
 [[toryo]]
 name = "wsl"
@@ -775,7 +761,18 @@ writable = true
 $checkoutSetting
 $projectTest
 "@
-        $workspace = if (Test-Path -LiteralPath $nativeId) { [IO.File]::ReadAllText($nativeId).Trim() } else { '' }
+        $workspace = ''
+        if ((Test-Path -LiteralPath $nativeId) -and (Test-Path -LiteralPath $endpoint)) {
+            try {
+                $id = [IO.File]::ReadAllText($nativeId).Trim()
+                $registered = Invoke-Toryo owner @{ op = 'get_workspace'; workspace = $id }
+                if ($registered.state -eq 'Open' -and (Get-WorkspaceRoot $registered) -eq $repo) {
+                    $workspace = $id
+                }
+            } catch {
+                Write-Verbose "The Windows release workspace is unavailable. $_"
+            }
+        }
         $sharePolicy = ($approveIsolation -and $workspace -ne '').ToString().ToLowerInvariant()
         $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
         $routes.windows = @"
@@ -787,6 +784,7 @@ owner_key_file = $nativeKey
 project_workspace = "$workspace"
 environment_policy_from_project = $sharePolicy
 project_model = "$WindowsModel"
+integration_checkout_branch = "main"
 writable = $writable
 "@
         if (!$WindowsReadOnly -and $workspace -and (Test-Path -LiteralPath $nativeTest)) {

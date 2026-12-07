@@ -298,7 +298,8 @@ pub(crate) struct WorkspaceEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Observed {
     pub(crate) version: Version,
-    pub(crate) fingerprint: Fingerprint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fingerprint: Option<Fingerprint>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

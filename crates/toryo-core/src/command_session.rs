@@ -1,6 +1,7 @@
 use crate::store::JobEntry;
 use crate::{
-    now, ActorId, ArtifactId, ByteRange, Command, Error, ExecutionPolicy, Job, JobId, JobResult,
+    now, ActorId, ArtifactId, ByteRange, Command, CommitId, Error, ExecutionPolicy, Job, JobId,
+    JobResult,
     Mode, Receipt, RequestId, RunSettings, SnapshotId, ToryoCore, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
@@ -111,6 +112,16 @@ impl CommandSession {
     /// Observe the workspace before submitting a command against that version.
     pub async fn observe_workspace(&self, workspace: WorkspaceId) -> Result<Version, Error> {
         self.call(move |core, actor| core.observe_workspace(actor, &workspace))
+            .await
+    }
+
+    /// Observe a Git commit before submitting a command against its tree.
+    pub async fn observe_commit(
+        &self,
+        workspace: WorkspaceId,
+        commit: CommitId,
+    ) -> Result<Version, Error> {
+        self.call(move |core, actor| core.observe_commit(actor, &workspace, &commit))
             .await
     }
 

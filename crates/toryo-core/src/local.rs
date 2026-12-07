@@ -12,7 +12,7 @@ pub use crate::documents::source::{SourceInspection, SourceQuery};
 use crate::{ActorId, ToryoCore};
 use crate::{
     AgentInputReceipt, AgentPermissionRevision, AgentProgress, AgentResult, AgentStatus,
-    ArtifactId, Command, CommandSession, Error, EventCursor, ExecutionPolicy, Job, JobId,
+    ArtifactId, Command, CommandSession, CommitId, Error, EventCursor, ExecutionPolicy, Job, JobId,
     JobProgress, JobResult, Mode, Receipt, RequestId, RunSettings, SnapshotId, Version, Workspace,
     WorkspaceExecution, WorkspaceId,
 };
@@ -50,6 +50,10 @@ pub enum Request {
         owner_key: String,
         command: Box<Request>,
     },
+    OwnJob {
+        owner_key: String,
+        target: OwnedJobRequest,
+    },
     Push { push: crate::PushCommand },
     RegisterWorkspace {
         request: RequestId,
@@ -79,6 +83,10 @@ pub enum Request {
     },
     ObserveWorkspace {
         workspace: WorkspaceId,
+    },
+    ObserveCommit {
+        workspace: WorkspaceId,
+        commit: CommitId,
     },
     Submit {
         request: RequestId,
@@ -126,6 +134,19 @@ pub enum Request {
     },
 }
 
+/// Submit a command or take ownership of an existing command job.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OwnedJobRequest {
+    Existing(JobId),
+    Submit {
+        request: RequestId,
+        workspace: WorkspaceId,
+        snapshot: SnapshotId,
+        command: Command,
+    },
+}
+
 /// The authentication greeting, a reply, or an item in a progress subscription.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -140,6 +161,7 @@ pub enum Response {
     WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
+    JobOwned(JobId),
     Progress(JobProgress),
     Result(JobResult),
     Log(Vec<u8>),
@@ -285,6 +307,13 @@ async fn serve_connection(
         Err(error) => return send(&mut writer, Response::Error(error)).await,
     };
 
+    if let Request::OwnJob { owner_key: key, target } = request {
+        if !owner_key.as_deref().is_some_and(|owner| owner.matches(&key)) {
+            return send(&mut writer, Response::Error(Error::Forbidden)).await;
+        }
+        return serve_owned_job(&mut reader, &mut writer, &session, target).await;
+    }
+
     let can_ack = durable_replay && match &request {
         Request::Agent { call: AgentCall::Events { .. } | AgentCall::CommonEvents { .. }, .. }
         | Request::Events { .. } => true,
@@ -296,6 +325,51 @@ async fn serve_connection(
         response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay) => response,
         disconnected = wait_for_disconnect(&mut reader, can_ack) => disconnected,
     }
+}
+
+async fn serve_owned_job(
+    reader: &mut BufReader<impl AsyncRead + Unpin>,
+    writer: &mut (impl AsyncWrite + Unpin),
+    session: &CommandSession,
+    target: OwnedJobRequest,
+) -> io::Result<()> {
+    // Submission can commit after the client disconnects. Wait for its receipt
+    // before acting on EOF so an acceptance can never escape cancellation.
+    let job = match target {
+        OwnedJobRequest::Submit { request, workspace, snapshot, command } => session
+            .submit(request, workspace, snapshot, command)
+            .await
+            .map(|receipt| receipt.accepted.id),
+        OwnedJobRequest::Existing(job) if !job.0.starts_with("agent-") => {
+            session.status(job).await.map(|progress| progress.job.id)
+        }
+        OwnedJobRequest::Existing(_) => Err(Error::Forbidden),
+    };
+    let job = match job {
+        Ok(job) => job,
+        Err(error) => return send(writer, Response::Error(error)).await,
+    };
+
+    let disconnected = tokio::select! {
+        disconnected = wait_for_disconnect(reader, false) => disconnected,
+        sent = send(writer, Response::JobOwned(job.clone())) => match sent {
+            Ok(()) => wait_for_disconnect(reader, false).await,
+            Err(error) => Err(error),
+        },
+    };
+    let cancelled = async {
+        if !session.status(job.clone()).await?.job.state.is_terminal() {
+            let request = RequestId(format!("owned-cancel-{:032x}", rand::random::<u128>()));
+            session.cancel(request, job).await?;
+        }
+        Ok::<_, Error>(())
+    }
+    .await;
+    if let Err(error) = cancelled {
+        eprintln!("Could not cancel the disconnected Toryo job: {error}");
+        return Err(io::Error::other(error));
+    }
+    disconnected
 }
 
 async fn wait_for_disconnect(
@@ -372,6 +446,7 @@ async fn serve_request(
                 && !matches!(
                     request,
                     Request::Push { .. }
+                        | Request::ObserveCommit { .. }
                         | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild, .. }, .. }
                         | Request::ReadSavedFile { .. }
                         | Request::WriteDocument { .. }
@@ -380,7 +455,10 @@ async fn serve_request(
         _ => return send(writer, Response::Error(Error::Forbidden)).await,
     };
     let reply = match request {
-        Request::Hello { .. } | Request::Agent { .. } | Request::OwnerCommand { .. } => Err(Error::InvalidInput),
+        Request::Hello { .. }
+        | Request::Agent { .. }
+        | Request::OwnerCommand { .. }
+        | Request::OwnJob { .. } => Err(Error::InvalidInput),
         Request::Status { ref job }
         | Request::Result { ref job }
         | Request::Events { ref job, .. }
@@ -427,6 +505,10 @@ async fn serve_request(
             .map(Response::Workspace),
         Request::ObserveWorkspace { workspace } => session
             .observe_workspace(workspace)
+            .await
+            .map(Response::Version),
+        Request::ObserveCommit { workspace, commit } => session
+            .observe_commit(workspace, commit)
             .await
             .map(Response::Version),
         Request::Submit {

@@ -14,8 +14,8 @@ config="$enrolled/dogfood.toml"
 tool="$enrolled/bin/fuzukue-release"
 runs="$enrolled/runs"
 
-if [[ ! -f $config || ! -f $enrolled/enrolled-ref ]]; then
-    echo 'Enroll this checkout with scripts/install-self-update-windows.ps1 first.' >&2
+if [[ ! -f $config ]]; then
+    echo 'Set up self-update with scripts/install-self-update-windows.ps1 first.' >&2
     exit 1
 fi
 
@@ -56,43 +56,65 @@ export TMPDIR="$enrolled/tmp" TMP="$enrolled/tmp" TEMP="$enrolled/tmp"
 export CARGO_BUILD_JOBS=2
 ulimit -n "$(ulimit -Hn)"
 
+ensure_coordinator() {
+    local built
+    # Existing enrollments can still have the shared-feed coordinator.
+    if [[ $("$tool" feed-layout 2>/dev/null) != native-v1 ]]; then
+        (
+            flock 7 || exit
+            if [[ $("$tool" feed-layout 2>/dev/null) != native-v1 ]]; then
+                local target="$enrolled/coordinator-target"
+                cargo build --manifest-path "$repo/Cargo.toml" --target-dir "$target" \
+                    --locked --offline --release -p toryo-core --features developer-release \
+                    --bin fuzukue-release || exit
+                built=$(mktemp "$enrolled/bin/fuzukue-release.XXXXXXXX") || exit
+                trap 'rm -f -- "$built"' EXIT
+                install -m 700 "$target/release/fuzukue-release" "$built" || exit
+                mv -T -- "$built" "$tool"
+            fi
+        ) 7>"$enrolled/coordinator.lock"
+    fi
+}
+
+run_build() {
+    ensure_coordinator || return
+    "$tool" build "$config" "$@"
+}
+
 if [[ ${1:-} == --coordinator ]]; then
     run=$2
     [[ $# == 2 && $run =~ ^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$ && -e /proc/$$/fd/8 ]]
     started=$SECONDS
     exit_code=0
-    "$tool" build "$config" "${run%%.*}" || exit_code=$?
+    run_build "${run%%.*}" || exit_code=$?
     printf '%s %s\n' "$exit_code" "$((SECONDS - started))" > "$runs/$run/result.pending"
     mv -T -- "$runs/$run/result.pending" "$runs/$run/result"
     exit "$exit_code"
 fi
 
-required=
-if [[ ${1:-} == --require-commit && $# == 2 && $2 =~ ^[a-f0-9]{40}$ ]]; then
-    required=$2
-    shift 2
-fi
-if (( $# > 1 )) || [[ -n ${1:-} && $1 != --wait ]]; then
-    echo 'Usage: scripts/self-update.sh [--require-commit SHA | --status [RUN] | --wait]' >&2
-    exit 2
-fi
-recorded=$(<"$enrolled/enrolled-ref")
-if [[ $(git -C "$repo" symbolic-ref -q HEAD || true) != "$recorded" ]]; then
-    echo "The enrolled branch is ${recorded#refs/heads/}. Integrate the intended changes there before building." >&2
-    exit 1
-fi
-dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
-if [[ -n $dirty ]]; then
-    echo 'The enrolled checkout has uncommitted changes. Commit and verify them explicitly before building.' >&2
-    printf '%s\n' "$dirty" >&2
-    exit 1
-fi
-commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
-if [[ -n $required ]] && ! git -C "$repo" merge-base --is-ancestor "$required" "$commit"; then
-    echo "Required commit $required is not integrated in the enrolled checkout at $commit." >&2
-    exit 1
-fi
-if [[ ${1:-} == --wait ]]; then
+wait_for_build=false
+selection=()
+while (( $# )); do
+    case $1 in
+        --wait)
+            if $wait_for_build; then exit 2; fi
+            wait_for_build=true
+            shift
+            ;;
+        --require-commit)
+            if (( $# < 2 || ${#selection[@]} )); then exit 2; fi
+            selection=("$2")
+            shift 2
+            ;;
+        *)
+            echo 'Usage: scripts/self-update.sh [--require-commit SHA] [--wait] | --status [RUN]' >&2
+            exit 2
+            ;;
+    esac
+done
+ensure_coordinator
+commit=$("$tool" resolve "$config" "${selection[@]}")
+if $wait_for_build; then
     exec "$tool" build "$config" "$commit"
 fi
 

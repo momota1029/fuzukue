@@ -1,9 +1,9 @@
 use super::*;
 use crate::{
-    client::Endpoint,
-    local::{Request, Response},
+    client::{Endpoint, OwnedJob},
+    local::{OwnedJobRequest, Request, Response},
     update_channel::release::verify_copy,
-    Command, JobEnd, JobId, Mode, Placement, RequestId, SavedOutput, SnapshotId, WorkspaceId,
+    Command, Error, JobEnd, Mode, Placement, RequestId, SavedOutput, SnapshotId, WorkspaceId,
 };
 use std::{
     io::Write,
@@ -37,50 +37,24 @@ impl BuildJob<'_> {
             .context("missing release package directory")?;
         fs::create_dir_all(packages)?;
         let ticket = packages.join(format!("{platform}-{commit}.job.json"));
-        let job: JobId = if ticket.is_file() {
-            read_json(&ticket)?
-        } else {
-            let job = self.start().await?;
-            write_json(&ticket, &job)?;
-            job
-        };
-        println!("Toryo {platform} job {} ({commit})", job.0);
-        let started = Instant::now();
-        loop {
-            let Response::Progress(progress) = self
-                .endpoint
-                .owner_call(self.owner_key, Request::Status { job: job.clone() })
-                .await?
-            else {
-                bail!("Toryo {platform} did not return status for {}", job.0);
-            };
-            ensure!(
-                progress
-                    .job
-                    .input
-                    .base_commit
-                    .as_ref()
-                    .is_some_and(|base| base.0 == commit),
-                "Toryo {platform} job {} pinned a different commit",
-                job.0
-            );
-            if progress.job.state.is_terminal() {
-                break;
-            }
-            ensure!(
-                started.elapsed() < BUILD_TIMEOUT + Duration::from_secs(60),
-                "Toryo {platform} job {} did not finish. Check its queue or logs.",
-                job.0
-            );
-            tokio::time::sleep(Duration::from_secs(2)).await;
+        let lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(ticket.with_extension("lock"))?;
+        lock.try_lock().with_context(|| format!("Lock the Toryo {platform} build ticket"))?;
+        let recovered = ticket.try_exists()?;
+        let mut owned = self.acquire(&ticket).await?;
+        let mut result = self.wait_result(&owned.id).await?;
+        if recovered && result.end == JobEnd::Cancelled {
+            // The previous coordinator released this job. Reconcile its result
+            // before assigning a fresh request ID for the new build attempt.
+            fs::remove_file(&ticket)?;
+            drop(owned);
+            owned = self.acquire(&ticket).await?;
+            result = self.wait_result(&owned.id).await?;
         }
-        let Response::Result(result) = self
-            .endpoint
-            .owner_call(self.owner_key, Request::Result { job: job.clone() })
-            .await?
-        else {
-            bail!("Toryo {platform} did not return the result for {}", job.0);
-        };
+        let job = &owned.id;
         if result.end != JobEnd::Exit(0) {
             for artifact in &result.artifacts {
                 if let Ok(Response::Log(bytes)) = self
@@ -140,13 +114,93 @@ impl BuildJob<'_> {
         Ok(())
     }
 
-    async fn start(&self) -> Result<JobId> {
+    async fn wait_result(&self, job: &crate::JobId) -> Result<crate::JobResult> {
         let commit = self.commit;
         let platform = self.platform.name();
-        self.ensure_clean_checkout()?;
-        println!("Observing the Toryo {platform} checkout at {commit}");
-        let observe = Request::ObserveWorkspace {
+        println!("Toryo {platform} job {} ({commit})", job.0);
+        let started = Instant::now();
+        loop {
+            let Response::Progress(progress) = self
+                .endpoint
+                .owner_call(self.owner_key, Request::Status { job: job.clone() })
+                .await?
+            else {
+                bail!("Toryo {platform} did not return status for {}", job.0);
+            };
+            ensure!(
+                progress
+                    .job
+                    .input
+                    .base_commit
+                    .as_ref()
+                    .is_some_and(|base| base.0 == commit),
+                "Toryo {platform} job {} pinned a different commit",
+                job.0
+            );
+            if progress.job.state.is_terminal() {
+                break;
+            }
+            ensure!(
+                started.elapsed() < BUILD_TIMEOUT + Duration::from_secs(60),
+                "Toryo {platform} job {} did not finish. Check its queue or logs.",
+                job.0
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let Response::Result(result) = self
+            .endpoint
+            .owner_call(self.owner_key, Request::Result { job: job.clone() })
+            .await?
+        else {
+            bail!("Toryo {platform} did not return the result for {}", job.0);
+        };
+        Ok(result)
+    }
+
+    async fn acquire(&self, ticket: &Path) -> Result<OwnedJob> {
+        let target = self.prepare(ticket).await?;
+        let pending = matches!(target, OwnedJobRequest::Submit { .. });
+        let owned = self.endpoint.own_job(self.owner_key, target, SNAPSHOT_TIMEOUT).await;
+        // Toryo checks the request ID before pinning the snapshot. These errors
+        // therefore confirm that an expired or changed observation was unaccepted.
+        if pending && matches!(
+            owned.as_ref().err().and_then(|error| error.downcast_ref::<Error>()),
+            Some(Error::StaleVersion | Error::VersionExpired)
+        ) {
+            fs::remove_file(ticket)?;
+        }
+        let owned = owned.with_context(|| format!("Own the Toryo {} release job", self.platform.name()))?;
+        if pending {
+            write_json(ticket, &owned.id)?;
+        }
+        Ok(owned)
+    }
+
+    async fn prepare(&self, ticket: &Path) -> Result<OwnedJobRequest> {
+        match fs::symlink_metadata(ticket) {
+            Ok(_) => return read_json(ticket),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let commit = self.commit;
+        let platform = self.platform.name();
+        let Response::WorkspaceInfo(workspace) = self.endpoint.owner_call(
+            self.owner_key,
+            Request::GetWorkspace { workspace: self.workspace.clone() },
+        ).await? else {
+            bail!("Toryo {platform} did not return the release workspace");
+        };
+        ensure!(
+            workspace.root.canonicalize()? == self.repository.canonicalize()?,
+            "Toryo {platform} release workspace is {}, expected {}",
+            workspace.root.display(),
+            self.repository.display()
+        );
+        println!("Observing the Git commit {commit} in Toryo {platform}");
+        let observe = Request::ObserveCommit {
             workspace: self.workspace.clone(),
+            commit: crate::CommitId(commit.to_owned()),
         };
         let Response::Version(observed) = self
             .endpoint
@@ -163,8 +217,7 @@ impl BuildJob<'_> {
                 .is_some_and(|base| base.0 == commit),
             "Toryo {platform} observed a different commit"
         );
-        self.ensure_clean_checkout()?;
-        let request = Request::Submit {
+        let target = OwnedJobRequest::Submit {
             request: RequestId(format!("release-{commit}-{:032x}", rand::random::<u128>())),
             workspace: self.workspace.clone(),
             snapshot: observed.id,
@@ -176,34 +229,12 @@ impl BuildJob<'_> {
                 timeout: BUILD_TIMEOUT.as_millis() as u64,
             },
         };
-        let Response::Accepted(receipt) = self
-            .endpoint
-            .owner_call_with_timeout(self.owner_key, request, SNAPSHOT_TIMEOUT)
-            .await
-            .with_context(|| format!("Pin and submit the Toryo {platform} release job"))?
-        else {
-            bail!("Toryo {platform} did not accept the release build");
-        };
-        Ok(receipt.accepted.id)
+        // Save the exact request before Toryo can accept it. After an
+        // interruption, replay returns the original job even if the checkout moved.
+        write_json(ticket, &target)?;
+        Ok(target)
     }
 
-    fn ensure_clean_checkout(&self) -> Result<()> {
-        let status = super::build::git(self.repository)
-            .args(["status", "--porcelain", "--untracked-files=all"])
-            .output()?;
-        ensure!(
-            status.status.success(),
-            "Could not check the Toryo {} release checkout",
-            self.platform.name()
-        );
-        ensure!(
-            status.stdout.is_empty(),
-            "The Toryo {} release checkout has uncommitted changes:\n{}",
-            self.platform.name(),
-            String::from_utf8_lossy(&status.stdout)
-        );
-        Ok(())
-    }
 
     async fn read_file(
         &self,
@@ -251,3 +282,6 @@ impl BuildJob<'_> {
         Ok(())
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests;
