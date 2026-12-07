@@ -3,6 +3,7 @@ param(
     [string]$Action = 'Start',
     [switch]$NoClient,
     [switch]$RemoteUpdate,
+    [switch]$FollowUpdates,
     [switch]$RemoteUpdateChild,
     [switch]$KeepToryo,
     [switch]$RemoteToryoOwner,
@@ -53,7 +54,12 @@ if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER
 }
 $root = [IO.Path]::GetFullPath($root)
 $updateInstall = Join-Path $root 'update-install'
-$updateToryo = Join-Path $root 'update-bootstrap\toryo.exe'
+$updateToryo = if ($FollowUpdates -and $env:FUZUKUE_WINDOWS_UPDATER) {
+    $env:FUZUKUE_WINDOWS_UPDATER
+} else {
+    Join-Path $root 'update-bootstrap\toryo.exe'
+}
+$supervised = $RemoteUpdate -or $FollowUpdates
 $workerInstall = Join-Path $root 'toryo-install'
 $updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) { $env:FUZUKUE_DOGFOOD_FEED } else { Join-Path $root 'update-feed' }
 $managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
@@ -118,7 +124,11 @@ function Start-LoggedProcess($Executable, $Arguments, $Label, $WorkingDirectory)
         RedirectStandardOutput = Join-Path $root "$Label.log"
         RedirectStandardError = Join-Path $root "$Label.err"
     }
-    if ($Label -ne 'client') { $options.WindowStyle = 'Hidden' }
+    if ($FollowUpdates) {
+        $options.NoNewWindow = $true
+    } elseif ($Label -ne 'client') {
+        $options.WindowStyle = 'Hidden'
+    }
     Start-Process $Executable @options
 }
 
@@ -228,7 +238,7 @@ function Invoke-UpdateCommand([string]$Executable, [string[]]$Arguments) {
     $output = @(& $Executable @Arguments 2>&1)
     $code = $global:LASTEXITCODE
     $lines = @($output | ForEach-Object { $_.ToString() })
-    if ($RemoteUpdate) {
+    if ($supervised) {
         if ($lines.Count) { Add-Content -LiteralPath $remoteLog -Value $lines -ErrorAction Stop }
     } else {
         $lines | Out-Host
@@ -263,7 +273,7 @@ function Invoke-ManagedDogfoodUpdate {
         if (!$step.Succeeded) { return $step.Failure }
         return 'completed'
     }
-    if ($RemoteUpdate) {
+    if ($supervised) {
         $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('idle'))
         if (!$step.Succeeded) { return $step.Failure }
     }
@@ -305,6 +315,37 @@ function Complete-RemoteUpdate([string]$Result) {
         [IO.File]::Move($temporary, $remoteResult)
     }
     Remove-Item -LiteralPath $remoteRequest
+}
+
+function Test-ManagedUpdateAvailable {
+    $step = Invoke-UpdateCommand $updateToryo @('update', 'check', $updateInstall, $updateFeed, 'dogfood')
+    $step.Succeeded -and ($step.Output -contains 'available')
+}
+
+function Get-ManagedServerRevision {
+    (Get-Json (Join-Path $updateInstall 'state.json')).current.server.revision
+}
+
+function Invoke-SupervisedUpdate {
+    Add-Content -LiteralPath $remoteLog -Value ('{0:o} applying verified update' -f [DateTime]::UtcNow)
+    try {
+        Invoke-ManagedDogfoodUpdate
+    } catch {
+        Add-Content -LiteralPath $remoteLog -Value $_.ToString()
+        'failed'
+    }
+}
+
+function Wait-ForListenAddress {
+    if (!$FollowUpdates -or !$Tailscale) { return }
+    while (!(Test-Path -LiteralPath $stopPath)) {
+        foreach ($interface in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ($listenAddress -in $interface.GetIPProperties().UnicastAddresses.Address.IPAddressToString) {
+                return
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
 }
 
 function Invoke-RemoteManagedSession([string[]]$Arguments) {
@@ -349,8 +390,11 @@ if ($RemoteToryoOwner -and (!$KeepToryo -or !$RemoteUpdateChild -or $env:FUZUKUE
     throw 'The Toryo owner requires its independent managed installation.'
 }
 if ($KeepToryo -and $Action -eq 'Start' -and !$RemoteUpdate) { throw '-KeepToryo requires -RemoteUpdate.' }
-if ($RemoteUpdateChild -and (!$RemoteUpdate -or !$env:FUZUKUE_UPDATE_INSTALL)) {
-    throw 'The remote update child must be started by the managed supervisor.'
+if ($RemoteUpdateChild -and (!$supervised -or !$env:FUZUKUE_UPDATE_INSTALL)) {
+    throw 'The update child must be started by the managed supervisor.'
+}
+if ($FollowUpdates -and (!$managed -or !$env:FUZUKUE_WINDOWS_UPDATER)) {
+    throw 'FollowUpdates requires the managed Windows launcher.'
 }
 if ($RemoteUpdate -and $Action -eq 'Start') {
     if (!$NoClient -or !$managed -or !(Test-Path -LiteralPath $updateToryo -PathType Leaf)) {
@@ -373,44 +417,51 @@ if ($RemoteUpdate -and $Action -eq 'Start') {
             $env:FUZUKUE_DOGFOOD_OPERATOR_ADDRESS = [Net.IPEndPoint]::new($operatorAddress, $RemoteUpdatePort).ToString()
             if ($KeepToryo) { $env:FUZUKUE_DOGFOOD_KEEP_TORYO = '1' }
         }
-    } else {
-        if ($env:FUZUKUE_UPDATE_INSTALL) { throw 'Start the remote supervisor outside the update lease.' }
-        $session = Get-FileLock $lockPath
-        if (!$session) { throw 'Dogfood is already starting or running.' }
-        try {
-            if ((Test-ProcessLock $remoteChildLockPath) -or (!$KeepToryo -and (Test-ProcessLock $workerOwnerLockPath))) {
-                throw 'A previous Dogfood child is still running. Use -Action Stop before starting again.'
-            }
-            if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
-            if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'interrupted' }
-            $arguments = @(Get-ManagedLaunchArguments) + '-RemoteUpdateChild'
-            if ($KeepToryo -and !(Start-IndependentToryo $arguments)) { return }
-            while (!(Test-Path -LiteralPath $stopPath)) {
-                $exitCode = Invoke-RemoteManagedSession $arguments
-                $stopped = Test-Path -LiteralPath $stopPath
-                if (!$stopped -and $exitCode -ne 0) {
-                    if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'failed' }
-                    throw "Managed Dogfood exited ($exitCode). See $remoteLog"
-                }
-                if (!(Test-Path -LiteralPath $remoteRequest)) { break }
-                if ($stopped) {
-                    Complete-RemoteUpdate 'interrupted'
-                    break
-                }
-                Add-Content -LiteralPath $remoteLog -Value ('{0:o} applying verified update' -f [DateTime]::UtcNow)
-                try {
-                    $result = Invoke-ManagedDogfoodUpdate
-                } catch {
-                    Add-Content -LiteralPath $remoteLog -Value $_.ToString()
-                    $result = 'failed'
-                }
-                Complete-RemoteUpdate $result
-            }
-        } finally {
-            $session.Dispose()
-        }
-        return
     }
+}
+if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
+    if ($env:FUZUKUE_UPDATE_INSTALL) { throw 'Start the supervisor outside the update lease.' }
+    $session = Get-FileLock $lockPath
+    if (!$session) { throw 'Dogfood is already starting or running.' }
+    try {
+        if ((Test-ProcessLock $remoteChildLockPath) -or (!$KeepToryo -and (Test-ProcessLock $workerOwnerLockPath))) {
+            throw 'A previous Dogfood child is still running. Use -Action Stop before starting again.'
+        }
+        if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
+        if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'interrupted' }
+        $arguments = @(Get-ManagedLaunchArguments) + '-RemoteUpdateChild'
+        if ($KeepToryo -and !(Start-IndependentToryo $arguments)) { return }
+        $revision = if ($FollowUpdates) { Get-ManagedServerRevision }
+        if ($FollowUpdates -and (Test-ManagedUpdateAvailable)) {
+            $result = Invoke-SupervisedUpdate
+            Add-Content -LiteralPath $remoteLog -Value $result
+            if (!(Test-Path -LiteralPath $stopPath) -and (Get-ManagedServerRevision) -ne $revision) {
+                exit 75
+            }
+        }
+        while (!(Test-Path -LiteralPath $stopPath)) {
+            Wait-ForListenAddress
+            if (Test-Path -LiteralPath $stopPath) { break }
+            $exitCode = Invoke-RemoteManagedSession $arguments
+            $stopped = Test-Path -LiteralPath $stopPath
+            if (!$stopped -and $exitCode -ne 0) {
+                if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'failed' }
+                throw "Managed Dogfood exited ($exitCode). See $remoteLog"
+            }
+            if (!(Test-Path -LiteralPath $remoteRequest)) { break }
+            if ($stopped) {
+                Complete-RemoteUpdate 'interrupted'
+                break
+            }
+            Complete-RemoteUpdate (Invoke-SupervisedUpdate)
+            if ($FollowUpdates -and !(Test-Path -LiteralPath $stopPath) -and (Get-ManagedServerRevision) -ne $revision) {
+                exit 75
+            }
+        }
+    } finally {
+        $session.Dispose()
+    }
+    return
 }
 
 if ($Action -in 'Update', 'Revert' -or ($Action -eq 'Start' -and $managed -and !$env:FUZUKUE_UPDATE_INSTALL)) {
@@ -718,6 +769,7 @@ approval_mode = "approve"
         Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
     }
     $draining = $false
+    $updateClock = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {
             if ($draining -or ($RemoteUpdateChild -and (Test-Path -LiteralPath $remoteRequest))) {
@@ -726,6 +778,14 @@ approval_mode = "approve"
                 break
             }
             throw "fuzukue-server exited. See $root\server.err"
+        }
+        if ($FollowUpdates -and !$draining -and $updateClock.Elapsed.TotalSeconds -ge 60) {
+            $updateClock.Restart()
+            if (Test-ManagedUpdateAvailable) {
+                $null = New-Item -ItemType File -Force -Path $remoteRequest
+                if (!$RemoteUpdate) { $null = New-Item -ItemType File -Force -Path $serverDrain }
+                $draining = $true
+            }
         }
         if ($managed -and $client -and $client.HasExited -and !$draining) {
             Write-Host 'Dogfood is waiting for work to finish before stopping.'

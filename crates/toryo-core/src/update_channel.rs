@@ -230,6 +230,13 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             path(6),
         ),
         (Some("init"), 4) => install::init(path(0), path(1), path(2), string(3)?),
+        (Some("check"), 3) => {
+            let available = install::check(path(0), path(1), string(2)?)?;
+            println!("{}", if available { "available" } else { "current" });
+            Ok(())
+        }
+        #[cfg(windows)]
+        (Some("start-windows"), 2..) => install::start_windows(path(0), path(1), &args[2..]),
         (Some("apply"), 3 | 5) => install::apply(path(0), path(1), string(2)?, peer(3)?),
         (Some("apply-apps"), 4..) => install::apply_apps(path(0), path(1), string(2)?, &toryos(3)?),
         (Some("apply-client"), 4) => install::apply_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?),
@@ -278,6 +285,8 @@ const USAGE: &str = "usage: toryo update <command>
   publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE CHANNEL SEQUENCE PRIVATE
   serve-feed FEED LISTEN_ADDRESS
   init INSTALL FEED PUBLIC CHANNEL
+  check INSTALL FEED CHANNEL
+  start-windows INSTALL FALLBACK [SUPERVISOR_ARGUMENT ...] (Windows)
   apply INSTALL FEED CHANNEL [COMPONENT PEER_CURRENT:PEER_MIN:PEER_MAX]
   apply-apps INSTALL FEED CHANNEL TORYO_CURRENT:TORYO_MIN:TORYO_MAX [...]
   apply-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX

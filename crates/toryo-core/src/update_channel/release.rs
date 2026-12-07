@@ -22,6 +22,17 @@ pub(super) struct Release {
     pub(super) revision: String,
     pub(super) protocol: Protocol,
     pub(super) artifacts: Vec<Artifact>,
+    // Kept separate so existing readers can still install the binary set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_launcher: Option<Artifact>,
+}
+
+pub(super) const WINDOWS_LAUNCHER: &str = "dogfood-windows.ps1";
+
+impl Release {
+    fn files(&self) -> impl Iterator<Item = &Artifact> {
+        self.artifacts.iter().chain(self.windows_launcher.iter())
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -228,22 +239,25 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
             check_binary(&mut binary, platform)
                 .with_context(|| format!("invalid executable {}", input.display()))?;
             binary.rewind()?;
-            let mut sha = Sha256::new();
-            let size = io::copy(&mut binary, &mut sha)?;
-            if size == 0 || size > MAX_ARTIFACT {
-                bail!("unexpected size for {}", input.display());
-            }
-            let artifact = Artifact {
-                platform,
-                role,
-                file,
-                size,
-                sha256: format!("{:x}", sha.finalize()),
-            };
-            verify_copy(&input, Some(&artifact.path(stage.path())), &artifact)?;
-            artifacts.push(artifact);
+            artifacts.push(package_file(binary, &input, stage.path(), platform, role, file)?);
         }
     }
+    // Older source snapshots predate the managed Windows entry point.
+    let windows_launcher = if platform == WINDOWS_X64
+        && source.join("scripts/install-managed-windows.ps1").is_file()
+    {
+        let input = source.join("scripts").join(WINDOWS_LAUNCHER);
+        Some(package_file(
+            fs::File::open(&input)?,
+            &input,
+            stage.path(),
+            platform,
+            Role::Server,
+            WINDOWS_LAUNCHER.into(),
+        )?)
+    } else {
+        None
+    };
     write_json(
         &stage.path().join("manifest.json"),
         &Release {
@@ -251,10 +265,35 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
             revision: commit.into(),
             protocol,
             artifacts,
+            windows_launcher,
         },
     )?;
     fs::rename(stage.path(), output)?;
     sync_directory(parent)
+}
+
+fn package_file(
+    mut file: fs::File,
+    input: &Path,
+    stage: &Path,
+    platform: Platform,
+    role: Role,
+    name: String,
+) -> Result<Artifact> {
+    let mut sha = Sha256::new();
+    let size = io::copy(&mut file, &mut sha)?;
+    if size == 0 || size > MAX_ARTIFACT {
+        bail!("unexpected size for {}", input.display());
+    }
+    let artifact = Artifact {
+        platform,
+        role,
+        file: name,
+        size,
+        sha256: format!("{:x}", sha.finalize()),
+    };
+    verify_copy(input, Some(&artifact.path(stage)), &artifact)?;
+    Ok(artifact)
 }
 
 fn check_binary(input: &mut fs::File, platform: Platform) -> Result<()> {
@@ -308,6 +347,18 @@ fn validate(manifest: &Release, platforms: &[Platform]) -> Result<()> {
     if expected != found {
         bail!("release is missing required artifacts or contains unexpected paths");
     }
+    if let Some(launcher) = &manifest.windows_launcher {
+        ensure!(
+            platforms.contains(&WINDOWS_X64)
+                && launcher.platform == WINDOWS_X64
+                && launcher.role == Role::Server
+                && launcher.file == WINDOWS_LAUNCHER
+                && (1..=MAX_METADATA).contains(&launcher.size)
+                && launcher.sha256.len() == 64
+                && launcher.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid Windows launcher artifact"
+        );
+    }
     Ok(())
 }
 
@@ -343,6 +394,7 @@ pub(super) fn publish(
     }
 
     release.artifacts.extend(other.artifacts);
+    release.windows_launcher = other.windows_launcher;
     let bytes = serde_json::to_vec(&release)?;
     let releases = feed.join("releases");
     fs::create_dir_all(&releases)?;
@@ -355,7 +407,7 @@ pub(super) fn publish(
     } else {
         Some(tempfile::tempdir_in(&releases)?)
     };
-    for artifact in &release.artifacts {
+    for artifact in release.files() {
         if let Some(stage) = &stage {
             let source = if artifact.platform == LINUX_X64 {
                 linux
@@ -452,8 +504,7 @@ pub(super) fn install_release(
     platform: Platform,
 ) -> Result<()> {
     let artifacts: Vec<_> = release
-        .artifacts
-        .iter()
+        .files()
         .filter(|a| a.platform == platform)
         .collect();
     if artifacts.is_empty() {
@@ -464,11 +515,20 @@ pub(super) fn install_release(
     let target = versions.join(&release.revision);
     if target.exists() {
         for artifact in artifacts {
-            verify_copy(
-                &target.join(artifact.role.name()).join(&artifact.file),
-                None,
-                artifact,
-            )?;
+            let destination = target.join(artifact.role.name()).join(&artifact.file);
+            if artifact.file == WINDOWS_LAUNCHER && !destination.exists() {
+                let stage = tempfile::tempdir_in(destination.parent().expect("role directory"))?;
+                let verified = stage.path().join(WINDOWS_LAUNCHER);
+                verify_stream(
+                    feed::open(feed, &artifact.path(source))?,
+                    Some(&verified),
+                    artifact,
+                )?;
+                fs::rename(verified, &destination)?;
+                sync_directory(destination.parent().expect("role directory"))?;
+            } else {
+                verify_copy(&destination, None, artifact)?;
+            }
         }
         return Ok(());
     }
