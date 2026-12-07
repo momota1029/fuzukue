@@ -204,6 +204,9 @@ def codex_fixture():
             if original == "new":
                 assert received["memory_index"]["items"][0]["title"] == "Fixture preference"
                 assert "Synthetic preference body" not in json.dumps(received["memory_index"])
+            if original == "Report fixture model":
+                answer(thread, turn, "Running model: " + state[thread][0])
+                continue
             if original == "Wake this thread":
                 assert received["request_source"] == "external_event"
             if original.startswith("mcp-"):
@@ -335,6 +338,7 @@ def exercise(server_binary, shots=None):
         text = f"""port = {port}
 [models]
 front = "fixture-front"
+consult = "fixture-consult"
 front_effort = "low"
 command = "fixture-command"
 [toryo]
@@ -470,7 +474,32 @@ project_model = "fixture-worker"
             new = create("New settings")
             finish(new, post(new, "new"), reply="new")
             assert saved(new)[1:] == ("changed-front", "high")
-            new_pid = int(replacement[0].split("-")[0])
+            def model_choices(thread):
+                with socket.create_connection(address, timeout=35) as conn, conn.makefile("rb") as reader:
+                    send(conn, op="hello", protocol_current=3, protocol_min=1, protocol_max=3,
+                         capabilities=["conversation_model_choices"])
+                    assert "conversation_model_choices" in recv(reader)["enabled_capabilities"]
+                    send(conn, op="get_conversation_model_choices", thread_id=thread)
+                    return recv(reader)
+
+            choices = model_choices(a)
+            assert choices["models"] == ["changed-front", "fixture-consult"], choices
+            assert choices["model"] is None and choices["current"] == "fixture-front", choices
+            request(address, op="set_conversation_model", thread_id=a, model="fixture-consult")
+            stop()
+            start()
+            assert model_choices(a)["model"] == "fixture-consult"
+            finish(a, post(a, "Report fixture model"), reply="Running model: fixture-consult")
+            assert model_choices(a)["current"] == "fixture-consult"
+            assert model_choices(new)["model"] is None
+            finish(new, post(new, "Report fixture model"), reply="Running model: changed-front")
+            request(address, op="set_conversation_model", thread_id=a, model=None)
+            assert model_choices(a)["model"] is None
+            cursor = request(address, op="post_message", thread_id=a,
+                             client_request_id="model-reset", text="Report fixture model")["cursor"]
+            finish(a, cursor, reply="Running model: changed-front")
+
+            new_pid = int(saved(a)[0].split("-")[0])
             event_thread = create("External events")
             busy = post(event_thread, "cancel")
             event = dict(op="external_event", thread_id=event_thread,
@@ -495,6 +524,7 @@ project_model = "fixture-worker"
                        for row in all_events) == 1, all_events
 
             approval_thread = create("Native MCP approval")
+            request(address, op="set_conversation_model", thread_id=approval_thread, model="fixture-consult")
             for approved in (True, False):
                 cursor = post(approval_thread, f"mcp-{approved}")
                 cards = list(replay(address, approval_thread, cursor - 1, lambda row: row["type"] == "approval"))

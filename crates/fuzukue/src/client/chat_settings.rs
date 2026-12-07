@@ -18,6 +18,7 @@ use super::{unexpected, wire::Connection, Client};
 pub(super) struct ChatModels {
     pub(super) model: Option<String>,
     pub(super) default: String,
+    pub(super) current: Option<String>,
     pub(super) choices: Option<Vec<String>>,
     pub(super) claude_image_limit: Option<u64>,
     workers: Vec<WorkerModel>,
@@ -25,7 +26,7 @@ pub(super) struct ChatModels {
 
 impl ChatModels {
     pub(super) fn current(&self) -> &str {
-        self.model.as_deref().unwrap_or(&self.default)
+        self.current.as_deref().or(self.model.as_deref()).unwrap_or(&self.default)
     }
 
     async fn load(address: SocketAddr, thread_id: String) -> Result<Self> {
@@ -36,18 +37,18 @@ impl ChatModels {
         } else {
             Request::GetConversationModel { thread_id }
         };
-        let (model, default, choices, claude_image_limit) = match connection.exchange(&request).await? {
-            Response::ConversationModelChoices { models, model, default, claude_image_limit } if catalog => {
-                (model, default, Some(models), claude_image_limit)
+        let (model, default, current, choices, claude_image_limit) = match connection.exchange(&request).await? {
+            Response::ConversationModelChoices { models, model, default, current, claude_image_limit } if catalog => {
+                (model, default, current, Some(models), claude_image_limit)
             }
-            Response::ConversationModel { model, default } if !catalog => (model, default, None, None),
+            Response::ConversationModel { model, default } if !catalog => (model, default, None, None, None),
             response => return Err(unexpected(response)),
         };
         let workers = match connection.exchange(&Request::GetChatModels).await {
             Ok(Response::ChatModels { workers, .. }) => workers,
             _ => Vec::new(),
         };
-        Ok(Self { model, default, choices, claude_image_limit, workers })
+        Ok(Self { model, default, current, choices, claude_image_limit, workers })
     }
 }
 

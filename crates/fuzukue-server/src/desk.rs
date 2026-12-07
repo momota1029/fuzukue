@@ -23,6 +23,14 @@ pub struct Request<'a> {
 }
 
 impl Desk {
+    pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
+        if adapter == Some(toryo_core::AgentAdapter::Claude) {
+            claude::RUNTIME
+        } else {
+            codex::RUNTIME
+        }
+    }
+
     pub async fn reply(
         &self,
         server: &Server,

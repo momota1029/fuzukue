@@ -735,7 +735,10 @@ impl Server {
                 }
             }
             Request::GetConversationModelChoices { thread_id } => {
-                if let Some(model) = self.store.conversation_model_setting(&thread_id)? {
+                let adapter = self.settings.desk.adapter;
+                if let Some((model, runtime_model)) = self.store.conversation_models(
+                    &thread_id, crate::desk::Desk::runtime(adapter),
+                )? {
                     let default = self.settings.models.front.clone();
                     // Both values are configured for the desk adapter; worker routes use a different adapter.
                     let mut models = vec![default.clone()];
@@ -747,8 +750,9 @@ impl Server {
                     Response::ConversationModelChoices {
                         models,
                         model,
+                        current: runtime_model,
                         default,
-                        claude_image_limit: (self.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude))
+                        claude_image_limit: (adapter == Some(toryo_core::AgentAdapter::Claude))
                             .then_some(fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT),
                     }
                 } else {

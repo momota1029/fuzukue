@@ -280,6 +280,21 @@ impl Store {
         })
     }
 
+    pub(crate) fn conversation_models(
+        &self, thread: &str, runtime: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT preference.model, session.model FROM threads
+                 LEFT JOIN conversation_models AS preference ON threads.id = preference.thread_id
+                 LEFT JOIN desk_conversations AS session ON threads.id = session.thread_id AND session.runtime = ?2
+                 WHERE threads.id = ?1",
+                params![thread, runtime],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?)
+        })
+    }
+
     pub(crate) fn set_conversation_model(&self, thread: &str, model: Option<&str>) -> Result<()> {
         anyhow::ensure!(model.is_none_or(|id| !id.is_empty() && id.len() <= 128 &&
             id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))),

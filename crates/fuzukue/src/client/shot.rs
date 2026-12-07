@@ -968,6 +968,7 @@ impl Runner {
         self.wait(cx, "another conversation selected", |view| {
             view.selected.as_ref().is_some_and(|selected| selected != &thread)
         }).await?;
+        let other = self.update(cx, |view, _, _| view.selected.clone().unwrap())?;
         self.update(cx, |view, _, _| view.attachment_images.clear())?;
         self.find_thread(cx, &thread).await?;
         self.wait(cx, "image materialized from server history on reconnect", |view| {
@@ -979,6 +980,7 @@ impl Runner {
         }).await?;
         smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-transcript.png")?;
+        self.verify_chat_model_flow(&thread, &other, cx).await?;
 
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("synthetic-notes.txt");
@@ -1066,6 +1068,58 @@ impl Runner {
         ensure!(std::fs::metadata(&source)?.len() == original_len, "Image reduction modified the source");
         smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-reduced.png")?;
+        Ok(())
+    }
+
+    async fn verify_chat_model_flow(&self, thread: &str, other: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.click(cx, "chat-settings")?;
+        self.wait(cx, "front desk model and alternate choice", |view| {
+            view.chat_models_task.is_none()
+                && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                    .is_some_and(|models| models.current() == "fixture-front"
+                        && models.choices.as_ref().is_some_and(|choices| choices.len() == 2))
+        }).await?;
+        self.click(cx, "chat-model-1")?;
+        self.wait(cx, "chat model saved", |view| {
+            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
+        }).await?;
+
+        self.click(cx, "chat-settings")?;
+        for (chat, preference, expected) in [
+            (other, None, "fixture-front"),
+            (thread, Some("fixture-consult"), "fixture-consult"),
+        ] {
+            self.find_thread(cx, chat).await?;
+            self.wait(cx, "chat selected", |view| {
+                view.selected.as_deref() == Some(chat)
+                    && view.transcript.as_ref().is_some_and(|transcript| !transcript.active)
+            }).await?;
+            self.click(cx, "chat-settings")?;
+            self.wait(cx, "chat model reloaded", |view| {
+                view.chat_models_task.is_none()
+                    && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
+                        .is_some_and(|models| models.model.as_deref() == preference && models.current() == expected)
+            }).await?;
+            if preference.is_some() {
+                self.capture(cx, "chat-model-reopened.png")?;
+            }
+            self.click(cx, "chat-settings")?;
+            self.update(cx, |view, window, cx| {
+                view.drafts[chat].input.update(cx, |input, cx| {
+                    input.set_value("Report fixture model", window, cx);
+                });
+            })?;
+            self.click(cx, "send")?;
+            let reply = format!("Running model: {expected}");
+            self.wait(cx, "desk replied with its runtime model", |view| {
+                view.transcript.as_ref().is_some_and(|transcript| {
+                    !transcript.active && transcript.lines.last().is_some_and(|line| {
+                        line.role == Role::Reply && line.text == reply
+                    })
+                })
+            }).await?;
+        }
         Ok(())
     }
 

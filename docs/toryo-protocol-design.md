@@ -126,6 +126,6 @@ front desk の `push` は workspace、remote 名、branch 名、完全な commit
 
 ## 会話モデルの選択
 
-client/server の hello で `conversation_model_choices` を双方が提示した場合、client は `{"op":"get_conversation_model_choices","thread_id":"…"}` を送れる。応答は `{"type":"conversation_model_choices","models":["…"],"model":null,"default":"…"}`。各 `models` 要素は表示名と ID を兼ねる。サーバーの `models.front` を先頭に、明示された非空の `models.consult` を重複なく加える。consult の暗黙の既定値や、別 adapter を使う worker のモデルは選択肢に含めない。存在しない thread は error を返す。`model` は保存された上書きであり null は `default` を使う。既存 API で設定済みの値は選択肢外の場合もある。
+client/server の hello で `conversation_model_choices` を双方が提示した場合、client は `{"op":"get_conversation_model_choices","thread_id":"…"}` を送れる。応答は `{"type":"conversation_model_choices","models":["…"],"model":null,"default":"…"}`。各 `models` 要素は表示名と ID を兼ねる。サーバーの `models.front` を先頭に、明示された非空の `models.consult` を重複なく加える。consult の暗黙の既定値や、別 adapter を使う worker のモデルは選択肢に含めない。存在しない thread は error を返す。`model` は保存された上書きであり null は `default` を使う。既存 API で設定済みの値は選択肢外の場合もある。再利用するランタイムのモデルが記録済みの場合は、任意フィールド `current` で返す。画面の現在値は `current`、`model`、`default` の順に使う。
 
 変更は既存の `{"op":"set_conversation_model","thread_id":"…","model":"…"}`、既定に戻すには `model:null` を使う。応答は `conversation_model`。稼働中の turn では変更を拒否し、変更後の次の turn は保存済み会話履歴を新しいモデルのセッションに渡す。上書きは thread ごとに永続化される。既存の get/set の動作は変更しない。capability を提示しない旧サーバーには新操作を送らず、設定 UI で一覧を利用できないと扱う。

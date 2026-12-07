@@ -45,6 +45,7 @@ fn handle(s: &mut State, q: Q) -> R {
             models: vec!["fixture-model".into(), "fixture-consult".into()],
             model: s.models.get(&thread_id).cloned(),
             default: "fixture-model".into(),
+            current: None,
             claude_image_limit: None,
         },
         Q::GetConversationModel { thread_id } => R::ConversationModel {

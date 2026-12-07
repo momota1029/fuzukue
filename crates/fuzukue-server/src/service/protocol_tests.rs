@@ -194,16 +194,25 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
     server.settings.models.consult = Some("consult-model".into());
     let first = server.store.create("first")?;
     let second = server.store.create("second")?;
+    server.store.set_conversation(&first.id, &crate::store::Conversation {
+        id: "old-session".into(),
+        runtime: crate::desk::Desk::runtime(server.settings.desk.adapter).into(),
+        model_provider: None,
+        model: Some("previous-default".into()),
+        effort: None,
+    })?;
     let server = Arc::new(server);
     let mut io = connect(Arc::clone(&server)).await?;
     let ack = hello(&mut io, Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES])).await?;
     assert!(ack["enabled_capabilities"].as_array().unwrap().iter().any(|v| v == negotiation::CONVERSATION_MODEL_CHOICES));
     request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":first.id})).await?;
-    assert_eq!(reply(&mut io).await?, json!({"type":"conversation_model_choices","models":["fixture","consult-model"],"model":null,"default":"fixture"}));
+    assert_eq!(reply(&mut io).await?, json!({"type":"conversation_model_choices","models":["fixture","consult-model"],"model":null,"default":"fixture","current":"previous-default"}));
     request(&mut io, json!({"op":"set_conversation_model","thread_id":first.id,"model":"consult-model"})).await?;
     assert_eq!(reply(&mut io).await?["model"], "consult-model");
     request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":first.id})).await?;
-    assert_eq!(reply(&mut io).await?["model"], "consult-model");
+    let choices = reply(&mut io).await?;
+    assert_eq!(choices["model"], "consult-model");
+    assert!(choices.get("current").is_none());
     request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":second.id})).await?;
     assert_eq!(reply(&mut io).await?["model"], Value::Null);
     request(&mut io, json!({"op":"get_conversation_model_choices","thread_id":"missing"})).await?;

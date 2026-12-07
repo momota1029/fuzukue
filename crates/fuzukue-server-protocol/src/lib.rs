@@ -684,6 +684,8 @@ pub enum Response {
         model: Option<String>,
         default: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_image_limit: Option<u64>,
     },
     ConversationModel { model: Option<String>, default: String },

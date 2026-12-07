@@ -892,6 +892,7 @@ impl Client {
                     Ok(Response::ConversationModel { model, default }) => {
                         if this.selected.as_deref() == Some(&id) {
                             if let Some(Ok(models)) = &mut this.chat_models {
+                                models.current = None;
                                 models.model = model;
                                 models.default = default;
                             } else {
