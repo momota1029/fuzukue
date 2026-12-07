@@ -285,13 +285,15 @@ mod tests {
         let store = Store::open(&path)?;
         let backups = std::fs::read_dir(path.parent().unwrap())?
             .collect::<std::io::Result<Vec<_>>>()?;
-        let backup = backups.iter().find(|entry| {
-            entry.file_name().to_string_lossy().contains(".pre-schema-15-")
-        }).expect("schema 15 backup");
+        let backup = backups
+            .iter()
+            .find(|entry| entry.file_name().to_string_lossy().contains(".pre-schema-15-"))
+            .expect("schema 15 backup");
         let snapshot = rusqlite::Connection::open(backup.path().join(path.file_name().unwrap()))?;
-        assert_eq!(snapshot.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?, 15);
-        assert_eq!(snapshot.query_row("SELECT count(*) FROM events", [], |row| row.get::<_, u64>(0))?,
-            original["events"].as_array().unwrap().len() as u64);
+        let previous: u32 = snapshot.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let events: i64 = snapshot.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+        assert_eq!(previous, 15);
+        assert_eq!(usize::try_from(events)?, original["events"].as_array().unwrap().len());
         assert_eq!(serde_json::to_value(store.get(&id)?.unwrap())?, original);
         assert_eq!(
             store.admit(&id, "request-0", "Question")?,

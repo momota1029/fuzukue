@@ -1,5 +1,19 @@
 # 開発用の自己ビルド
 
+## Windows と WSL のローカル導入
+
+`scripts/install-self-update-windows.ps1` を通常権限の PowerShell から実行すると、ローカルの dogfood チャンネルと Windows / WSL の導入先を作成し、スタートメニューに **Fuzukue Self Update** を登録する。起動時に Windows ビルドワーカーも同じユーザーで起動する。事前に両 OS の Rust ツールチェーン、Windows の MSVC / SDK、Cargo の依存物キャッシュ、WSL の `python3`・`jq`・Bubblewrap が必要。
+
+初回導入後は、登録したリポジトリの WSL ホスト側で、作業をコミットして次を実行する。
+
+```bash
+scripts/self-update.sh
+```
+
+発行が終わると、接続中のクライアント上部に **再起動して更新** が出る。作業エージェントが Toryo の隔離コピー内にいる場合は、その成果を登録済みのチェックアウトに取り込んでから、WSL ホスト側でこのコマンドを実行する。
+
+## 手動構成
+
 Linux/WSL のリポジトリから 1 回のコマンドで、現在の commit を Linux と Windows 向けにビルドし、成果物のビルド ID を確認してローカル feed を更新する。
 
 ```bash
