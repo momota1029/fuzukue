@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Repository,
     [Parameter(Mandatory = $true)][string]$Revision,
     [Parameter(Mandatory = $true)][string]$BuildRoot,
-    [Parameter(Mandatory = $true)][string]$Toryo
+    [string]$Toryo,
+    [string]$TargetDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,14 +24,33 @@ try {
     & tar.exe -xf $bundle -C $source
     if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
-    & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild
+    & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
+    if (!$Toryo) { $Toryo = Join-Path $bin 'toryo.exe' }
     & $Toryo update package $source $commit $bin (Join-Path $root "windows-x64-$commit")
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
     $client = Join-Path $root "windows-x64-$commit\artifacts\client\windows-x64\fuzukue-client.exe"
     $bytes = [IO.File]::ReadAllBytes($client)
     if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($commit)) { throw 'Packaged client build ID is missing.' }
-    $actualId = & $client --build-id
-    if ($LASTEXITCODE -ne 0 -or $actualId -cne $commit) { throw 'Packaged client build ID does not match the revision.' }
+    # The GUI subsystem still writes to explicitly redirected standard handles.
+    $info = [Diagnostics.ProcessStartInfo]::new($client, '--build-id')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $actualId = $process.StandardOutput.ReadToEnd().Trim()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or $actualId -cne $commit) {
+            throw "Packaged client build ID does not match the revision. $($stderr.GetAwaiter().GetResult())"
+        }
+    } finally {
+        $process.Dispose()
+    }
+    if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
+        throw 'Packaged client is missing the Windows GUI subsystem.'
+    }
     $packaged = $true
 } finally {
     if ($packaged) { Remove-Item -LiteralPath $job -Recurse -Force }

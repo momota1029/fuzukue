@@ -250,7 +250,7 @@ async fn conversation_alerts_follow_live_completion_and_approvals_across_threads
 async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use fuzukue_server_protocol::{
-        signed_update::{hash, Artifact, Channel, Protocol, Release, SignedChannel, LINUX_X64, ORDER, SCHEMA, WINDOWS_X64},
+        signed_update::{hash, Artifact, Channel, Protocol, Release, Role, SignedChannel, LINUX_X64, ORDER, SCHEMA, WINDOWS_LAUNCHER, WINDOWS_X64},
         update::ClientIdentity,
     };
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -283,6 +283,16 @@ async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
             }
         }
     }
+    let launcher_bytes = b"Write-Output 'test launcher'\n";
+    let launcher = Artifact {
+        platform: WINDOWS_X64,
+        role: Role::Server,
+        file: WINDOWS_LAUNCHER.into(),
+        size: launcher_bytes.len() as u64,
+        sha256: hash(launcher_bytes),
+    };
+    fs::write(launcher.path(&root), launcher_bytes)?;
+    release.windows_launcher = Some(launcher);
     let manifest = serde_json::to_vec(&release)?;
     fs::write(root.join("manifest.json"), &manifest)?;
     let key = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();

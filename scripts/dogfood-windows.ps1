@@ -124,9 +124,7 @@ function Start-LoggedProcess($Executable, $Arguments, $Label, $WorkingDirectory)
         RedirectStandardOutput = Join-Path $root "$Label.log"
         RedirectStandardError = Join-Path $root "$Label.err"
     }
-    if ($FollowUpdates) {
-        $options.NoNewWindow = $true
-    } elseif ($Label -ne 'client') {
+    if ($Label -ne 'client') {
         $options.WindowStyle = 'Hidden'
     }
     Start-Process $Executable @options

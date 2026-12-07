@@ -14,7 +14,7 @@ git -C "$repo" rev-list --first-parent refs/heads/main | grep -Fx "$revision" >/
 
 mkdir -p -- "$root/tmp" "$root/link"
 export TMPDIR="$root/tmp" TMP="$root/tmp" TEMP="$root/tmp"
-export CARGO_TARGET_DIR="$root/target" CARGO_INCREMENTAL=0
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}" CARGO_INCREMENTAL=0
 export RUST_FONTCONFIG_DLOPEN=1 FUZUKUE_CLIENT_BUILD_ID="$revision"
 for library in libxcb libxkbcommon libxkbcommon-x11; do
     soname="$library.so.1"

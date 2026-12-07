@@ -622,6 +622,11 @@ fn run_child(
     root: &Path,
     state: &State,
 ) -> Result<()> {
+    #[cfg(windows)]
+    if std::env::var_os("FUZUKUE_WINDOWS_UPDATER").is_some() {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     command.args(args).env("FUZUKUE_UPDATE_INSTALL", root);
     for (role, variable) in [
         (Role::Toryo, "FUZUKUE_UPDATE_TORYO_DIR"),

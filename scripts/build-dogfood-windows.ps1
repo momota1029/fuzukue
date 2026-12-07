@@ -2,7 +2,8 @@ param(
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$Source = (Join-Path $Root 'source'),
     [string]$Destination = (Join-Path $Root 'bin'),
-    [switch]$ChannelBuild
+    [switch]$ChannelBuild,
+    [string]$TargetDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +19,7 @@ $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 $bin = [IO.Path]::GetFullPath($Destination)
 $null = New-Item -Force -ItemType Directory -Path $bin, $env:TEMP
-$env:CARGO_TARGET_DIR = Join-Path $root 'build-windows'
+$env:CARGO_TARGET_DIR = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } else { Join-Path $root 'build-windows' }
 $env:CARGO_INCREMENTAL = '0'
 $env:RUST_FONTCONFIG_DLOPEN = '1'
 
