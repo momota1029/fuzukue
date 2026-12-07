@@ -136,7 +136,7 @@ fn build_copy(root: &Path, commit: &str) -> Result<PathBuf> {
 
 /// Serve build requests from the Windows user's session.
 #[cfg(windows)]
-pub(super) fn windows_worker(spool: &Path, management: &Path) -> Result<()> {
+pub(super) fn windows_worker(spool: &Path, management: &Path, stop_file: Option<&Path>) -> Result<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
@@ -165,6 +165,7 @@ pub(super) fn windows_worker(spool: &Path, management: &Path) -> Result<()> {
     let copies = BuildCopies::open(management)?;
     loop {
         for request in fs::read_dir(spool)? {
+            if stop_file.is_some_and(Path::exists) { return Ok(()); }
             let request = request?;
             if !request.file_type()?.is_dir() || !request.file_name().to_string_lossy().starts_with("build-") {
                 continue;
@@ -181,6 +182,7 @@ pub(super) fn windows_worker(spool: &Path, management: &Path) -> Result<()> {
                 }
             }
         }
+        if stop_file.is_some_and(Path::exists) { return Ok(()); }
         thread::sleep(Duration::from_secs(1));
     }
 }
@@ -202,7 +204,7 @@ fn build_request(copies: &BuildCopies, request: &Path, ready: &Path) -> Result<(
     let copied = Command::new("robocopy.exe")
         .arg(copy.path.join("windows-x64").join(&directory))
         .arg(request.join("windows-x64").join(&directory))
-        .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
+        .args(["/E", "/R:3", "/W:2", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"])
         .status()?;
     ensure!(copied.code().is_some_and(|code| (0..8).contains(&code)), "copy Windows package: {copied}");
     atomic_write(&request.join("windows-ready"), commit.as_bytes())

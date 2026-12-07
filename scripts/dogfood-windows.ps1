@@ -13,6 +13,8 @@ param(
     [switch]$EnableGitWatch,
     [switch]$Tailscale,
     [switch]$WindowsReadOnly,
+    [switch]$WslOnly,
+    [switch]$WslLocalWorkspace,
     [switch]$ApproveWindowsIsolation,
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$Distro = 'Ubuntu-26.04',
@@ -609,6 +611,7 @@ $wslCache = Join-Path $root 'wsl-route.json'
 $wslArgs = @('--distribution', $Distro, '--user', $WslUser, '--cd', $linuxHome, '--exec', 'bash', $WslScript)
 if ($WslState -ne "$linuxHome/.local/state/fuzukue-dogfood") { $wslArgs += @('--state', $WslState) }
 if ($WslWorkspace) { $wslArgs += @('--workspace', $WslWorkspace) }
+if ($WslLocalWorkspace) { $wslArgs += '--local-workspace' }
 if ($WslClientAddress) { $wslArgs += @('--client', $WslClientAddress) }
 $run = [guid]::NewGuid().ToString('N')
 $endpoint = Join-Path $management 'endpoint'
@@ -654,26 +657,28 @@ try {
         } catch {
             Write-Warning "WSL Toryo could not start. See $root\toryo.err"
         }
-        try {
-            Assert-CleanWorkspace
-            # A Toryo integration trial checks out the repository several directories deeper.
-            Invoke-WorkspaceGit config --local core.longpaths true
-            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
-            foreach ($path in $key, $endpoint) {
-                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        if (!$WslOnly) {
+            try {
+                Assert-CleanWorkspace
+                # A Toryo integration trial checks out the repository several directories deeper.
+                Invoke-WorkspaceGit config --local core.longpaths true
+                Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
+                foreach ($path in $key, $endpoint) {
+                    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+                }
+                $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
+                $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
+                $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
+                $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
+                for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
+                    if (Test-Path -LiteralPath $stopPath) { return }
+                    if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
+                    Start-Sleep -Milliseconds 250
+                }
+                Open-NativeWorkspace
+            } catch {
+                Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
             }
-            $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
-            $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
-            $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
-            $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
-            for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
-                if (Test-Path -LiteralPath $stopPath) { return }
-                if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
-                Start-Sleep -Milliseconds 250
-            }
-            Open-NativeWorkspace
-        } catch {
-            Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
         }
 
         $wslReady = $null

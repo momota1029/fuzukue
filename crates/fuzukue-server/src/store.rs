@@ -82,6 +82,23 @@ impl Turn {
 
 }
 
+fn back_up_before_migration(path: &Path, version: u32) -> Result<()> {
+    let file = path.file_name().context("missing conversation database filename")?;
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let prefix = format!("{}.pre-schema-{version}-", file.to_string_lossy());
+    let backup = tempfile::Builder::new().prefix(&prefix).tempdir_in(parent)?;
+    let destination = backup.path().join(file);
+    // The migration connection holds the write reservation. Read the committed
+    // snapshot with a second connection, including transactions in the WAL.
+    let reader = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    reader.execute("VACUUM INTO ?1", [destination.to_str().context("invalid backup path")?])
+        .context("back up the conversation database before migration")?;
+    std::fs::File::open(&destination)?.sync_all()?;
+    backup.keep();
+    Ok(())
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let mut conn = Connection::open(path)?;
@@ -133,8 +150,11 @@ impl Store {
                     PRAGMA user_version = 1;",
                 )?;
             }
-            (APPLICATION_ID, 1) => {}
-            (APPLICATION_ID, 2..=history_pages::SCHEMA_VERSION) => {}
+            (APPLICATION_ID, 1..=history_pages::SCHEMA_VERSION) => {
+                if version < history_pages::SCHEMA_VERSION {
+                    back_up_before_migration(path, version)?;
+                }
+            }
             (APPLICATION_ID, version) => {
                 bail!("Unsupported conversation database version {version}")
             }

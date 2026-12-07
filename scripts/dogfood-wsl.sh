@@ -6,10 +6,12 @@ repo="$HOME/fuzukue-dogfood"
 update_feed=
 client_address=
 channel=dogfood
+local_workspace=false
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --state) state=${2:?Missing state directory} ;;
         --workspace) repo=${2:?Missing workspace directory} ;;
+        --local-workspace) local_workspace=true; shift; continue ;;
         --update-feed) update_feed=${2:?Missing update feed} ;;
         --client) client_address=${2:?Missing client address} ;;
         --channel) channel=${2:?Missing update channel} ;;
@@ -56,8 +58,10 @@ start_worker() {
     mkdir -p "$state/tmp"
     exec 9>"$state/worker.lock"
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
-    check_checkout
-    git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
+    if ! $local_workspace; then
+        check_checkout
+        git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
+    fi
     rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" \
         "$state/start-client" "$state/client-ready" "$socket" "$key"
     if [[ ! -f $test_file ]]; then
@@ -178,7 +182,9 @@ promote() {
 case "${1:-}" in
     start)
         if [[ -f $update_root/state.json && -z ${FUZUKUE_UPDATE_INSTALL:-} ]]; then
-            exec "$updater" update run "$update_root" bash "$0" --state "$state" --workspace "$repo" "$@"
+            local launch_options=(--state "$state" --workspace "$repo")
+            if $local_workspace; then launch_options+=(--local-workspace); fi
+            exec "$updater" update run "$update_root" bash "$0" "${launch_options[@]}" "$@"
         fi
         start_worker "${2:?Missing launch ID}" ;;
     stop) if [[ -d $state ]]; then touch "$state/stop-worker"; fi ;;
