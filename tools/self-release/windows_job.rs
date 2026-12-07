@@ -3,10 +3,11 @@ use crate::update_channel::release::verify_copy;
 use crate::{
     client::Endpoint,
     local::{Request, Response},
-    Command, JobEnd, Mode, Placement, RequestId, SavedOutput, SnapshotId, WorkspaceId,
+    Command, JobEnd, JobId, Mode, Placement, RequestId, SavedOutput, SnapshotId, WorkspaceId,
 };
 use std::{io::Write, path::PathBuf, time::{Duration, Instant}};
 
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 const READ_CHUNK: u64 = 128 * 1024;
 
@@ -22,39 +23,25 @@ async fn submit(root: &Path, commit: &str) -> Result<()> {
         .context("Start the enrolled Windows Toryo before running the self-build")?;
     let key = fs::read_to_string(native.join("owner-key"))?;
     let key = key.trim();
-    let workspace = WorkspaceId(fs::read_to_string(native.join("workspace-id"))?.trim().to_owned());
-    sync_workspace(&root.join("workspace-windows"), commit)?;
-
-    let Response::Version(observed) = endpoint.owner_call(key, Request::ObserveWorkspace {
-        workspace: workspace.clone(),
-    }).await? else { bail!("Windows Toryo did not return a workspace snapshot"); };
-    ensure!(observed.base_commit.as_ref().is_some_and(|base| base.0 == commit),
-        "Windows Toryo observed a different commit");
-    let release_tool = std::env::current_exe()?;
-    let script = [
-        "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-File", "scripts/build-update-windows.ps1", "-Source", ".", "-Revision", commit,
-        "-BuildRoot", "release-output", "-TargetDirectory", "target", "-BuildJobs", "2",
-        "-ReleaseTool", release_tool.to_str().context("The Windows release tool path must be Unicode")?,
-    ];
-    let Response::Accepted(receipt) = endpoint.owner_call(key, Request::Submit {
-        request: RequestId(format!("release-{commit}-{:032x}", rand::random::<u128>())),
-        workspace,
-        snapshot: observed.id,
-        command: Command {
-            argv: script.iter().map(|arg| (*arg).to_owned()).collect(),
-            cwd: ".".into(),
-            mode: Mode::Writable,
-            placement: Placement::ConfiguredBuild,
-            timeout: BUILD_TIMEOUT.as_millis() as u64,
-        },
-    }).await? else { bail!("Windows Toryo did not accept the release build"); };
-    let job = receipt.accepted.id;
+    let packages = root.join("release-packages");
+    fs::create_dir_all(&packages)?;
+    let ticket = packages.join(format!("{commit}.job.json"));
+    let job: JobId = if ticket.is_file() {
+        read_json(&ticket)?
+    } else {
+        let workspace = WorkspaceId(fs::read_to_string(native.join("workspace-id"))?.trim().to_owned());
+        sync_workspace(&root.join("workspace-windows"), commit)?;
+        let job = start_job(&endpoint, key, workspace, commit).await?;
+        write_json(&ticket, &job)?;
+        job
+    };
     println!("Windows Toryo job {}", job.0);
     let started = Instant::now();
     loop {
         let Response::Progress(progress) = endpoint.owner_call(key, Request::Status { job: job.clone() }).await?
         else { bail!("Windows Toryo did not return status for {}", job.0); };
+        ensure!(progress.job.input.base_commit.as_ref().is_some_and(|base| base.0 == commit),
+            "Windows Toryo job {} pinned a different commit", job.0);
         if progress.job.state.is_terminal() { break; }
         ensure!(started.elapsed() < BUILD_TIMEOUT + Duration::from_secs(60),
             "Windows Toryo job {} did not finish. Check its queue or logs.", job.0);
@@ -70,13 +57,12 @@ async fn submit(root: &Path, commit: &str) -> Result<()> {
                 eprintln!("{}", String::from_utf8_lossy(&bytes));
             }
         }
+        fs::remove_file(&ticket)?;
         bail!("Windows Toryo job {} ended with {:?}", job.0, result.end);
     }
     let SavedOutput::Snapshot { version, complete: true } = result.output
     else { bail!("Windows Toryo job {} has no completed output snapshot", job.0); };
 
-    let packages = root.join("release-packages");
-    fs::create_dir_all(&packages)?;
     let staging = tempfile::tempdir_in(&packages)?;
     let relative = PathBuf::from("release-output").join(format!("windows-x64-{commit}"));
     let manifest = Path::new("manifest.json");
@@ -90,7 +76,41 @@ async fn submit(root: &Path, commit: &str) -> Result<()> {
         verify_copy(&artifact.path(staging.path()), None, artifact)?;
     }
     fs::rename(staging.path(), packages.join(commit))?;
+    fs::remove_file(ticket)?;
     Ok(())
+}
+
+async fn start_job(endpoint: &Endpoint, key: &str, workspace: WorkspaceId, commit: &str) -> Result<JobId> {
+    println!("Observing the Windows Toryo checkout at {commit}");
+    let observe = Request::ObserveWorkspace { workspace: workspace.clone() };
+    let Response::Version(observed) = endpoint.owner_call_with_timeout(key, observe, SNAPSHOT_TIMEOUT)
+        .await.context("Observe the dedicated Windows checkout")?
+    else { bail!("Windows Toryo did not return a workspace snapshot"); };
+    ensure!(observed.base_commit.as_ref().is_some_and(|base| base.0 == commit),
+        "Windows Toryo observed a different commit");
+    let release_tool = std::env::current_exe()?;
+    let script = [
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", "scripts/build-update-windows.ps1", "-Source", ".", "-Revision", commit,
+        "-BuildRoot", "release-output", "-TargetDirectory", "target", "-BuildJobs", "2",
+        "-ReleaseTool", release_tool.to_str().context("The Windows release tool path must be Unicode")?,
+    ];
+    let request = Request::Submit {
+        request: RequestId(format!("release-{commit}-{:032x}", rand::random::<u128>())),
+        workspace,
+        snapshot: observed.id,
+        command: Command {
+            argv: script.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: ".".into(),
+            mode: Mode::Writable,
+            placement: Placement::ConfiguredBuild,
+            timeout: BUILD_TIMEOUT.as_millis() as u64,
+        },
+    };
+    let Response::Accepted(receipt) = endpoint.owner_call_with_timeout(key, request, SNAPSHOT_TIMEOUT)
+        .await.context("Pin the checkout and submit the normal Windows release job")?
+    else { bail!("Windows Toryo did not accept the release build"); };
+    Ok(receipt.accepted.id)
 }
 
 fn sync_workspace(clone: &Path, commit: &str) -> Result<()> {

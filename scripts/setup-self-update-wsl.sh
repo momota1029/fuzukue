@@ -39,11 +39,18 @@ case "$action" in
         git -C "$clone" -c protocol.file.allow=always fetch --no-tags "$repo" HEAD:refs/heads/dogfood
         export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
         export CARGO_TARGET_DIR="$state/release-work/cargo-target" CARGO_INCREMENTAL=0
-        if [[ ! -x $tool || ! -x $toryo ]]; then
+        revision=$(git -C "$repo" rev-parse --verify HEAD)
+        linux_revision=
+        if [[ -f $local_dir/bootstrap-revision ]]; then
+            linux_revision=$(<"$local_dir/bootstrap-revision")
+        fi
+        if [[ ! -x $tool || ! -x $toryo ]] ||
+           [[ ! -f $state/update-install/state.json && $linux_revision != "$revision" ]]; then
             cargo build --manifest-path "$repo/Cargo.toml" --locked --offline --release -j2 \
                 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo
             install -m 700 "$CARGO_TARGET_DIR/release/fuzukue-release" "$tool"
             install -m 700 "$CARGO_TARGET_DIR/release/toryo" "$toryo"
+            printf '%s\n' "$revision" > "$local_dir/bootstrap-revision"
         fi
         if [[ ! -d $state/keys ]]; then
             staging=$(mktemp -d "$state/keygen.XXXXXXXX")
@@ -88,10 +95,16 @@ save(destination, config)
 save(state / "supervise.toml", supervise)
 PYTHON
         printf '%s\n' "$enrolled_ref" > "$local_dir/enrolled-ref"
-        if [[ ! -f $windows_root/update-bootstrap/fuzukue-release.exe ||
-              ! -f $windows_root/update-bootstrap/toryo.exe ||
-              ! -f $windows_root/update-bootstrap/toryo-server.exe ]]; then
-            git -C "$repo" archive --format=tar HEAD > "$windows_root/bootstrap-source.tar"
+        windows_bootstrap="$windows_root/update-bootstrap"
+        windows_revision=
+        if [[ -f $windows_bootstrap/revision ]]; then
+            windows_revision=$(<"$windows_bootstrap/revision")
+        fi
+        if [[ ! -f $windows_bootstrap/fuzukue-release.exe || ! -f $windows_bootstrap/toryo.exe ||
+              ! -f $windows_bootstrap/toryo-server.exe ]] ||
+           [[ ! -f $windows_root/update-install/state.json && $windows_revision != "$revision" ]]; then
+            git -C "$repo" archive --format=tar "$revision" > "$windows_root/bootstrap-source.tar"
+            printf '%s\n' "$revision" > "$windows_root/bootstrap-source.revision"
         fi
         ;;
     snapshot)

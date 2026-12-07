@@ -115,11 +115,17 @@ impl Endpoint {
 
     /// Send a command using the owner key created by `toryo-server --owner-key-file`.
     pub async fn owner_call(&self, owner_key: &str, command: Request) -> Result<Response> {
-        self.call(Request::OwnerCommand {
+        self.owner_call_with_timeout(owner_key, command, CALL_TIMEOUT).await
+    }
+
+    pub(crate) async fn owner_call_with_timeout(
+        &self, owner_key: &str, command: Request, timeout: Duration,
+    ) -> Result<Response> {
+        let request = Request::OwnerCommand {
             owner_key: owner_key.to_owned(),
             command: Box::new(command),
-        })
-        .await
+        };
+        self.call_value(serde_json::to_value(request)?, timeout).await
     }
 
     /// Send an agent operation using the server's owner key.

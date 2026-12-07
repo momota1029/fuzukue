@@ -110,8 +110,8 @@ try {
     $updater = Join-Path $bootstrapDir 'toryo.exe'
     $bootstrapTools = @($updater, (Join-Path $bootstrapDir 'fuzukue-release.exe'), (Join-Path $bootstrapDir 'toryo-server.exe'))
     $null = New-Item -ItemType Directory -Force -Path $bootstrapDir
-    if ($bootstrapTools | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }) {
-        $archive = Join-Path $root 'bootstrap-source.tar'
+    $archive = Join-Path $root 'bootstrap-source.tar'
+    if (Test-Path -LiteralPath $archive -PathType Leaf) {
         $source = Join-Path $root ('bootstrap-' + [guid]::NewGuid().ToString('N'))
         $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
         $env:CARGO_INCREMENTAL = '0'
@@ -134,6 +134,7 @@ try {
         } finally {
             Remove-Item -LiteralPath $source -Recurse -Force
         }
+        Move-Item -LiteralPath (Join-Path $root 'bootstrap-source.revision') -Destination (Join-Path $bootstrapDir 'revision') -Force
         Remove-Item -LiteralPath $archive
     }
 
