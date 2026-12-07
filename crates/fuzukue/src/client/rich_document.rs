@@ -1,4 +1,4 @@
-mod diagram;
+pub(super) mod diagram;
 mod figures;
 mod reader;
 mod remote;
@@ -1418,7 +1418,7 @@ fn measure(content: Div, key: usize, pane: Pane, geometry: &Measurements) -> Div
     })
 }
 
-fn raw(text: &str, cx: &App) -> Div {
+pub(super) fn raw(text: &str, cx: &App) -> Div {
     div()
         .min_w_0()
         .p_2()

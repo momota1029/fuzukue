@@ -1,4 +1,6 @@
 //! Lossless boundaries for the experimental rich document format.
+
+pub mod chat;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::{
     collections::{BTreeMap, BTreeSet},

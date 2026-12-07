@@ -1,3 +1,4 @@
+mod chat_diagrams;
 mod document_rename;
 mod editor;
 mod restart;
@@ -75,6 +76,8 @@ pub(super) fn run(
                 };
                 let result = if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
+                    runner.verify_chat_diagrams(cx).await
                 } else if let Some(fixture) = memo_restart {
                     runner.verify_memo_restart(fixture, cx).await
                 } else if let Some(saved) = saved {
