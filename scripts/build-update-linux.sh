@@ -15,7 +15,7 @@ git -C "$repo" rev-list --first-parent refs/heads/main | grep -Fx "$revision" >/
 mkdir -p -- "$root/tmp" "$root/link"
 export TMPDIR="$root/tmp" TMP="$root/tmp" TEMP="$root/tmp"
 export CARGO_TARGET_DIR="$root/target" CARGO_INCREMENTAL=0
-export RUST_FONTCONFIG_DLOPEN=1
+export RUST_FONTCONFIG_DLOPEN=1 FUZUKUE_CLIENT_BUILD_ID="$revision"
 for library in libxcb libxkbcommon libxkbcommon-x11; do
     soname="$library.so.1"
     if [[ $library == libxkbcommon* ]]; then soname="$library.so.0"; fi
@@ -32,3 +32,8 @@ cargo build --locked --offline --release --manifest-path "$source/Cargo.toml" \
 cargo build --locked --offline --release --manifest-path "$source/crates/fuzukue/Cargo.toml" \
     --features fuzukue-client --bin fuzukue-client
 "$toryo" update package "$source" "$revision" "$CARGO_TARGET_DIR/release" "$root/linux-x64-$revision"
+client="$root/linux-x64-$revision/artifacts/client/linux-x64/fuzukue-client"
+if [[ $("$client" --build-id) != "$revision" ]] || ! grep -aFq -- "$revision" "$client"; then
+    echo "Packaged client build ID does not match $revision" >&2
+    exit 1
+fi

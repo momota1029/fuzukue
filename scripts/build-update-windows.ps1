@@ -22,9 +22,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot export the promoted revision.' }
     & tar.exe -xf $bundle -C $source
     if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
+    $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     & (Join-Path $PSScriptRoot 'build-dogfood-windows.ps1') -Root $root -Source $source -Destination $bin -ChannelBuild
     & $Toryo update package $source $commit $bin (Join-Path $root "windows-x64-$commit")
     if ($LASTEXITCODE -ne 0) { throw 'Cannot package the native artifacts.' }
+    $client = Join-Path $root "windows-x64-$commit\artifacts\client\windows-x64\fuzukue-client.exe"
+    $bytes = [IO.File]::ReadAllBytes($client)
+    if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains($commit)) { throw 'Packaged client build ID is missing.' }
+    $actualId = & $client --build-id
+    if ($LASTEXITCODE -ne 0 -or $actualId -cne $commit) { throw 'Packaged client build ID does not match the revision.' }
     $packaged = $true
 } finally {
     if ($packaged) { Remove-Item -LiteralPath $job -Recurse -Force }

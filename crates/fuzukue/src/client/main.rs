@@ -1380,6 +1380,10 @@ fn client_state_dir() -> PathBuf {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-id")) {
+        println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        return Ok(());
+    }
     if client_profile().is_some_and(|path| !path.is_absolute()) {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
