@@ -687,7 +687,6 @@ try {
             }
             Open-NativeWorkspace
         } catch {
-            if ($SelfUpdateToryo) { throw }
             Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
         }
 
@@ -732,25 +731,23 @@ try {
         }
 
         $routes = @{}
-        if ($SelfUpdateToryo -and !$wslReady) {
-            throw 'The enrolled WSL source workspace is unavailable.'
-        }
         if ($wslReady) {
             $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
             $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
             $checkoutSetting = ''
-            if ($SelfUpdateToryo) {
-                if (!$WslLocalWorkspace -or !$WslWorkspace) {
-                    throw 'Self-update requires the enrolled local WSL checkout.'
+            if ($SelfUpdateToryo -and $WslLocalWorkspace -and $WslWorkspace) {
+                try {
+                    $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
+                    $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
+                    if ($enrolledRef.Length -le 'refs/heads/'.Length -or
+                        !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
+                        throw 'The WSL source checkout has no valid enrolled branch.'
+                    }
+                    $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
+                    $checkoutSetting = "integration_checkout_branch = $branch"
+                } catch {
+                    Write-Warning "Could not configure promotion to the enrolled branch. $_"
                 }
-                $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
-                $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
-                if ($enrolledRef.Length -le 'refs/heads/'.Length -or
-                    !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
-                    throw 'The WSL source checkout has no valid enrolled branch.'
-                }
-                $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
-                $checkoutSetting = "integration_checkout_branch = $branch"
             }
             $routes.wsl = @"
 [[toryo]]
@@ -771,9 +768,7 @@ argv = $argv
 timeout = $($wslReady.test.timeout)
 "@
         }
-        # Self-update submits native release builds directly to Windows Toryo.
-        # The desk delegates project work only to the enrolled WSL source.
-        if (!$SelfUpdateToryo -and (Test-Path -LiteralPath $nativeId)) {
+        if (Test-Path -LiteralPath $nativeId) {
             $workspace = [IO.File]::ReadAllText($nativeId).Trim()
             $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
             $routes.windows = @"
