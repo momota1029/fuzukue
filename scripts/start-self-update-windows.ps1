@@ -5,12 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($Root)
-$enrollment = Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
 $install = Join-Path $root 'update-install'
-if (!$Bootstrap -and !(Test-Path -LiteralPath (Join-Path $install 'state.json'))) {
-    throw 'Complete the self-update installer before launching Fuzukue.'
-}
-
 try {
     $session = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 } catch [IO.IOException] {
@@ -19,6 +14,13 @@ try {
 }
 $native = $null
 try {
+    if ([IO.File]::Exists((Join-Path $root 'self-update-reenrollment.pending'))) {
+        throw 'Finish the pending re-enrollment before launching Fuzukue.'
+    }
+    if (!$Bootstrap -and !(Test-Path -LiteralPath (Join-Path $install 'state.json'))) {
+        throw 'Complete the self-update installer before launching Fuzukue.'
+    }
+    $enrollment = Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Run Fuzukue from a normal Windows session.'

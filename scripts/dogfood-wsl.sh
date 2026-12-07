@@ -58,12 +58,19 @@ start_worker() {
     mkdir -p "$state/tmp"
     exec 9>"$state/worker.lock"
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
+    if [[ -f $state/workspace-repository ]]; then
+        [[ $(<"$state/workspace-repository") == "$repo" ]] ||
+            { echo 'The Windows profile and WSL workspace enrollment disagree.' >&2; return 1; }
+        local repository_key
+        repository_key=$(printf %s "$repo" | sha256sum)
+        management="$state/toryo-workspaces/${repository_key%% *}"
+    fi
     if ! $local_workspace; then
         check_checkout
         git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
     fi
     rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" \
-        "$state/start-client" "$state/client-ready" "$socket" "$key"
+        "$state/start-client" "$state/client-ready" "$state/toryo.endpoint" "$socket" "$key"
     if [[ ! -f $test_file ]]; then
         jq -n '{argv:["cargo","test","--locked","--offline","-p","fuzukue-i18n","supported_tags_and_plural_rules"],timeout:300000}' >"$test_file"
     fi

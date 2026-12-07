@@ -15,15 +15,66 @@ public="$state/keys/trusted-public-key"
 [[ $state == /* && $state != *%* && $windows_root != *%* ]]
 [[ $(git -C "$repo" rev-parse --show-toplevel) == "$repo" ]]
 
+lock_enrollment() {
+    mkdir -p "$local_dir"
+    exec 8>"$local_dir/enrollment.lock"
+    flock -n 8 || { echo 'An enrollment is already in progress for this checkout.' >&2; return 1; }
+}
+
+resolve_enrolled_ref() {
+    enrolled_ref=$(git -C "$repo" symbolic-ref -q HEAD) ||
+        { echo 'Enroll a named integration branch, with the changes already committed.' >&2; return 1; }
+    if [[ -f $local_dir/enrolled-ref && $(<"$local_dir/enrolled-ref") != "$enrolled_ref" ]]; then
+        echo 'This checkout was enrolled on a different branch.' >&2
+        return 1
+    fi
+}
+
+write_enrollment() {
+    python3 - "$repo" "$state" "$windows_root" "$port" <<'PYTHON'
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+repo, state, windows = map(Path, sys.argv[1:4])
+config = {
+    "repository": repo, "feed": windows / "update-feed",
+    "signing_key": state / "keys/signing.pk8",
+    "build_management": state / "release-work",
+    "windows_root": windows, "wsl_state": state, "channel": "dogfood",
+}
+supervise = {
+    "install": state / "update-install", "state": state / "standalone",
+    "address": f"127.0.0.1:{sys.argv[4]}",
+}
+
+def save(path, values):
+    temp = path.with_suffix(".tmp")
+    temp.write_text("".join(f"{key} = {json.dumps(str(value), ensure_ascii=False)}\n"
+                            for key, value in values.items()), encoding="utf-8")
+    temp.replace(path)
+
+destination = repo / "target/self-update/dogfood.toml"
+if destination.exists():
+    with destination.open("rb") as handle:
+        previous = tomllib.load(handle)
+    intended = {key: str(value) for key, value in config.items()}
+    previous.setdefault("wsl_state", str(state))
+    if previous != intended:
+        raise SystemExit("This checkout is already enrolled in a different self-update installation.")
+save(destination, config)
+save(state / "supervise.toml", supervise)
+PYTHON
+    printf '%s\n' "$enrolled_ref" > "$local_dir/enrolled-ref.tmp"
+    mv -T -- "$local_dir/enrolled-ref.tmp" "$local_dir/enrolled-ref"
+}
+
 case "$action" in
     prepare)
         port=$5
-        enrolled_ref=$(git -C "$repo" symbolic-ref -q HEAD) ||
-            { echo 'Enroll a named integration branch, with the changes already committed.' >&2; exit 1; }
-        if [[ -f $local_dir/enrolled-ref && $(<"$local_dir/enrolled-ref") != "$enrolled_ref" ]]; then
-            echo 'This checkout was enrolled on a different branch.' >&2
-            exit 1
-        fi
+        lock_enrollment
+        resolve_enrolled_ref
         if [[ -n $(git -C "$repo" status --porcelain) ]]; then
             echo 'Commit and integrate the intended release before enrolling this checkout.' >&2
             exit 1
@@ -62,42 +113,8 @@ case "$action" in
         fi
         install -m 644 "$public" "$windows_root/trusted-public-key"
         install -m 700 "$repo/scripts/dogfood-wsl.sh" "$state/update-bootstrap/dogfood-wsl.sh"
-        python3 - "$repo" "$state" "$windows_root" "$port" <<'PYTHON'
-import json
-import sys
-import tomllib
-from pathlib import Path
+        write_enrollment
 
-repo, state, windows = map(Path, sys.argv[1:4])
-config = {
-    "repository": repo, "feed": windows / "update-feed",
-    "signing_key": state / "keys/signing.pk8",
-    "build_management": state / "release-work",
-    "windows_root": windows, "wsl_state": state, "channel": "dogfood",
-}
-supervise = {
-    "install": state / "update-install", "state": state / "standalone",
-    "address": f"127.0.0.1:{sys.argv[4]}",
-}
-
-def save(path, values):
-    temp = path.with_suffix(".tmp")
-    temp.write_text("".join(f"{key} = {json.dumps(str(value), ensure_ascii=False)}\n"
-                            for key, value in values.items()), encoding="utf-8")
-    temp.replace(path)
-
-destination = repo / "target/self-update/dogfood.toml"
-if destination.exists():
-    with destination.open("rb") as handle:
-        previous = tomllib.load(handle)
-    intended = {key: str(value) for key, value in config.items()}
-    previous.setdefault("wsl_state", str(state))
-    if previous != intended:
-        raise SystemExit("This checkout is already enrolled in a different self-update installation.")
-save(destination, config)
-save(state / "supervise.toml", supervise)
-PYTHON
-        printf '%s\n' "$enrolled_ref" > "$local_dir/enrolled-ref"
         windows_bootstrap="$windows_root/update-bootstrap"
         windows_revision=
         if [[ -f $windows_bootstrap/revision ]]; then
@@ -108,6 +125,47 @@ PYTHON
            [[ ! -f $windows_root/update-install/state.json && $windows_revision != "$revision" ]]; then
             git -C "$repo" archive --format=tar "$revision" > "$windows_root/bootstrap-source.tar"
             printf '%s\n' "$revision" > "$windows_root/bootstrap-source.revision"
+        fi
+        ;;
+    reenroll)
+        port=$5
+        previous_repo=$6
+        lock_enrollment
+        resolve_enrolled_ref
+        if [[ -n $(git -C "$repo" status --porcelain --untracked-files=no) ]]; then
+            echo 'Commit tracked changes to the destination before re-enrolling.' >&2
+            exit 1
+        fi
+        exec 9>"$state/worker.lock"
+        flock -n 9 || { echo 'Close the disposable WSL Toryo before re-enrolling.' >&2; exit 1; }
+        registered_repo=
+        if [[ -f $state/workspace-repository ]]; then
+            registered_repo=$(<"$state/workspace-repository")
+            if [[ $registered_repo != "$previous_repo" && $registered_repo != "$repo" ]]; then
+                echo 'The WSL state belongs to a different enrollment.' >&2
+                exit 1
+            fi
+        fi
+
+        # Reuse the existing release coordinator and keep the signed install and feed in place.
+        mkdir -p "$local_dir/bin"
+        if [[ ! -x $tool ]]; then
+            install -m 700 "$previous_repo/target/self-update/bin/fuzukue-release" "$tool.tmp"
+            mv -T -- "$tool.tmp" "$tool"
+        fi
+        write_enrollment
+        clone="$windows_root/workspace-windows"
+        git -C "$clone" -c protocol.file.allow=always fetch --no-tags "$repo" +HEAD:refs/heads/dogfood
+        runner="$state/update-bootstrap/dogfood-wsl.sh"
+        install -m 700 "$(dirname -- "$0")/dogfood-wsl.sh" "$runner.tmp"
+        mv -T -- "$runner.tmp" "$runner"
+
+        # Linked worktrees share a Git repository identity. Keep the old Toryo store
+        # and let the normal start path register the replacement in its own store.
+        if [[ $registered_repo != "$repo" ]]; then
+            rm -f -- "$state/workspace-id"
+            printf '%s\n' "$repo" > "$state/workspace-repository.tmp"
+            mv -T -- "$state/workspace-repository.tmp" "$state/workspace-repository"
         fi
         ;;
     bootstrap-build)
