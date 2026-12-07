@@ -295,13 +295,13 @@ impl Viewer {
                     this.reader_comments.confirm_clear = false;
                     cx.notify();
                 })),
-            button("reader-copy-comments", self.locale().text("editor-reader-copy-comments"))
+            button("reader-copy-comments", self.locale().text("editor-reader-copy-comments").to_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.reader_comment_text()));
-                    this.notice = Some(this.locale().text("editor-reader-comments-copied"));
+                    this.notice = Some(this.locale().text("editor-reader-comments-copied").to_owned());
                     cx.notify();
                 })),
-            button("reader-export-comments", self.locale().text("editor-reader-export-comments"))
+            button("reader-export-comments", self.locale().text("editor-reader-export-comments").to_owned())
                 .on_click(cx.listener(|this, _, window, cx| this.export_reader_comments(window, cx))),
         ]);
         buttons
@@ -311,7 +311,7 @@ impl Viewer {
         let title = self.document.reader().and_then(|reader| attr(reader, "title")).unwrap_or_default();
         self.reader_comments.entries.iter().map(|comment| {
             let text = if comment.text.is_empty() {
-                self.locale().text("editor-reader-comment-empty")
+                self.locale().text("editor-reader-comment-empty").to_owned()
             } else {
                 comment.text.clone()
             };
@@ -321,7 +321,7 @@ impl Viewer {
 
     fn export_reader_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reader_comments.entries.is_empty() {
-            self.notice = Some(self.locale().text("editor-reader-comments-empty"));
+            self.notice = Some(self.locale().text("editor-reader-comments-empty").to_owned());
             cx.notify();
             return;
         }
@@ -339,7 +339,7 @@ impl Viewer {
             };
             viewer.update(cx, |this, cx| {
                 this.notice = Some(match result {
-                    Ok(()) => this.locale().text("editor-reader-comments-exported"),
+                    Ok(()) => this.locale().text("editor-reader-comments-exported").to_owned(),
                     Err(error) => format!("{} {error}", this.locale().text("editor-reader-comments-export-error")),
                 });
                 cx.notify();
@@ -822,7 +822,7 @@ impl Viewer {
                             .label(if enabled {
                                 format!("✓ {}", locale.text("editor-reader-show-comparison"))
                             } else {
-                                locale.text("editor-reader-show-comparison")
+                                locale.text("editor-reader-show-comparison").to_owned()
                             })
                             .small()
                             .outline()

@@ -369,6 +369,7 @@ async fn serve_request(
                 && !matches!(
                     request,
                     Request::Push { .. }
+                        | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild, .. }, .. }
                         | Request::ReadSavedFile { .. }
                         | Request::WriteDocument { .. }
                         | Request::RenameDocument { .. }

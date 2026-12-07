@@ -17,14 +17,15 @@ use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
 use std::{
     collections::HashSet,
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    net::TcpListener,
-    sync::{watch, Notify, RwLock},
+    net::{TcpListener, TcpStream},
+    sync::{mpsc, watch, Notify, RwLock},
     task::JoinSet,
     time::{interval, sleep, MissedTickBehavior},
 };
@@ -117,6 +118,38 @@ pub fn run() -> Result<()> {
         })
 }
 
+fn managed_tailnet_address(value: &str, port: u16) -> Result<SocketAddr> {
+    let address = SocketAddr::from((value.parse::<Ipv4Addr>()?, port));
+    anyhow::ensure!(
+        fuzukue_server_protocol::update::operator::is_tailscale(address.ip()),
+        "The managed tailnet listener requires a Tailscale IPv4 address"
+    );
+    Ok(address)
+}
+
+async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -> Result<()> {
+    let mut reported = false;
+    let listener = loop {
+        match TcpListener::bind(address).await {
+            Ok(listener) => break listener,
+            Err(error) => {
+                if !reported {
+                    eprintln!("Waiting for the Tailscale listener at {address}: {error}");
+                    reported = true;
+                }
+                sleep(Duration::from_secs(2)).await;
+            }
+        }
+    };
+    eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
+    while let Ok((stream, _)) = listener.accept().await {
+        if clients.send(stream).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 impl Server {
     async fn serve(self: Arc<Self>) -> Result<()> {
         let listener =
@@ -134,6 +167,14 @@ impl Server {
         };
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
+        let (tailnet_clients, mut tailnet) = mpsc::channel(1);
+        if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
+            anyhow::ensure!(self.settings.listen_address.is_loopback(), "Expected a loopback primary listener");
+            connections.spawn(accept_tailnet(
+                managed_tailnet_address(&address, self.settings.port)?,
+                tailnet_clients,
+            ));
+        }
         if let Some(feed) = client_updates::Feed::configured(&self.settings) {
             let server = Arc::clone(&self);
             connections.spawn(async move { server.client_updates.watch_feed(feed).await });
@@ -154,8 +195,13 @@ impl Server {
         loop {
             tokio::select! {
                 _ = &mut serve_operator => unreachable!(),
-                client = listener.accept() => {
-                    let (stream, _) = client?;
+                client = async {
+                    tokio::select! {
+                        client = listener.accept() => client.map(|(stream, _)| stream),
+                        Some(stream) = tailnet.recv() => Ok(stream),
+                    }
+                } => {
+                    let stream = client?;
                     let server = Arc::clone(&self);
                     let requests = Arc::clone(&requests);
                     connections.spawn(async move {

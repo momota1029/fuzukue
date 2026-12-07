@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory = $true)][string]$Revision,
     [Parameter(Mandatory = $true)][string]$BuildRoot,
     [Alias('Toryo')][string]$ReleaseTool,
-    [string]$TargetDirectory
+    [string]$TargetDirectory,
+    [ValidateRange(1, 64)][int]$BuildJobs
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BuildJobs) { $env:CARGO_BUILD_JOBS = [string]$BuildJobs }
 $fromArchive = $PSCmdlet.ParameterSetName -eq 'Source'
 if ($fromArchive) {
     $commit = $Revision

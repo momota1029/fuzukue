@@ -3,8 +3,19 @@ set -euo pipefail
 
 repo=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
 config="$repo/target/self-update/dogfood.toml"
-if [[ ! -f $config ]]; then
+enrollment="$repo/target/self-update/enrolled-ref"
+if [[ ! -f $config || ! -f $enrollment ]]; then
     echo 'Enroll this checkout with scripts/install-self-update-windows.ps1 first.' >&2
+    exit 1
+fi
+recorded=$(<"$enrollment")
+if [[ $(git -C "$repo" symbolic-ref -q HEAD || true) != "$recorded" ]]; then
+    echo "The enrolled branch is ${recorded#refs/heads/}. Integrate the intended changes there before building." >&2
+    exit 1
+fi
+if [[ -n $(git -C "$repo" status --porcelain) ]]; then
+    echo 'The enrolled checkout has uncommitted changes. Commit and verify them explicitly before building.' >&2
+    git -C "$repo" status --short >&2
     exit 1
 fi
 export PATH="$HOME/.cargo/bin:$PATH"

@@ -128,10 +128,8 @@ impl ToryoCore {
             WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
             _ => return Err(Error::WorkspaceClosed),
         }
-        let execution = self.inner.workspace_execution(entry, command.mode);
-        if !execution.allows() {
-            return Err(self.inner.sandbox_unavailable());
-        }
+        let policy = self.inner.command_policy(entry, command.mode, &command.placement)
+            .ok_or_else(|| self.inner.sandbox_unavailable())?;
         if command.argv.first().is_none_or(String::is_empty)
             || command.argv.iter().any(|arg| arg.contains('\0'))
             || command.timeout == 0
@@ -179,7 +177,7 @@ impl ToryoCore {
                 input_policy: git::INPUT_POLICY,
                 runner: None,
                 boot_id: None,
-                policy: Some(execution.policy),
+                policy: Some(policy),
                 result: None,
                 worker_reports: Default::default(),
                 progress: Vec::new(),
@@ -549,9 +547,36 @@ impl Inner {
         Ok((staging, directory, version))
     }
 
+    fn command_policy(&self, workspace: &WorkspaceEntry, mode: Mode, placement: &Placement) -> Option<ExecutionPolicy> {
+        let execution = self.workspace_execution(workspace, mode);
+        if !execution.allows() {
+            return None;
+        }
+        let mut policy = execution.policy;
+        if *placement == Placement::ConfiguredBuild {
+            let runner = execution.windows_test_runner?;
+            if mode != Mode::Writable || runner.runner != WindowsTestRunner::Unelevated {
+                return None;
+            }
+            policy.runner = "windows-codex-unelevated-build".into();
+            policy.allow_network = runner.allow_network;
+            policy.allow_local_connections = runner.allow_local_connections;
+            policy.capabilities.filesystem_isolation = false;
+            policy.capabilities.read_only_enforcement = false;
+            policy.capabilities.credential_isolation = false;
+            policy.capabilities.network_isolation = false;
+            policy.controls = vec![ControlReport {
+                control: "Configured Windows build runner".into(),
+                status: ControlStatus::Planned,
+                reason: "The owner selected the unelevated Codex sandbox with the installed Windows build tools.".into(),
+            }];
+        }
+        Some(policy)
+    }
+
     fn next(&self, state: &State) -> Option<Next> {
         let shared_claimed = state.jobs.values().filter(|entry| {
-            entry.job.placement == Placement::SharedBuild
+            entry.job.placement.is_shared_build()
                 && (matches!(entry.job.state, JobState::Running | JobState::Cancelling)
                     || state
                         .workspaces
@@ -577,11 +602,18 @@ impl Inner {
                 .agent
                 .as_ref()
                 .map_or(entry.command.mode, agent::AgentEntry::mode);
-            let execution = self.workspace_execution(workspace, mode);
-            if (entry.agent.is_none()
-                && (!execution.allows() || entry.policy.as_ref() != Some(&execution.policy)))
-                || !self.store.job(entry).join("input").is_dir()
-            {
+            let policy = if entry.agent.is_some() {
+                self.workspace_execution(workspace, mode).policy
+            } else {
+                let Some(policy) = self.command_policy(workspace, mode, &job.placement) else {
+                    return Some(Next::Changed(job.id.clone()));
+                };
+                if entry.policy.as_ref() != Some(&policy) {
+                    return Some(Next::Changed(job.id.clone()));
+                }
+                policy
+            };
+            if !self.store.job(entry).join("input").is_dir() {
                 return Some(Next::Changed(job.id.clone()));
             }
             let slot = match &job.placement {
@@ -590,7 +622,7 @@ impl Inner {
                     Some(_) => None,
                     None => return Some(Next::Changed(job.id.clone())),
                 },
-                Placement::SharedBuild if shared_claimed >= build_capacity => {
+                placement if placement.is_shared_build() && shared_claimed >= build_capacity => {
                     self.build_copies.record_dispatch_wait(&self.store.job(entry));
                     continue;
                 }
@@ -611,7 +643,7 @@ impl Inner {
                 return Some(Next::Run(
                     job.id.clone(),
                     slot.reference.clone(),
-                    execution.policy,
+                    policy,
                 ));
             }
         }
@@ -751,7 +783,7 @@ impl Inner {
         } else if let Some(policy) = &entry.policy {
             let cwd = work.join(&entry.command.cwd);
             let mut command = entry.command.clone();
-            if entry.job.placement == Placement::SharedBuild {
+            if entry.job.placement.is_shared_build() {
                 command.argv = build_copies::latex_argv(&command.argv);
             }
             let context = RunContext {
@@ -772,7 +804,7 @@ impl Inner {
                 stderr: &stderr,
                 stop: &stop,
             };
-            if entry.job.placement == Placement::SharedBuild {
+            if entry.job.placement.is_shared_build() {
                 self.run_shared(&entry.job.ws, context)
             } else {
                 self.runner.run(context)

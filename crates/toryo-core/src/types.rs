@@ -147,6 +147,14 @@ pub enum Placement {
     Auto,
     Slot(SlotRef),
     SharedBuild,
+    /// Use the owner's explicitly configured unelevated Windows build runner.
+    ConfiguredBuild,
+}
+
+impl Placement {
+    pub(crate) fn is_shared_build(&self) -> bool {
+        matches!(self, Self::SharedBuild | Self::ConfiguredBuild)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

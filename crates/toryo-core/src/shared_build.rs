@@ -117,7 +117,18 @@ impl Inner {
         if fs::create_dir(&output).is_err() {
             return RunOutcome::StartFailed;
         }
-        let result = self.run_with_cache(workspace, context, &output);
+        let result = if context.command.placement == Placement::ConfiguredBuild {
+            #[cfg(windows)]
+            {
+                self.windows_tests.as_ref()
+                    .filter(|tests| tests.capabilities(false).runner == WindowsTestRunner::Unelevated)
+                    .map_or(RunOutcome::StartFailed, |tests| tests.run(context))
+            }
+            #[cfg(not(windows))]
+            RunOutcome::StartFailed
+        } else {
+            self.run_with_cache(workspace, context, &output)
+        };
         if matches!(result, RunOutcome::Unknown { .. }) {
             copy.keep();
         }

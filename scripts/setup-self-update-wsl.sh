@@ -18,7 +18,25 @@ public="$state/keys/trusted-public-key"
 case "$action" in
     prepare)
         port=$5
-        mkdir -p "$state/tmp" "$state/update-bootstrap" "$local_dir/bin" "$windows_root/release-spool"
+        enrolled_ref=$(git -C "$repo" symbolic-ref -q HEAD) ||
+            { echo 'Enroll a named integration branch, with the changes already committed.' >&2; exit 1; }
+        if [[ -f $local_dir/enrolled-ref && $(<"$local_dir/enrolled-ref") != "$enrolled_ref" ]]; then
+            echo 'This checkout was enrolled on a different branch.' >&2
+            exit 1
+        fi
+        if [[ -n $(git -C "$repo" status --porcelain) ]]; then
+            echo 'Commit and integrate the intended release before enrolling this checkout.' >&2
+            exit 1
+        fi
+        mkdir -p "$state/tmp" "$state/update-bootstrap" "$local_dir/bin"
+        clone="$windows_root/workspace-windows"
+        if [[ ! -d $clone/.git ]]; then
+            git init --quiet --initial-branch=dogfood-work "$clone"
+            git -C "$clone" config core.filemode false
+            git -C "$clone" config core.autocrlf false
+            git -C "$clone" config core.longpaths true
+        fi
+        git -C "$clone" -c protocol.file.allow=always fetch --no-tags "$repo" HEAD:refs/heads/dogfood
         export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
         export CARGO_TARGET_DIR="$state/release-work/cargo-target" CARGO_INCREMENTAL=0
         if [[ ! -x $tool || ! -x $toryo ]]; then
@@ -47,7 +65,7 @@ config = {
     "repository": repo, "feed": windows / "update-feed",
     "signing_key": state / "keys/signing.pk8",
     "build_management": state / "release-work",
-    "windows_spool": windows / "release-spool", "channel": "dogfood",
+    "windows_root": windows, "channel": "dogfood",
 }
 supervise = {
     "install": state / "update-install", "state": state / "standalone",
@@ -69,7 +87,10 @@ if destination.exists():
 save(destination, config)
 save(state / "supervise.toml", supervise)
 PYTHON
-        if [[ ! -f $windows_root/update-bootstrap/fuzukue-release.exe || ! -f $windows_root/update-bootstrap/toryo.exe ]]; then
+        printf '%s\n' "$enrolled_ref" > "$local_dir/enrolled-ref"
+        if [[ ! -f $windows_root/update-bootstrap/fuzukue-release.exe ||
+              ! -f $windows_root/update-bootstrap/toryo.exe ||
+              ! -f $windows_root/update-bootstrap/toryo-server.exe ]]; then
             git -C "$repo" archive --format=tar HEAD > "$windows_root/bootstrap-source.tar"
         fi
         ;;
@@ -102,6 +123,21 @@ PYTHON
     install)
         if [[ ! -f $state/update-install/state.json ]]; then
             "$toryo" update init "$state/update-install" "$feed" "$public" dogfood
+        fi
+        ;;
+    remote-client)
+        remote="$windows_root/remote-client"
+        if [[ ! -f $remote/linux-x64.tar.gz ]]; then
+            install_state="$state/update-install/state.json"
+            revision=$(jq -er '.current.client.revision' "$install_state")
+            sequence=$(jq -er '.sequence' "$install_state")
+            staging=$(mktemp -d "$state/remote-client.XXXXXXXX")
+            archive=$(mktemp "$remote/linux-x64.XXXXXXXX")
+            trap 'rm -rf -- "$staging"; rm -f -- "$archive"' EXIT
+            install -m 755 "$state/update-install/versions/$revision/client/fuzukue-client" "$staging/fuzukue-client"
+            env -u FUZUKUE_UPDATE_INSTALL "$staging/fuzukue-client" --initialize-client-update dogfood "$sequence" "$public"
+            tar -czf "$archive" -C "$staging" fuzukue-client update-install
+            mv -T -- "$archive" "$remote/linux-x64.tar.gz"
         fi
         ;;
     *)

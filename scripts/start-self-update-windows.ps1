@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($Root)
-$profile = Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
+$enrollment = Get-Content -LiteralPath (Join-Path $root 'self-update.json') -Raw | ConvertFrom-Json
 $install = Join-Path $root 'update-install'
 if (!$Bootstrap -and !(Test-Path -LiteralPath (Join-Path $install 'state.json'))) {
     throw 'Complete the self-update installer before launching Fuzukue.'
@@ -17,43 +17,55 @@ try {
     if ($Bootstrap) { throw }
     return
 }
-$worker = $null
-$stop = Join-Path $root 'release-worker.stop'
+$native = $null
 try {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Run Fuzukue from a normal Windows session.'
     }
-    if (Test-Path -LiteralPath $stop) { Remove-Item -LiteralPath $stop }
     $bootstrapDir = Join-Path $root 'update-bootstrap'
-    $workerExe = Join-Path $bootstrapDir 'fuzukue-release.exe'
-    $spool = Join-Path $root 'release-spool'
-    $work = Join-Path $root 'release-work'
-    $env:CARGO_BUILD_JOBS = '2'
-    $workerOptions = @{
-        ArgumentList = ('worker "{0}" "{1}" "{2}"' -f $spool, $work, $stop)
-        WindowStyle = 'Hidden'
-        PassThru = $true
-        RedirectStandardOutput = Join-Path $root 'release-worker.log'
-        RedirectStandardError = Join-Path $root 'release-worker.err'
-    }
-    $worker = Start-Process -FilePath $workerExe @workerOptions
-    $null = $worker.Handle
-    if ($worker.WaitForExit(250)) { throw "Could not start the release worker. See $root\release-worker.err." }
+    $supervisor = Join-Path $root 'managed-dogfood-windows.ps1'
     if ($Bootstrap) {
-        & wsl.exe --distribution $profile.distro --user $profile.user --exec /usr/bin/bash "$($profile.repository)/scripts/self-update.sh"
+        # The initial release needs the same Toryo workspace before the signed stack exists.
+        $management = Join-Path $root 'windows\toryo'
+        $ownerKey = Join-Path $root 'windows\owner-key'
+        $endpoint = Join-Path $management 'endpoint'
+        $drain = Join-Path $root 'drain-toryo'
+        $null = New-Item -ItemType Directory -Force -Path $management
+        foreach ($path in $ownerKey, $endpoint, $drain) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+        $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $drain
+        $options = @{
+            ArgumentList = ('"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}" --windows-test-runner unelevated' -f $management, $ownerKey)
+            WorkingDirectory = Join-Path $root 'workspace-windows'
+            RedirectStandardOutput = Join-Path $root 'toryo-bootstrap.log'
+            RedirectStandardError = Join-Path $root 'toryo-bootstrap.err'
+            WindowStyle = 'Hidden'
+            PassThru = $true
+        }
+        $native = Start-Process -FilePath (Join-Path $bootstrapDir 'toryo-server.exe') @options
+        $null = $native.Handle
+        for ($i = 0; !(Test-Path -LiteralPath $endpoint) -or !(Test-Path -LiteralPath $ownerKey); $i++) {
+            if ($native.HasExited -or $i -ge 120) { throw "Windows Toryo did not start. See $root\toryo-bootstrap.err." }
+            Start-Sleep -Milliseconds 250
+        }
+        & $supervisor -Action EnrollNativeWorkspace -Root $root -ApproveWindowsIsolation
+        & wsl.exe --distribution $enrollment.distro --user $enrollment.user --exec /usr/bin/bash "$($enrollment.repository)/scripts/self-update.sh"
     } else {
         foreach ($name in 'FUZUKUE_UPDATE_FEED', 'FUZUKUE_DOGFOOD_FEED', 'FUZUKUE_UPDATE_WSL_FEED',
             'FUZUKUE_UPDATE_INSTALL', 'FUZUKUE_UPDATE_TORYO_DIR', 'FUZUKUE_UPDATE_SERVER_DIR',
-            'FUZUKUE_UPDATE_CLIENT_DIR', 'FUZUKUE_UPDATE_WSL_CLIENT_ADDRESS', 'FUZUKUE_DOGFOOD_KEEP_TORYO') {
+            'FUZUKUE_UPDATE_CLIENT_DIR', 'FUZUKUE_UPDATE_WSL_CLIENT_ADDRESS', 'FUZUKUE_DOGFOOD_KEEP_TORYO',
+            'FUZUKUE_DOGFOOD_TAILSCALE_LISTEN', 'FUZUKUE_DOGFOOD_OPERATOR_ADDRESS') {
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
         $env:FUZUKUE_CLIENT_STATE_DIR = Join-Path $root 'client-state'
-        $launchArgs = @('update', 'start-windows', $install, (Join-Path $root 'managed-dogfood-windows.ps1'),
-            '-Root', $root, '-Distro', $profile.distro, '-WslUser', $profile.user,
-            '-WslState', $profile.state, '-WslWorkspace', $profile.repository,
-            '-WslScript', "$($profile.state)/update-bootstrap/dogfood-wsl.sh",
-            '-WslOnly', '-WslLocalWorkspace', '-Port', $profile.port)
+        $launchArgs = @('update', 'start-windows', $install, $supervisor, '-Root', $root,
+            '-Distro', $enrollment.distro, '-WslUser', $enrollment.user,
+            '-WslState', $enrollment.state, '-WslWorkspace', $enrollment.repository,
+            '-WslScript', "$($enrollment.state)/update-bootstrap/dogfood-wsl.sh",
+            '-SelfUpdateToryo', '-ApproveWindowsIsolation', '-WslLocalWorkspace', '-Port', $enrollment.port)
+        if ($enrollment.tailscale) { $launchArgs += @('-Tailscale', '-LoopbackWithTailscale') }
         & (Join-Path $bootstrapDir 'toryo.exe') @launchArgs
     }
     if ($LASTEXITCODE -ne 0) { throw "Fuzukue exited with code $LASTEXITCODE. See the logs in $root." }
@@ -61,9 +73,12 @@ try {
     Add-Content -LiteralPath (Join-Path $root 'self-update-launcher.err') -Value $_
     throw
 } finally {
-    if ($worker -and !$worker.HasExited) {
-        $null = New-Item -ItemType File -Force -Path $stop
-        $worker.WaitForExit()
+    if ($native -and !$native.HasExited) {
+        $null = New-Item -ItemType File -Force -Path $drain
+        if (!$native.WaitForExit(30000)) {
+            $native.Kill()
+            $native.WaitForExit()
+        }
     }
     $session.Dispose()
 }

@@ -4,6 +4,8 @@ use super::*;
 
 mod build;
 mod publish;
+#[cfg(windows)]
+mod windows_job;
 
 pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
     // Archived packagers can still pass their original subcommand prefix.
@@ -14,7 +16,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
     match (op.to_str(), args.len()) {
         (Some("build"), 1) => build::build(path(0)),
         #[cfg(windows)]
-        (Some("worker"), 2..=3) => build::windows_worker(path(0), path(1), args.get(2).map(Path::new)),
+        (Some("windows-build"), 2) => windows_job::build(path(0), string(1)?),
         (Some("keygen"), 2) => publish::keygen(path(0), path(1)),
         (Some("package"), 4) => publish::package(path(0), string(1)?, path(2), path(3)),
         (Some("publish"), 7) => publish::publish(
@@ -26,7 +28,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
 
 const USAGE: &str = "usage: fuzukue-release <command>
   build CONFIG
-  worker SPOOL BUILD_MANAGEMENT [STOP_FILE] (Windows)
+  windows-build ROOT REVISION (Windows)
   keygen PRIVATE PUBLIC
   package SOURCE REVISION BIN OUTPUT
   publish REPOSITORY FEED LINUX_PACKAGE WINDOWS_PACKAGE CHANNEL SEQUENCE PRIVATE";

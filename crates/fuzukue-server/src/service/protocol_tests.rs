@@ -2,6 +2,15 @@ use super::{document_tests::fixture, *};
 use serde_json::json;
 use tokio::{net::TcpStream, time::timeout};
 
+#[test]
+fn managed_tailnet_listener_excludes_non_tailnet_interfaces() {
+    let address = managed_tailnet_address("100.94.101.24", 49964).unwrap();
+    assert_eq!(address.to_string(), "100.94.101.24:49964");
+    for invalid in ["0.0.0.0", "127.0.0.1", "192.168.0.1", "100.128.0.1", "::"] {
+        assert!(managed_tailnet_address(invalid, 49964).is_err());
+    }
+}
+
 async fn connect(server: Arc<Server>) -> Result<BufReader<TcpStream>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;

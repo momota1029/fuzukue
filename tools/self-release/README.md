@@ -1,42 +1,13 @@
 # 開発用の自己ビルド
 
-## Windows と WSL のローカル導入
+`scripts/install-self-update-windows.ps1` を通常権限の PowerShell から実行すると、ローカルの dogfood feed と Windows / WSL の導入先を作成し、スタートメニューに **Fuzukue Self Update** を登録する。初回のリリースは一時起動した Windows Toryo に投入する。以後は管理起動に含まれる Windows Toryo を使う。Windows の Git、Codex CLI、Rust、MSVC / SDK、両 OS の Cargo オフラインキャッシュ、WSL の `python3`・`jq`・Bubblewrap が必要。
 
-`scripts/install-self-update-windows.ps1` を通常権限の PowerShell から実行すると、ローカルの dogfood チャンネルと Windows / WSL の導入先を作成し、スタートメニューに **Fuzukue Self Update** を登録する。起動時に Windows ビルドワーカーも同じユーザーで起動する。事前に両 OS の Rust ツールチェーン、Windows の MSVC / SDK、Cargo の依存物キャッシュ、WSL の `python3`・`jq`・Bubblewrap が必要。
-
-初回導入後は、登録したリポジトリの WSL ホスト側で、作業をコミットして次を実行する。
+利用者が fuzukue の会話で「更新して」と依頼したときは、導入時にそのサーバーホームに置いた個人用 skill が、登録済みリポジトリで次のコマンドを実行する。対象の変更は登録ブランチへの統合と検証を済ませる。
 
 ```bash
 scripts/self-update.sh
 ```
 
-発行が終わると、接続中のクライアント上部に **再起動して更新** が出る。作業エージェントが Toryo の隔離コピー内にいる場合は、その成果を登録済みのチェックアウトに取り込んでから、WSL ホスト側でこのコマンドを実行する。
+コマンドは Windows の専用 clone にリリース対象コミットを送り、Windows Toryo に固定したスナップショットのビルドを投入する。Windows では所有者が選んだ unelevated Codex サンドボックスと、Toryo のビルドコピー、実行枠、ログ、成果物保存を使う。Windows Toryo のジョブ ID はコマンド出力に出る。WSL 側の成果物と合わせてビルド ID を検証し、WSL に置いた dogfood 専用鍵でローカル feed に署名する。クライアント上部の **再起動して更新** で稼働中のスタックに適用する。
 
-## 手動構成
-
-Linux/WSL のリポジトリから 1 回のコマンドで、現在の commit を Linux と Windows 向けにビルドし、成果物のビルド ID を確認してローカル feed を更新する。
-
-```bash
-cargo run --locked -p toryo-core --features developer-release --bin fuzukue-release -- build /absolute/path/release.toml
-```
-
-`release.toml` に絶対パスとチャンネルを指定する。
-
-```toml
-repository = "/home/developer/fuzukue"
-feed = "/home/developer/state/update-feed"
-signing_key = "/home/developer/state/signing-key.pk8"
-build_management = "/home/developer/state/release-build"
-windows_spool = "/mnt/c/Users/developer/fuzukue-build/spool"
-channel = "dogfood"
-```
-
-Windows の通常権限セッションで、同じ spool に接続する開発ワーカーを起動しておく。MSVC、Windows SDK、ロック済みの Cargo 依存物を事前に用意する。
-
-```powershell
-cargo run --locked -p toryo-core --features developer-release --bin fuzukue-release -- worker C:\Users\developer\fuzukue-build\spool C:\Users\developer\fuzukue-build\work
-```
-
-コンパイルは Toryo のビルドコピーを使い、各 OS で 1 件ずつ実行する。途中で呼び出しが中断された場合は、同じ commit で同じコマンドを再実行すると完成済みのパッケージを再利用する。署名鍵は Linux/WSL 側の発行プロセスが使う。
-
-通常の配布は GitHub の stable リリースを参照する。開発検証でローカル feed を使うときは、公開鍵で隔離した install を初期化し、その feed を更新元に指定する。
+この PC の Windows 版 Tailscale が稼働していれば、別の PC から従来の `100.94.101.24:49964` に接続できる。ローカルクライアントは `127.0.0.1:49964` を使用する。別 PC のクライアントをボタンで更新するには、Windows 導入先の `remote-client` に作られるアーカイブをその PC の専用フォルダーに展開し、同梱のクライアントを起動する。

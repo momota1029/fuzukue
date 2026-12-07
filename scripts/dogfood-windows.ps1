@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Start', 'Stop', 'Promote', 'Update', 'Revert')]
+    [ValidateSet('Start', 'Stop', 'Promote', 'Update', 'Revert', 'EnrollNativeWorkspace')]
     [string]$Action = 'Start',
     [switch]$NoClient,
     [switch]$RemoteUpdate,
@@ -12,8 +12,9 @@ param(
     [int]$RemoteUpdatePort = 49965,
     [switch]$EnableGitWatch,
     [switch]$Tailscale,
+    [switch]$LoopbackWithTailscale,
     [switch]$WindowsReadOnly,
-    [switch]$WslOnly,
+    [switch]$SelfUpdateToryo,
     [switch]$WslLocalWorkspace,
     [switch]$ApproveWindowsIsolation,
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -42,7 +43,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$listenAddress = if ($Tailscale) { '100.94.101.24' } else { '127.0.0.1' }
+$tailscaleAddress = '100.94.101.24'
+$listenAddress = if ($Tailscale -and !$LoopbackWithTailscale) { $tailscaleAddress } else { '127.0.0.1' }
 $DeskAdapter = $DeskAdapter.ToLowerInvariant()
 if (!$FrontModel) { $FrontModel = if ($DeskAdapter -eq 'claude') { 'sonnet' } else { $Model } }
 if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER_CLAUDE) {
@@ -376,7 +378,7 @@ function Invoke-SupervisedUpdate {
 }
 
 function Wait-ForListenAddress {
-    if (!$FollowUpdates -or !$Tailscale) { return }
+    if (!$FollowUpdates -or !$Tailscale -or $LoopbackWithTailscale) { return }
     while (!(Test-Path -LiteralPath $stopPath)) {
         foreach ($interface in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
             if ($listenAddress -in $interface.GetIPProperties().UnicastAddresses.Address.IPAddressToString) {
@@ -424,6 +426,14 @@ function Start-IndependentToryo([string[]]$Arguments) {
         Start-Sleep -Milliseconds 250
     }
     $true
+}
+
+if ($Action -eq 'EnrollNativeWorkspace') {
+    $toryoBin = Join-Path $root 'update-bootstrap'
+    $run = [guid]::NewGuid().ToString('N')
+    Assert-CleanWorkspace
+    Open-NativeWorkspace
+    return
 }
 
 $PSBoundLaunchParameters = $PSBoundParameters
@@ -657,28 +667,28 @@ try {
         } catch {
             Write-Warning "WSL Toryo could not start. See $root\toryo.err"
         }
-        if (!$WslOnly) {
-            try {
-                Assert-CleanWorkspace
-                # A Toryo integration trial checks out the repository several directories deeper.
-                Invoke-WorkspaceGit config --local core.longpaths true
-                Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
-                foreach ($path in $key, $endpoint) {
-                    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
-                }
-                $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
-                $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
-                $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
-                $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
-                for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
-                    if (Test-Path -LiteralPath $stopPath) { return }
-                    if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
-                    Start-Sleep -Milliseconds 250
-                }
-                Open-NativeWorkspace
-            } catch {
-                Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
+        try {
+            Assert-CleanWorkspace
+            # A Toryo integration trial checks out the repository several directories deeper.
+            Invoke-WorkspaceGit config --local core.longpaths true
+            Invoke-WorkspaceGit -c core.hooksPath=NUL merge --ff-only dogfood | Out-Host
+            foreach ($path in $key, $endpoint) {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
             }
+            $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
+            $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
+            if ($SelfUpdateToryo) { $nativeArgs += ' --windows-test-runner unelevated' }
+            $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
+            $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $repo
+            for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
+                if (Test-Path -LiteralPath $stopPath) { return }
+                if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
+                Start-Sleep -Milliseconds 250
+            }
+            Open-NativeWorkspace
+        } catch {
+            if ($SelfUpdateToryo) { throw }
+            Write-Warning "Native Toryo setup did not finish. $_ See $root\toryo-windows.err"
         }
 
         $wslReady = $null
@@ -811,6 +821,9 @@ approval_mode = "approve"
     }
     [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $config, $encoding)
     $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
+    if ($Tailscale -and $LoopbackWithTailscale) {
+        $env:FUZUKUE_DOGFOOD_TAILSCALE_LISTEN = $tailscaleAddress
+    }
     $server = Start-LoggedProcess $serverExe ('serve --home "{0}"' -f $serverHome) server $serverHome
     # Keep the process handle so PowerShell can read the exit code after it exits.
     $null = $server.Handle

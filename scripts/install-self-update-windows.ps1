@@ -10,7 +10,8 @@ param(
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-SelfUpdate'),
     [string]$LegacyRoot = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs'),
-    [ValidateRange(1024, 65535)][int]$Port = 49966,
+    [ValidateRange(1024, 65535)][int]$Port = 49964,
+    [switch]$LoopbackOnly,
     [switch]$NoLaunch
 )
 
@@ -30,6 +31,7 @@ if ($root.TrimEnd('\') -in $legacy.TrimEnd('\'), $production, $defaultLegacy -or
     throw 'Choose dedicated Windows and WSL self-update directories.'
 }
 
+$null = Get-Command cargo.exe, git.exe, codex.exe -CommandType Application
 $windowsPath = $root.Replace('\', '/')
 $wslBase = @('--distribution', $Distro, '--user', $WslUser, '--exec')
 $setup = "$Repository/scripts/setup-self-update-wsl.sh"
@@ -42,7 +44,10 @@ $null = New-Item -ItemType Directory -Force -Path $root
 $setupLock = [IO.File]::Open((Join-Path $root 'self-update-setup.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
     $config = Join-Path $root 'self-update.json'
-    $settings = [ordered]@{ distro = $Distro; user = $WslUser; repository = $Repository; state = $WslState; port = $Port }
+    $settings = [ordered]@{
+        distro = $Distro; user = $WslUser; repository = $Repository; state = $WslState
+        port = $Port; tailscale = !$LoopbackOnly
+    }
     $profileJson = ConvertTo-Json -Compress $settings
     if (Test-Path -LiteralPath $config) {
         if ([IO.File]::ReadAllText($config) -cne $profileJson) {
@@ -81,6 +86,16 @@ try {
                         Copy-Item -LiteralPath "$oldDatabase$suffix" -Destination "$incoming$suffix"
                     }
                 }
+                $oldAttachments = Join-Path $legacy 'server\attachments'
+                if (Test-Path -LiteralPath $oldAttachments -PathType Container) {
+                    $attachments = Join-Path $server 'attachments'
+                    $null = New-Item -ItemType Directory -Force -Path $attachments
+                    Get-ChildItem -LiteralPath $oldAttachments -File | Where-Object {
+                        !($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+                    } | ForEach-Object {
+                        Copy-Item -LiteralPath $_.FullName -Destination $attachments
+                    }
+                }
                 Invoke-WslSetup snapshot ''
             } finally {
                 foreach ($lock in $locks) { $lock.Dispose() }
@@ -92,10 +107,10 @@ try {
 
     Invoke-WslSetup prepare ([string]$Port)
     $bootstrapDir = Join-Path $root 'update-bootstrap'
-    $workerExe = Join-Path $bootstrapDir 'fuzukue-release.exe'
     $updater = Join-Path $bootstrapDir 'toryo.exe'
+    $bootstrapTools = @($updater, (Join-Path $bootstrapDir 'fuzukue-release.exe'), (Join-Path $bootstrapDir 'toryo-server.exe'))
     $null = New-Item -ItemType Directory -Force -Path $bootstrapDir
-    if (!(Test-Path -LiteralPath $workerExe -PathType Leaf) -or !(Test-Path -LiteralPath $updater -PathType Leaf)) {
+    if ($bootstrapTools | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }) {
         $archive = Join-Path $root 'bootstrap-source.tar'
         $source = Join-Path $root ('bootstrap-' + [guid]::NewGuid().ToString('N'))
         $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
@@ -109,10 +124,10 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the committed Windows bootstrap source.' }
             Push-Location -LiteralPath $source
             try {
-                & cargo.exe build --locked --offline --release -j2 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo
-                if ($LASTEXITCODE -ne 0) { throw 'Cannot build the Windows release worker and updater.' }
+                & cargo.exe build --locked --offline --release -j2 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo --bin toryo-server
+                if ($LASTEXITCODE -ne 0) { throw 'Cannot build the Windows Toryo bootstrap tools.' }
             } finally { Pop-Location }
-            foreach ($executable in $updater, $workerExe) {
+            foreach ($executable in $bootstrapTools) {
                 $built = Join-Path $env:CARGO_TARGET_DIR ("release\" + [IO.Path]::GetFileName($executable))
                 Copy-Item -LiteralPath $built -Destination $executable -Force
             }
@@ -120,6 +135,13 @@ try {
             Remove-Item -LiteralPath $source -Recurse -Force
         }
         Remove-Item -LiteralPath $archive
+    }
+
+    $clone = Join-Path $root 'workspace-windows'
+    & git.exe -C $clone show-ref --quiet --verify refs/heads/dogfood-work
+    if ($LASTEXITCODE -ne 0) {
+        & git.exe -C $clone -c core.hooksPath=NUL checkout -B dogfood-work dogfood
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot populate the dedicated Windows Toryo clone.' }
     }
 
     $launcher = Join-Path $root 'start-self-update-windows.ps1'
@@ -134,6 +156,71 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $install 'state.json') -PathType Leaf)) {
         & $updater update init $install $feed (Join-Path $root 'trusted-public-key') dogfood
         if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize the signed Windows install.' }
+    }
+
+    $portable = Join-Path $root 'remote-client'
+    $null = New-Item -ItemType Directory -Force -Path $portable
+    $windowsPackage = Join-Path $portable 'windows-x64.zip'
+    if (!(Test-Path -LiteralPath $windowsPackage -PathType Leaf)) {
+        $state = Get-Content -LiteralPath (Join-Path $install 'state.json') -Raw | ConvertFrom-Json
+        $revision = $state.current.client.revision
+        $staging = Join-Path $portable ([guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $staging
+        try {
+            $client = Join-Path $staging 'fuzukue-client.exe'
+            Copy-Item -LiteralPath (Join-Path $install "versions\$revision\client\fuzukue-client.exe") -Destination $client
+            $public = Join-Path $root 'trusted-public-key'
+            $initArguments = '--initialize-client-update dogfood {0} "{1}"' -f $state.sequence, $public
+            $init = Start-Process -FilePath $client -ArgumentList $initArguments -PassThru -Wait
+            if ($init.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $staging 'update-install\state.json'))) {
+                throw 'Could not enroll the portable Windows client.'
+            }
+            $temporaryPackage = Join-Path $staging 'client.zip'
+            $contents = @($client, (Join-Path $staging 'update-install'))
+            Compress-Archive -LiteralPath $contents -DestinationPath $temporaryPackage
+            Move-Item -LiteralPath $temporaryPackage -Destination $windowsPackage
+        } finally {
+            Remove-Item -LiteralPath $staging -Recurse -Force
+        }
+    }
+    Invoke-WslSetup remote-client ''
+
+    # v2 catalogs server\skills. The Codex desk also reads the native skill
+    # directory under its working directory, which is this same server home.
+    $skill = @'
+---
+name: fuzukue-local-self-update
+description: Run this user's enrolled fuzukue self-update when they explicitly say __TRIGGER__ or explicitly request a build of fuzukue itself.
+---
+
+This personal skill applies to this user's enrolled fuzukue installation. For an explicit __TRIGGER__ in the fuzukue conversation, use the front desk's Windows host shell to run:
+
+    wsl.exe --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh
+
+Run the command in this desk turn with its normal permissions. The command submits the Windows part to the running Windows Toryo. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
+
+Wait for the command result. On success, report the revision and tell the user to press __UPDATE_BUTTON__. On failure, report the actual error and Windows Toryo job ID if available. Run this skill only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
+'@
+    $trigger = -join (0x66F4, 0x65B0, 0x3057, 0x3066 | ForEach-Object { [char]$_ })
+    $updateButton = -join (0x518D, 0x8D77, 0x52D5, 0x3057, 0x3066, 0x66F4, 0x65B0 | ForEach-Object { [char]$_ })
+    $skill = $skill.Replace('__DISTRO__', $Distro).Replace('__USER__', $WslUser).Replace('__REPOSITORY__', $Repository)
+    $skill = $skill.Replace('__TRIGGER__', $trigger).Replace('__UPDATE_BUTTON__', $updateButton)
+    foreach ($directory in 'skills\fuzukue-local-self-update', '.agents\skills\fuzukue-local-self-update') {
+        $location = Join-Path (Join-Path $root 'server') $directory
+        $null = New-Item -ItemType Directory -Force -Path $location
+        $skillPath = Join-Path $location 'SKILL.md'
+        try {
+            $file = [IO.File]::Open($skillPath, 'CreateNew', 'Write', 'None')
+            try {
+                $bytes = $encoding.GetBytes($skill)
+                $file.Write($bytes, 0, $bytes.Length)
+            } finally { $file.Dispose() }
+        } catch [IO.IOException] {
+            if (!(Test-Path -LiteralPath $skillPath -PathType Leaf)) { throw }
+            if ([IO.File]::ReadAllText($skillPath) -cne $skill) {
+                Write-Warning "Existing personal skill preserved: $skillPath"
+            }
+        }
     }
 
     $icon = Join-Path $bootstrapDir 'fuzukue.ico'
