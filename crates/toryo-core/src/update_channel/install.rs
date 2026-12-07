@@ -225,6 +225,56 @@ pub(super) fn protocol(root: &Path, role: Role) -> Result<Protocol> {
     Ok(load(root)?.current[&role].protocol)
 }
 
+/// Check the configured signed channel while managed processes still hold their lease.
+pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
+    let state = load(root)?;
+    ensure!(
+        state.channel == name,
+        "installation is pinned to the {} channel",
+        state.channel
+    );
+    if let Some(transaction) = &state.transaction {
+        return Ok(matches!(transaction.kind, Change::Apply));
+    }
+    let channel = checked_channel(root, feed, name, &state)?;
+    if state.held.as_ref() == Some(&channel.revision) {
+        return Ok(false);
+    }
+    if channel.sequence == state.sequence
+        && ORDER
+            .iter()
+            .all(|role| state.current[role].revision == channel.revision)
+    {
+        return Ok(false);
+    }
+    let (release, _) = release::read_release(feed, &channel)?;
+    check_known_revision(&state, &channel)?;
+    let version = Version::from((&release, &channel));
+    let target = ORDER
+        .into_iter()
+        .map(|role| (role, version.clone()))
+        .collect();
+    plan(&state.current, &target, ORDER)?;
+    Ok(true)
+}
+
+fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Result<Channel> {
+    let key = read_bytes(&root.join("trusted-public-key"))?;
+    let channel = release::read_channel(feed, name, &key)?;
+    ensure!(
+        channel.sequence >= state.sequence,
+        "channel sequence went backwards"
+    );
+    if channel.sequence == state.sequence {
+        ensure!(
+            state.channel_revision == channel.revision
+                && state.channel_digest == channel.manifest_sha256,
+            "channel changed without advancing its sequence"
+        );
+    }
+    Ok(channel)
+}
+
 pub(super) fn apply(
     root: &Path,
     feed: &Path,
@@ -283,17 +333,8 @@ fn apply_locked(
             Change::Revert => bail!("resume the pending manual revert first"),
         }
     }
-    let key = read_bytes(&root.join("trusted-public-key"))?;
-    let channel = release::read_channel(feed, name, &key)?;
-    if channel.sequence < state.sequence {
-        bail!("channel sequence went backwards");
-    }
+    let channel = checked_channel(root, feed, name, state)?;
     if channel.sequence == state.sequence {
-        if state.channel_revision != channel.revision
-            || state.channel_digest != channel.manifest_sha256
-        {
-            bail!("channel changed without advancing its sequence");
-        }
         if state.held.as_ref() == Some(&channel.revision)
             || roles.iter().all(|role| state.current[role].revision == channel.revision)
         {
@@ -306,15 +347,7 @@ fn apply_locked(
         bail!("this revision is held after manual rollback");
     }
     let (release, source) = release::read_release(feed, &channel)?;
-    for version in state
-        .current
-        .values()
-        .chain(state.previous.iter().flat_map(|v| v.values()))
-    {
-        if version.revision == channel.revision && version.digest != channel.manifest_sha256 {
-            bail!("a known revision has changed contents");
-        }
-    }
+    check_known_revision(state, &channel)?;
     let version: Version = (&release, &channel).into();
     let mut target = state.current.clone();
     for &role in roles {
@@ -337,6 +370,19 @@ fn apply_locked(
     advance(state, channel);
     write_json(&state_path(root), &state)?;
     finish(root, state)
+}
+
+fn check_known_revision(state: &State, channel: &Channel) -> Result<()> {
+    for version in state
+        .current
+        .values()
+        .chain(state.previous.iter().flat_map(|v| v.values()))
+    {
+        if version.revision == channel.revision && version.digest != channel.manifest_sha256 {
+            bail!("a known revision has changed contents");
+        }
+    }
+    Ok(())
 }
 
 fn advance(state: &mut State, channel: Channel) {
@@ -464,6 +510,59 @@ fn finish(root: &Path, state: &mut State) -> Result<()> {
 pub(super) fn run(root: &Path, args: &[std::ffi::OsString]) -> Result<()> {
     let (root, _lease, state) = launch_state(root)?;
     run_child(Command::new(&args[0]), &args[1..], &root, &state)
+}
+
+#[cfg(windows)]
+pub(super) fn start_windows(
+    root: &Path,
+    fallback: &Path,
+    args: &[std::ffi::OsString],
+) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("windows-launcher.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot").context("missing SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let updater = std::env::current_exe()?;
+    loop {
+        let state = load(root)?;
+        let installed = installed(root, Role::Server, &state.current[&Role::Server])
+            .join(WINDOWS_LAUNCHER);
+        let script = if installed.is_file() {
+            &installed
+        } else {
+            fallback
+        };
+        let status = Command::new(&powershell)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(script)
+            .arg("-FollowUpdates")
+            .env("FUZUKUE_WINDOWS_UPDATER", &updater)
+            .args(args)
+            .status()?;
+        match status.code() {
+            Some(75) => continue, // The newly selected release may contain a newer supervisor.
+            Some(0) => return Ok(()),
+            _ => bail!("Windows supervisor exited with {status}"),
+        }
+    }
 }
 
 pub(super) fn launch_client(root: &Path, args: &[std::ffi::OsString]) -> Result<()> {

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[path = "../chat_ui.rs"]
 mod chat_ui;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]

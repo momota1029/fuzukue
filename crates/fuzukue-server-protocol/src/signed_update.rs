@@ -13,6 +13,7 @@ use std::{
 
 pub const SCHEMA: u32 = 1;
 pub const MAX_METADATA: u64 = 1024 * 1024;
+pub const WINDOWS_LAUNCHER: &str = "dogfood-windows.ps1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +162,9 @@ pub struct Release {
     pub revision: String,
     pub protocol: Protocol,
     pub artifacts: Vec<Artifact>,
+    // Older readers still see the same binary artifact set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_launcher: Option<Artifact>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -232,6 +236,18 @@ pub fn validate(manifest: &Release, platforms: &[Platform]) -> Result<()> {
     if expected != found {
         bail!("release is missing required artifacts or contains unexpected paths");
     }
+    if let Some(launcher) = &manifest.windows_launcher {
+        if !platforms.contains(&WINDOWS_X64)
+            || launcher.platform != WINDOWS_X64
+            || launcher.role != Role::Server
+            || launcher.file != WINDOWS_LAUNCHER
+            || !(1..=MAX_METADATA).contains(&launcher.size)
+            || launcher.sha256.len() != 64
+            || !launcher.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            bail!("invalid Windows launcher artifact");
+        }
+    }
     Ok(())
 }
 
@@ -281,6 +297,10 @@ pub fn read_metadata(input: impl Read) -> Result<Vec<u8>> {
 }
 
 impl Release {
+    pub fn files(&self) -> impl Iterator<Item = &Artifact> {
+        self.artifacts.iter().chain(self.windows_launcher.iter())
+    }
+
     pub fn client_artifact(&self, platform: Platform) -> Option<&Artifact> {
         self.artifacts
             .iter()

@@ -1,4 +1,4 @@
-use super::{revision, Role, LINUX_X64, WINDOWS_X64};
+use super::{revision, Role, LINUX_X64, WINDOWS_LAUNCHER, WINDOWS_X64};
 use axum::{
     body::Body,
     extract::{ConnectInfo, State},
@@ -46,7 +46,11 @@ fn published_path(path: &str) -> Option<&Path> {
             let platform = [LINUX_X64, WINDOWS_X64]
                 .into_iter()
                 .find(|p| p.name() == *platform)?;
-            if !platform.files(role).iter().any(|name| name == file) {
+            let names = platform.files(role);
+            let windows_launcher = platform == WINDOWS_X64
+                && role == Role::Server
+                && *file == WINDOWS_LAUNCHER;
+            if !names.iter().any(|name| name == file) && !windows_launcher {
                 return None;
             }
         }
@@ -113,6 +117,10 @@ mod tests {
         .is_some());
         assert!(published_path(&format!(
             "/releases/{rev}/artifacts/toryo/linux-x64/toryo-server"
+        ))
+        .is_some());
+        assert!(published_path(&format!(
+            "/releases/{rev}/artifacts/server/windows-x64/dogfood-windows.ps1"
         ))
         .is_some());
         for path in [

@@ -70,6 +70,7 @@ fn fixture(root: &Path, revision: &str, protocol: Protocol, platform: Platform) 
             revision: revision.into(),
             protocol,
             artifacts,
+            windows_launcher: None,
         },
     )
     .unwrap();
@@ -99,6 +100,22 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         let protocol = promoted_protocol(&repo, revision).unwrap();
         fixture(&linux, revision, protocol, LINUX_X64);
         fixture(&windows, revision, protocol, WINDOWS_X64);
+        if sequence == 2 {
+            let path = windows.join("manifest.json");
+            let mut package: Release = read_json(&path).unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let script = temp.path().join(WINDOWS_LAUNCHER);
+            fs::write(&script, "exit 0").unwrap();
+            package.windows_launcher = Some(package_file(
+                fs::File::open(&script).unwrap(),
+                &script,
+                &windows,
+                WINDOWS_X64,
+                Role::Server,
+                WINDOWS_LAUNCHER.into(),
+            ).unwrap());
+            write_json(&path, &package).unwrap();
+        }
         publish(
             &repo, &feed, &linux, &windows, "dogfood", sequence, &private,
         )
@@ -119,6 +136,7 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     envelope.signature = STANDARD.encode([0; 64]);
     write_json(&head, &envelope).unwrap();
     assert!(install::apply(&install_root, &feed, "dogfood", None).is_err());
+    assert!(install::check(&install_root, &feed, "dogfood").is_err());
     atomic_write(&head, &signed).unwrap();
 
     let remote = Protocol {
@@ -130,6 +148,8 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     let worker_lease = fs::File::options().read(true).write(true)
         .open(worker_root.join("installation.lock")).unwrap();
     worker_lease.lock_shared().unwrap();
+    assert!(install::check(&worker_root, &feed, "dogfood").unwrap());
+    assert_eq!(install::status(&worker_root).unwrap().sequence, 1);
     assert!(install::apply_apps(&apps_root, &feed, "dogfood", &[retained, remote]).is_err());
     assert!(install::apply_apps(&worker_root, &feed, "dogfood", &[retained]).is_err());
     install::apply_apps(&apps_root, &feed, "dogfood", &[retained, retained]).unwrap();
@@ -157,6 +177,25 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
 
     let channel = read_channel(&feed, "dogfood", &key).unwrap();
     let (release, relative) = read_release(&feed, &channel).unwrap();
+    let launcher = release.windows_launcher.as_ref().unwrap();
+    let launcher_path = launcher.path(&feed.join(&relative));
+    let windows_install = root.join("windows-install");
+    let installed_launcher = windows_install
+        .join("versions")
+        .join(&new)
+        .join("server")
+        .join(WINDOWS_LAUNCHER);
+    fs::write(&launcher_path, "exit 1").unwrap();
+    assert!(install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).is_err());
+    assert!(!installed_launcher.exists());
+    fs::write(&launcher_path, "exit 0").unwrap();
+    install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).unwrap();
+    assert_eq!(fs::read_to_string(&installed_launcher).unwrap(), "exit 0");
+    // An old updater may have already installed the binary set for this revision.
+    fs::remove_file(&installed_launcher).unwrap();
+    install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).unwrap();
+    assert_eq!(fs::read_to_string(installed_launcher).unwrap(), "exit 0");
+
     let platform = Platform::native().unwrap();
     let entry = release
         .artifacts
@@ -187,7 +226,9 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         .iter()
         .all(|c| c.current == new && c.previous.as_ref() == Some(&old)));
     assert_eq!(fs::read_dir(install_root.join("inbox")).unwrap().count(), 1);
+    assert!(!install::check(&install_root, &feed, "dogfood").unwrap());
     install::revert(&install_root, None).unwrap();
+    assert!(!install::check(&install_root, &feed, "dogfood").unwrap());
     install::apply(&install_root, &feed, "dogfood", None).unwrap();
     let status = install::status(&install_root).unwrap();
     assert_eq!(status.phase, Phase::Reverted);
