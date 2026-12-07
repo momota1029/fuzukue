@@ -119,6 +119,8 @@ push はユーザーの approval card/decision 後に server が toryo へ送る
 
 書き込み可能な server の Toryo project route で、変更のある job が `succeeded` を報告すると、server は結果を統合キューに送る。候補のテストには route の `test.argv` と `test.timeout`（ミリ秒）を使う。`integration_branch` は任意のローカル staging branch、`protected_paths` はリポジトリ相対のファイル名またはディレクトリ名の配列である。昇格先の `main` と staging branch は別の worktree を含めて checkout されていない状態で用意する。Toryo を再起動した場合、ワークスペースを開くと保留中の統合から再開する。
 
+`integration_checkout_branch` を設定した route は、登録ワークスペースのルートで checkout 中の指定ブランチだけを昇格先とする。job の base がその履歴にあり、ワークツリーが clean であることを検査し、隔離候補のテスト合格後に Git の fast-forward でブランチとワークツリーを更新する。`integration_branch` との併用はできない。Windows/WSL 自己更新の構成では、WSL の登録ブランチをこの方法で更新し、Windows Toryo にはリリースコーディネータが直接ビルドを投入する。
+
 front desk の `push` は workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。Git Watch の `push` も、server に接続できる場合は同じ承認経路に渡す。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
 
 

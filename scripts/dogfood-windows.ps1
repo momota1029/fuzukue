@@ -732,9 +732,26 @@ try {
         }
 
         $routes = @{}
+        if ($SelfUpdateToryo -and !$wslReady) {
+            throw 'The enrolled WSL source workspace is unavailable.'
+        }
         if ($wslReady) {
             $argv = ConvertTo-Json -InputObject @($wslReady.test.argv) -Compress
             $bridge = if ($wslReady.bridge) { $wslReady.bridge } else { "$WslState/bin/toryo-server" }
+            $checkoutSetting = ''
+            if ($SelfUpdateToryo) {
+                if (!$WslLocalWorkspace -or !$WslWorkspace) {
+                    throw 'Self-update requires the enrolled local WSL checkout.'
+                }
+                $enrollmentFile = ("\\wsl.localhost\$Distro" + $WslWorkspace.Replace('/', '\')) + '\target\self-update\enrolled-ref'
+                $enrolledRef = [IO.File]::ReadAllText($enrollmentFile).TrimEnd()
+                if ($enrolledRef.Length -le 'refs/heads/'.Length -or
+                    !$enrolledRef.StartsWith('refs/heads/', [StringComparison]::Ordinal)) {
+                    throw 'The WSL source checkout has no valid enrolled branch.'
+                }
+                $branch = ConvertTo-Json -InputObject $enrolledRef.Substring('refs/heads/'.Length) -Compress
+                $checkoutSetting = "integration_checkout_branch = $branch"
+            }
             $routes.wsl = @"
 [[toryo]]
 name = "wsl"
@@ -747,13 +764,16 @@ owner_key_file = '$wslShare\owner-key'
 project_workspace = "$($wslReady.workspace)"
 project_model = "$Model"
 writable = true
+$checkoutSetting
 
 [toryo.test]
 argv = $argv
 timeout = $($wslReady.test.timeout)
 "@
         }
-        if (Test-Path -LiteralPath $nativeId) {
+        # Self-update submits native release builds directly to Windows Toryo.
+        # The desk delegates project work only to the enrolled WSL source.
+        if (!$SelfUpdateToryo -and (Test-Path -LiteralPath $nativeId)) {
             $workspace = [IO.File]::ReadAllText($nativeId).Trim()
             $writable = (!$WindowsReadOnly).ToString().ToLowerInvariant()
             $routes.windows = @"

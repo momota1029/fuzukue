@@ -1,4 +1,4 @@
-//! Server-driven integration of immutable worker results into local main.
+//! Server-driven integration of immutable worker results into a local branch.
 use crate::git_result::{checked, oid};
 use crate::queue::{checked_out, materialize, tip};
 use crate::store::{JobEntry, WorkspaceEntry, sync_directory};
@@ -17,6 +17,9 @@ const MAIN: &str = "refs/heads/main";
 pub struct IntegrationConfig {
     pub test: Option<TestSpec>,
     pub branch: Option<String>,
+    /// Use only this branch, checked out at the registered workspace root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_branch: Option<String>,
     #[serde(default, with = "crate::paths::many")]
     pub protected_paths: Vec<PathBuf>,
 }
@@ -285,12 +288,24 @@ impl ToryoCore {
         let root = &ws.workspace.root;
         let directory = self.inner.store.job(entry);
         git::verify(root, &ws.identity)?;
+        let checkout = item.config.checkout_branch.as_ref().map(|branch| format!("refs/heads/{branch}"));
+        let target = checkout.as_deref().unwrap_or(MAIN);
         if let Some(trial) = &item.trial {
-            if tip(root, &item.marker(entry)).ok().as_ref() == Some(&trial.candidate)
-                && trial.test_log.is_some()
-            {
-                return self.finish_promotion(ws, &directory, item);
+            if trial.test_log.is_some() {
+                // A tested candidate on the checkout branch also proves a fast-forward
+                // completed if Toryo exited before saving the receipt.
+                let promoted = if checkout.is_some() {
+                    is_ancestor(root, &trial.candidate, &tip(root, target)?)?
+                } else {
+                    tip(root, &item.marker(entry)).ok().as_ref() == Some(&trial.candidate)
+                };
+                if promoted {
+                    return self.finish_promotion(ws, &directory, item);
+                }
             }
+        }
+        if checkout.is_some() && !checkout_is_clean(root, target)? {
+            return self.stop_for_checkout(item);
         }
         let bundle = item.report.bundle.as_ref().ok_or(Error::NotFound)?;
         verify_bundle(root, &directory.join("result.bundle"), bundle)?;
@@ -312,7 +327,15 @@ impl ToryoCore {
             .branch
             .as_ref()
             .map(|branch| format!("refs/heads/{branch}"));
-        let base = tip(root, MAIN)?;
+        let base = tip(root, target)?;
+        if checkout.is_some() && !is_ancestor(root, &bundle.base, &base)? {
+            item.finish(
+                IntegrationState::NeedsUser,
+                "needs_user",
+                "The job base is not in the configured checkout branch's history.",
+            );
+            return self.save_integration(item);
+        }
         let staging_base = staging
             .as_ref()
             .map(|reference| tip(root, reference))
@@ -392,7 +415,7 @@ impl ToryoCore {
             item.event(
                 "test_started",
                 None,
-                "Running the configured tests on the isolated main candidate.",
+                "Running the configured tests on the isolated integration candidate.",
             );
             self.save_integration(item)?;
             let (report, copy) = self.inner.test_tree(
@@ -457,6 +480,23 @@ impl ToryoCore {
         {
             return Ok(());
         }
+        if let Some(reference) = checkout.as_deref() {
+            if !checkout_is_clean(root, reference)? {
+                drop(rt);
+                return self.stop_for_checkout(item);
+            }
+            if tip(root, reference)? != trial.base {
+                return Err(Error::StaleVersion);
+            }
+            checked(git::command(root).args([
+                "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", &trial.candidate.0,
+            ]))?;
+            if tip(root, reference)? != trial.candidate {
+                return Err(Error::StaleVersion);
+            }
+            drop(rt);
+            return self.finish_promotion(ws, &directory, item);
+        }
         let mut refs = vec![(MAIN, &trial.base)];
         if let (Some(reference), Some(old)) = (staging.as_deref(), &trial.staging_base) {
             refs.push((reference, old));
@@ -495,6 +535,15 @@ impl ToryoCore {
         Ok(())
     }
 
+    fn stop_for_checkout(&self, item: &mut Integration) -> Result<(), Error> {
+        item.finish(
+            IntegrationState::NeedsUser,
+            "needs_user",
+            "The configured promotion branch must be checked out and clean at the workspace root.",
+        );
+        self.save_integration(item)
+    }
+
     fn finish_promotion(
         &self,
         ws: &WorkspaceEntry,
@@ -508,11 +557,14 @@ impl ToryoCore {
                 "Updated the configured integration branch.",
             );
         }
-        item.finish(
-            IntegrationState::Promoted,
-            "promoted",
-            "Promoted the tested commit to local main.",
-        );
+        let summary = match (&item.config.checkout_branch, &item.trial) {
+            (Some(branch), Some(trial)) => format!(
+                "Promoted tested commit {} to the workspace checkout ({branch}).",
+                trial.candidate.0
+            ),
+            _ => "Promoted the tested commit to local main.".into(),
+        };
+        item.finish(IntegrationState::Promoted, "promoted", &summary);
         self.save_integration(item)?;
         // A terminal checkpoint is authoritative even if cleanup needs a later retry.
         let _ = self.cleanup_bundle(ws, directory, item);
@@ -545,6 +597,20 @@ fn valid_config(root: &Path, config: &IntegrationConfig) -> bool {
             branch != "main"
                 && checked(git::command(root).args(["check-ref-format", &reference])).is_ok()
         })
+        && config.checkout_branch.as_deref().is_none_or(|branch| {
+            let reference = format!("refs/heads/{branch}");
+            config.branch.is_none()
+                && checked(git::command(root).args(["check-ref-format", &reference])).is_ok()
+        })
+}
+
+fn checkout_is_clean(root: &Path, target: &str) -> Result<bool, Error> {
+    let head = git::command(root).args(["symbolic-ref", "--quiet", "HEAD"]).output()?;
+    if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim_end() != target {
+        return Ok(false);
+    }
+    let status = checked(git::command(root).args(["status", "--porcelain", "--untracked-files=all"]))?;
+    Ok(status.stdout.is_empty())
 }
 
 fn digest(path: &Path) -> Result<String, Error> {
@@ -571,7 +637,7 @@ fn save_bundle(
     checked(
         git::command(root)
             .args(["bundle", "create"])
-            .arg(&temp)
+            .arg(git::command_path(&temp))
             .arg(&git.reference),
     )?;
     let bundle = ResultBundle {
@@ -596,12 +662,21 @@ fn verify_bundle(root: &Path, path: &Path, bundle: &ResultBundle) -> Result<(), 
     {
         return Err(Error::InvalidInput);
     }
-    checked(git::command(root).args(["bundle", "verify"]).arg(path))?;
-    let heads = checked(git::command(root).args(["bundle", "list-heads"]).arg(path))?;
+    let path = git::command_path(path);
+    checked(git::command(root).args(["bundle", "verify"]).arg(&path))?;
+    let heads = checked(git::command(root).args(["bundle", "list-heads"]).arg(&path))?;
     if heads.stdout != format!("{} {}\n", git.commit.0, git.reference).as_bytes() {
         return Err(Error::InvalidInput);
     }
     Ok(())
+}
+
+fn is_ancestor(root: &Path, base: &CommitId, commit: &CommitId) -> Result<bool, Error> {
+    match git::command(root).args(["merge-base", "--is-ancestor", &base.0, &commit.0]).status()?.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Unavailable),
+    }
 }
 
 fn merge(
@@ -610,16 +685,10 @@ fn merge(
     candidate: &CommitId,
     log: &Path,
 ) -> Result<Option<CommitId>, Error> {
-    let ancestor = |a: &CommitId, b: &CommitId| {
-        git::command(root)
-            .args(["merge-base", "--is-ancestor", &a.0, &b.0])
-            .output()
-            .map(|output| output.status.success())
-    };
-    if ancestor(base, candidate)? {
+    if is_ancestor(root, base, candidate)? {
         return Ok(Some(candidate.clone()));
     }
-    if ancestor(candidate, base)? {
+    if is_ancestor(root, candidate, base)? {
         return Ok(Some(base.clone()));
     }
     let output = git::command(root)
@@ -652,10 +721,6 @@ fn merge(
         return Err(Error::InvalidRoot);
     }
     oid(git::command(root).args([
-        "-c",
-        "user.name=Toryo",
-        "-c",
-        "user.email=toryo@localhost",
         "commit-tree",
         tree,
         "-p",
@@ -750,4 +815,36 @@ fn cleanup(ws: &WorkspaceEntry, directory: &Path, item: &Integration) -> Result<
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn result_bundle_round_trips_from_a_canonical_job_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        // Canonicalizing the directory produces an extended-length path on Windows.
+        let directory = temp.path().canonicalize().unwrap();
+        let root = directory.join("repo");
+        fs::create_dir(&root).unwrap();
+        checked(git::command(&root).args(["init", "-q", "-b", "dogfood"])).unwrap();
+        let commit = |message: &str| {
+            checked(git::command(&root).args([
+                "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", message,
+            ])).unwrap();
+            tip(&root, "refs/heads/dogfood").unwrap()
+        };
+        let base = commit("base");
+        let result = commit("result");
+        let reference = "refs/toryo/jobs/job-fixture/agent-fixture";
+        checked(git::command(&root).args(["update-ref", reference, &result.0])).unwrap();
+        let git = GitResult { commit: result, reference: reference.into(), changed_paths: vec![] };
+        let mut bundle = save_bundle(&root, &directory, git, base).unwrap();
+        let path = directory.join("result.bundle");
+        verify_bundle(&root, &path, &bundle).unwrap();
+        bundle.base = bundle.git.commit.clone();
+        assert_eq!(verify_bundle(&root, &path, &bundle), Err(Error::InvalidInput));
+    }
 }

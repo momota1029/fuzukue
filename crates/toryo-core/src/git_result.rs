@@ -43,17 +43,10 @@ pub(crate) fn publish(
     let paths = private.path().join("paths");
     let input_tree = tree(workspace, entry, &input, &input_index, &paths)?;
     let tree = tree(workspace, entry, &output, &output_index, &paths)?;
-    let git = || git::command_with_index(&output, &workspace.identity.common, &output_index);
+    let git = || git::command(root);
     let changed = input_tree != tree;
     let mut commit = git();
-    commit.args([
-        "-c",
-        "user.name=Toryo",
-        "-c",
-        "user.email=toryo@localhost",
-        "commit-tree",
-        &tree,
-    ]);
+    commit.args(["commit-tree", &tree]);
     if let Some(parent) = parent {
         commit.args(["-p", &parent.0]);
     }

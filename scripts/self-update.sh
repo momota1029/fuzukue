@@ -67,8 +67,13 @@ if [[ ${1:-} == --coordinator ]]; then
     exit "$exit_code"
 fi
 
+required=
+if [[ ${1:-} == --require-commit && $# == 2 && $2 =~ ^[a-f0-9]{40}$ ]]; then
+    required=$2
+    shift 2
+fi
 if (( $# > 1 )) || [[ -n ${1:-} && $1 != --wait ]]; then
-    echo 'Usage: scripts/self-update.sh [--status [RUN]]' >&2
+    echo 'Usage: scripts/self-update.sh [--require-commit SHA | --status [RUN] | --wait]' >&2
     exit 2
 fi
 recorded=$(<"$enrolled/enrolled-ref")
@@ -83,6 +88,10 @@ if [[ -n $dirty ]]; then
     exit 1
 fi
 commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
+if [[ -n $required ]] && ! git -C "$repo" merge-base --is-ancestor "$required" "$commit"; then
+    echo "Required commit $required is not integrated in the enrolled checkout at $commit." >&2
+    exit 1
+fi
 if [[ ${1:-} == --wait ]]; then
     exec "$tool" build "$config" "$commit"
 fi

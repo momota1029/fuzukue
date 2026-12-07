@@ -1552,6 +1552,69 @@ async fn integration_failed_tests_keep_bundle_and_leave_main_unchanged() {
     exercise_managed_integration(RunOutcome::Exit(1), IntegrationState::TestsFailed).await;
 }
 
+#[tokio::test]
+async fn integration_updates_only_the_enrolled_checkout_with_the_configured_author() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let management = temp.path().join("management");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "-M", "main"]);
+    super::git(&root, &["switch", "-c", "integration/dogfood"]);
+    let main = git_text(&root, &["rev-parse", "main"]);
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "report integration result".into();
+    let job = session.submit_agent("enrolled-result".into(), input.clone()).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+    let later = session.submit_agent("enrolled-dirty-result".into(), input).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(later.clone())).await.unwrap().unwrap();
+    let config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        checkout_branch: Some("integration/dogfood".into()),
+        ..IntegrationConfig::default()
+    };
+    let publication = core.agent_git_result(&owner(), &job).unwrap();
+    assert_eq!(git_text(&root, &["show", "-s", "--format=%an <%ae>", &publication.commit.0]), "Toryo Test <test@example.test>");
+
+    // Advance the enrolled branch before integration to exercise the merge commit as well.
+    fs::write(root.join("source.txt"), "enrolled change").unwrap();
+    super::git(&root, &["commit", "-qam", "advance enrolled"]);
+    core.close_workspace(&owner(), &"close-enrolled".into(), &ws).unwrap();
+    assert_eq!(core.integration(&owner(), &job, config.clone(), 0).unwrap().state, IntegrationState::Pending);
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&management);
+    open(&core, &ws, "reopen-enrolled");
+    let build = builds.recv_timeout(WAIT).unwrap();
+    assert_eq!(build.input, "enrolled change");
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let done = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(done.state, IntegrationState::Promoted);
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), main);
+    assert_eq!(git_text(&root, &["symbolic-ref", "--short", "HEAD"]), "integration/dogfood");
+    assert_eq!(git_text(&root, &["status", "--porcelain"]), "");
+    assert_eq!(git_text(&root, &["show", "-s", "--format=%an <%ae>", "HEAD"]), "Toryo Test <test@example.test>");
+    assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
+
+    let enrolled = git_text(&root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("source.txt"), "uncommitted edit").unwrap();
+    let stopped = wait_for_integration(&core, &later, &config, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(stopped.state, IntegrationState::NeedsUser);
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), enrolled);
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), main);
+    assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "uncommitted edit");
+    assert!(builds.try_recv().is_err());
+    core.shutdown().unwrap();
+}
+
+fn git_text(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim_end().to_owned()
+}
+
 async fn exercise_managed_integration(test_result: RunOutcome, expected: IntegrationState) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("workspace");
@@ -1575,6 +1638,7 @@ async fn exercise_managed_integration(test_result: RunOutcome, expected: Integra
     let config = IntegrationConfig {
         test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
         branch: Some("staging".into()),
+        checkout_branch: None,
         protected_paths: vec![],
     };
     let protected = IntegrationConfig { protected_paths: vec!["candidate.txt".into()], ..config.clone() };

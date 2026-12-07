@@ -39,20 +39,11 @@ fn git(root: &Path, args: &[&str]) {
 fn repo(root: &Path) {
     fs::create_dir(root).unwrap();
     git(root, &["init", "-q"]);
+    git(root, &["config", "user.name", "Toryo Test"]);
+    git(root, &["config", "user.email", "test@example.test"]);
     fs::write(root.join("source.txt"), "original").unwrap();
     git(root, &["add", "source.txt"]);
-    git(
-        root,
-        &[
-            "-c",
-            "user.name=Toryo Test",
-            "-c",
-            "user.email=test@example.test",
-            "commit",
-            "-qm",
-            "initial",
-        ],
-    );
+    git(root, &["commit", "-qm", "initial"]);
 }
 
 fn owner() -> ActorId {

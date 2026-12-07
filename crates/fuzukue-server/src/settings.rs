@@ -127,6 +127,7 @@ pub struct Toryo {
     pub writable: bool,
     pub test: Option<ProjectTest>,
     pub integration_branch: Option<String>,
+    pub integration_checkout_branch: Option<String>,
     #[serde(default)]
     pub protected_paths: Vec<PathBuf>,
 }
@@ -256,7 +257,7 @@ impl Settings {
             _desk_workspace: None, _desk_snapshot: None, project_workspace: environment.project.clone(),
             project_model: environment.model.clone(), project_adapter: None, project_effort: None,
             project_skills: None, allow_network: false, writable: true, test: None,
-            integration_branch: None, protected_paths: Vec::new(),
+            integration_branch: None, integration_checkout_branch: None, protected_paths: Vec::new(),
         })
     }
 

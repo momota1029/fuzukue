@@ -205,7 +205,9 @@ This personal skill applies to this user's enrolled fuzukue installation. For an
 
 Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
 
-Run the command in this desk turn with its normal permissions. The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout. If the changes the user expects are uncommitted, unverified, or still in a separate work copy, say which condition blocks the update and stop. Before running, check that any changes being discussed have actually been integrated and verified. Keep the user's checkout and commits as they are.
+The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout.
+
+__WORKFLOW__
 
 Reply after the launch command returns. Report the run ID and both Toryo job IDs. Say when the command returned an existing run. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
 
@@ -220,6 +222,7 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
     $skill = $skill.Replace('__GIT_BASH__', $gitBash.Replace('\', '/').Replace("'", "''")).Replace('__GIT_WSL__', $wslBashPath)
     $skill = $skill.Replace('__DISTRO__', $Distro).Replace('__USER__', $WslUser).Replace('__REPOSITORY__', $Repository)
     $skill = $skill.Replace('__TRIGGER__', $trigger).Replace('__UPDATE_BUTTON__', $updateButton)
+    $skill = $skill.Replace('__WORKFLOW__', [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'self-update-workflow.md')).TrimEnd())
     foreach ($directory in 'skills\fuzukue-local-self-update', '.agents\skills\fuzukue-local-self-update') {
         $location = Join-Path (Join-Path $root 'server') $directory
         $null = New-Item -ItemType Directory -Force -Path $location
