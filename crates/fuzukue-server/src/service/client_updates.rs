@@ -22,13 +22,14 @@ impl Feed {
     pub(super) fn configured(settings: &super::Settings) -> Option<Self> {
         settings.client_update.clone().or_else(|| {
             let install = PathBuf::from(std::env::var_os("FUZUKUE_UPDATE_INSTALL")?);
-            let feed = std::env::var_os("FUZUKUE_DOGFOOD_FEED")
+            let feed = std::env::var_os("FUZUKUE_UPDATE_FEED")
+                .or_else(|| std::env::var_os("FUZUKUE_DOGFOOD_FEED"))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| install.with_file_name("update-feed"));
             Some(Self {
                 feed,
                 trusted_public_key: install.join("trusted-public-key"),
-                channel: "dogfood".into(),
+                channel: std::env::var("FUZUKUE_UPDATE_CHANNEL").unwrap_or_else(|_| "dogfood".into()),
             })
         })
     }
@@ -44,6 +45,10 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    pub(super) fn has_sequence(&self, sequence: u64) -> bool {
+        self.release.borrow().as_ref().is_some_and(|release| release.sequence() == sequence)
+    }
+
     fn publish(&self, release: ClientRelease) {
         self.release.send_if_modified(|current| {
             if current

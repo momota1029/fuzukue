@@ -19,7 +19,7 @@ use tokio::{
 #[derive(Clone)]
 pub(super) struct Operator {
     root: PathBuf,
-    address: SocketAddr,
+    address: Option<SocketAddr>,
 }
 
 impl Operator {
@@ -32,12 +32,15 @@ impl Operator {
             root.is_absolute(),
             "The Dogfood operator root must be absolute"
         );
-        let address: SocketAddr = std::env::var("FUZUKUE_DOGFOOD_OPERATOR_ADDRESS")?.parse()?;
-        anyhow::ensure!(
-            address.port() != 0
-                && (address.ip().is_loopback() || operator::is_tailscale(address.ip())),
-            "The Dogfood operator needs a loopback or Tailscale address with a fixed port"
-        );
+        let address: Option<SocketAddr> = std::env::var("FUZUKUE_DOGFOOD_OPERATOR_ADDRESS")
+            .ok().map(|address| address.parse()).transpose()?;
+        if let Some(address) = address {
+            anyhow::ensure!(
+                address.port() != 0
+                    && (address.ip().is_loopback() || operator::is_tailscale(address.ip())),
+                "The Dogfood operator needs a loopback or Tailscale address with a fixed port"
+            );
+        }
         Ok(Some(Self { root, address }))
     }
 
@@ -45,7 +48,33 @@ impl Operator {
         self.root.join(operator::REQUEST_FILE).is_file()
     }
 
-    fn request(&self, request: Request) -> Result<State> {
+    pub(super) fn apply(&self, sequence: u64) -> Result<State> {
+        use std::io::Write as _;
+        anyhow::ensure!(!self.root.join(operator::STARTUP_FILE).is_file(),
+            "The managed installation is already restarting");
+        if let Some(install) = std::env::var_os("FUZUKUE_UPDATE_INSTALL") {
+            let installed = toryo_core::update_channel::status(std::path::Path::new(&install))?;
+            if installed.sequence == sequence {
+                use fuzukue_server_protocol::update::Phase;
+                anyhow::ensure!(matches!(installed.phase, Phase::Ready | Phase::Busy),
+                    "The selected release was reverted or could not be started");
+                return Ok(State::Completed);
+            }
+            anyhow::ensure!(installed.sequence < sequence, "The selected release is older than the installation");
+        }
+        let path = self.root.join(operator::REQUEST_FILE);
+        let mut request = tempfile::NamedTempFile::new_in(&self.root)?;
+        write!(request, "{sequence}")?;
+        request.as_file().sync_all()?;
+        match request.persist_noclobber(&path) {
+            Ok(_) => Ok(State::WaitingForIdle),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists
+                && fs::read_to_string(path)?.parse().ok() == Some(sequence) => Ok(State::WaitingForIdle),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn request(&self, request: Request) -> Result<State> {
         if matches!(request, Request::ApplyUpdate) {
             let path = self.root.join(operator::REQUEST_FILE);
             match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -55,7 +84,7 @@ impl Operator {
             }
             return Ok(State::WaitingForIdle);
         }
-        if self.pending() {
+        if self.pending() || self.root.join(operator::STARTUP_FILE).is_file() {
             return Ok(State::WaitingForIdle);
         }
         match fs::read(self.root.join(operator::RESULT_FILE)) {
@@ -66,13 +95,14 @@ impl Operator {
     }
 
     pub(super) async fn serve(self, requests: Arc<RwLock<bool>>) {
-        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, self.address.port()));
-        if self.address == loopback {
+        let Some(address) = self.address else { return };
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, address.port()));
+        if address == loopback {
             self.listen(loopback, &requests).await;
         } else {
             tokio::join!(
                 self.listen(loopback, &requests),
-                self.listen(self.address, &requests)
+                self.listen(address, &requests)
             );
         }
     }
@@ -175,7 +205,7 @@ mod tests {
         let address = listener.local_addr()?;
         let operator = Operator {
             root: root.path().into(),
-            address,
+            address: Some(address),
         };
         let handler = operator.clone();
         let requests = Arc::new(RwLock::new(false));

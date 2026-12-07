@@ -275,6 +275,9 @@ fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Resul
     Ok(channel)
 }
 
+#[cfg(target_os = "linux")]
+pub(super) use supervisor::supervise;
+
 pub(super) fn apply(
     root: &Path,
     feed: &Path,
@@ -307,7 +310,9 @@ fn apply_roles(
 ) -> Result<()> {
     let _lock = exclusive(root)?;
     let mut state = load(root)?;
-    let result = apply_locked(root, feed, name, peers, roles, &mut state);
+    let expected = std::env::var("FUZUKUE_UPDATE_EXPECT_SEQUENCE")
+        .ok().map(|value| value.parse()).transpose()?;
+    let result = apply_locked(root, feed, name, peers, roles, &mut state, expected);
     record_failure(root, result)
 }
 
@@ -318,11 +323,14 @@ fn apply_locked(
     peers: &[(Role, Protocol)],
     roles: &[Role],
     state: &mut State,
+    expected: Option<u64>,
 ) -> Result<()> {
     if state.channel != name {
         bail!("installation is pinned to the {} channel", state.channel);
     }
     if let Some(transaction) = &state.transaction {
+        ensure!(expected.is_none_or(|sequence| state.sequence == sequence),
+            "the interrupted transaction has a different sequence");
         match transaction.kind {
             Change::Apply => {
                 ensure!(transaction.order.iter().all(|role| roles.contains(role)),
@@ -334,6 +342,8 @@ fn apply_locked(
         }
     }
     let channel = checked_channel(root, feed, name, state)?;
+    ensure!(expected.is_none_or(|sequence| channel.sequence == sequence),
+        "the signed channel no longer offers the selected sequence");
     if channel.sequence == state.sequence {
         if state.held.as_ref() == Some(&channel.revision)
             || roles.iter().all(|role| state.current[role].revision == channel.revision)
@@ -627,7 +637,17 @@ fn run_child(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    command.args(args).env("FUZUKUE_UPDATE_INSTALL", root);
+    command.args(args);
+    managed_environment(&mut command, root, state);
+    let status = command.status()?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
+fn managed_environment(command: &mut Command, root: &Path, state: &State) {
+    command.env("FUZUKUE_UPDATE_INSTALL", root);
     for (role, variable) in [
         (Role::Toryo, "FUZUKUE_UPDATE_TORYO_DIR"),
         (Role::Server, "FUZUKUE_UPDATE_SERVER_DIR"),
@@ -635,12 +655,10 @@ fn run_child(
     ] {
         command.env(variable, installed(root, role, &state.current[&role]));
     }
-    let status = command.status()?;
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
-    }
-    Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod supervisor;
 
 pub(super) fn status(root: &Path) -> Result<Status> {
     let state = load(root)?;

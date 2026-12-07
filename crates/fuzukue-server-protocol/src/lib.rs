@@ -276,6 +276,8 @@ pub enum Request {
     WatchConversationAlerts,
     WatchClientUpdates { client: update::ClientIdentity },
     FetchClientUpdate { platform: signed_update::Platform, sequence: u64 },
+    ApplyManagedUpdate { sequence: u64 },
+    ManagedUpdateStatus,
     PostMessage {
         thread_id: String,
         client_request_id: String,
@@ -650,6 +652,7 @@ pub enum Response {
     ConversationAlertsReady,
     ClientUpdatesReady { update: Option<update::ClientUpdate> },
     UpdateAvailable { update: update::ClientUpdate },
+    ManagedUpdate { state: update::operator::State },
     ClientUpdateMetadata { metadata: update::ClientUpdateMetadata },
     ClientUpdateChunk { data: String },
     ClientUpdateComplete,

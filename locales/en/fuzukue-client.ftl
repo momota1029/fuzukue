@@ -226,7 +226,8 @@ fuzukue-client-worker-fields-required = Fill in all worker setup fields.
 
 fuzukue-client-update-available = Client update available
 fuzukue-client-update-version = Sequence { $sequence } · { $revision }
-fuzukue-client-update-apply = Update and restart
+fuzukue-client-update-apply = Restart and update
+fuzukue-client-update-waiting = Waiting for running jobs before restarting
 fuzukue-client-update-dismiss = Dismiss
 fuzukue-client-update-downloading = Downloading and verifying the client update…
 fuzukue-client-update-error = Could not update the client

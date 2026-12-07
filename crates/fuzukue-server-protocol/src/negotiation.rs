@@ -6,6 +6,7 @@ use std::{sync::OnceLock, time::SystemTime};
 pub const LEGACY: u32 = 1;
 pub const CURRENT: u32 = 3;
 pub const CLIENT_PUSH_UPDATE: &str = "client_push_update";
+pub const MANAGED_UPDATE: &str = "managed_update";
 pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";

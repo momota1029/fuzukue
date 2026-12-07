@@ -59,14 +59,22 @@ $updateToryo = if ($FollowUpdates -and $env:FUZUKUE_WINDOWS_UPDATER) {
 } else {
     Join-Path $root 'update-bootstrap\toryo.exe'
 }
-$supervised = $RemoteUpdate -or $FollowUpdates
 $workerInstall = Join-Path $root 'toryo-install'
 $updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) { $env:FUZUKUE_DOGFOOD_FEED } else { Join-Path $root 'update-feed' }
 $managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
+$supervised = $RemoteUpdate -or $FollowUpdates -or $managed
+$updateChannel = if ($managed) {
+    (Get-Content -LiteralPath (Join-Path $updateInstall 'state.json') -Raw | ConvertFrom-Json).channel
+} else { 'dogfood' }
 $updateWslArgs = @('--distribution', $Distro, '--user', $WslUser, '--exec',
     'bash', $WslScript, '--state', $WslState)
 if ($WslWorkspace) { $updateWslArgs += @('--workspace', $WslWorkspace) }
-if ($updateFeed -match '^https?://') { $updateWslArgs += @('--update-feed', $updateFeed) }
+$updateWslArgs += @('--channel', $updateChannel)
+if ($env:FUZUKUE_UPDATE_WSL_FEED) {
+    $updateWslArgs += @('--update-feed', $env:FUZUKUE_UPDATE_WSL_FEED)
+} elseif ($updateFeed -match '^(https?://|github:)') {
+    $updateWslArgs += @('--update-feed', $updateFeed)
+}
 
 $defaultRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 $approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $defaultRoot)
@@ -86,6 +94,8 @@ $nativeDrain = Join-Path $root 'drain-toryo'
 $remoteRequest = Join-Path $root 'remote-update.request'
 $remoteResult = Join-Path $root 'remote-update-result.json'
 $remoteLog = Join-Path $root 'remote-update.log'
+$startupFile = Join-Path $root 'update-startup.json'
+$clientReady = Join-Path $root 'update-client-ready'
 $repo = Join-Path $root 'workspace-windows'
 $nativeState = Join-Path $root 'windows'
 $management = Join-Path $nativeState 'toryo'
@@ -270,7 +280,7 @@ function Invoke-ManagedDogfoodUpdate {
     if (!$step.Succeeded) { return $step.Failure }
     if ($KeepToryo) {
         $protocols = @(Get-RetainedToryoProtocols)
-        $step = Invoke-UpdateCommand $updateToryo (@('update', 'apply-apps', $updateInstall, $updateFeed, 'dogfood') + $protocols)
+        $step = Invoke-UpdateCommand $updateToryo (@('update', 'apply-apps', $updateInstall, $updateFeed, $updateChannel) + $protocols)
         if (!$step.Succeeded) { return $step.Failure }
         return 'completed'
     }
@@ -282,14 +292,18 @@ function Invoke-ManagedDogfoodUpdate {
     if (!$step.Succeeded) { return $step.Failure }
     $serverProtocol = @($step.Output -match '^\d+:\d+:\d+$')
     if ($serverProtocol.Count -ne 1) { return 'failed' }
-    $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('update', $serverProtocol[0]))
+    $wslUpdate = @($updateWslArgs)
+    if ($env:FUZUKUE_UPDATE_EXPECT_SEQUENCE) {
+        $wslUpdate += @('--expect-sequence', $env:FUZUKUE_UPDATE_EXPECT_SEQUENCE)
+    }
+    $step = Invoke-UpdateCommand 'wsl.exe' ($wslUpdate + @('update', $serverProtocol[0]))
     if (!$step.Succeeded) { return $step.Failure }
     $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('protocol'))
     if (!$step.Succeeded) { return $step.Failure }
     $workerProtocol = @($step.Output -match '^\d+:\d+:\d+$')
     if ($workerProtocol.Count -ne 1) { return 'failed' }
     $step = Invoke-UpdateCommand $updateToryo @('update', 'apply', $updateInstall, $updateFeed,
-        'dogfood', 'server', $workerProtocol[0])
+        $updateChannel, 'server', $workerProtocol[0])
     if (!$step.Succeeded) { return $step.Failure }
     'completed'
 }
@@ -315,16 +329,26 @@ function Complete-RemoteUpdate([string]$Result) {
     } else {
         [IO.File]::Move($temporary, $remoteResult)
     }
-    Remove-Item -LiteralPath $remoteRequest
+    foreach ($path in $remoteRequest, $startupFile) {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+    }
 }
 
-function Test-ManagedUpdateAvailable {
-    $step = Invoke-UpdateCommand $updateToryo @('update', 'check', $updateInstall, $updateFeed, 'dogfood')
-    $step.Succeeded -and ($step.Output -contains 'available')
-}
-
-function Get-ManagedServerRevision {
-    (Get-Json (Join-Path $updateInstall 'state.json')).current.server.revision
+function Undo-SupervisedUpdate([uint64]$Sequence) {
+    $windows = Get-Json (Join-Path $updateInstall 'state.json')
+    $workerProtocol = Get-ToryoProtocol 'wsl.exe' ($updateWslArgs + @('protocol'))
+    if ($windows.sequence -eq $Sequence -and $windows.held -ne $windows.channel_revision) {
+        $step = Invoke-UpdateCommand $updateToryo @('update', 'revert', $updateInstall, 'server', $workerProtocol)
+        if (!$step.Succeeded) { throw 'Could not restore the Windows installation.' }
+    }
+    $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('status'))
+    if (!$step.Succeeded) { throw 'Could not read the WSL installation status.' }
+    $wsl = ($step.Output -join "`n") | ConvertFrom-Json
+    if ($wsl.sequence -eq $Sequence -and $wsl.phase -ne 'reverted') {
+        $serverProtocol = Get-ToryoProtocol $updateToryo @('update', 'protocol', $updateInstall, 'server')
+        $step = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('revert', $serverProtocol))
+        if (!$step.Succeeded) { throw 'Could not restore the WSL installation.' }
+    }
 }
 
 function Invoke-SupervisedUpdate {
@@ -354,6 +378,11 @@ function Invoke-RemoteManagedSession([string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = $null
     $powerShell = Join-Path $PSHOME 'powershell.exe'
+    $revision = (Get-Json (Join-Path $updateInstall 'state.json')).current.server.revision
+    $installedScript = Join-Path $updateInstall "versions\$revision\server\dogfood-windows.ps1"
+    if (Test-Path -LiteralPath $installedScript -PathType Leaf) {
+        $Arguments[[Array]::IndexOf($Arguments, '-File') + 1] = $installedScript
+    }
     & $updateToryo update run $updateInstall $powerShell @Arguments 2>&1 | ForEach-Object {
         Add-Content -LiteralPath $remoteLog -Value $_.ToString() -ErrorAction Stop
     }
@@ -412,13 +441,15 @@ if ($RemoteUpdate -and $Action -eq 'Start') {
         throw 'The remote update address must be a loopback or Tailscale address.'
     }
     if ($RemoteUpdatePort -eq $Port) { throw 'The remote update port must differ from the server port.' }
-    if ($RemoteUpdateChild) {
-        if (!$RemoteToryoOwner) {
-            $env:FUZUKUE_DOGFOOD_OPERATOR_ROOT = $root
-            $env:FUZUKUE_DOGFOOD_OPERATOR_ADDRESS = [Net.IPEndPoint]::new($operatorAddress, $RemoteUpdatePort).ToString()
-            if ($KeepToryo) { $env:FUZUKUE_DOGFOOD_KEEP_TORYO = '1' }
-        }
+    if ($RemoteUpdateChild -and !$RemoteToryoOwner) {
+        $env:FUZUKUE_DOGFOOD_OPERATOR_ADDRESS = [Net.IPEndPoint]::new($operatorAddress, $RemoteUpdatePort).ToString()
+        if ($KeepToryo) { $env:FUZUKUE_DOGFOOD_KEEP_TORYO = '1' }
     }
+}
+if ($RemoteUpdateChild -and !$RemoteToryoOwner) {
+    $env:FUZUKUE_DOGFOOD_OPERATOR_ROOT = $root
+    $env:FUZUKUE_UPDATE_FEED = $updateFeed
+    $env:FUZUKUE_UPDATE_CHANNEL = $updateChannel
 }
 if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
     if ($env:FUZUKUE_UPDATE_INSTALL) { throw 'Start the supervisor outside the update lease.' }
@@ -429,22 +460,22 @@ if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
             throw 'A previous Dogfood child is still running. Use -Action Stop before starting again.'
         }
         if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
-        if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'interrupted' }
+        if (Test-Path -LiteralPath $remoteRequest) {
+            if (Test-Path -LiteralPath $startupFile) { Undo-SupervisedUpdate (Get-Json $startupFile) }
+            Complete-RemoteUpdate 'interrupted'
+        }
         $arguments = @(Get-ManagedLaunchArguments) + '-RemoteUpdateChild'
         if ($KeepToryo -and !(Start-IndependentToryo $arguments)) { return }
-        $revision = if ($FollowUpdates) { Get-ManagedServerRevision }
-        if ($FollowUpdates -and (Test-ManagedUpdateAvailable)) {
-            $result = Invoke-SupervisedUpdate
-            Add-Content -LiteralPath $remoteLog -Value $result
-            if (!(Test-Path -LiteralPath $stopPath) -and (Get-ManagedServerRevision) -ne $revision) {
-                exit 75
-            }
-        }
         while (!(Test-Path -LiteralPath $stopPath)) {
             Wait-ForListenAddress
             if (Test-Path -LiteralPath $stopPath) { break }
             $exitCode = Invoke-RemoteManagedSession $arguments
             $stopped = Test-Path -LiteralPath $stopPath
+            if ((Test-Path -LiteralPath $startupFile) -and !$stopped) {
+                Undo-SupervisedUpdate (Get-Json $startupFile)
+                Complete-RemoteUpdate 'failed'
+                continue
+            }
             if (!$stopped -and $exitCode -ne 0) {
                 if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'failed' }
                 throw "Managed Dogfood exited ($exitCode). See $remoteLog"
@@ -454,9 +485,23 @@ if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
                 Complete-RemoteUpdate 'interrupted'
                 break
             }
-            Complete-RemoteUpdate (Invoke-SupervisedUpdate)
-            if ($FollowUpdates -and !(Test-Path -LiteralPath $stopPath) -and (Get-ManagedServerRevision) -ne $revision) {
-                exit 75
+            $selected = [IO.File]::ReadAllText($remoteRequest).Trim()
+            if (!$selected) {
+                Complete-RemoteUpdate (Invoke-SupervisedUpdate)
+                continue
+            }
+            [IO.File]::WriteAllText($startupFile, $selected, $encoding)
+            $env:FUZUKUE_UPDATE_EXPECT_SEQUENCE = $selected
+            try {
+                $result = Invoke-SupervisedUpdate
+            } finally {
+                Remove-Item Env:FUZUKUE_UPDATE_EXPECT_SEQUENCE -ErrorAction SilentlyContinue
+            }
+            if ($result -eq 'completed') {
+                Remove-Item -LiteralPath $remoteRequest
+            } else {
+                Undo-SupervisedUpdate ([uint64]$selected)
+                Complete-RemoteUpdate $result
             }
         }
     } finally {
@@ -763,14 +808,32 @@ approval_mode = "approve"
     if ($EnableGitWatch) {
         $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --address {1}:{2}' -f $watchState, $listenAddress, $port) git-watch $root
     }
-    if (!$NoClient) { $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root }
+    if (!$NoClient) {
+        if ($managed) { $env:FUZUKUE_MANAGED_CLIENT = '1' }
+        if (Test-Path -LiteralPath $clientReady) { Remove-Item -LiteralPath $clientReady }
+        $env:FUZUKUE_CLIENT_UPDATE_READY = $clientReady
+        $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root
+    }
+    if (Test-Path -LiteralPath $startupFile) {
+        if (!$native -or $native.HasExited -or !$wsl -or $wsl.HasExited -or !$wslReady -or $wslReady.run -ne $run) {
+            throw 'The updated Toryo services did not become ready.'
+        }
+        if (!$NoClient) {
+            $expected = (Get-Json (Join-Path $updateInstall 'state.json')).current.client.revision
+            for ($i = 0; ; $i++) {
+                if ($client.HasExited -or $server.HasExited -or $i -ge 180) { throw 'The updated client did not connect.' }
+                if ((Test-Path -LiteralPath $clientReady) -and [IO.File]::ReadAllText($clientReady) -ceq $expected) { break }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        Complete-RemoteUpdate 'completed'
+    }
     if ($KeepToryo) {
         Write-Host "fuzukue dogfood is running on ${listenAddress}:$port."
     } else {
         Write-Host "fuzukue dogfood is running on ${listenAddress}:$port (default workspace: $default)."
     }
     $draining = $false
-    $updateClock = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path -LiteralPath $stopPath)) {
         if ($server.HasExited) {
             if ($draining -or ($RemoteUpdateChild -and (Test-Path -LiteralPath $remoteRequest))) {
@@ -779,14 +842,6 @@ approval_mode = "approve"
                 break
             }
             throw "fuzukue-server exited. See $root\server.err"
-        }
-        if ($FollowUpdates -and !$draining -and $updateClock.Elapsed.TotalSeconds -ge 60) {
-            $updateClock.Restart()
-            if (Test-ManagedUpdateAvailable) {
-                $null = New-Item -ItemType File -Force -Path $remoteRequest
-                if (!$RemoteUpdate) { $null = New-Item -ItemType File -Force -Path $serverDrain }
-                $draining = $true
-            }
         }
         if ($managed -and $client -and $client.HasExited -and !$draining) {
             Write-Host 'Dogfood is waiting for work to finish before stopping.'

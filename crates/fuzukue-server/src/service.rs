@@ -313,6 +313,8 @@ impl Server {
         let mut durable_replay = false;
         let mut update_status = false;
         let mut client_push = false;
+        let mut managed_update = false;
+        let operator = operator::Operator::configured()?;
         let mut negotiated_documents = None;
         loop {
             let mut frame = Vec::new();
@@ -354,7 +356,7 @@ impl Server {
             }
             match request {
                 Ok(Request::Hello { offer }) if can_negotiate => {
-                    let local = Hello::local(&[
+                    let mut capabilities = vec![
                         negotiation::DOCUMENT_EVENTS,
                         negotiation::DURABLE_REPLAY,
                         negotiation::UPDATE_STATUS,
@@ -362,13 +364,17 @@ impl Server {
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
-                    ]);
-                    let Some(ack) = local.negotiate(&offer) else {
+                    ];
+                    if operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
+                        capabilities.push(negotiation::MANAGED_UPDATE);
+                    }
+                    let Some(ack) = Hello::local(&capabilities).negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
                     };
                     durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
                     update_status = ack.supports(negotiation::UPDATE_STATUS);
                     client_push = ack.version >= 3 && ack.supports(negotiation::CLIENT_PUSH_UPDATE);
+                    managed_update = client_push && ack.supports(negotiation::MANAGED_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
@@ -383,6 +389,29 @@ impl Server {
                 }
                 Ok(Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }) => {
                     send(&mut output, error("unsupported_capability", "Negotiate client_push_update before requesting it")).await?;
+                }
+                Ok(Request::ApplyManagedUpdate { sequence }) if managed_update => {
+                    let response = if self.client_updates.has_sequence(sequence) {
+                        match operator.as_ref().expect("negotiated operator").apply(sequence) {
+                            Ok(state) => Response::ManagedUpdate { state },
+                            Err(err) => error("managed_update", &err.to_string()),
+                        }
+                    } else {
+                        error("managed_update", "The requested release is no longer available")
+                    };
+                    send(&mut output, response).await?;
+                }
+                Ok(Request::ManagedUpdateStatus) if managed_update => {
+                    let response = match operator.as_ref().expect("negotiated operator")
+                        .request(fuzukue_server_protocol::update::operator::Request::UpdateStatus)
+                    {
+                        Ok(state) => Response::ManagedUpdate { state },
+                        Err(err) => error("managed_update", &err.to_string()),
+                    };
+                    send(&mut output, response).await?;
+                }
+                Ok(Request::ApplyManagedUpdate { .. } | Request::ManagedUpdateStatus) => {
+                    send(&mut output, error("unsupported_capability", "Negotiate managed_update before requesting it")).await?;
                 }
                 Ok(Request::UpdateStatus) => {
                     let response = if update_status {
@@ -807,6 +836,7 @@ impl Server {
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchConversationAlerts
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
+            | Request::ApplyManagedUpdate { .. } | Request::ManagedUpdateStatus
             | Request::WatchEditorTabDrafts { .. } | Request::EditorTabDraftCheck { .. }
             | Request::CloseEditorTabDraftSession { .. }
             | Request::ListAttachments { .. } | Request::BeginAttachment { .. }

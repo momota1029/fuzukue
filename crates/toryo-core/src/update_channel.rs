@@ -100,6 +100,8 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}:{}:{}", value.current, value.min, value.max);
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        (Some("supervise"), 1) => install::supervise(path(0)),
         (Some("idle"), 1) => {
             let _lease = install::exclusive(path(0))?;
             Ok(())
@@ -156,6 +158,7 @@ const USAGE: &str = "usage: toryo update <command>
   idle INSTALL
   status INSTALL
   run INSTALL COMMAND [ARGS...]
+  supervise CONFIG (Linux)
   launch-client INSTALL [ARGS...]
   follow-client INSTALL FEED CHANNEL SERVER_CURRENT:SERVER_MIN:SERVER_MAX ADDRESS [ARGS...]
   server-path INSTALL";

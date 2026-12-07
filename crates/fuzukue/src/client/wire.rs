@@ -41,6 +41,7 @@ impl Connection {
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,
             negotiation::CLIENT_PUSH_UPDATE,
+            negotiation::MANAGED_UPDATE,
         ]);
         match connection
             .exchange(&Request::Hello {

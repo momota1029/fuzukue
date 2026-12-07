@@ -4,11 +4,14 @@ set -euo pipefail
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
 update_feed=
+channel=dogfood
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --state) state=${2:?Missing state directory} ;;
         --workspace) repo=${2:?Missing workspace directory} ;;
         --update-feed) update_feed=${2:?Missing update feed} ;;
+        --channel) channel=${2:?Missing update channel} ;;
+        --expect-sequence) export FUZUKUE_UPDATE_EXPECT_SEQUENCE="${2:?Missing update sequence}" ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -168,9 +171,11 @@ case "${1:-}" in
     promote) promote "${2:?Missing Toryo job ID}" ;;
     update)
         if [[ $# -gt 1 ]]; then
-            exec "$updater" update apply "$update_root" "$update_feed" dogfood toryo "$2"
+            exec "$updater" update apply "$update_root" "$update_feed" "$channel" toryo "$2"
         fi
-        exec "$updater" update apply "$update_root" "$update_feed" dogfood ;;
+        exec "$updater" update apply "$update_root" "$update_feed" "$channel" ;;
+    status)
+        exec "$updater" update status "$update_root" ;;
     protocol)
         exec "$updater" update protocol "$update_root" toryo ;;
     idle)

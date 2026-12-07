@@ -226,7 +226,8 @@ fuzukue-client-worker-fields-required = 作業エージェントの設定項目�
 
 fuzukue-client-update-available = クライアントの更新があります
 fuzukue-client-update-version = シーケンス { $sequence } · { $revision }
-fuzukue-client-update-apply = 更新して再起動
+fuzukue-client-update-apply = 再起動して更新
+fuzukue-client-update-waiting = 実行中のジョブが終わり次第、再起動する
 fuzukue-client-update-dismiss = 閉じる
 fuzukue-client-update-downloading = クライアントの更新をダウンロードして検証しています…
 fuzukue-client-update-error = クライアントを更新できませんでした

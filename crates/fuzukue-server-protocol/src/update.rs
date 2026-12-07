@@ -7,6 +7,7 @@ pub mod operator {
 
     pub const REQUEST_FILE: &str = "remote-update.request";
     pub const RESULT_FILE: &str = "remote-update-result.json";
+    pub const STARTUP_FILE: &str = "update-startup.json";
     pub const MAX_FRAME: u64 = 1024;
 
     #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

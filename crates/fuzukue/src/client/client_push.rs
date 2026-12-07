@@ -1,8 +1,8 @@
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_server_protocol::{
     negotiation,
-    update::{ClientIdentity, ClientUpdate},
+    update::{ClientIdentity, ClientUpdate, operator::State as UpdateState},
     Request, Response,
 };
 use gpui_kit::{
@@ -31,6 +31,7 @@ pub(super) struct Panel {
     offer: Option<ClientUpdate>,
     dismissed: Option<u64>,
     busy: bool,
+    managed: bool,
     pub(super) error: Option<String>,
 }
 
@@ -98,6 +99,7 @@ pub(super) fn watch(
             if stream.supports(negotiation::CLIENT_PUSH_UPDATE) != Some(true) {
                 return Ok(());
             }
+            let managed = stream.supports(negotiation::MANAGED_UPDATE) == Some(true);
             let response = stream
                 .exchange(&Request::WatchClientUpdates {
                     client: identity.clone(),
@@ -108,6 +110,7 @@ pub(super) fn watch(
                 "Expected initial update status"
             );
             view.update_in(cx, |client, _, cx| {
+                client.client_update.managed = managed;
                 let result = client.client_update.receive(&identity, response);
                 cx.notify();
                 result
@@ -145,12 +148,31 @@ impl Client {
         self.client_update.error = None;
         cx.notify();
         let address = self.address;
-        let download = cx.background_spawn(async move { download(address, sequence).await });
+        let managed = self.client_update.managed;
+        let update = cx.background_spawn(async move {
+            let launched_by_supervisor = std::env::var_os("FUZUKUE_MANAGED_CLIENT").is_some();
+            let handoff = if launched_by_supervisor && managed {
+                None
+            } else {
+                Some(download(address, sequence).await?)
+            };
+            if managed {
+                request_managed_update(address, sequence).await?;
+            }
+            Ok::<_, anyhow::Error>(handoff)
+        });
         cx.spawn_in(window, async move |view, cx| {
-            let result = download.await;
+            let result = update.await;
             let _ = view.update_in(cx, |client, _, cx| {
-                match result.and_then(install::Handoff::release) {
-                    Ok(()) => cx.quit(),
+                match result.and_then(|handoff| {
+                    handoff.map(install::Handoff::release).transpose()
+                }) {
+                    Ok(Some(())) => cx.quit(),
+                    Ok(None) => {
+                        client.client_update.busy = false;
+                        client.client_update.dismiss();
+                        cx.notify();
+                    }
                     Err(error) => {
                         client.client_update.busy = false;
                         client.client_update.error = Some(format!("{error:#}"));
@@ -170,6 +192,8 @@ impl Client {
         }
         let title = self.locale.text(if panel.error.is_some() {
             "fuzukue-client-update-error"
+        } else if panel.busy && panel.managed {
+            "fuzukue-client-update-waiting"
         } else if panel.busy {
             "fuzukue-client-update-downloading"
         } else {
@@ -241,6 +265,34 @@ pub(super) fn popup(
         .child(div().font_semibold().child(title))
         .children(detail.map(|detail| div().text_sm().child(detail)))
         .child(controls)
+}
+
+async fn request_managed_update(address: SocketAddr, sequence: u64) -> Result<()> {
+    use super::wire::command;
+    let result = command(address, &Request::ApplyManagedUpdate { sequence }).await?;
+    match result {
+        Response::ManagedUpdate { state: UpdateState::WaitingForIdle } => {}
+        Response::ManagedUpdate { state: UpdateState::Completed } => return Ok(()),
+        response => return Err(unexpected(response)),
+    }
+    let mut unavailable_since = None;
+    loop {
+        smol::Timer::after(Duration::from_secs(1)).await;
+        match command(address, &Request::ManagedUpdateStatus).await {
+            Ok(Response::ManagedUpdate { state: UpdateState::Completed }) => return Ok(()),
+            Ok(Response::ManagedUpdate { state: UpdateState::WaitingForIdle }) => {
+                unavailable_since = None;
+            }
+            Ok(Response::ManagedUpdate { state }) => bail!("Managed update ended with status {state:?}"),
+            Ok(response) => return Err(unexpected(response)),
+            Err(error) => {
+                let since = unavailable_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() > Duration::from_secs(180) {
+                    return Err(error).context("Waiting for the updated server");
+                }
+            }
+        }
+    }
 }
 
 async fn download(address: SocketAddr, sequence: u64) -> Result<install::Handoff> {
