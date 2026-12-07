@@ -119,7 +119,7 @@ PYTHON
         for ((attempt=0; attempt<300; attempt++)); do
             if ! kill -0 "$worker_pid" 2>/dev/null; then break; fi
             if jq -e --arg id "$run_id" '.run == $id' "$state/ready.json" >/dev/null 2>&1; then
-                "$repo/scripts/self-update.sh"
+                "$repo/scripts/self-update.sh" --wait
                 exit
             fi
             sleep 0.2

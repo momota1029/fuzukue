@@ -15,7 +15,8 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
     let path = |index: usize| Path::new(&args[index]);
     let string = |index: usize| args[index].to_str().context("argument must be UTF-8");
     match (op.to_str(), args.len()) {
-        (Some("build"), 1) => build::build(path(0)),
+        (Some("build"), 1) => build::build(path(0), None),
+        (Some("build"), 2) => build::build(path(0), Some(string(1)?)),
         #[cfg(windows)]
         (Some("windows-build"), 2) => windows_job::build(path(0), string(1)?),
         (Some("keygen"), 2) => publish::keygen(path(0), path(1)),
@@ -28,7 +29,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
 }
 
 const USAGE: &str = "usage: fuzukue-release <command>
-  build CONFIG
+  build CONFIG [SELECTED_COMMIT]
   windows-build ROOT REVISION (Windows)
   keygen PRIVATE PUBLIC
   package SOURCE REVISION BIN OUTPUT

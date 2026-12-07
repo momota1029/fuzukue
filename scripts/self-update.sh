@@ -9,13 +9,69 @@ case "$script_dir" in
         ;;
 esac
 repo=$(git -C "$script_dir" rev-parse --show-toplevel)
-config="$repo/target/self-update/dogfood.toml"
-enrollment="$repo/target/self-update/enrolled-ref"
-if [[ ! -f $config || ! -f $enrollment ]]; then
+enrolled="$repo/target/self-update"
+config="$enrolled/dogfood.toml"
+tool="$enrolled/bin/fuzukue-release"
+runs="$enrolled/runs"
+
+if [[ ! -f $config || ! -f $enrolled/enrolled-ref ]]; then
     echo 'Enroll this checkout with scripts/install-self-update-windows.ps1 first.' >&2
     exit 1
 fi
-recorded=$(<"$enrollment")
+
+print_run() {
+    local run=$1 result exit_code elapsed
+    printf 'Self-update run %s\n' "$run"
+    awk '/^Toryo (linux-x64|windows-x64) (job|cached package) / && !seen[$0]++' "$runs/$run/build.log"
+    if [[ -f $runs/$run/result ]]; then
+        read -r exit_code elapsed < "$runs/$run/result"
+        if [[ $exit_code == 0 ]]; then result=succeeded; else result=failed; fi
+        printf 'Self-update %s (exit %s, %s seconds).\n' "$result" "$exit_code" "$elapsed"
+        tail -n 16 "$runs/$run/build.log" |
+            awk '!/^Toryo (linux-x64|windows-x64) (job|cached package) /'
+    elif flock -n "$runs/$run/active.lock" true; then
+        echo 'The self-update coordinator was interrupted before recording a result.'
+    else
+        echo 'The self-update coordinator is running.'
+    fi
+    printf 'Status: %s/scripts/self-update.sh --status %s\n' "$repo" "$run"
+    printf 'Build log: %s/%s/build.log\n' "$runs" "$run"
+}
+
+if [[ ${1:-} == --status ]]; then
+    if (( $# > 2 )); then exit 2; fi
+    run=${2:-}
+    if [[ -z $run && -f $runs/latest ]]; then run=$(<"$runs/latest"); fi
+    if [[ ! $run =~ ^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$ || ! -f $runs/$run/build.log ]]; then
+        echo 'No matching self-update run has been recorded.' >&2
+        exit 1
+    fi
+    print_run "$run"
+    exit
+fi
+
+export PATH="$HOME/.cargo/bin:$PATH"
+mkdir -p "$enrolled/tmp"
+export TMPDIR="$enrolled/tmp" TMP="$enrolled/tmp" TEMP="$enrolled/tmp"
+export CARGO_BUILD_JOBS=2
+ulimit -n "$(ulimit -Hn)"
+
+if [[ ${1:-} == --coordinator ]]; then
+    run=$2
+    [[ $# == 2 && $run =~ ^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$ && -e /proc/$$/fd/8 ]]
+    started=$SECONDS
+    exit_code=0
+    "$tool" build "$config" "${run%%.*}" || exit_code=$?
+    printf '%s %s\n' "$exit_code" "$((SECONDS - started))" > "$runs/$run/result.pending"
+    mv -T -- "$runs/$run/result.pending" "$runs/$run/result"
+    exit "$exit_code"
+fi
+
+if (( $# > 1 )) || [[ -n ${1:-} && $1 != --wait ]]; then
+    echo 'Usage: scripts/self-update.sh [--status [RUN]]' >&2
+    exit 2
+fi
+recorded=$(<"$enrolled/enrolled-ref")
 if [[ $(git -C "$repo" symbolic-ref -q HEAD || true) != "$recorded" ]]; then
     echo "The enrolled branch is ${recorded#refs/heads/}. Integrate the intended changes there before building." >&2
     exit 1
@@ -26,9 +82,59 @@ if [[ -n $dirty ]]; then
     printf '%s\n' "$dirty" >&2
     exit 1
 fi
-export PATH="$HOME/.cargo/bin:$PATH"
-mkdir -p "$repo/target/self-update/tmp"
-export TMPDIR="$repo/target/self-update/tmp" TMP="$repo/target/self-update/tmp" TEMP="$repo/target/self-update/tmp"
-export CARGO_BUILD_JOBS=2
-ulimit -n "$(ulimit -Hn)"
-exec "$repo/target/self-update/bin/fuzukue-release" build "$config"
+commit=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')
+if [[ ${1:-} == --wait ]]; then
+    exec "$tool" build "$config" "$commit"
+fi
+
+umask 077
+mkdir -p "$runs"
+exec 9>"$runs/dispatch.lock"
+flock 9
+run=
+if [[ -f $runs/latest ]]; then
+    latest=$(<"$runs/latest")
+    if [[ $latest =~ ^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$ &&
+          -f $runs/$latest/active.lock ]] && ! flock -n "$runs/$latest/active.lock" true; then
+        if [[ ${latest%%.*} != "$commit" ]]; then
+            print_run "$latest"
+            echo 'A different release is still running.' >&2
+            exit 1
+        fi
+        run=$latest
+    fi
+fi
+if [[ -z ${run:-} ]]; then
+    directory=$(mktemp -d "$runs/$commit.XXXXXXXX")
+    run=${directory##*/}
+    exec 8>"$directory/active.lock"
+    flock -n 8
+    : > "$directory/build.log"
+    printf '%s\n' "$run" > "$runs/latest.pending"
+    mv -T -- "$runs/latest.pending" "$runs/latest"
+    # Release work belongs to the two Toryos. This detached process only submits,
+    # retrieves the two results, and publishes after both succeeded.
+    setsid --fork /usr/bin/bash "$script_dir/self-update.sh" --coordinator "$run" \
+        9>&- </dev/null >> "$directory/build.log" 2>&1
+    exec 8>&-
+fi
+exec 9>&-
+
+# Leave time for the desk to send its reply. Slow admission can be checked later.
+for ((attempt=0; attempt<120; attempt++)); do
+    if [[ -f $runs/$run/result ]] ||
+       awk '/^Toryo (linux-x64|windows-x64) (job|cached package) / {seen[$2] = 1}
+            END {exit !(seen["linux-x64"] && seen["windows-x64"])}' "$runs/$run/build.log"; then
+        break
+    fi
+    if flock -n "$runs/$run/active.lock" true; then break; fi
+    sleep 1
+done
+if (( attempt == 120 )); then
+    echo 'Some Toryo receipts are still pending. Check this run again with --status.'
+fi
+print_run "$run"
+if [[ -f $runs/$run/result ]]; then
+    read -r exit_code _ < "$runs/$run/result"
+    exit "$exit_code"
+fi

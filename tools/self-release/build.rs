@@ -18,7 +18,7 @@ struct Config {
     channel: String,
 }
 
-pub(super) fn build(config_path: &Path) -> Result<()> {
+pub(super) fn build(config_path: &Path, selected_commit: Option<&str>) -> Result<()> {
     let config: Config = toml::from_str(&fs::read_to_string(config_path)?)?;
     for path in [
         &config.repository,
@@ -46,6 +46,10 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
     ensure!(output.status.success(), "cannot resolve the release commit");
     let commit = std::str::from_utf8(&output.stdout)?.trim();
     revision(commit)?;
+    ensure!(
+        selected_commit.is_none_or(|selected| selected == commit),
+        "The enrolled checkout moved after the release request"
+    );
 
     let job = config
         .build_management
@@ -57,6 +61,7 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
 
     // Start the Windows submission before waiting for the local Toryo job.
     let windows_job = if windows.join("manifest.json").is_file() {
+        println!("Toryo windows-x64 cached package ({commit})");
         None
     } else {
         let clone = config.windows_root.join("workspace-windows");
@@ -86,6 +91,7 @@ pub(super) fn build(config_path: &Path) -> Result<()> {
     };
 
     let linux_result = if linux.join("manifest.json").is_file() {
+        println!("Toryo linux-x64 cached package ({commit})");
         Ok(())
     } else {
         submit_linux(&config, commit, &linux)
