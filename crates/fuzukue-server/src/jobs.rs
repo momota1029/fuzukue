@@ -101,12 +101,6 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     developer.push_str(REPLY_DIAGRAMS);
     developer.push_str("\n\n");
     developer.push_str(DELEGATION);
-    if workspace.integration_checkout_branch.is_some()
-        && server.home.join("skills/fuzukue-local-self-update/SKILL.md").is_file()
-    {
-        developer.push_str("\n\nDelegate fuzukue source edits, including changes to the Windows client, to the enrolled default workspace. Use the installed fuzukue-local-self-update skill for the enrolled command and status syntax. The workflow below supersedes older instructions to stop when a commit needs integration.\n\n");
-        developer.push_str(include_str!("../../../scripts/self-update-workflow.md"));
-    }
     developer.push_str("\n\n");
     developer.push_str(desk::memory::INSTRUCTIONS);
     developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. Human-only checks or decisions belong in chat, not the list. For a new feature whose specification is not yet agreed, record it and consult the user before implementation; clear bug fixes and agreed work can proceed. Use explicit closes or refs IDs when delegating TODO work. Let job completion update linked TODOs and preserve any manual state changes. For work you verify independently, use todo_set_state with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");

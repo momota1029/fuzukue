@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
-    [string]$Repository = '/home/momota1029/fuzukue-integration-v11',
+    [string]$Repository = '/home/momota1029/fuzukue',
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$Distro = 'Ubuntu-26.04',
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
@@ -207,7 +207,18 @@ Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerS
 
 The command submits normal release jobs to the running Windows and WSL Toryos. It builds the committed state of the enrolled checkout.
 
-__WORKFLOW__
+When the user explicitly asks to update or build fuzukue, carry that request through integration and release admission. Delegate source edits, including Windows client changes, to the enrolled default workspace. Use `list_jobs` and `job_status` for related work, then check the enrolled checkout's branch, cleanliness and HEAD through the normal desk permissions. Verify that HEAD contains the intended commit or the tested promotion of its change before launching. When there is no pending change in the request or thread, use the current committed HEAD.
+
+If the intended change is already in a WSL integration job, follow that job and avoid submitting it twice. If a verified commit is still in a separate checkout or a failed Windows job, use the normal approved WSL project job to recover its exact change. Give the worker the commit and its verified diff when the object is unavailable in WSL. Use Toryo's configured tests and wait for its promotion receipt for the enrolled branch. Keep the explicit update request and recovery job ID in a thread TODO without closing it on integration. On completion, verify the resulting commit in the enrolled checkout, then start the requested build under the original permission rules. The user request authorizes the continuation and the worker's report provides evidence. If the source commit, intended scope, or required approval is missing, ask one concrete question or present the approval card for that step. For uncommitted work, ask which already committed revision to build or whether the user wants to finish and explicitly commit the change first.
+
+Once verified, append `--require-commit FULL_SHA` to the launch command, using the integrated commit (or the verified enrolled HEAD for a build of the current revision). Pass only a full hexadecimal commit ID. The launch waits for release admission and reports the receipts. If verification or integration fails, identify the exact blocked decision or step and keep the update pending.
+
+For separate command jobs, use the same verified full SHA and an isolated source snapshot of that commit on each platform. Dispatch these commands in their respective environments with absolute paths and distinct writable build roots; use the platform's release tool and keep Cargo concurrency appropriate to the host:
+
+- WSL: `bash SOURCE/scripts/build-update-linux.sh --source SOURCE FULL_SHA BUILD_ROOT RELEASE_TOOL`. The package is `BUILD_ROOT/linux-x64-FULL_SHA`, with binaries under `artifacts/COMPONENT/linux-x64/`.
+- Windows PowerShell: `& 'SOURCE\scripts\build-update-windows.ps1' -Source 'SOURCE' -Revision 'FULL_SHA' -BuildRoot 'BUILD_ROOT' -ReleaseTool 'RELEASE_TOOL' -BuildJobs 1`. The package is `BUILD_ROOT\windows-x64-FULL_SHA`, with binaries under `artifacts\COMPONENT\windows-x64\`.
+
+Replace SOURCE, BUILD_ROOT and RELEASE_TOOL with absolute paths in that job's environment, and FULL_SHA with the verified commit ID. Source mode accepts a full SHA for an already verified snapshot; repository mode instead requires the revision on local main's first-parent history. These build jobs produce packages; coordinate admission and publication separately under the user's permissions.
 
 Reply after the launch command returns. Report the run ID and both Toryo job IDs. Say when the command returned an existing run. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
 
@@ -222,7 +233,6 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
     $skill = $skill.Replace('__GIT_BASH__', $gitBash.Replace('\', '/').Replace("'", "''")).Replace('__GIT_WSL__', $wslBashPath)
     $skill = $skill.Replace('__DISTRO__', $Distro).Replace('__USER__', $WslUser).Replace('__REPOSITORY__', $Repository)
     $skill = $skill.Replace('__TRIGGER__', $trigger).Replace('__UPDATE_BUTTON__', $updateButton)
-    $skill = $skill.Replace('__WORKFLOW__', [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'self-update-workflow.md')).TrimEnd())
     foreach ($directory in 'skills\fuzukue-local-self-update', '.agents\skills\fuzukue-local-self-update') {
         $location = Join-Path (Join-Path $root 'server') $directory
         $null = New-Item -ItemType Directory -Force -Path $location
