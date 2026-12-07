@@ -4,12 +4,14 @@ set -euo pipefail
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
 update_feed=
+client_address=
 channel=dogfood
 while [[ ${1:-} == --* ]]; do
     case "$1" in
         --state) state=${2:?Missing state directory} ;;
         --workspace) repo=${2:?Missing workspace directory} ;;
         --update-feed) update_feed=${2:?Missing update feed} ;;
+        --client) client_address=${2:?Missing client address} ;;
         --channel) channel=${2:?Missing update channel} ;;
         --expect-sequence) export FUZUKUE_UPDATE_EXPECT_SEQUENCE="${2:?Missing update sequence}" ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -18,6 +20,9 @@ while [[ ${1:-} == --* ]]; do
 done
 update_root="$state/update-install"
 updater="$state/update-bootstrap/toryo"
+if [[ -z $update_feed && -f $update_root/update-feed-source ]]; then
+    update_feed=$(<"$update_root/update-feed-source")
+fi
 update_feed=${update_feed:-"$state/update-feed"}
 bin=${FUZUKUE_UPDATE_TORYO_DIR:-"$state/bin"}
 management="$state/toryo"
@@ -53,7 +58,8 @@ start_worker() {
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
     check_checkout
     git -C "$repo" -c core.hooksPath=/dev/null merge --ff-only "$target"
-    rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" "$socket" "$key"
+    rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" \
+        "$state/start-client" "$state/client-ready" "$socket" "$key"
     if [[ ! -f $test_file ]]; then
         jq -n '{argv:["cargo","test","--locked","--offline","-p","fuzukue-i18n","supported_tags_and_plural_rules"],timeout:300000}' >"$test_file"
     fi
@@ -66,8 +72,11 @@ start_worker() {
         "$bin/toryo-server" "$management" fuzukue-dogfood \
         --agent-owner --owner-key-file "$key" >"$state/toryo.endpoint" 9>&- &
     worker=$!
-    trap 'kill -TERM "$worker" 2>/dev/null || true; wait "$worker" || true;
-          rm -f -- "$state/ready.json" "$socket" "$key" "$state/toryo.endpoint" "$state/stop-worker" "$state/drain-worker"' EXIT
+    client=
+    trap 'if [[ -n $client ]]; then kill -TERM "$client" 2>/dev/null || true; wait "$client" || true; fi;
+          kill -TERM "$worker" 2>/dev/null || true; wait "$worker" || true;
+          rm -f -- "$state/ready.json" "$socket" "$key" "$state/toryo.endpoint" "$state/stop-worker" \
+              "$state/drain-worker" "$state/start-client" "$state/client-ready"' EXIT
     trap 'exit 0' TERM INT HUP
 
     for ((i=0; i<150; i++)); do
@@ -125,6 +134,12 @@ start_worker() {
         --slurpfile test "$test_file" '{run:$run,workspace:$workspace,bridge:$bridge,test:$test[0]}' >"$state/ready.json.new"
     mv -- "$state/ready.json.new" "$state/ready.json"
     while [[ ! -e $state/stop-worker ]]; do
+        if [[ -n $client_address && -z $client && -f $state/start-client ]]; then
+            FUZUKUE_MANAGED_CLIENT=1 FUZUKUE_CLIENT_UPDATE_READY="$state/client-ready" \
+                "${FUZUKUE_UPDATE_CLIENT_DIR:?A WSL client requires a managed installation}/fuzukue-client" \
+                "$client_address" 9>&- &
+            client=$!
+        fi
         if ! kill -0 "$worker" 2>/dev/null; then
             wait "$worker"
             [[ -e $state/drain-worker ]]

@@ -129,7 +129,7 @@ impl Session {
     fn start(config: &Config) -> Result<Self> {
         let (install, lease, state) = launch_state(&config.install)?;
         let path = |name| config.state.join(name);
-        for name in ["drain-server", "drain-toryo", "owner-key", "socket", "client-ready"] {
+        for name in ["drain-server", "drain-toryo", "owner-key", "socket", "bridge", "client-ready"] {
             remove(&path(name))?;
         }
         let command = |role: Role, index: usize| -> Result<Command> {
@@ -157,6 +157,10 @@ impl Session {
             socket.is_some()
         })?;
         std::os::unix::fs::symlink(socket.context("missing Toryo socket")?, path("socket"))?;
+        std::os::unix::fs::symlink(
+            installed(&install, Role::Toryo, &state.current[&Role::Toryo]).join("toryo-server"),
+            path("bridge"),
+        )?;
 
         ensure!(TcpStream::connect_timeout(&config.address, Duration::from_millis(200)).is_err(),
             "the configured fuzukue-server address is already in use");

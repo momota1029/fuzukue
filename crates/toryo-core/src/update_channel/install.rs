@@ -160,6 +160,12 @@ pub(super) fn init(root: &Path, feed: &Path, public: &Path, name: &str) -> Resul
     let (release, source) = release::read_release(feed, &channel)?;
     release::install_release(root, &release, feed, &source, Platform::native()?)?;
     atomic_write(&root.join("trusted-public-key"), &key)?;
+    if feed::github_repository(feed).is_some() {
+        atomic_write(
+            &root.join(fuzukue_server_protocol::update::FEED_SOURCE_FILE),
+            feed.as_os_str().as_encoded_bytes(),
+        )?;
+    }
     write_json(
         &state_path(root),
         &State {

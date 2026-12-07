@@ -1,4 +1,4 @@
-use anyhow::{bail, ensure, Context as _, Result};
+use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_server_protocol::{
     negotiation,
@@ -275,22 +275,13 @@ async fn request_managed_update(address: SocketAddr, sequence: u64) -> Result<()
         Response::ManagedUpdate { state: UpdateState::Completed } => return Ok(()),
         response => return Err(unexpected(response)),
     }
-    let mut unavailable_since = None;
     loop {
         smol::Timer::after(Duration::from_secs(1)).await;
         match command(address, &Request::ManagedUpdateStatus).await {
             Ok(Response::ManagedUpdate { state: UpdateState::Completed }) => return Ok(()),
-            Ok(Response::ManagedUpdate { state: UpdateState::WaitingForIdle }) => {
-                unavailable_since = None;
-            }
+            Ok(Response::ManagedUpdate { state: UpdateState::WaitingForIdle }) | Err(_) => {}
             Ok(Response::ManagedUpdate { state }) => bail!("Managed update ended with status {state:?}"),
             Ok(response) => return Err(unexpected(response)),
-            Err(error) => {
-                let since = unavailable_since.get_or_insert_with(std::time::Instant::now);
-                if since.elapsed() > Duration::from_secs(180) {
-                    return Err(error).context("Waiting for the updated server");
-                }
-            }
         }
     }
 }

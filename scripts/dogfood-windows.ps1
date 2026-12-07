@@ -35,6 +35,7 @@ param(
     [string]$WslScript = "/home/$WslUser/fuzukue-dogfood-setup/scripts/dogfood-wsl.sh",
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
     [string]$WslWorkspace,
+    [string]$WslClientAddress = $env:FUZUKUE_UPDATE_WSL_CLIENT_ADDRESS,
     [string]$Job
 )
 
@@ -60,7 +61,14 @@ $updateToryo = if ($FollowUpdates -and $env:FUZUKUE_WINDOWS_UPDATER) {
     Join-Path $root 'update-bootstrap\toryo.exe'
 }
 $workerInstall = Join-Path $root 'toryo-install'
-$updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) { $env:FUZUKUE_DOGFOOD_FEED } else { Join-Path $root 'update-feed' }
+$feedSource = Join-Path $updateInstall 'update-feed-source'
+$updateFeed = if ($env:FUZUKUE_DOGFOOD_FEED) {
+    $env:FUZUKUE_DOGFOOD_FEED
+} elseif (Test-Path -LiteralPath $feedSource -PathType Leaf) {
+    [IO.File]::ReadAllText($feedSource)
+} else {
+    Join-Path $root 'update-feed'
+}
 $managed = Test-Path -LiteralPath (Join-Path $updateInstall 'state.json') -PathType Leaf
 $supervised = $RemoteUpdate -or $FollowUpdates -or $managed
 $updateChannel = if ($managed) {
@@ -597,6 +605,7 @@ $wslCache = Join-Path $root 'wsl-route.json'
 $wslArgs = @('--distribution', $Distro, '--user', $WslUser, '--cd', $linuxHome, '--exec', 'bash', $WslScript)
 if ($WslState -ne "$linuxHome/.local/state/fuzukue-dogfood") { $wslArgs += @('--state', $WslState) }
 if ($WslWorkspace) { $wslArgs += @('--workspace', $WslWorkspace) }
+if ($WslClientAddress) { $wslArgs += @('--client', $WslClientAddress) }
 $run = [guid]::NewGuid().ToString('N')
 $endpoint = Join-Path $management 'endpoint'
 
@@ -808,6 +817,9 @@ approval_mode = "approve"
     if ($EnableGitWatch) {
         $gitWatch = Start-LoggedProcess $watchExe ('run --state "{0}" --address {1}:{2}' -f $watchState, $listenAddress, $port) git-watch $root
     }
+    if ($WslClientAddress -and $wsl -and !$wsl.HasExited) {
+        $null = New-Item -ItemType File -Force -Path (Join-Path $wslShare 'start-client')
+    }
     if (!$NoClient) {
         if ($managed) { $env:FUZUKUE_MANAGED_CLIENT = '1' }
         if (Test-Path -LiteralPath $clientReady) { Remove-Item -LiteralPath $clientReady }
@@ -818,11 +830,16 @@ approval_mode = "approve"
         if (!$native -or $native.HasExited -or !$wsl -or $wsl.HasExited -or !$wslReady -or $wslReady.run -ne $run) {
             throw 'The updated Toryo services did not become ready.'
         }
-        if (!$NoClient) {
-            $expected = (Get-Json (Join-Path $updateInstall 'state.json')).current.client.revision
+        $expected = (Get-Json (Join-Path $updateInstall 'state.json')).current.client.revision
+        $readyPaths = @()
+        if (!$NoClient) { $readyPaths += $clientReady }
+        if ($WslClientAddress) { $readyPaths += (Join-Path $wslShare 'client-ready') }
+        foreach ($ready in $readyPaths) {
             for ($i = 0; ; $i++) {
-                if ($client.HasExited -or $server.HasExited -or $i -ge 180) { throw 'The updated client did not connect.' }
-                if ((Test-Path -LiteralPath $clientReady) -and [IO.File]::ReadAllText($clientReady) -ceq $expected) { break }
+                if (($client -and $client.HasExited) -or $wsl.HasExited -or $server.HasExited -or $i -ge 180) {
+                    throw 'An updated client did not connect.'
+                }
+                if ((Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) -ceq $expected) { break }
                 Start-Sleep -Milliseconds 250
             }
         }

@@ -71,6 +71,9 @@ pub struct Component {
     pub previous: Option<String>,
 }
 
+/// Locator persisted by an installation initialized from a GitHub release.
+pub const FEED_SOURCE_FILE: &str = "update-feed-source";
+
 /// Commit embedded by the native release build.
 pub const BUILD_ID: &str = match option_env!("FUZUKUE_CLIENT_BUILD_ID") {
     Some(id) => id,
