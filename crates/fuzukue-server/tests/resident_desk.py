@@ -94,7 +94,7 @@ def codex_fixture():
                 "delegate", "start_job", "list_jobs", "job_status", "message_worker",
                 "answer_worker", "cancel_job", "push",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
-                "consult",
+                "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",
             }
             assert set(memory["tools"]) == expected_tools, sorted(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]

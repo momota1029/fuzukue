@@ -170,6 +170,11 @@ async fn handle(
                     Some(turn) => jobs::tools::push(&server, turn, args).await,
                     None => Err(anyhow::anyhow!("Push requires an active turn")),
                 }
+            } else if matches!(name, "workspace_list" | "workspace_read" | "workspace_search" | "workspace_git") {
+                match turn.as_ref() {
+                    Some(_) => super::source::call(&server, name, args).await,
+                    None => Err(anyhow::anyhow!("Workspace inspection requires an active turn")),
+                }
             } else if name.starts_with("memory_") || matches!(name, "memo_search" | "memo_read") {
                 call(&server, name, args)
             } else {
@@ -374,6 +379,7 @@ fn tools() -> Vec<Value> {
             false,
         ),
     ];
+    definitions.extend(super::source::definitions());
     definitions.extend(jobs::tools::definitions());
     definitions
 }

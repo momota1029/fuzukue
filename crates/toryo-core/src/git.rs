@@ -140,6 +140,16 @@ pub(crate) fn command(root: &Path) -> Command {
     command
 }
 
+pub(crate) fn read_command(root: &Path) -> Command {
+    let mut git = command(root);
+    git.arg("--no-pager").envs([
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_TERMINAL_PROMPT", "0"),
+    ]);
+    git
+}
+
 fn git(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<Output> {
     command(root).args(args).args(paths).output()
 }

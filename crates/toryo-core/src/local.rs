@@ -6,6 +6,7 @@ mod pipe;
 pub use pipe::{connect_pipe, discover_pipe, LocalServer};
 mod agent;
 pub use agent::AgentCall;
+pub use crate::documents::source::{SourceInspection, SourceQuery};
 
 #[cfg(unix)]
 use crate::{ActorId, ToryoCore};
@@ -148,6 +149,7 @@ pub enum Response {
     AgentCapabilities(crate::AgentCapabilities),
     DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
+    SourceInspection(SourceInspection),
     FileChunk(fuzukue_server_protocol::FileChunk),
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
     DocumentRenamed,

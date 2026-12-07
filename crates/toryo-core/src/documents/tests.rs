@@ -91,3 +91,51 @@ async fn read_document_uses_the_authenticated_toryo_workspace() -> anyhow::Resul
     listening.abort();
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn source_inspection_reads_ranges_and_diff_without_running_git_helpers() -> anyhow::Result<()> {
+    use crate::{CopyBackend, ProcessRunner, RequestId, Retention, RunSettings};
+    use source::SourceQuery;
+    use std::sync::Arc;
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().join("workspace");
+    fs::create_dir(&root)?;
+    let git = |args: &[&str]| -> anyhow::Result<()> {
+        let output = git::command(&root).args(args).output()?;
+        anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    };
+    git(&["init", "--quiet", "--template="])?;
+    fs::write(root.join(".gitattributes"), "fixture.rs filter=fixture\n")?;
+    fs::write(root.join("fixture.rs"), BASE)?;
+    git(&["add", "."])?;
+    git(&["config", "filter.fixture.clean", "touch helper-ran; cat"])?;
+    git(&["config", "filter.fixture.required", "true"])?;
+    fs::write(root.join("fixture.rs"), format!("first\nchanged\n{}", "remaining\n".repeat(10_000)))?;
+
+    let core = ToryoCore::with_components(
+        fixture.path().join("toryo"),
+        Arc::new(CopyBackend),
+        Arc::new(ProcessRunner),
+        Retention::default(),
+    )?;
+    let actor = ActorId("fixture".into());
+    let workspace = core.register_workspace(
+        &actor, &RequestId("register-fixture".into()), &root, RunSettings::default(),
+    )?.accepted;
+
+    let read = SourceQuery::Read { path: "fixture.rs".into(), start_line: 2, end_line: 2 };
+    assert_eq!(
+        core.inspect_source(&ActorId("other".into()), &workspace.id, read.clone()),
+        Err(Error::Forbidden)
+    );
+    let read = serde_json::to_value(core.inspect_source(&actor, &workspace.id, read)?)?;
+    assert_eq!(read["text"], "changed\n");
+    assert_eq!(read["next_line"], 3);
+    let diff = core.inspect_source(&actor, &workspace.id, SourceQuery::Diff { path: "fixture.rs".into() })?;
+    assert!(serde_json::to_value(diff)?["text"].as_str().unwrap().contains("+changed"));
+    assert!(!root.join("helper-ran").exists());
+    Ok(())
+}

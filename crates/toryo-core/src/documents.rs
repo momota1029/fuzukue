@@ -14,6 +14,7 @@ mod rename;
 mod write;
 #[cfg(unix)]
 mod generation;
+pub(crate) mod source;
 
 #[cfg(not(unix))]
 impl ToryoCore {
@@ -44,17 +45,17 @@ impl ToryoCore {
         &self, actor: &ActorId, workspace: &WorkspaceId, skip: usize, head: Option<&str>,
     ) -> Result<(Vec<fuzukue_server_protocol::HistoryCommit>, Option<String>), Error> {
         let root = self.document_root(actor, workspace)?;
-        let remote = git::command(&root).args(["remote", "get-url", "origin"]).output()?;
+        let remote = git::read_command(&root).args(["remote", "get-url", "origin"]).output()?;
         let github = remote.status.success().then(|| String::from_utf8_lossy(&remote.stdout))
             .and_then(|remote| github_url(remote.trim()));
         if head.is_some_and(|hash| !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(Error::InvalidInput);
         }
-        let output = git::command(&root)
+        let output = git::read_command(&root)
             .args(["log", "-128", &format!("--skip={skip}"), "--format=%H%x00%ct%x00%s", head.unwrap_or("HEAD"), "--"])
             .output()?;
         if !output.status.success() {
-            let head = git::command(&root).args(["rev-parse", "--verify", "HEAD"]).output()?;
+            let head = git::read_command(&root).args(["rev-parse", "--verify", "HEAD"]).output()?;
             return if head.status.success() { Err(Error::Unavailable) } else { Ok((Vec::new(), github)) };
         }
         let commits = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {

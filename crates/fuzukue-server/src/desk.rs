@@ -3,6 +3,9 @@
 mod claude;
 mod codex;
 pub(crate) mod memory;
+mod source;
+
+pub(crate) use source::INSTRUCTIONS as SOURCE_INSTRUCTIONS;
 
 use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{Context, Result};

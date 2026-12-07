@@ -31,6 +31,7 @@ pub enum AgentCall {
         relative_path: String,
     },
     ListFiles { workspace: crate::WorkspaceId, relative_path: String },
+    InspectSource { workspace: crate::WorkspaceId, query: super::SourceQuery },
     PublishDocuments { job: JobId, generation: fuzukue_server_protocol::DocumentGeneration },
     ReadFileChunk { workspace: crate::WorkspaceId, relative_path: String, offset: u64 },
     StageAttachment {
@@ -182,6 +183,9 @@ pub(super) async fn serve(
         AgentCall::ListFiles { workspace, relative_path } => session
             .call(move |core, actor| core.list_files(actor, &workspace, &relative_path))
             .await.map(Response::FileEntries),
+        AgentCall::InspectSource { workspace, query } => session
+            .call(move |core, actor| core.inspect_source(actor, &workspace, query))
+            .await.map(Response::SourceInspection),
         AgentCall::ReadFileChunk { workspace, relative_path, offset } => session
             .call(move |core, actor| core.read_file_chunk(actor, &workspace, &relative_path, offset))
             .await.map(Response::FileChunk),
