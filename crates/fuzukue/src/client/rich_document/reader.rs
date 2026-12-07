@@ -248,23 +248,15 @@ impl Viewer {
         self.document.reader().and_then(|reader| attr(reader, "controls")) == Some("review")
     }
 
-    fn review_text(&self, en: &str, ja: &str) -> String {
-        if self.locale() == fuzukue_i18n::Locale::JAPANESE {
-            ja.to_owned()
-        } else {
-            en.to_owned()
-        }
-    }
-
     fn reader_review_controls(&self, cx: &Context<Self>) -> Vec<Button> {
         let dark = cx.theme().mode.is_dark() ^ self.reader_settings.alternate_paper;
         let button = |id, label: String| Button::new(id).label(label).outline().small();
         let mut buttons = Vec::new();
         for (delta, suffix) in [(-1, "−"), (1, "＋")] {
             let (id, name) = if delta < 0 {
-                ("reader-smaller-text", self.review_text("Decrease text size", "文字を小さく"))
+                ("reader-smaller-text", self.locale().text("editor-reader-text-smaller"))
             } else {
-                ("reader-larger-text", self.review_text("Increase text size", "文字を大きく"))
+                ("reader-larger-text", self.locale().text("editor-reader-text-larger"))
             };
             buttons.push(button(id, format!("A{suffix}")).accessibility_label(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -275,9 +267,9 @@ impl Viewer {
         }
         for (delta, suffix) in [(-1, "−"), (1, "＋")] {
             let (id, name) = if delta < 0 {
-                ("reader-smaller-width", self.review_text("Decrease reading width", "行幅を狭く"))
+                ("reader-smaller-width", self.locale().text("editor-reader-width-smaller"))
             } else {
-                ("reader-larger-width", self.review_text("Increase reading width", "行幅を広く"))
+                ("reader-larger-width", self.locale().text("editor-reader-width-larger"))
             };
             buttons.push(button(id, format!("⇤⇥{suffix}")).accessibility_label(name)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -296,20 +288,20 @@ impl Viewer {
                     this.reader_settings.alternate_paper = !this.reader_settings.alternate_paper;
                     cx.notify();
                 })),
-            button("reader-comments", format!("{} {}", self.review_text("Comments", "コメント"), self.reader_comments.entries.len()))
+            button("reader-comments", format!("{} {}", self.locale().text("editor-reader-comments"), self.reader_comments.entries.len()))
                 .selected(self.reader_comments.open)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reader_comments.open = !this.reader_comments.open;
                     this.reader_comments.confirm_clear = false;
                     cx.notify();
                 })),
-            button("reader-copy-comments", self.review_text("Copy to clipboard", "クリップボードにコピー"))
+            button("reader-copy-comments", self.locale().text("editor-reader-copy-comments"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.reader_comment_text()));
-                    this.notice = Some(this.review_text("Copied", "コピーしました"));
+                    this.notice = Some(this.locale().text("editor-reader-comments-copied"));
                     cx.notify();
                 })),
-            button("reader-export-comments", self.review_text("Export comments", "コメントを書き出す"))
+            button("reader-export-comments", self.locale().text("editor-reader-export-comments"))
                 .on_click(cx.listener(|this, _, window, cx| this.export_reader_comments(window, cx))),
         ]);
         buttons
@@ -319,7 +311,7 @@ impl Viewer {
         let title = self.document.reader().and_then(|reader| attr(reader, "title")).unwrap_or_default();
         self.reader_comments.entries.iter().map(|comment| {
             let text = if comment.text.is_empty() {
-                self.review_text("(No comment)", "（コメントなし）")
+                self.locale().text("editor-reader-comment-empty")
             } else {
                 comment.text.clone()
             };
@@ -329,7 +321,7 @@ impl Viewer {
 
     fn export_reader_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reader_comments.entries.is_empty() {
-            self.notice = Some(self.review_text("There are no comments yet", "コメントはまだありません"));
+            self.notice = Some(self.locale().text("editor-reader-comments-empty"));
             cx.notify();
             return;
         }
@@ -347,8 +339,8 @@ impl Viewer {
             };
             viewer.update(cx, |this, cx| {
                 this.notice = Some(match result {
-                    Ok(()) => this.review_text("Comments exported", "コメントを書き出しました"),
-                    Err(error) => format!("{} {error}", this.review_text("Could not export comments.", "コメントを書き出せませんでした。")),
+                    Ok(()) => this.locale().text("editor-reader-comments-exported"),
+                    Err(error) => format!("{} {error}", this.locale().text("editor-reader-comments-export-error")),
                 });
                 cx.notify();
             }).ok();
@@ -375,7 +367,7 @@ impl Viewer {
                 .child(quote.clone())
                 .child(Input::new(input))
                 .child(div().flex().flex_wrap().gap_2()
-                    .child(button("reader-save-comment", self.review_text("Save", "保存"))
+                    .child(button("reader-save-comment", self.locale().text("editor-reader-save-comment"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some((quote, input)) = this.reader_comments.draft.take() {
                                 let text = input.read(cx).value().trim().to_owned();
@@ -383,7 +375,7 @@ impl Viewer {
                             }
                             cx.notify();
                         })))
-                    .child(button("reader-cancel-comment", self.review_text("Cancel", "取消"))
+                    .child(button("reader-cancel-comment", self.locale().text("editor-reader-cancel-comment"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.reader_comments.draft = None;
                             cx.notify();
@@ -394,7 +386,7 @@ impl Viewer {
                 .child(comment.quote.clone())
                 .child(comment.text.clone())
                 .child(Button::new(format!("reader-delete-comment-{index}"))
-                    .label(self.review_text("Delete", "削除")).outline().small()
+                    .label(self.locale().text("editor-reader-delete-comment")).outline().small()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.reader_comments.entries.remove(index);
                         cx.notify();
@@ -402,9 +394,9 @@ impl Viewer {
         }));
         Some(panel.child(div().flex().flex_wrap().gap_2()
             .child(button("reader-clear-comments", if comments.confirm_clear {
-                self.review_text("Confirm clear all", "全削除を確定")
+                self.locale().text("editor-reader-confirm-clear-comments")
             } else {
-                self.review_text("Clear all", "全部消す")
+                self.locale().text("editor-reader-clear-comments")
             }).on_click(cx.listener(|this, _, _, cx| {
                 let comments = &mut this.reader_comments;
                 if comments.confirm_clear {
@@ -413,7 +405,7 @@ impl Viewer {
                 comments.confirm_clear = !comments.confirm_clear && !comments.entries.is_empty();
                 cx.notify();
             })))
-            .child(button("reader-close-comments", self.review_text("Close", "閉じる"))
+            .child(button("reader-close-comments", self.locale().text("editor-reader-close-comments"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reader_comments.open = false;
                     this.reader_comments.confirm_clear = false;
@@ -426,7 +418,7 @@ impl Viewer {
             return None;
         }
         Some(Button::new("reader-add-comment")
-            .label(self.review_text("Add comment", "コメントを追加"))
+            .label(self.locale().text("editor-reader-add-comment"))
             .outline()
             .small()
             .on_click(cx.listener(|this, _, window, cx| {
