@@ -91,9 +91,23 @@ impl Viewer {
         })
     }
 
+    pub(super) fn figure_source(&self) -> Option<(std::net::SocketAddr, fuzukue_server_protocol::DocumentLocator, Locale)> {
+        self.remote.as_ref().map(|remote| (remote.address, remote.file.locator.clone(), remote.locale))
+    }
+
     pub(super) fn locale(&self) -> Locale {
         self.remote.as_ref().map_or_else(
-            || Locale::supported("en").unwrap_or(Locale::JAPANESE),
+            || {
+                #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+                if let Some(locale) = std::env::var("FUZUKUE_HARNESS_LANG")
+                    .ok()
+                    .as_deref()
+                    .and_then(Locale::supported)
+                {
+                    return locale;
+                }
+                Locale::supported("en").unwrap_or(Locale::JAPANESE)
+            },
             |remote| remote.locale,
         )
     }
@@ -125,9 +139,10 @@ impl Viewer {
     }
 
     pub(crate) fn is_editable_text(&self) -> bool {
-        self.remote.as_ref().is_none_or(|remote| {
-            remote.revision.is_some() && matches!(remote.file.media(), Media::Text)
-        })
+        !self.reading_only()
+            && self.remote.as_ref().is_none_or(|remote| {
+                remote.revision.is_some() && matches!(remote.file.media(), Media::Text)
+            })
     }
 
     pub(super) fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,7 +212,13 @@ impl Viewer {
             } else {
                 remote.latest = None;
                 remote.revision = Some(snapshot.revision);
+                let fragment = remote.fragment.take();
                 self.replace_source(snapshot.text, window, cx);
+                if self.document.reader().is_some() {
+                    if let Some(fragment) = fragment.filter(|fragment| !fragment.is_empty()) {
+                        self.jump(&fragment, None, window, cx);
+                    }
+                }
             }
         } else if let Content::Pdf { revision, bytes } = content {
             remote.revision = Some(revision);
@@ -270,15 +291,19 @@ impl Viewer {
     }
 
     fn replace_source(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = self
+        self.update_document(source);
+        if self.reading_only() {
+            self.close_source_editor();
+        } else if let Some(input) = self
             .workspace
             .as_ref()
             .and_then(Workspace::source_input)
             .cloned()
         {
-            input.update(cx, |input, cx| input.set_value(source.clone(), window, cx));
+            input.update(cx, |input, cx| {
+                input.set_value(self.document.source.clone(), window, cx)
+            });
         }
-        self.update_document(source);
         self.restore_source_editor(window, cx);
     }
 

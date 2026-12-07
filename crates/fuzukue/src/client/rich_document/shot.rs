@@ -15,7 +15,12 @@ use crate::{
 };
 
 pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
-    let viewer = Viewer::open(path)?;
+    let corpus = if path.is_dir() {
+        Some(corpus_paths(&path)?)
+    } else {
+        None
+    };
+    let viewer = Viewer::open(corpus.as_ref().map_or(path, |files| files[0].clone()))?;
     let result = Rc::new(RefCell::new(None));
     let completed = result.clone();
     gpui_kit::platform::linux(WindowingModes::X11)
@@ -34,7 +39,16 @@ pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
                     view,
                     output,
                 };
-                *completed.borrow_mut() = Some(runner.verify(cx).await);
+                let outcome = if let Some(files) = corpus {
+                    runner.capture_corpus(files, cx).await
+                } else {
+                    match runner.read(cx, |view| view.document.reader().is_some()) {
+                        Ok(true) => runner.verify_reader(cx).await,
+                        Ok(false) => runner.verify(cx).await,
+                        Err(error) => Err(error),
+                    }
+                };
+                *completed.borrow_mut() = Some(outcome);
                 cx.update(|cx| cx.quit());
             })
             .detach();
@@ -44,6 +58,21 @@ pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
         .take()
         .context("Capture closed before verification finished")?;
     outcome
+}
+
+fn corpus_paths(dir: &std::path::Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry.path().extension().is_some_and(|ext| ext == "md")
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    ensure!(!paths.is_empty(), "Expected Markdown documents in the reader corpus");
+    Ok(paths)
 }
 
 struct Runner {
@@ -327,6 +356,678 @@ impl Runner {
         Ok(())
     }
 
+    async fn capture_corpus(&self, files: Vec<PathBuf>, cx: &mut AsyncApp) -> Result<()> {
+        for path in files {
+            let source = fs::read(&path)?;
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).context("Invalid corpus file name")?;
+            let viewer = Viewer::open(path.clone())?;
+            ensure!(viewer.document.reader().is_some(), "Expected a reader in {stem}");
+            ensure!(viewer.document.diagnostics.is_empty(), "Reader parse errors in {stem}: {}", viewer.document.diagnostics.len());
+            let assets: std::collections::BTreeSet<_> = viewer
+                .document
+                .elements()
+                .into_iter()
+                .filter(|element| element.name == "figure")
+                .filter_map(|element| attr(element, "src"))
+                .filter(|src| super::figures::relative_reader_path(src)
+                    && super::figures::fixture_path(&path, src).is_some())
+                .map(str::to_owned)
+                .collect();
+            cx.update_window(self.handle, |_, window, cx| self.view.update(cx, |current, cx| {
+                *current = viewer;
+                for source in &assets {
+                    current.load_figure(source.clone(), window, cx);
+                }
+                cx.notify();
+            }))?;
+            for source in &assets {
+                self.wait(cx, source, |view| matches!(
+                    view.figures.get(source),
+                    Some(super::figures::Figure::Ready(_) | super::figures::Figure::Unavailable)
+                )).await?;
+                ensure!(
+                    self.read(cx, |view| matches!(view.figures.get(source), Some(super::figures::Figure::Ready(_))))?,
+                    "Could not decode {source} in {stem}"
+                );
+            }
+            eprintln!("{stem}: decoded {} supplied figure assets", assets.len());
+
+            for (layout, width) in [("wide", 1440.), ("narrow", 420.)] {
+                cx.update_window(self.handle, |_, window, _| window.resize(size(px(width), px(900.))))?;
+                self.wait(cx, "corpus viewport", |view| {
+                    let actual = view.body.bounds().size.width;
+                    actual > px(0.) && (actual > px(900.)) == (layout == "wide")
+                }).await?;
+                self.wait(cx, "visible corpus figures", |view| {
+                    view.visible_figures().iter().all(|path| matches!(
+                        view.figures.get(path),
+                        Some(super::figures::Figure::Ready(_) | super::figures::Figure::Unavailable)
+                    ))
+                }).await?;
+                capture(cx, self.handle, &self.output.join(format!("{stem}-{layout}.png")))?;
+                if self.read(cx, Viewer::reader_review_toolbar)? {
+                    self.verify_review_focus(cx, &stem, layout).await?;
+                }
+            }
+
+            ensure!(fs::read(&path)? == source, "Reader modified {stem}");
+        }
+        Ok(())
+    }
+
+    async fn verify_review_focus(&self, cx: &mut AsyncApp, stem: &str, layout: &str) -> Result<()> {
+        let closed = self.focus_sequence(cx)?;
+        click(cx, self.handle, "rich-reader-outline-toggle")?;
+        let outline = self.focus_sequence(cx)?;
+        let expected_outline_stops = self.read(cx, |view| {
+            let views = view.document.reader().unwrap().children.iter()
+                .find(|element| element.name == "views")
+                .map_or(0, |views| views.children.iter().filter(|view| view.name == "view").count());
+            views + view.reader_outline().len()
+        })?;
+        ensure!(
+            outline.len() == closed.len() + expected_outline_stops,
+            "TOC inserted {} stops instead of {expected_outline_stops}",
+            outline.len().abs_diff(closed.len())
+        );
+        ensure!(
+            outline.iter().take(9).eq(closed.iter().take(9))
+                && outline.iter().skip(9 + expected_outline_stops).eq(closed.iter().skip(9)),
+            "Opening the TOC changed the order of the existing stops"
+        );
+        click(cx, self.handle, "rich-reader-outline-toggle")?;
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let reader = view.document.reader().unwrap();
+            let paragraph = view.document.parts(reader.content_range.clone(), &reader.children)
+                .into_iter()
+                .find_map(|part| match part {
+                    super::Part::Markdown(range) if !view.document.source[range.clone()].trim().is_empty() => Some(range.start),
+                    _ => None,
+                }).context("Review reader needs an introductory paragraph")?;
+            let block = view.geometry.borrow().blocks[&paragraph].1;
+            let start = point(block.left() + px(1.), block.top() + px(12.));
+            let end = start + point(px(135.), px(0.));
+            Self::drag_selection(window, cx, start, end);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        click(cx, self.handle, "reader-add-comment")?;
+        click(cx, self.handle, "reader-save-comment")?;
+        let comment = self.focus_sequence(cx)?;
+        ensure!(
+            comment.len() == closed.len() + 3 && comment.starts_with(&closed),
+            "With one comment, Delete, Clear all, and Close should follow the closed reader stops"
+        );
+        eprintln!(
+            "{stem} {layout}: forward and reverse focus agree, closed/TOC/comment {}/{}/{} (browser 374/402/377)",
+            closed.len(), outline.len(), comment.len()
+        );
+        click(cx, self.handle, "reader-delete-comment-0")?;
+        click(cx, self.handle, "reader-close-comments")?;
+        Ok(())
+    }
+
+    fn focus_sequence(&self, cx: &mut AsyncApp) -> Result<Vec<gpui_kit::FocusHandle>> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.blur(cx);
+            let mut forward = Vec::new();
+            loop {
+                window.focus_next(cx);
+                let focus = window.focused(cx).context("Reader has no Tab stop")?;
+                if forward.contains(&focus) {
+                    ensure!(forward.first() == Some(&focus), "Tab cycled before returning to the first stop");
+                    break;
+                }
+                forward.push(focus);
+            }
+            window.blur(cx);
+            for expected in forward.iter().rev() {
+                window.focus_prev(cx);
+                ensure!(window.focused(cx).as_ref() == Some(expected), "Shift+Tab did not reverse Tab order");
+            }
+            window.blur(cx);
+            Ok(forward)
+        })?
+    }
+
+    async fn verify_reader(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (path, disclosure) = self.read(cx, |view| {
+            let key = view.document.by_id("proof-details").unwrap().range.start;
+            (view.path.clone(), format!("reader-details-{key}"))
+        })?;
+        let before = fs::read(&path)?;
+        ensure!(
+            self.read(cx, |view| !view.is_editable_text())?,
+            "Reader permits editing"
+        );
+        self.wait(cx, "reader body and collapsed proof", |view| {
+            bounds(view, "overview").is_some() && bounds(view, "expansion").is_none()
+        })
+        .await?;
+        capture(cx, self.handle, &self.output.join("rich-reader-wide.png"))?;
+
+        click(cx, self.handle, "reader-outline-proof")?;
+        self.wait(cx, "outline jump to proof", |view| {
+            reader_target_visible(view, "proof") && view.body.offset().y < px(0.)
+        })
+        .await?;
+        click(cx, self.handle, &disclosure)?;
+        self.wait(cx, "expanded proof", |view| {
+            bounds(view, "expansion").is_some()
+        })
+        .await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(
+                window.shot_element_bounds("edit-expansion").is_none(),
+                "Reader exposed a block editor"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+        capture(cx, self.handle, &self.output.join("rich-reader-proof.png"))?;
+        click(cx, self.handle, &disclosure)?;
+        self.wait(cx, "collapsed proof", |view| {
+            bounds(view, "expansion").is_none()
+        })
+        .await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return to start", |view| view.body.offset().y == px(0.))
+            .await?;
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let link = view.document.by_id("proof-link").unwrap();
+            let text = view.geometry.borrow().blocks[&link.content_range.start].1;
+            click_at(window, cx, text.origin + point(px(28.), px(9.)));
+        })?;
+        self.wait(cx, "link reveals a hidden proof step", |view| {
+            reader_target_visible(view, "expansion")
+        })
+        .await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return restores disclosure and scroll", |view| {
+            bounds(view, "expansion").is_none() && view.body.offset().y == px(0.)
+        })
+        .await?;
+
+        cx.update_window(self.handle, |_, window, _| {
+            window.resize(size(px(420.), px(900.)));
+        })?;
+        self.wait(cx, "narrow reader layout", |view| {
+            view.body.bounds().size.width <= px(420.)
+        })
+        .await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            let focus = self.view.read(cx).outline_focus.clone().unwrap();
+            focus.focus(window, cx);
+            window.draw(cx).clear(cx);
+            let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+            window.dispatch_event(
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }), cx);
+        })?;
+        self.wait(cx, "keyboard opens compact outline", |view| {
+            view.outline_open
+        })
+        .await?;
+        capture(cx, self.handle, &self.output.join("rich-reader-narrow.png"))?;
+        click(cx, self.handle, "reader-outline-appendix")?;
+        self.wait(cx, "compact outline closes after jump", |view| {
+            !view.outline_open && reader_target_visible(view, "appendix")
+        })
+        .await?;
+        let returned_focus = cx.update_window(self.handle, |_, window, cx| {
+            self.view
+                .read(cx)
+                .outline_focus
+                .as_ref()
+                .unwrap()
+                .is_focused(window)
+        })?;
+        ensure!(
+            returned_focus,
+            "Compact outline did not restore focus after a jump"
+        );
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "return before testing the filters", |view| {
+            view.body.offset().y == px(0.)
+        })
+        .await?;
+        let (filter, last_filter, clear, view_link, panel) = self.read(cx, |view| {
+            let elements = view.document.elements();
+            let filter = elements
+                .iter()
+                .find(|e| attr(e, "tag") == Some("statement"))
+                .unwrap();
+            let filters = elements.iter().find(|e| e.name == "filters").unwrap();
+            let sibling = elements
+                .iter()
+                .find(|e| attr(e, "target") == Some("reader-linked.md#extra-example"))
+                .unwrap();
+            (
+                format!("reader-filter-{}", filter.range.start),
+                format!(
+                    "reader-filter-{}",
+                    filters.children.last().unwrap().range.start
+                ),
+                format!("reader-filter-clear-{}", filters.range.start),
+                format!("reader-view-{}", sibling.range.start),
+                filters.range.start,
+            )
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let body = self.view.read(cx).body.clone();
+            let viewport = body.bounds();
+            let button = window
+                .shot_element_bounds(filter.as_str())
+                .context("Long filter label is missing")?;
+            ensure!(
+                button.right() <= viewport.right(),
+                "Long filter button overflows the reading pane"
+            );
+            ensure!(
+                button.size.height > px(24.),
+                "Long filter button did not wrap its label"
+            );
+            let before = body.offset();
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: viewport.center(),
+                    delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+            ensure!(
+                body.offset() == before,
+                "A horizontal gesture moved the reading pane"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.tab_to(cx, &filter)?;
+        self.key(cx, "tab")?;
+        ensure!(
+            self.control_focused(cx, &last_filter)?,
+            "Tab skipped the last tag"
+        );
+        self.key(cx, "shift-tab")?;
+        ensure!(
+            self.control_focused(cx, &filter)?,
+            "Shift+Tab skipped the first tag"
+        );
+        self.key(cx, "enter")?;
+        self.wait(cx, "filter hides the example", |view| {
+            view.reader_filters.contains("statement") && bounds(view, "appendix").is_none()
+        })
+        .await?;
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-tag-focus.png"),
+        )?;
+        self.key(cx, "tab")?;
+        self.key(cx, "tab")?;
+        ensure!(self.control_focused(cx, &clear)?, "Tab skipped Clear");
+        self.key(cx, "space")?;
+        self.wait(cx, "clear restores the example", |view| {
+            bounds(view, "appendix").is_some()
+        })
+        .await?;
+        click(cx, self.handle, &filter)?;
+        ensure!(
+            self.read(cx, |view| view.reader_filters.contains("statement"))?,
+            "Mouse did not select the tag"
+        );
+        click(cx, self.handle, &filter)?;
+        ensure!(
+            self.read(cx, |view| view.reader_filters.is_empty())?,
+            "Mouse did not deselect the tag"
+        );
+
+        let edit = format!("reader-comparison-edit-{panel}");
+        let all = format!("reader-comparison-all-{panel}");
+        let cancel = format!("reader-comparison-cancel-{panel}");
+        let show = format!("reader-comparison-show-{panel}");
+        click(cx, self.handle, &edit)?;
+        click(cx, self.handle, &all)?;
+        click(cx, self.handle, &last_filter)?;
+        ensure!(
+            self.read(cx, |view| bounds(view, "appendix").is_some())?,
+            "Draft changed the displayed list"
+        );
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-comparison-edit.png"),
+        )?;
+        click(cx, self.handle, &edit)?;
+        self.wait(cx, "saved comparison filters the list", |view| {
+            view.comparison.enabled && bounds(view, "appendix").is_none()
+        })
+        .await?;
+        click(cx, self.handle, &edit)?;
+        click(cx, self.handle, &all)?;
+        click(cx, self.handle, &cancel)?;
+        ensure!(
+            self.read(cx, |view| view.comparison.enabled
+                && bounds(view, "appendix").is_none())?,
+            "Cancel changed the saved comparison"
+        );
+        click(cx, self.handle, &show)?;
+        self.wait(cx, "hide comparison restores the list", |view| {
+            bounds(view, "appendix").is_some()
+        })
+        .await?;
+
+        click(cx, self.handle, "reader-font-size")?;
+        click(cx, self.handle, "reader-width")?;
+        click(cx, self.handle, "reader-paper")?;
+        click(cx, self.handle, "reader-fold-all")?;
+        self.wait(cx, "open all reveals the proof", |view| {
+            bounds(view, "expansion").is_some()
+        })
+        .await?;
+        click(cx, self.handle, "reader-fold-all")?;
+        self.wait(cx, "close all hides the proof", |view| {
+            bounds(view, "expansion").is_none()
+        })
+        .await?;
+
+        self.tab_to(cx, &view_link)?;
+        self.key(cx, "space")?;
+        ensure!(
+            self.read(cx, |view| view.origin.is_none())?,
+            "Space activated a view link"
+        );
+        let source_offset = self.read(cx, |view| view.body.offset())?;
+        self.key(cx, "enter")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = self.view.read(cx);
+            let Some(Origin::Remote(sibling)) = view.origin.as_ref() else {
+                bail!("View link did not open the linked document");
+            };
+            let sibling = sibling.read(cx);
+            ensure!(
+                sibling.selected.as_deref() == Some("extra-example"),
+                "Linked view did not select the fragment"
+            );
+            ensure!(
+                bounds(sibling, "extra-example").is_some(),
+                "Linked view did not reveal the fragment"
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.key(cx, "alt-left")?;
+        self.wait(cx, "return to the source document", |view| {
+            view.origin.is_none() && view.body.offset() == source_offset
+        })
+        .await?;
+        ensure!(
+            self.control_focused(cx, &view_link)?,
+            "Back after a linked view lost the link's focus"
+        );
+        cx.update_window(self.handle, |_, window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.open_reader_target("missing.html#proof", 0, window, cx);
+            });
+        })?;
+        ensure!(
+            self.read(cx, |view| view.notice.as_deref().is_some_and(|notice| {
+                notice.contains("missing.html#proof")
+            }))?,
+            "Unavailable HTML reference lost its destination"
+        );
+        ensure!(
+            fs::read(path)? == before,
+            "Reader interactions changed the fixture"
+        );
+        self.verify_reader_nodes(cx).await?;
+        self.verify_reader_selection(cx).await
+    }
+
+    async fn verify_reader_selection(&self, cx: &mut AsyncApp) -> Result<()> {
+        const SOURCE: &str = r#"<fuzukue:reader title="Proof and code" controls="review" width="wide">
+
+<fuzukue:markdown id="links">
+[**First** differently styled link](#example)[Separate link](#example) · [Second](#following)
+</fuzukue:markdown>
+
+<fuzukue:markdown id="example">
+Corresponding code (3–8 lines)
+
+```
+let first = 1; // first line
+let second = first + 1;
+```
+</fuzukue:markdown>
+
+<fuzukue:section id="following" title="Following explanation">
+Continue the proof with the next step.
+</fuzukue:section>
+
+</fuzukue:reader>
+"#;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.resize(size(px(1000.), px(900.)));
+            self.view.update(cx, |view, cx| {
+                *view = Viewer::from_source(view.path.clone(), px(0.), SOURCE.to_owned());
+                view.focus_reader(window, cx);
+                cx.notify();
+            });
+        })?;
+        self.wait(cx, "proof and code fixture", |view| bounds(view, "example").is_some()).await?;
+        let second = cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.blur(cx);
+            for _ in 0..10 {
+                window.focus_next(cx);
+            }
+            let first = window.focused(cx).context("Formatted Markdown link could not be focused")?;
+            window.focus_next(cx);
+            let adjacent = window.focused(cx).context("Adjacent Markdown link could not be focused")?;
+            ensure!(adjacent != first, "Two links to the same target shared a Tab stop");
+            window.focus_next(cx);
+            let second = window.focused(cx).context("Following Markdown link could not be focused")?;
+            ensure!(second != first, "Adjacent Markdown links shared a Tab stop");
+            window.focus_prev(cx);
+            ensure!(window.focused(cx).as_ref() == Some(&adjacent), "Shift+Tab did not return to the adjacent Markdown link");
+            window.focus_next(cx);
+            Ok::<_, anyhow::Error>(second)
+        })??;
+        self.key(cx, "space")?;
+        ensure!(self.read(cx, |view| view.selected.is_none())?, "Space activated a Markdown link");
+        self.key(cx, "enter")?;
+        ensure!(self.read(cx, |view| view.selected.as_deref() == Some("following"))?, "Enter did not activate the second Markdown link");
+        self.key(cx, "alt-left")?;
+        ensure!(cx.update_window(self.handle, |_, window, cx| window.focused(cx).as_ref() == Some(&second))?,
+            "Back did not restore the Markdown link focus");
+
+        let expected = cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let (_, block) = bounds(self.view.read(cx), "example").context("Missing example bounds")?;
+            let from = point(block.left() + px(1.), block.top() + px(10.));
+            let to = point(block.left() + px(250.), block.bottom() - px(17.));
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".into()));
+            Self::drag_selection(window, cx, from, to);
+            let selected = gpui_kit::base::TextSelection::clipboard_text(window, cx);
+            ensure!(selected.contains("Corresponding code (3–8 lines)"), "Selection lost the heading: {selected:?}");
+            ensure!(selected.contains("let first = 1; // first line\nlet second = first + 1;"),
+                "Selection lost code or its comment: {selected:?}");
+            Ok::<_, anyhow::Error>(selected)
+        })??;
+        self.key(cx, "ctrl-c")?;
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        ensure!(copied.as_deref() == Some(expected.as_str()), "Clipboard mismatch: {copied:?} ≠ {expected:?}");
+
+        click(cx, self.handle, "reader-add-comment")?;
+        click(cx, self.handle, "reader-save-comment")?;
+        click(cx, self.handle, "reader-copy-comments")?;
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        ensure!(copied.is_some_and(|text| text.starts_with("Proof and code\n「Corresponding code (3–8 lines)")
+            && text.contains("let first = 1; // first line let second = first + 1;")), "Comment copy lost the selected quotation");
+        click(cx, self.handle, "reader-delete-comment-0")?;
+        click(cx, self.handle, "reader-close-comments")?;
+        Ok(())
+    }
+
+    fn drag_selection(
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+        from: Point<gpui_kit::Pixels>,
+        to: Point<gpui_kit::Pixels>,
+    ) {
+        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            click_count: 1,
+            ..Default::default()
+        }), cx);
+        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        }), cx);
+        window.draw(cx).clear(cx);
+        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            click_count: 1,
+            ..Default::default()
+        }), cx);
+        window.draw(cx).clear(cx);
+    }
+
+    fn key(&self, cx: &mut AsyncApp, key: &'static str) -> Result<()> {
+        let keystroke = gpui_kit::Keystroke::parse(key).expect("valid fixture key");
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(gpui_kit::KeyUpEvent { keystroke }), cx);
+        })?;
+        Ok(())
+    }
+
+    fn control_focused(&self, cx: &mut AsyncApp, id: &str) -> Result<bool> {
+        Ok(cx.update_window(self.handle, |_, window, cx| {
+            self.view
+                .read(cx)
+                .reader_control_focus
+                .borrow()
+                .get(id)
+                .is_some_and(|focus| focus.handle.is_focused(window))
+        })?)
+    }
+
+    fn tab_to(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        for _ in 0..32 {
+            if self.control_focused(cx, id)? {
+                return Ok(());
+            }
+            self.key(cx, "tab")?;
+        }
+        bail!("Could not reach {id} with Tab")
+    }
+
+    async fn verify_reader_nodes(&self, cx: &mut AsyncApp) -> Result<()> {
+        let source = r##"<fuzukue:reader title="Reading a directed graph">
+<fuzukue:views>
+<fuzukue:view label="Read the proof" target="#argument" />
+</fuzukue:views>
+<fuzukue:section id="graph" title="The graph">
+<fuzukue:mechanism id="diagram" title="Endpoints">
+<fuzukue:node id="start" label="Start" />
+<fuzukue:node id="end" label="End" />
+<fuzukue:edge id="arrow" from="start" to="end" evidence="supported" />
+</fuzukue:mechanism>
+</fuzukue:section>
+<fuzukue:details id="proof" title="Proof">
+<fuzukue:markdown id="argument">
+A directed edge has a start and an end.
+</fuzukue:markdown>
+</fuzukue:details>
+</fuzukue:reader>
+"##;
+        let source = source.replace(
+            "A directed edge has a start and an end.",
+            &"A directed edge has a start and an end.\n\n".repeat(45),
+        );
+        cx.update_window(self.handle, |_, window, cx| {
+            window.blur(cx);
+            self.view.update(cx, |view, cx| {
+                *view = Viewer::from_source(view.path.clone(), view.horizontal_inset, source);
+                cx.notify();
+            });
+        })?;
+        self.wait(cx, "structured diagram", |view| {
+            bounds(view, "diagram").is_some()
+        })
+        .await?;
+        click(cx, self.handle, "diagram-highlight-start")?;
+        click(cx, self.handle, "diagram-highlight-end")?;
+        ensure!(
+            self.read(cx, |view| view.highlighted_nodes.len() == 2)?,
+            "Selecting the second node cleared the first"
+        );
+        click(cx, self.handle, "diagram-highlight-start")?;
+        ensure!(
+            self.read(cx, |view| view.highlighted_nodes.len() == 1
+                && view.highlighted_nodes.contains("end"))?,
+            "Deselecting the first node changed another node's highlight"
+        );
+        capture(
+            cx,
+            self.handle,
+            &self.output.join("rich-reader-narrow-node-highlight.png"),
+        )?;
+
+        let link = self.read(cx, |view| {
+            let key = view
+                .document
+                .elements()
+                .into_iter()
+                .find(|element| element.name == "view")
+                .unwrap()
+                .range
+                .start;
+            format!("reader-view-{key}")
+        })?;
+        click(cx, self.handle, &link)?;
+        self.wait(cx, "same-document link opens hidden proof", |view| {
+            reader_target_visible(view, "argument") && view.body.offset().y < px(0.)
+        })
+        .await?;
+        click(cx, self.handle, "rich-back")?;
+        self.wait(cx, "same-document Back restores the origin", |view| {
+            view.body.offset().y == px(0.) && bounds(view, "argument").is_none()
+        })
+        .await?;
+        ensure!(
+            self.control_focused(cx, &link)?,
+            "Same-document Back lost the link's focus"
+        );
+        Ok(())
+    }
+
     async fn enter_edit(&self, cx: &mut AsyncApp, before: &str, after: &str) -> Result<()> {
         click(cx, self.handle, "edit-intro")?;
         self.wait(cx, "intro editor", |view| view.edit.is_some())
@@ -499,6 +1200,15 @@ fn bounds(view: &Viewer, id: &str) -> Option<(Pane, gpui_kit::Bounds<gpui_kit::P
         .blocks
         .get(&element.range.start)
         .copied()
+}
+
+fn reader_target_visible(view: &Viewer, id: &str) -> bool {
+    view.pending_jump.is_none()
+        && view.selected.as_deref() == Some(id)
+        && bounds(view, id).is_some_and(|(pane, target)| {
+            let viewport = view.scroll(pane).bounds();
+            target.top() >= viewport.top() && target.top() < viewport.bottom()
+        })
 }
 
 fn target_visible(view: &Viewer, pane: Pane) -> bool {

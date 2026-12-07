@@ -987,6 +987,7 @@ fn parse_paragraph(
             let link_mark = Some(LinkMark {
                 url: val.url.clone().into(),
                 title: val.title.clone().map(|s| s.into()),
+                source_start: val.position.as_ref().map(|position| cx.offset + position.start.offset),
                 ..Default::default()
             });
 
@@ -1091,6 +1092,7 @@ fn parse_paragraph(
                 url: "".into(),
                 title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
+                source_start: link.position.as_ref().map(|position| cx.offset + position.start.offset),
             };
 
             text = merge_children_with_mark(
@@ -1124,6 +1126,7 @@ fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>
                 url: def.url.clone().into(),
                 identifier: Some(def.identifier.clone().into()),
                 title: def.title.clone().map(Into::into),
+                source_start: None,
             });
     }
     if let Some(children) = node.children() {

@@ -44,6 +44,17 @@ impl Element {
                 | "materials"
                 | "tabs"
                 | "tab"
+                | "reader"
+                | "section"
+                | "details"
+                | "figure"
+                | "anchor"
+                | "views"
+                | "view"
+                | "filters"
+                | "filter"
+                | "tags"
+                | "tag"
         )
     }
 }
@@ -55,6 +66,7 @@ pub struct Document {
     pub diagnostics: Vec<Diagnostic>,
     /// Source ranges the parser could not interpret. Render these verbatim.
     pub opaque_ranges: Vec<Range<usize>>,
+    ids: BTreeMap<String, Option<usize>>,
 }
 
 /// The text, raw source, and child elements in a contiguous document region.
@@ -313,12 +325,13 @@ impl Document {
         });
         let mut all = Vec::new();
         walk(&elements, &mut all);
-        let mut ids = BTreeSet::new();
-        for e in all {
-            if let Some(id) = e.id() {
-                if !ids.insert(id.to_string()) {
+        let mut ids = BTreeMap::new();
+        for element in all {
+            if let Some(id) = element.id() {
+                if ids.insert(id.to_owned(), Some(element.range.start)).is_some() {
+                    ids.insert(id.to_owned(), None);
                     diagnostics.push(Diagnostic {
-                        line: e.line,
+                        line: element.line,
                         message: format!("duplicate id: {id}"),
                     });
                 }
@@ -329,6 +342,7 @@ impl Document {
             elements,
             diagnostics,
             opaque_ranges,
+            ids,
         }
     }
     pub fn elements(&self) -> Vec<&Element> {
@@ -336,13 +350,36 @@ impl Document {
         walk(&self.elements, &mut out);
         out
     }
+    /// A top-level reader element opts the document into the reading layout.
+    pub fn reader(&self) -> Option<&Element> {
+        self.elements.iter().find(|element| element.name == "reader")
+    }
+
+    /// Direct sections with a title and an unambiguous anchor, in reading order.
+    pub fn reader_sections(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.reader()
+            .into_iter()
+            .flat_map(|reader| &reader.children)
+            .filter_map(|section| {
+                if section.name != "section" {
+                    return None;
+                }
+                let id = section.id().filter(|id| !id.trim().is_empty())?;
+                let title = section.attributes.get("title")?.trim();
+                (!title.is_empty() && self.by_id(id).is_some()).then_some((id, title))
+            })
+    }
+
     pub fn by_id(&self, id: &str) -> Option<&Element> {
-        let mut matches = self.elements().into_iter().filter(|e| e.id() == Some(id));
-        let result = matches.next()?;
-        if matches.next().is_some() {
-            None
-        } else {
-            Some(result)
+        let offset = self.ids.get(id).copied().flatten()?;
+        let mut elements = self.elements.as_slice();
+        loop {
+            let index = elements.partition_point(|element| element.range.start <= offset);
+            let element = elements.get(index.checked_sub(1)?)?;
+            if element.range.start == offset {
+                return Some(element);
+            }
+            elements = &element.children;
         }
     }
     pub fn parts<'a>(&self, range: Range<usize>, children: &'a [Element]) -> Vec<Part<'a>> {
@@ -420,9 +457,15 @@ impl Document {
         let mut missing = Vec::new();
         for e in &all {
             for key in ["source", "figure", "target", "within", "from", "to"] {
-                if let Some(id) = e.attributes.get(key) {
-                    if !ids.contains(id.as_str()) {
-                        missing.push((e.line, id.clone()));
+                if let Some(id) = e.attributes.get(key).and_then(|value| {
+                    if e.name == "view" && key == "target" {
+                        value.strip_prefix('#')
+                    } else {
+                        Some(value.as_str())
+                    }
+                }) {
+                    if !ids.contains(id) {
+                        missing.push((e.line, id.to_owned()));
                     }
                 }
             }
@@ -568,6 +611,46 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_outline_lists_direct_sections_with_unique_anchors() {
+        let document = Document::parse(
+            r#"<fuzukue:reader title="Paper">
+<fuzukue:section id="overview" title="Overview">
+[Proof](#proof)
+<fuzukue:details id="proof" title="Proof">
+<fuzukue:markdown id="calculation">
+An inline formula is $x^2$.
+</fuzukue:markdown>
+</fuzukue:details>
+</fuzukue:section>
+<fuzukue:section id="notes" title="Notes" />
+<fuzukue:section id="notes" title="Duplicate" />
+<fuzukue:section id="blank" title=" " />
+<fuzukue:section id="appendix" title="Appendix" />
+</fuzukue:reader>"#,
+        );
+
+        assert_eq!(
+            document.reader_sections().collect::<Vec<_>>(),
+            [("overview", "Overview"), ("appendix", "Appendix")]
+        );
+        assert!(document.missing_references().is_empty());
+        let proof = document.by_id("proof").unwrap();
+        let calculation = document.by_id("calculation").unwrap();
+        assert!(proof.content_range.contains(&calculation.range.start));
+    }
+
+    #[test]
+    fn reader_layout_requires_a_top_level_marker() {
+        let document = Document::parse(
+            r#"<fuzukue:markdown id="legacy">
+<fuzukue:reader title="Nested" />
+</fuzukue:markdown>"#,
+        );
+        assert!(document.reader().is_none());
+        assert_eq!(document.reader_sections().count(), 0);
+    }
 
     #[test]
     fn tabs_preserve_nested_content_and_allow_block_replacement() {

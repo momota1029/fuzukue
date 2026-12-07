@@ -1,7 +1,7 @@
 use super::{accent, attr, column, raw, Region, Viewer};
 use fuzukue_rich_document::{Element, Part};
 use gpui_kit::{
-    base::StyledExt as _,
+    base::{Selectable as _, StyledExt as _},
     canvas,
     component::{
         button::{Button, ButtonVariants as _},
@@ -83,18 +83,22 @@ impl Viewer {
                 .position(|node| node.id() == Some(id))
                 .map(|i| positions[i])
         };
+        let figure = element.id().filter(|id| self.document.by_id(id).is_some());
         let highlighted: std::collections::HashSet<_> = self
             .document
             .elements()
             .into_iter()
             .filter(|focus| {
-                self.focus.contains(&focus.range.start) && attr(focus, "figure") == element.id()
+                figure.is_some()
+                    && focus.name == "focus"
+                    && self.focus.contains(&focus.range.start)
+                    && attr(focus, "figure") == figure
             })
             .filter_map(|focus| attr(focus, "highlight"))
             .flat_map(str::split_whitespace)
             .collect();
-        let active = |edge: &Element| {
-            edge.id()
+        let active = |item: &Element| {
+            item.id()
                 .is_some_and(|id| highlighted.contains(id) || self.selected.as_deref() == Some(id))
         };
         let links: Vec<_> = edges
@@ -150,13 +154,16 @@ impl Viewer {
                 .inset_0(),
             )
             .children(nodes.iter().zip(&positions).map(|(node, position)| {
-                let id = self.block_id(node).filter(|_| !self.read_only);
+                let id = self.block_id(node);
+                let selected = id.as_ref().is_some_and(|id| self.highlighted_nodes.contains(id));
+                let active = selected || active(node) || self.reader_tag_highlighted(node);
                 let label = attr(node, "label")
                     .or(node.id())
                     .unwrap_or("Node")
                     .to_owned();
                 let raw = node.raw(&self.document.source).to_owned();
-                div()
+                let position = *position;
+                let marker = div()
                     .absolute()
                     .left(relative(position[0]))
                     .top(relative(position[1]))
@@ -166,21 +173,39 @@ impl Viewer {
                     .h(px(NODE_HEIGHT))
                     .border_1()
                     .rounded_md()
-                    .border_color(if node.id() == self.selected.as_deref() {
-                        accent
-                    } else {
-                        theme.border
-                    })
-                    .bg(theme.background)
+                    .border_color(if active { accent } else { theme.border })
+                    .bg(if active { accent.opacity(0.12) } else { theme.background })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
                     .overflow_hidden()
+                    .id(format!("node-{}", node.id().unwrap_or_default()));
+                if self.reading_only() {
+                    if let Some(id) = id {
+                        return marker.child(
+                            Button::new(format!("diagram-highlight-{id}"))
+                                .accessibility_label(label.clone())
+                                .label(if active { format!("✓ {label}") } else { label })
+                                .small()
+                                .ghost()
+                                .size_full()
+                                .selected(active)
+                                .toggled(selected)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.highlighted_nodes.remove(&id) {
+                                        this.highlighted_nodes.insert(id.clone());
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    return marker.child(label);
+                }
+                marker
                     .child(label)
-                    .id(format!("node-{}", node.id().unwrap_or_default()))
                     .when_some(id, |node, id| {
-                        let position = *position;
                         node.cursor_move().on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
@@ -211,7 +236,7 @@ impl Viewer {
                         if let Some((_, Some(id))) = links.iter().find(|(edge, source)| {
                             source.is_some() && edge.hit(bounds, event.position())
                         }) {
-                            this.jump(id, key, window, cx);
+                            this.jump(id, Some(key), window, cx);
                         }
                     }
                 }),
@@ -262,7 +287,7 @@ impl Viewer {
                         .ghost()
                         .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.jump(&source, key, window, cx)
+                            this.jump(&source, Some(key), window, cx)
                         })),
                 )
             } else {
