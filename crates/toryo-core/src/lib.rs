@@ -8,6 +8,7 @@ mod agent;
 mod attachments;
 pub use attachments::AgentAttachment;
 mod backend;
+mod build_copies;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod client;
 mod command_session;
@@ -105,7 +106,7 @@ pub struct ToryoCore {
 
 struct Inner {
     store: Store,
-    build_lock: Mutex<()>,
+    build_copies: build_copies::BuildCopies,
     #[cfg(any(unix, windows))]
     document_write_lock: Mutex<()>,
     runtime: Mutex<Runtime>,
@@ -234,6 +235,7 @@ impl ToryoCore {
         #[cfg(windows)] windows_tests: Option<windows::WindowsTests>,
     ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
+        let build_copies = build_copies::BuildCopies::open(&store.root)?;
         state.record_job_progress();
         let boot_id = interrupted::boot_id();
         if jobs::recover(
@@ -247,15 +249,10 @@ impl ToryoCore {
             state.record_job_progress();
             store.save(&state)?;
         }
-        if backend.preserves_interruptions() {
-            for id in state.workspaces.keys() {
-                interrupted::prune(&state, &store, id);
-            }
-        }
         let (dispatch_wake, wakeups) = mpsc::sync_channel(1);
         let inner = Arc::new(Inner {
             store,
-            build_lock: Mutex::new(()),
+            build_copies,
             #[cfg(any(unix, windows))]
             document_write_lock: Mutex::new(()),
             runtime: Mutex::new(Runtime {
@@ -282,6 +279,7 @@ impl ToryoCore {
             boot_id,
         });
         Inner::start_dispatcher(wakeups)?;
+        Inner::start_copy_maintenance(&inner)?;
         Ok(Self { inner })
     }
 

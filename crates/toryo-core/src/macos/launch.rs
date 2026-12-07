@@ -37,8 +37,18 @@ pub(super) enum Start {
 }
 
 pub(super) fn run(
+    args: Vec<OsString>,
+    start: Start,
+    launch: Launch<'_>,
+    trace: &mut StartupTrace,
+) -> io::Result<RunOutcome> {
+    run_with_env(args, start, &[], launch, trace)
+}
+
+pub(super) fn run_with_env(
     mut args: Vec<OsString>,
     start: Start,
+    environment: &[(&str, OsString)],
     launch: Launch<'_>,
     trace: &mut StartupTrace,
 ) -> io::Result<RunOutcome> {
@@ -70,6 +80,12 @@ pub(super) fn run(
     for key in ["HOME=", "TMPDIR=", "TMP=", "TEMP="] {
         let mut entry = OsString::from(key);
         entry.push(scratch);
+        env.push(entry);
+    }
+
+    for (key, value) in environment {
+        let mut entry = OsString::from(format!("{key}="));
+        entry.push(value);
         env.push(entry);
     }
 

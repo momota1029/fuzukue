@@ -1002,13 +1002,16 @@ fn job_result_reports_launch_containment_and_termination_separately() {
 }
 
 #[test]
-fn shared_build_is_exclusive_across_workspaces() {
+fn constrained_shared_build_is_exclusive_across_workspaces() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first");
     let second = dir.path().join("second");
     repo(&first);
     repo(&second);
-    let (service, events) = core(&dir.path().join("management"));
+    let management = dir.path().join("management");
+    fs::create_dir(&management).unwrap();
+    fs::write(management.join("build-copies.toml"), "estimated_output_bytes = 9223372036854775807\n").unwrap();
+    let (service, events) = core(&management);
     let a = register(&service, &first, "register-a", 2);
     let b = register(&service, &second, "register-b", 2);
     open(&service, &a, "open-a");
@@ -1040,6 +1043,9 @@ fn shared_build_is_exclusive_across_workspaces() {
         Placement::SharedBuild,
     );
     let automatic = submit(&service, &b, &bv, "auto", Mode::ReadOnly, Placement::Auto);
+    let wait_log = job_dir(&management, &pending).join("build-wait.log");
+    let message = until(|| fs::read_to_string(&wait_log).ok().filter(|text| !text.is_empty()));
+    assert!(message.contains("0 output directories, execution limit: 1"), "{message}");
     assert_eq!(
         service.get_job(&owner(), &pending).unwrap().state,
         JobState::Queued
@@ -1156,7 +1162,10 @@ fn crash_fixture() {
     } else {
         Arc::new(RestartBackend::RemoveWork)
     };
-    let (service, events) = with_backend(&root.join("management"), backend, Retention::default());
+    let management = root.join("management");
+    fs::create_dir_all(&management).unwrap();
+    fs::write(management.join("build-copies.toml"), "max_parallel_builds = 1\n").unwrap();
+    let (service, events) = with_backend(&management, backend, Retention::default());
     let ws = register(&service, &root.join("repo"), "register", 1);
     open(&service, &ws, "open");
     let version = service.observe_workspace(&owner(), &ws).unwrap();
@@ -1536,7 +1545,7 @@ fn interrupted_copy_retention_keeps_changes_and_preserves_uncomparable_work() {
     assert!(first.join("interrupted/saved.txt").is_file());
     let (_, latest) = interrupt("latest", Mode::Writable, None);
     assert!(latest.join("interrupted/saved.txt").is_file());
-    assert!(!first.join("interrupted").exists());
+    assert!(first.join("interrupted/saved.txt").is_file());
     assert!(failed.join("work/saved.txt").is_file());
     assert!(blocked.join("work/saved.txt").is_file());
 }

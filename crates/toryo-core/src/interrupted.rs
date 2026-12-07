@@ -80,6 +80,9 @@ fn same_tree(input: &Path, work: &Path) -> io::Result<bool> {
     let mut count = 0;
     for entry in fs::read_dir(work)? {
         let entry = entry?;
+        if crate::build_copies::generated(Path::new(&entry.file_name())) {
+            continue;
+        }
         count += 1;
         let source = input.join(entry.file_name());
         let original = match fs::symlink_metadata(&source) {
@@ -115,7 +118,9 @@ fn same_tree(input: &Path, work: &Path) -> io::Result<bool> {
         }
     }
     for entry in fs::read_dir(input)? {
-        entry?;
+        if crate::build_copies::generated(Path::new(&entry?.file_name())) {
+            continue;
+        }
         if count == 0 {
             return Ok(false);
         }
@@ -142,16 +147,29 @@ fn copies(state: &State, store: &Store, workspace: &WorkspaceId) -> Vec<(JobId, 
     copies
 }
 
-pub(crate) fn prune(state: &State, store: &Store, workspace: &WorkspaceId) {
-    let mut copies = copies(state, store, workspace);
-    // Keep older evidence until the newest changed copy has been published.
-    if copies
-        .pop()
-        .and_then(|(_, path)| path.parent().map(sync_directory))
-        .is_some_and(|result| result.is_ok())
-    {
-        for (_, path) in copies {
-            let _ = fs::remove_dir_all(path);
+pub(crate) fn abandoned(state: &State, store: &Store) -> Vec<PathBuf> {
+    state.jobs.values().filter(|entry| entry.job.state == JobState::Interrupted)
+        .map(|entry| store.job(entry)).collect()
+}
+
+pub(crate) fn expire(directories: Vec<PathBuf>, pool: &crate::build_copies::BuildCopies) {
+    for directory in directories {
+        let Some(retained) = [RETAINED, "work", "output"].into_iter()
+            .map(|name| directory.join(name))
+            .find(|path| !missing(path)) else { continue };
+        if !crate::build_copies::expired(&retained, pool.ttl_ms()) {
+            continue;
+        }
+        let input = directory.join("input");
+        if fs::symlink_metadata(&input).is_ok_and(|info| info.is_dir())
+            && fs::symlink_metadata(&retained).is_ok_and(|info| info.is_dir())
+            && same_tree(&input, &retained).unwrap_or(false)
+        {
+            if let Err(error) = pool.retire_from(&retained) {
+                crate::build_copies::warn_once(&directory, &format!("Could not remove interrupted copy: {error}"));
+            }
+        } else {
+            crate::build_copies::warn_once(&directory, "Expired interrupted copy kept because it contains uncommitted changes or cannot be verified.");
         }
     }
 }

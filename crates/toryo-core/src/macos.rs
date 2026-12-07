@@ -45,9 +45,13 @@ impl IpAccess {
 // Based on Codex's full-read profile. The work and scratch paths are passed as
 // parameters, so filesystem names cannot change the profile's source.
 fn profile(work: Option<&Path>, scratch: Option<&Path>, ip_access: IpAccess) -> Vec<OsString> {
+    profile_with_output(work, scratch, None, ip_access)
+}
+
+fn profile_with_output(work: Option<&Path>, scratch: Option<&Path>, output: Option<&Path>, ip_access: IpAccess) -> Vec<OsString> {
     let mut rules = format!("{BASE}\n{FULL_READ}\n{PREFERENCES}");
     let mut parameters = Vec::new();
-    for (key, path) in [("TORYO_WORK", work), ("TORYO_SCRATCH", scratch)] {
+    for (key, path) in [("TORYO_WORK", work), ("TORYO_SCRATCH", scratch), ("TORYO_OUTPUT", output)] {
         let Some(path) = path else { continue };
         rules.push_str(&format!(
             "\n(allow file-write* (subpath (param \"{key}\")))\
@@ -154,6 +158,16 @@ impl Runner for MacosSeatbeltRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.execute(context, None)
+    }
+
+    fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
+        self.execute(context, Some(output))
+    }
+}
+
+impl MacosSeatbeltRunner {
+    fn execute(&self, context: RunContext<'_>, output: Option<&Path>) -> RunOutcome {
         if self.unavailable.is_some() {
             return RunOutcome::SandboxUnavailable { os_error: None };
         }
@@ -161,11 +175,9 @@ impl Runner for MacosSeatbeltRunner {
             return RunOutcome::Stopped { started: false };
         }
 
-        run(&context).unwrap_or(RunOutcome::StartFailed)
+        run(&context, output).unwrap_or(RunOutcome::StartFailed)
     }
-}
 
-impl MacosSeatbeltRunner {
     fn control_reports(&self, mode: Mode, ip_access: IpAccess) -> Vec<ControlReport> {
         [
             (
@@ -296,9 +308,9 @@ fn macos_startup_probe_diagnostics() {
     );
 }
 
-fn run(context: &RunContext<'_>) -> io::Result<RunOutcome> {
+fn run(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<RunOutcome> {
     fs::DirBuilder::new().mode(0o700).create(context.scratch)?;
-    let outcome = run_in_sandbox(context);
+    let outcome = run_in_sandbox(context, output);
     if matches!(outcome, Ok(RunOutcome::Unknown { .. })) {
         return outcome;
     }
@@ -312,16 +324,23 @@ fn run(context: &RunContext<'_>) -> io::Result<RunOutcome> {
     outcome
 }
 
-fn run_in_sandbox(context: &RunContext<'_>) -> io::Result<RunOutcome> {
+fn run_in_sandbox(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<RunOutcome> {
     let work = context.working_tree.canonicalize()?;
     let scratch = context.scratch.canonicalize()?;
     let cwd = context.cwd.canonicalize()?;
     if !cwd.starts_with(&work) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let rules = profile(
+    let output = output.map(Path::canonicalize).transpose()?;
+    if let Some(output) = output.as_deref().filter(|_| context.command.mode == Mode::Writable) {
+        let relative = cwd.strip_prefix(&work).map_err(io::Error::other)?;
+        crate::build_copies::link_outputs(&work, relative, output)?;
+    }
+    let env = output.as_ref().map(|output| crate::build_copies::build_env(&output.join("target"), &cwd.join(crate::build_copies::LATEX)));
+    let rules = profile_with_output(
         (context.command.mode == Mode::Writable).then_some(work.as_path()),
         Some(&scratch),
+        output.as_deref(),
         IpAccess::from_permissions(context.allow_network, context.allow_local_connections),
     );
 
@@ -330,9 +349,10 @@ fn run_in_sandbox(context: &RunContext<'_>) -> io::Result<RunOutcome> {
     let log_dir = scratch.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let (stdout_read, stdout_write) = log_handles(log_dir)?;
     let (stderr_read, stderr_write) = log_handles(log_dir)?;
-    let outcome = launch::run(
+    let outcome = launch::run_with_env(
         rules,
         launch::Start::Handshake,
+        env.as_ref().map_or(&[], |env| &env[..]),
         launch::Launch {
             argv: &context.command.argv,
             cwd: &cwd,

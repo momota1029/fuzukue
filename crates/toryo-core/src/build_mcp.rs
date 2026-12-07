@@ -185,7 +185,7 @@ async fn run_tests(tool: BuildTool) -> Value {
             &tool.test,
             &tool.stop,
             tool.allow_network,
-        )
+        ).map(|(report, _copy)| report)
     })
     .await;
     let (failed, message) = match report {

@@ -168,11 +168,29 @@ impl Runner for ProcessRunner {
 
     #[cfg(unix)]
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
+        self.execute(context, None)
+    }
+
+    #[cfg(unix)]
+    fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
+        self.execute(context, Some(cache))
+    }
+}
+
+#[cfg(unix)]
+impl ProcessRunner {
+    fn execute(&self, context: RunContext<'_>, output: Option<&Path>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
 
-        let Ok(mut child) = spawn(&context) else {
+        if let Some(output) = output.filter(|_| context.command.mode == crate::Mode::Writable) {
+            let Ok(cwd) = context.cwd.strip_prefix(context.working_tree) else { return RunOutcome::StartFailed };
+            if crate::build_copies::link_outputs(context.working_tree, cwd, output).is_err() {
+                return RunOutcome::StartFailed;
+            }
+        }
+        let Ok(mut child) = spawn(&context, output) else {
             return RunOutcome::StartFailed;
         };
         wait(
@@ -227,7 +245,7 @@ pub(crate) fn wait(
 }
 
 #[cfg(unix)]
-fn spawn(context: &RunContext<'_>) -> io::Result<Child> {
+fn spawn(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<Child> {
     fs::create_dir(context.scratch)?;
     let stdout = File::create_new(context.stdout)?;
     let stderr = File::create_new(context.stderr)?;
@@ -245,6 +263,9 @@ fn spawn(context: &RunContext<'_>) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
+    if let Some(output) = output {
+        command.envs(crate::build_copies::build_env(&output.join("target"), &context.cwd.join(crate::build_copies::LATEX)));
+    }
     if let Some((note, _)) = context.interruption {
         command.env(crate::interrupted::ENV, note);
     }

@@ -106,6 +106,7 @@ fn tree(
         // ls-files reports nested repositories as directories. Never import their metadata.
         if !crate::paths::relative(&path)
             || git::excluded_input(&workspace.workspace.settings, &path)
+            || crate::build_copies::generated(&path)
         {
             continue;
         }

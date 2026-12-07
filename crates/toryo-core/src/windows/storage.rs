@@ -138,11 +138,19 @@ unsafe fn read_wide(string: *const u16) -> OsString {
 }
 
 pub(super) fn create_private_directory(directory: &Path, app: Option<PSID>) -> io::Result<()> {
+    create_app_directory(directory, app.map(|sid| (sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)))
+}
+
+pub(super) fn create_private_writable_directory(directory: &Path, app: PSID) -> io::Result<()> {
+    create_app_directory(directory, Some((app, FILE_ALL_ACCESS)))
+}
+
+fn create_app_directory(directory: &Path, app: Option<(PSID, u32)>) -> io::Result<()> {
     let path = wide(directory.as_os_str());
     let user = current_user()?;
     let mut entries = vec![grant(user_sid(&user), FILE_ALL_ACCESS)];
-    if let Some(app) = app {
-        entries.push(grant(app, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE));
+    if let Some((sid, access)) = app {
+        entries.push(grant(sid, access));
     }
     let mut acl = null_mut();
     // SAFETY: trustees reference live SIDs and SetEntriesInAcl allocates the returned ACL.
@@ -193,10 +201,13 @@ fn win32(result: u32) -> io::Result<()> {
     }
 }
 
-pub(super) fn copy_contents(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_contents(from: &Path, to: &Path, skip_generated: bool) -> io::Result<()> {
     plain_directory(from)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        if skip_generated && crate::build_copies::generated(Path::new(&entry.file_name())) {
+            continue;
+        }
         let source = entry.path();
         let target = to.join(entry.file_name());
         let metadata = fs::symlink_metadata(&source)?;
@@ -205,7 +216,7 @@ pub(super) fn copy_contents(from: &Path, to: &Path) -> io::Result<()> {
         }
         if metadata.is_dir() {
             fs::create_dir(&target)?;
-            copy_contents(&source, &target)?;
+            copy_contents(&source, &target, skip_generated)?;
         } else if metadata.is_file() {
             copy_file(&source, &target)?;
         } else {
@@ -284,6 +295,7 @@ pub(super) fn import_output(
     profile: &Path,
     work: &Path,
     context: &RunContext<'_>,
+    skip_generated: bool,
 ) -> io::Result<()> {
     // Recheck every directory the child could have changed before traversing it.
     plain_directory(profile.parent().ok_or_else(unsupported_file)?)?;
@@ -291,7 +303,7 @@ pub(super) fn import_output(
     plain_directory(work.parent().ok_or_else(unsupported_file)?)?;
     let import = context.scratch.join("import");
     fs::create_dir(&import)?;
-    copy_contents(work, &import)?;
+    copy_contents(work, &import, skip_generated)?;
     remove_tree(context.working_tree)?;
     fs::rename(import, context.working_tree)
 }
@@ -348,6 +360,6 @@ mod tests {
         assert!(copy_input(&source, &rejected).is_err());
         let rejected_import = temp.path().join("rejected-import");
         fs::create_dir(&rejected_import).unwrap();
-        assert!(copy_contents(&source, &rejected_import).is_err());
+        assert!(copy_contents(&source, &rejected_import, false).is_err());
     }
 }
