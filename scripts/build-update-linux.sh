@@ -29,7 +29,19 @@ export RUST_FONTCONFIG_DLOPEN=1 FUZUKUE_CLIENT_BUILD_ID="$revision"
 for library in libxcb libxkbcommon libxkbcommon-x11; do
     soname="$library.so.1"
     if [[ $library == libxkbcommon* ]]; then soname="$library.so.0"; fi
-    versioned=$(ldconfig -p | awk -v name="$soname" '$1 == name && /x86-64/ && !found { print $NF; found=1 }')
+    versioned=
+    if command -v ldconfig >/dev/null; then
+        versioned=$(ldconfig -p | awk -v name="$soname" '$1 == name && /x86-64/ && !found { print $NF; found=1 }')
+    fi
+    if [[ -z $versioned ]]; then
+        # The WSL Toryo job mounts the system libraries without the host ldconfig cache.
+        for directory in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
+            if [[ -f $directory/$soname ]]; then
+                versioned="$directory/$soname"
+                break
+            fi
+        done
+    fi
     if [[ -n $versioned ]]; then ln -sf -- "$versioned" "$root/link/$library.so"; fi
 done
 export LIBRARY_PATH="$root/link${LIBRARY_PATH:+:$LIBRARY_PATH}"

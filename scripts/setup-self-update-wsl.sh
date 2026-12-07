@@ -28,7 +28,7 @@ case "$action" in
             echo 'Commit and integrate the intended release before enrolling this checkout.' >&2
             exit 1
         fi
-        mkdir -p "$state/tmp" "$state/update-bootstrap" "$local_dir/bin"
+        mkdir -p "$state/tmp" "$state/update-bootstrap" "$state/bin" "$local_dir/bin"
         clone="$windows_root/workspace-windows"
         if [[ ! -d $clone/.git ]]; then
             git init --quiet --initial-branch=dogfood-work "$clone"
@@ -44,12 +44,13 @@ case "$action" in
         if [[ -f $local_dir/bootstrap-revision ]]; then
             linux_revision=$(<"$local_dir/bootstrap-revision")
         fi
-        if [[ ! -x $tool || ! -x $toryo ]] ||
+        if [[ ! -x $tool || ! -x $toryo || ! -x $state/bin/toryo-server ]] ||
            [[ ! -f $state/update-install/state.json && $linux_revision != "$revision" ]]; then
             cargo build --manifest-path "$repo/Cargo.toml" --locked --offline --release -j2 \
-                -p toryo-core --features developer-release --bin fuzukue-release --bin toryo
+                -p toryo-core --features developer-release --bin fuzukue-release --bin toryo --bin toryo-server
             install -m 700 "$CARGO_TARGET_DIR/release/fuzukue-release" "$tool"
             install -m 700 "$CARGO_TARGET_DIR/release/toryo" "$toryo"
+            install -m 700 "$CARGO_TARGET_DIR/release/toryo" "$CARGO_TARGET_DIR/release/toryo-server" "$state/bin/"
             printf '%s\n' "$revision" > "$local_dir/bootstrap-revision"
         fi
         if [[ ! -d $state/keys ]]; then
@@ -72,7 +73,7 @@ config = {
     "repository": repo, "feed": windows / "update-feed",
     "signing_key": state / "keys/signing.pk8",
     "build_management": state / "release-work",
-    "windows_root": windows, "channel": "dogfood",
+    "windows_root": windows, "wsl_state": state, "channel": "dogfood",
 }
 supervise = {
     "install": state / "update-install", "state": state / "standalone",
@@ -89,7 +90,9 @@ destination = repo / "target/self-update/dogfood.toml"
 if destination.exists():
     with destination.open("rb") as handle:
         previous = tomllib.load(handle)
-    if previous != {key: str(value) for key, value in config.items()}:
+    intended = {key: str(value) for key, value in config.items()}
+    previous.setdefault("wsl_state", str(state))
+    if previous != intended:
         raise SystemExit("This checkout is already enrolled in a different self-update installation.")
 save(destination, config)
 save(state / "supervise.toml", supervise)
@@ -106,6 +109,23 @@ PYTHON
             git -C "$repo" archive --format=tar "$revision" > "$windows_root/bootstrap-source.tar"
             printf '%s\n' "$revision" > "$windows_root/bootstrap-source.revision"
         fi
+        ;;
+    bootstrap-build)
+        run_id="release-bootstrap-$$"
+        wsl_worker=(bash "$state/update-bootstrap/dogfood-wsl.sh" --state "$state" --workspace "$repo" --local-workspace)
+        "${wsl_worker[@]}" start "$run_id" &
+        worker_pid=$!
+        trap '"${wsl_worker[@]}" stop; wait "$worker_pid" || true' EXIT
+        for ((attempt=0; attempt<300; attempt++)); do
+            if ! kill -0 "$worker_pid" 2>/dev/null; then break; fi
+            if jq -e --arg id "$run_id" '.run == $id' "$state/ready.json" >/dev/null 2>&1; then
+                "$repo/scripts/self-update.sh"
+                exit
+            fi
+            sleep 0.2
+        done
+        echo 'The temporary WSL Toryo did not become ready.' >&2
+        exit 1
         ;;
     snapshot)
         python3 - "$windows_root/migration" <<'PYTHON'

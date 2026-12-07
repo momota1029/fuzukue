@@ -3,6 +3,7 @@
 use super::*;
 
 mod build;
+mod job;
 mod publish;
 #[cfg(windows)]
 mod windows_job;

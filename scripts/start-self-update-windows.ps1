@@ -51,7 +51,10 @@ try {
             Start-Sleep -Milliseconds 250
         }
         & $supervisor -Action EnrollNativeWorkspace -Root $root -ApproveWindowsIsolation
-        & wsl.exe --distribution $enrollment.distro --user $enrollment.user --exec /usr/bin/bash "$($enrollment.repository)/scripts/self-update.sh"
+        $wslSetup = @('--distribution', $enrollment.distro, '--user', $enrollment.user, '--exec',
+            '/usr/bin/bash', "$($enrollment.repository)/scripts/setup-self-update-wsl.sh", 'bootstrap-build',
+            $enrollment.repository, $enrollment.state, $root.Replace('\', '/'))
+        & wsl.exe @wslSetup
     } else {
         foreach ($name in 'FUZUKUE_UPDATE_FEED', 'FUZUKUE_DOGFOOD_FEED', 'FUZUKUE_UPDATE_WSL_FEED',
             'FUZUKUE_UPDATE_INSTALL', 'FUZUKUE_UPDATE_TORYO_DIR', 'FUZUKUE_UPDATE_SERVER_DIR',

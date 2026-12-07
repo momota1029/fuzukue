@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
+script_dir=$(realpath -- "$(dirname -- "$0")")
+case "$script_dir" in
+    /workspace|/workspace/*)
+        echo 'Self-update must run on the WSL host. A Toryo job cannot wait for another job in its own slot.' >&2
+        exit 1
+        ;;
+esac
+repo=$(git -C "$script_dir" rev-parse --show-toplevel)
 config="$repo/target/self-update/dogfood.toml"
 enrollment="$repo/target/self-update/enrolled-ref"
 if [[ ! -f $config || ! -f $enrollment ]]; then
