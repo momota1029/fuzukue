@@ -467,6 +467,28 @@ enum Next {
 }
 
 impl Inner {
+    pub(crate) fn start_copy_maintenance(inner: &Arc<Self>) -> Result<(), Error> {
+        let weak = Arc::downgrade(inner);
+        inner.sweep_copies();
+        thread::Builder::new().name("toryo-copy-maintenance".into()).spawn(move || loop {
+            thread::park_timeout(build_copies::BuildCopies::interval());
+            let Some(inner) = weak.upgrade() else { break };
+            inner.sweep_copies();
+            inner.schedule_dispatch();
+        })?;
+        Ok(())
+    }
+
+    fn sweep_copies(&self) {
+        self.build_copies.sweep();
+        if self.backend.preserves_interruptions() {
+            let entries = self.lock().map(|runtime| interrupted::abandoned(&runtime.state, &self.store));
+            if let Ok(entries) = entries {
+                interrupted::expire(entries, &self.build_copies);
+            }
+        }
+    }
+
     pub(crate) fn start_dispatcher(wakeups: mpsc::Receiver<Arc<Self>>) -> Result<(), Error> {
         thread::Builder::new()
             .name("toryo-dispatch".into())
@@ -528,7 +550,7 @@ impl Inner {
     }
 
     fn next(&self, state: &State) -> Option<Next> {
-        let mut shared_claimed = state.jobs.values().any(|entry| {
+        let shared_claimed = state.jobs.values().filter(|entry| {
             entry.job.placement == Placement::SharedBuild
                 && (matches!(entry.job.state, JobState::Running | JobState::Cancelling)
                     || state
@@ -537,7 +559,8 @@ impl Inner {
                         .zip(entry.job.slot.as_ref())
                         .and_then(|(workspace, reference)| find_slot(workspace, reference))
                         .is_some_and(|slot| slot.state == SlotState::Quarantined))
-        });
+        }).count();
+        let build_capacity = self.build_copies.capacity();
         for entry in state
             .jobs
             .values()
@@ -567,14 +590,14 @@ impl Inner {
                     Some(_) => None,
                     None => return Some(Next::Changed(job.id.clone())),
                 },
-                Placement::SharedBuild if shared_claimed => continue,
-                placement => {
-                    shared_claimed |= placement == &Placement::SharedBuild;
-                    workspace
-                        .slots
-                        .iter()
-                        .find(|slot| slot.state == SlotState::Idle)
+                Placement::SharedBuild if shared_claimed >= build_capacity => {
+                    self.build_copies.record_dispatch_wait(&self.store.job(entry));
+                    continue;
                 }
+                _ => workspace
+                    .slots
+                    .iter()
+                    .find(|slot| slot.state == SlotState::Idle),
             };
             if let Some(slot) = slot {
                 if entry.input_policy != git::INPUT_POLICY {
@@ -727,10 +750,14 @@ impl Inner {
             outcome
         } else if let Some(policy) = &entry.policy {
             let cwd = work.join(&entry.command.cwd);
+            let mut command = entry.command.clone();
+            if entry.job.placement == Placement::SharedBuild {
+                command.argv = build_copies::latex_argv(&command.argv);
+            }
             let context = RunContext {
                 job: &entry.job.id,
                 input: &entry.job.input,
-                command: &entry.command,
+                command: &command,
                 skills: &entry.skills,
                 mcp: &entry.mcp,
                 allow_network: policy.allow_network,
@@ -786,10 +813,14 @@ impl Inner {
         let mut output_saved = false;
         let mut quarantine = unknown;
         if interrupted_copy && !unknown {
-            let _ = interrupted::retain(&directory);
+            if self.build_copies.detach_outputs(&work).is_ok() {
+                let _ = interrupted::retain(&directory);
+            }
         } else if !unknown {
             if writable {
-                output_saved = self.backend.save(&work, &output).is_ok()
+                output_saved = (self.backend.name() != CopyBackend.name()
+                    || self.build_copies.detach_outputs(&work).is_ok())
+                    && self.backend.save(&work, &output).is_ok()
                     && sync_tree(&output).is_ok()
                     && sync_directory(&directory).is_ok();
                 quarantine = !output_saved;
@@ -887,9 +918,6 @@ impl Inner {
         runtime.agent_mcp.remove(&entry.job.id);
         runtime.resuming_conversations.remove(&entry.job.id);
         if self.commit_or_fault(&mut runtime, state) {
-            if interrupted_copy && !quarantine {
-                interrupted::prune(&runtime.state, &self.store, &entry.job.ws);
-            }
             self.dispatch(&mut runtime);
         }
     }

@@ -1,13 +1,18 @@
 use crate::store::JobEntry;
 use crate::*;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
 fn cache_key(root: &Path) -> String {
-    format!("repo-{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()))
+    format!(
+        "repo-{:x}",
+        Sha256::digest(root.as_os_str().as_encoded_bytes())
+    )
 }
 
 /// Owner-selected command, run from the repository root. Timeout is in milliseconds.
@@ -75,12 +80,21 @@ impl Inner {
         None
     }
 
-    fn run_configured_test(&self, workspace: &WorkspaceId, context: RunContext<'_>) -> RunOutcome {
+    fn run_configured_test(
+        &self,
+        workspace: &WorkspaceId,
+        context: RunContext<'_>,
+        output: &Path,
+    ) -> RunOutcome {
         #[cfg(windows)]
-        if let Some(tests) = self.windows_tests.as_ref().filter(|tests| tests.uses_codex()) {
+        if let Some(tests) = self
+            .windows_tests
+            .as_ref()
+            .filter(|tests| tests.uses_codex())
+        {
             return tests.run(context);
         }
-        self.run_with_cache(workspace, context)
+        self.run_with_cache(workspace, context, output)
     }
 
     pub(crate) fn run_shared(
@@ -88,13 +102,34 @@ impl Inner {
         workspace: &WorkspaceId,
         context: RunContext<'_>,
     ) -> RunOutcome {
-        let Ok(_lease) = self.build_lock.lock() else {
+        let Some(directory) = context.stderr.parent() else {
             return RunOutcome::StartFailed;
         };
-        self.run_with_cache(workspace, context)
+        let mut copy = match self
+            .build_copies
+            .acquire(context.stop, &directory.join("build-wait.log"))
+        {
+            Ok(Some(copy)) => copy,
+            Ok(None) => return RunOutcome::Stopped { started: false },
+            Err(_) => return RunOutcome::StartFailed,
+        };
+        let output = copy.path.join("output");
+        if fs::create_dir(&output).is_err() {
+            return RunOutcome::StartFailed;
+        }
+        let result = self.run_with_cache(workspace, context, &output);
+        if matches!(result, RunOutcome::Unknown { .. }) {
+            copy.keep();
+        }
+        result
     }
 
-    fn run_with_cache(&self, workspace: &WorkspaceId, context: RunContext<'_>) -> RunOutcome {
+    fn run_with_cache(
+        &self,
+        workspace: &WorkspaceId,
+        context: RunContext<'_>,
+        output: &Path,
+    ) -> RunOutcome {
         let root = match self.lock() {
             Ok(runtime) => match runtime.state.workspaces.get(workspace) {
                 Some(entry) => entry.workspace.root.clone(),
@@ -102,11 +137,24 @@ impl Inner {
             },
             Err(_) => return RunOutcome::StartFailed,
         };
-        let cache = self.store.root.join("build-cache").join(cache_key(&root));
-        if fs::create_dir_all(&cache).is_err() {
-            return RunOutcome::StartFailed;
+        #[cfg(target_os = "linux")]
+        {
+            let cache = self
+                .store
+                .root
+                .join("build-cache")
+                .join(cache_key(&root))
+                .join("cargo");
+            if fs::create_dir_all(&cache)
+                .and_then(|_| std::os::unix::fs::symlink(cache, output.join("cargo-home")))
+                .is_err()
+            {
+                return RunOutcome::StartFailed;
+            }
         }
-        self.runner.run_shared(context, &cache)
+        #[cfg(not(target_os = "linux"))]
+        let _ = root;
+        self.runner.run_shared(context, output)
     }
 
     pub(crate) fn test_tree(
@@ -117,9 +165,8 @@ impl Inner {
         test: &TestSpec,
         stop: &StopToken,
         allow_network: bool,
-    ) -> Result<BuildReport, Error> {
+    ) -> Result<(BuildReport, build_copies::BuildCopy<'_>), Error> {
         test.validate()?;
-        let _lease = self.build_lock.lock().map_err(|_| Error::Unavailable)?;
         let runtime = self.lock()?;
         let workspace = runtime.state.workspace(&entry.job.actor, &entry.job.ws)?;
         let execution = self.workspace_execution(workspace, Mode::Writable);
@@ -137,11 +184,15 @@ impl Inner {
             .prefix("test-")
             .tempdir_in(logs)?
             .keep();
-        let stage = tempfile::tempdir_in(&directory)?;
-        let work = stage.path().join("work");
+        let mut copy = self
+            .build_copies
+            .acquire(stop, &directory.join("build-wait.log"))?
+            .ok_or(Error::WorkspaceClosed)?;
+        let work = copy.path.join("work");
         copy_sources(source, Path::new(""), &work)?;
+        copy.record_source(&work)?;
         let cmd = Command {
-            argv: test.argv.clone(),
+            argv: build_copies::latex_argv(&test.argv),
             cwd: ".".into(),
             timeout: test.timeout,
             mode: Mode::Writable,
@@ -150,6 +201,8 @@ impl Inner {
         let stdout = directory.join("stdout");
         let stderr = directory.join("stderr");
         let allow_network = allow_network && execution.policy.allow_network;
+        let output = copy.path.join("output");
+        fs::create_dir(&output)?;
         let outcome = self.run_configured_test(
             &entry.job.ws,
             RunContext {
@@ -162,20 +215,17 @@ impl Inner {
                 allow_local_connections: false,
                 working_tree: &work,
                 cwd: &work,
-                scratch: &stage.path().join("scratch"),
+                scratch: &copy.path.join("scratch"),
                 interruption: None,
                 stdout: &stdout,
                 stderr: &stderr,
                 stop,
             },
+            &output,
         );
         let windows_test_runner = self.windows_test_capabilities(allow_network);
-        if matches!(outcome, RunOutcome::Unknown { .. })
-            && windows_test_runner
-                .is_some_and(|capabilities| capabilities.runner != WindowsTestRunner::AppContainer)
-        {
-            // Keep the copy available if the supervisor could not confirm termination.
-            let _ = stage.keep();
+        if matches!(outcome, RunOutcome::Unknown { .. }) {
+            copy.keep();
         }
         let report = BuildReport {
             windows_test_runner,
@@ -188,7 +238,7 @@ impl Inner {
             log_directory: directory.clone(),
         };
         store::write_json(&directory.join("result.json"), &report)?;
-        Ok(report)
+        Ok((report, copy))
     }
 }
 
@@ -197,7 +247,7 @@ fn copy_sources(root: &Path, relative: &Path, into: &Path) -> Result<(), Error> 
     for item in fs::read_dir(root.join(relative))? {
         let item = item?;
         let path = relative.join(item.file_name());
-        if !paths::relative(&path) {
+        if !paths::relative(&path) || build_copies::generated(&path) {
             continue;
         }
         let dst = into.join(item.file_name());

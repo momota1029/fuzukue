@@ -318,6 +318,7 @@ impl ToryoCore {
             .map(|reference| tip(root, reference))
             .transpose()?;
 
+        let mut test_copy = None;
         // A passing trial is reusable only against both exact heads.
         if !item.trial.as_ref().is_some_and(|trial| {
             trial.base == base && trial.staging_base == staging_base && trial.test_log.is_some()
@@ -394,7 +395,7 @@ impl ToryoCore {
                 "Running the configured tests on the isolated main candidate.",
             );
             self.save_integration(item)?;
-            let report = self.inner.test_tree(
+            let (report, copy) = self.inner.test_tree(
                 entry,
                 &source,
                 &trial_dir,
@@ -405,6 +406,7 @@ impl ToryoCore {
                     .as_ref()
                     .is_some_and(|agent| agent.test_network()),
             )?;
+            test_copy = Some(copy);
             if stop.reason().is_some() {
                 return Ok(());
             }
@@ -479,6 +481,7 @@ impl ToryoCore {
         let updated = promote(root, &refs, &trial.candidate, &item.marker(entry))?;
         drop(rt);
         if updated {
+            drop(test_copy.take());
             self.finish_promotion(ws, &directory, item)?;
         } else {
             for (reference, old) in refs {

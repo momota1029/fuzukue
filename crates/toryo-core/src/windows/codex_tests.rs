@@ -2,7 +2,7 @@ use super::{executable, launch, sandbox_unavailable, system_path};
 use crate::{RunContext, RunOutcome, WindowsTestCapabilities, WindowsTestRunner};
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -120,6 +120,9 @@ impl WindowsTests {
             .into_iter()
             .filter_map(|name| env::var_os(name).map(|value| (name, value)))
             .collect();
+            let latex = context.cwd.join(crate::build_copies::LATEX);
+            fs::create_dir(&latex)?;
+            environment.extend(crate::build_copies::build_env(&super::native_path(&context.working_tree.join("target")), &super::native_path(&latex)));
             let temp = super::native_path(context.working_tree).into_os_string();
             environment.extend([("TEMP", temp.clone()), ("TMP", temp)]);
             launch::run_codex(

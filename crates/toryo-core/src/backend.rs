@@ -172,6 +172,9 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
     fs::create_dir(destination)?;
     for entry in fs::read_dir(source)? {
         let entry = entry?;
+        if crate::build_copies::generated(Path::new(&entry.file_name())) {
+            continue;
+        }
         let target = destination.join(entry.file_name());
         match entry.file_type()? {
             kind if kind.is_dir() => copy_tree(&entry.path(), &target)?,

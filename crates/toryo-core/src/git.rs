@@ -280,7 +280,7 @@ fn capture_inner(
     let mut digest = Sha256::new();
     let mut stamps = Vec::new();
     for (name, path) in files {
-        if excluded_input(settings, &path) {
+        if excluded_input(settings, &path) || crate::build_copies::generated(&path) {
             continue;
         }
         let Some(mut source) = open_regular(root, &path)? else {
@@ -344,7 +344,7 @@ fn capture_parallel(
 ) -> Result<Capture, Error> {
     let files: Vec<_> = files
         .into_iter()
-        .filter(|(_, path)| !excluded_input(settings, path))
+        .filter(|(_, path)| !excluded_input(settings, path) && !crate::build_copies::generated(path))
         .collect();
     let chunk_size = files.len().div_ceil(8).max(1);
     let copied = std::thread::scope(|scope| -> Result<Vec<_>, Error> {

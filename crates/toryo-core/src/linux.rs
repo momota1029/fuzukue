@@ -156,22 +156,37 @@ impl LinuxSandboxRunner {
                 };
                 command.args(["--setenv", "PATH", path]);
             }
-            command.arg("--bind").arg(cache).arg("/build").args([
-                "--setenv",
-                "CARGO_TARGET_DIR",
-                "/build/target",
-                "--setenv",
-                "CARGO_HOME",
-                "/build/cargo",
-                "--setenv",
-                "XDG_CACHE_HOME",
-                "/build/cache",
-            ]);
+            command.arg("--bind").arg(cache).arg("/build");
+            if let Ok(cargo) = std::fs::read_link(cache.join("cargo-home")) {
+                command.arg("--bind").arg(cargo).arg("/cargo-home")
+                    .args(["--setenv", "CARGO_HOME", "/cargo-home"]);
+            }
+            command.args(["--setenv", "XDG_CACHE_HOME", "/build/cache"]);
+            let latex = Path::new("/workspace").join(cwd).join(crate::build_copies::LATEX);
+            for (name, value) in crate::build_copies::build_env(Path::new("/build/target"), &latex) {
+                command.args(["--setenv", name]).arg(value);
+            }
         }
         command
             .arg(mount)
             .arg(context.working_tree)
-            .arg("/workspace")
+            .arg("/workspace");
+        if let Some(cache) = cache.filter(|_| context.command.mode == Mode::Writable) {
+            let Ok(outputs) = crate::build_copies::output_dirs(context.working_tree, cwd, cache) else {
+                return RunOutcome::StartFailed;
+            };
+            for (relative, output) in outputs {
+                let local = context.working_tree.join(&relative);
+                match std::fs::create_dir(&local) {
+                    Ok(()) => {},
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && std::fs::symlink_metadata(&local).is_ok_and(|info| info.is_dir()) => {},
+                    Err(_) => return RunOutcome::StartFailed,
+                }
+                command.arg("--bind").arg(output).arg(Path::new("/workspace").join(relative));
+            }
+        }
+        command
             .arg("--chdir")
             .arg(Path::new("/workspace").join(cwd))
             .stdout(stdout)

@@ -304,7 +304,7 @@ impl ToryoCore {
             }
             Err(error) => return Err(error),
         }
-        let report = self.inner.test_tree(
+        let (report, _copy) = self.inner.test_tree(
             entry,
             &source,
             &directory,
@@ -409,6 +409,7 @@ pub(crate) fn materialize(
     let git = || git::command_with_index(into, &ws.identity.common, &index);
     checked(git().args(["read-tree", &commit.0]))?;
     let names = checked(git().args(["ls-files", "--stage", "-z"]))?;
+    let mut outputs = Vec::new();
     for record in names.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
         let tab = record
             .iter()
@@ -420,6 +421,22 @@ pub(crate) fn materialize(
             || git::excluded_input(&ws.workspace.settings, &path)
         {
             return Err(Error::OutsideWorkspace);
+        }
+        if crate::build_copies::generated(&path) {
+            outputs.extend_from_slice(&record[tab + 1..]);
+            outputs.push(0);
+        }
+    }
+    if !outputs.is_empty() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = git().args(["update-index", "--force-remove", "-z", "--stdin"])
+            .stdin(Stdio::piped()).spawn()?;
+        let written = child.stdin.take().ok_or(Error::Unavailable)?.write_all(&outputs);
+        let status = child.wait()?;
+        written?;
+        if !status.success() {
+            return Err(Error::Unavailable);
         }
     }
     checked(git().args(["checkout-index", "--all"]))?;

@@ -342,9 +342,6 @@ impl ToryoCore {
             expires(self.inner.retention.requests),
         );
         self.inner.commit(&mut runtime, state)?;
-        if acknowledge {
-            interrupted::prune(&runtime.state, &self.inner.store, id);
-        }
         if !start {
             return Ok(receipt.workspace());
         }

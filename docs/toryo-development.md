@@ -18,7 +18,31 @@ Linux / WSL で、登録済みの Git リポジトリにあるローカルブラ
 
 提出者がジョブごとにテストの引数列とミリ秒単位のタイムアウトを指定します。Codex は引数なしの MCP ツール `run_tests` でそのコマンドを起動できます。サーバーは共有ビルドの順番が来たら実装中のファイルを複製し、コピーのルートで実行します。明示的な `SharedBuild` コマンドと統合テストも同じ実行枠を使います。専用の MCP 接続に owner key は渡しません。
 
-Linux ランナーはリポジトリごとに `CARGO_TARGET_DIR`、`CARGO_HOME`、`XDG_CACHE_HOME` を管理ディレクトリの `build-cache` 配下に保持します。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
+共有ビルドには、管理ディレクトリ内の `build-copies/copy-…` に個別の出力先を用意します。入力を複製するときは `target`、`node_modules`、`.lake`、`.toryo-latex` と `.aux`、`.fls`、`.fdb_latexmk`、`.synctex.gz` を除外します。
+
+| ツール | 出力先 |
+| --- | --- |
+| Rust | `CARGO_TARGET_DIR` |
+| Node | 各 `package.json` と同じ階層の `node_modules` |
+| Lean | 各 Lake プロジェクトの `.lake` |
+| LaTeX | 実行ディレクトリの `.toryo-latex`。`latexmk` と主要 TeX エンジンを直接起動するときは出力先のオプションを補います。スクリプトから起動するときは `TORYO_LATEX_OUTPUT_DIR` を使えます。明示の出力先が指定されていればその指定を優先します。 |
+
+Linux の Cargo 依存キャッシュ `CARGO_HOME` は、従来どおりリポジトリごとに `build-cache` に保持します。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
+
+管理ディレクトリに `build-copies.toml` を置き、サーバーを再起動すると設定が反映されます。以下は既定値です。
+
+```toml
+max_output_dirs = 6
+max_parallel_builds = 2
+free_space_percent = 25
+large_output_percent = 25
+estimated_output_bytes = 8589934592
+ttl_seconds = 259200
+```
+
+空き容量に `free_space_percent` を掛けて 1 コピー分の見込み容量で割り、切り捨てた値を `max_output_dirs` で制限します。出力先が 1 個以下の場合と、1 コピー分の見込み容量が空き容量の `large_output_percent` を超える場合は、実行を 1 件ずつにします。待機はサーバーログと、ジョブまたはテストのログディレクトリ内の `build-wait.log` に記録します。
+
+使用済みの一時コピーはリネームで処理対象から外し、バックグラウンドで削除します。統合の試行コピーは反映直後に処理対象から外します。起動時と運転中に期限切れの放置コピーを調べます。未コミット変更があるコピーや、安全に比較できないコピーは保存し、該当ディレクトリの `cleanup-warning.log` とサーバーログに理由を残します。
 
 ```jsonl
 {"op":"result","job":"JOB"}

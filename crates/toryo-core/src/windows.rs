@@ -67,10 +67,11 @@ impl Runner for WindowsAppContainerRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        if context.stop.reason().is_some() {
-            return RunOutcome::Stopped { started: false };
-        }
-        run(&context).unwrap_or_else(sandbox_unavailable)
+        run(&context, None).unwrap_or_else(sandbox_unavailable)
+    }
+
+    fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
+        run(&context, Some(output)).unwrap_or_else(sandbox_unavailable)
     }
 
     fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
@@ -124,14 +125,17 @@ fn report(control: &str, status: ControlStatus, reason: &str) -> ControlReport {
     }
 }
 
-fn run(context: &RunContext<'_>) -> io::Result<RunOutcome> {
+fn run(context: &RunContext<'_>, shared: Option<&Path>) -> io::Result<RunOutcome> {
+    if context.stop.reason().is_some() {
+        return Ok(RunOutcome::Stopped { started: false });
+    }
     let local = local_app_data()?;
     let system_root = system_path(GetSystemWindowsDirectoryW)?;
     let system = system_path(GetSystemDirectoryW)?;
     storage::create_private_directory(context.scratch, None)?;
     let name = profile_name(context.scratch);
     let profile = storage::Profile::create(&name)?;
-    let (result, output) = run_in_profile(context, &profile, &local, &system_root, &system)
+    let (result, output) = run_in_profile(context, &profile, &local, &system_root, &system, shared)
         .unwrap_or_else(|error| (sandbox_unavailable(error), None));
     let started = match result {
         RunOutcome::Unknown { .. } => return Ok(result),
@@ -149,7 +153,7 @@ fn run(context: &RunContext<'_>) -> io::Result<RunOutcome> {
         return Ok(RunOutcome::Unknown { started });
     }
     if let Some((folder, work)) = output {
-        if storage::import_output(&folder, &work, context).is_err() {
+        if storage::import_output(&folder, &work, context, shared.is_some()).is_err() {
             return Ok(RunOutcome::Unknown { started });
         }
     }
@@ -165,6 +169,7 @@ fn run_in_profile(
     local: &OsStr,
     system_root: &Path,
     system: &Path,
+    shared: Option<&Path>,
 ) -> io::Result<(RunOutcome, Option<(PathBuf, PathBuf)>)> {
     let profile_folder = profile.folder()?;
     let temp = profile_folder.join("Temp");
@@ -175,10 +180,17 @@ fn run_in_profile(
             storage::create_private_directory(&dir, Some(profile.sid()))?;
             dir
         }
-        Mode::Writable => {
-            let dir = temp.join("work");
-            fs::create_dir(&dir)?;
-            dir
+        Mode::Writable => match shared {
+            Some(root) => {
+                let dir = root.join("app-work");
+                storage::create_private_writable_directory(&dir, profile.sid())?;
+                dir
+            }
+            None => {
+                let dir = temp.join("work");
+                fs::create_dir(&dir)?;
+                dir
+            }
         }
     };
     storage::copy_input(context.working_tree, &work)?;
@@ -190,6 +202,12 @@ fn run_in_profile(
     // both TEMP and TMP were supplied without LOCALAPPDATA. Pass the launcher's
     // LOCALAPPDATA for Windows to redirect, and set both temp paths in the profile.
     let mut environment = environment(local, system_root, system, &temp);
+    if shared.is_some() && context.command.mode == Mode::Writable {
+        let latex = cwd.join(crate::build_copies::LATEX);
+        fs::create_dir(&latex)?;
+        environment.extend(crate::build_copies::build_env(&native_path(&work.join("target")), &native_path(&latex)));
+    }
+    let mut environment = launch::environment_block(&environment);
     let outcome = launch::run(context, profile.sid(), &executable, &cwd, &mut environment)?;
     let started = matches!(
         outcome,
@@ -303,22 +321,16 @@ fn executable(arg: &str, work: &Path, cwd: &Path, system: &Path) -> Option<PathB
     (candidate.starts_with(work) && candidate.is_file()).then_some(candidate)
 }
 
-fn environment(local: &OsStr, system_root: &Path, system: &Path, temp: &Path) -> Vec<u16> {
-    let mut block = Vec::new();
-    for (name, value) in [
-        ("HOME=", temp.as_os_str()),
-        ("LOCALAPPDATA=", local),
-        ("PATH=", system.as_os_str()),
-        ("SystemRoot=", system_root.as_os_str()),
-        ("TEMP=", temp.as_os_str()),
-        ("TMP=", temp.as_os_str()),
-        ("USERPROFILE=", temp.as_os_str()),
-    ] {
-        block.extend(name.encode_utf16());
-        block.extend(wide(value));
-    }
-    block.push(0);
-    block
+fn environment(local: &OsStr, system_root: &Path, system: &Path, temp: &Path) -> Vec<(&'static str, OsString)> {
+    [
+        ("HOME", temp.as_os_str()),
+        ("LOCALAPPDATA", local),
+        ("PATH", system.as_os_str()),
+        ("SystemRoot", system_root.as_os_str()),
+        ("TEMP", temp.as_os_str()),
+        ("TMP", temp.as_os_str()),
+        ("USERPROFILE", temp.as_os_str()),
+    ].into_iter().map(|(name, value)| (name, value.to_owned())).collect()
 }
 
 fn wide(s: &OsStr) -> Vec<u16> {

@@ -868,3 +868,119 @@ async fn claude_job_live_mcp_and_integration_queue() {
         model_turns.expect("Claude result must report num_turns"));
     core.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn build_outputs_use_the_shared_area_and_disappear_after_promotion() {
+    exercise_build_copy_promotion(Arc::new(ProcessRunner)).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bubblewrap_routes_build_outputs_and_retires_them_after_promotion() {
+    let runner = LinuxSandboxRunner::default();
+    if let Some(reason) = runner.unavailable() {
+        assert!(std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(), "{reason}");
+        eprintln!("skipping native shared-build test: {reason}");
+        return;
+    }
+    exercise_build_copy_promotion(Arc::new(runner)).await;
+}
+
+async fn exercise_build_copy_promotion(runner: Arc<dyn Runner>) {
+    struct LocalBuilds {
+        controls: Controlled,
+        runner: Arc<dyn Runner>,
+        observed: mpsc::Sender<std::path::PathBuf>,
+    }
+
+    impl Runner for LocalBuilds {
+        fn name(&self) -> &'static str {
+            "local-build-fixture"
+        }
+
+        fn isolation(&self) -> IsolationCapabilities {
+            self.controls.isolation()
+        }
+
+        fn run(&self, context: RunContext<'_>) -> RunOutcome {
+            self.runner.run(context)
+        }
+
+        fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
+            let result = self.runner.run_shared(context, output);
+            if result == RunOutcome::Exit(0) {
+                for path in ["target", "project/node_modules", "project/.lake", "project/.toryo-latex"] {
+                    assert_eq!(fs::read(output.join(path).join("output")).unwrap(), b"written by build\n");
+                }
+                self.observed.send(output.to_owned()).unwrap();
+            }
+            result
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let adapter = fixture(
+        root.path(),
+        r#"#!/bin/sh
+IFS= read -r prompt
+printf edited > source.txt
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"eeb6b97c-dd30-46be-8ac4-cd22f4075768","model":"fixture-haiku","mcp_servers":[{"name":"toryo","status":"connected"}],"tools":["mcp__toryo__report_milestone","mcp__toryo__report_outcome"]}' '{"type":"result","subtype":"success","is_error":false}'
+"#,
+    );
+    let (send, _receive) = mpsc::channel();
+    let (observed, copies) = mpsc::channel();
+    let runner = LocalBuilds { controls: Controlled(send), runner, observed };
+    let (core, mut input) = setup_with_runner(root.path(), adapter, Arc::new(runner));
+    let workspace = root.path().join("workspace");
+    fs::write(workspace.join("package.json"), "{}").unwrap();
+    fs::write(workspace.join("lakefile.toml"), "name = 'demo'\n").unwrap();
+    fs::write(workspace.join("document.tex"), "\\bye\n").unwrap();
+    for dir in ["target", "node_modules", ".lake", ".toryo-latex"] {
+        fs::create_dir(workspace.join(dir)).unwrap();
+        fs::write(workspace.join(dir).join("stale"), "source checkout cache").unwrap();
+    }
+    fs::write(workspace.join("document.aux"), "old output").unwrap();
+    // Even generated files tracked in Git must stay out of the disposable build copy.
+    git(&workspace, &["add", "--all"]);
+    git(&workspace, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-m", "Add build fixtures"]);
+    git(&workspace, &["branch", "trial"]);
+    input.snapshot = core.observe_workspace(&owner(), &input.workspace).unwrap().id;
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("copy-build-merge".into(), input).await.unwrap().accepted.id;
+    assert_eq!(
+        tokio::time::timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap().job.end,
+        JobEnd::Exit(0)
+    );
+
+    let command = r#"
+set -eu
+test "$(cat source.txt)" = edited
+test -f document.tex
+test ! -e document.aux
+for dir in "$CARGO_TARGET_DIR" node_modules .lake "$TORYO_LATEX_OUTPUT_DIR"; do
+    test ! -e "$dir/stale"
+    mkdir -p "$dir"
+    printf 'written by build\n' > "$dir/output"
+done
+"#;
+    core.enqueue(&owner(), &job, "trial".into(), TestSpec {
+        argv: vec!["/bin/sh".into(), "-c".into(), command.into()],
+        timeout: 10_000,
+    }).unwrap();
+    let item = core.integrate_next(&owner(), &ws, "trial").unwrap().unwrap();
+    assert_eq!(item.status, QueueStatus::Promoted, "{item:?}");
+    let report = item.attempts[0].test.as_ref().unwrap();
+    assert!(report.passed, "{report:?}");
+    let output = copies.recv_timeout(WAIT).unwrap();
+    let shared = root.path().canonicalize().unwrap().join("management/build-copies");
+    assert!(output.starts_with(&shared));
+    assert!(!output.parent().unwrap().exists());
+    assert!(report.log_directory.join("result.json").is_file());
+    let merged = std::process::Command::new("git")
+        .arg("-C").arg(&workspace).args(["show", "trial:source.txt"]).output().unwrap();
+    assert!(merged.status.success());
+    assert_eq!(merged.stdout, b"edited");
+    assert_eq!(fs::read(workspace.join("source.txt")).unwrap(), b"original");
+    assert_eq!(fs::read(workspace.join("target/stale")).unwrap(), b"source checkout cache");
+}
