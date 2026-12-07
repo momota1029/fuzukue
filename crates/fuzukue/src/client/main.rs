@@ -410,6 +410,7 @@ impl Client {
                             _ => None,
                         };
                         probe_cache = false;
+                        let restored_from_cache = restored.is_some();
                         let thread = match restored {
                             Some(thread) => thread,
                             None => read_thread(&mut stream, &id, &mut document_events).await?,
@@ -419,7 +420,9 @@ impl Client {
                             this.install_replay_snapshot(&opening, &thread, window, cx);
                         })?;
                         if let Some(cache) = cache {
-                            cache.save(&thread).await;
+                            if !restored_from_cache {
+                                cache.save(&thread).await;
+                            }
                             history = Some(thread);
                         }
                         unsaved = 0;
