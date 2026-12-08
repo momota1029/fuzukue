@@ -11,7 +11,7 @@ use std::{
 };
 use fuzukue_server_protocol::{
     negotiation::{self, Hello}, DocumentCreation, Event, EventBody as E, Pending, PromptKind, Request as Q, Response as R,
-    Thread, ThreadSummary,
+    ConversationBackend, ConversationModelOption, ConversationModelSelection, ModelRole, Thread, ThreadSummary,
 };
 
 #[derive(Deserialize)]
@@ -26,6 +26,8 @@ struct State {
     threads: Vec<Thread>,
     #[serde(default)]
     models: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    role_models: std::collections::HashMap<String, std::collections::BTreeMap<ModelRole, ConversationModelSelection>>,
 }
 
 fn emit(t: &mut Thread, body: E) -> u64 {
@@ -39,8 +41,56 @@ fn error(code: &str, message: &str) -> R {
         message: message.into(),
     }
 }
+fn fixture_role_models(s: &State, thread: Option<&str>, discover: bool) -> R {
+    let global = s.role_models.get("");
+    let defaults = ModelRole::ALL.into_iter().map(|role| {
+        let selection = global.and_then(|settings| settings.get(&role)).cloned().unwrap_or_else(|| {
+            ConversationModelSelection {
+                backend: Some(ConversationBackend::Codex),
+                model: if role == ModelRole::Consult { "fixture-consult" } else { "fixture-model" }.into(),
+                effort: None,
+            }
+        });
+        (role, selection)
+    }).collect();
+    let mut overrides = thread.and_then(|thread| s.role_models.get(thread)).cloned().unwrap_or_default();
+    if let Some(model) = thread.and_then(|thread| s.models.get(thread)) {
+        overrides.entry(ModelRole::Front).or_insert_with(|| ConversationModelSelection {
+            backend: Some(ConversationBackend::Codex),
+            model: model.clone(),
+            effort: None,
+        });
+    }
+    let catalog = discover.then(|| ["fixture-model", "fixture-consult"].into_iter().map(|model| {
+        ConversationModelOption {
+            backend: ConversationBackend::Codex,
+            model: model.into(),
+            label: model.into(),
+            efforts: vec!["low".into(), "high".into()],
+        }
+    }).collect());
+    R::RoleModelSettings { defaults, overrides, catalog }
+}
+
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetRoleModelSettings { thread_id, discover } => fixture_role_models(s, thread_id.as_deref(), discover),
+        Q::SetRoleModel { thread_id, role, selection } => {
+            if let Some(thread) = thread_id.as_ref().filter(|_| role == ModelRole::Front) {
+                if let Some(choice) = &selection {
+                    s.models.insert(thread.clone(), choice.model.clone());
+                } else {
+                    s.models.remove(thread);
+                }
+            }
+            let models = s.role_models.entry(thread_id.clone().unwrap_or_default()).or_default();
+            if let Some(choice) = selection {
+                models.insert(role, choice);
+            } else {
+                models.remove(&role);
+            }
+            fixture_role_models(s, thread_id.as_deref(), false)
+        }
         Q::GetConversationModelChoices { thread_id } => R::ConversationModelChoices {
             models: vec!["fixture-model".into(), "fixture-consult".into()],
             model: s.models.get(&thread_id).cloned(),
@@ -169,7 +219,7 @@ fn handle(s: &mut State, q: Q) -> R {
             None => error("not_found", "thread not found"),
         },
         Q::Hello { offer } => {
-            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES]);
+            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS]);
             match local.negotiate(&offer) {
                 Some(ack) => R::HelloAck { ack },
                 None => error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED),

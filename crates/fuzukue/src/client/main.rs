@@ -149,8 +149,9 @@ struct Client {
     work_items_page: usize,
     work_details_page: usize,
     work_overview: gpui_kit::ListState,
-    chat_models: Option<Result<chat_settings::ChatModels, String>>,
-    chat_models_task: Option<Task<()>>,
+    chat_role_models: Option<Entity<chat_settings::RoleModels>>,
+    chat_image_limit: Option<u64>,
+    chat_image_limit_task: Option<Task<()>>,
     supports_regeneration: bool,
     fetching: bool,
     list_error: Option<String>,
@@ -227,8 +228,9 @@ impl Client {
             work_items_page: 0,
             work_details_page: 0,
             work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
-            chat_models: None,
-            chat_models_task: None,
+            chat_role_models: None,
+            chat_image_limit: None,
+            chat_image_limit_task: None,
             supports_regeneration: false,
             fetching: false,
             list_error: None,
@@ -319,8 +321,9 @@ impl Client {
         self.work_details_page = 0;
         self.work_overview.reset(0);
         self.selected = None;
-        self.chat_models_task = None;
-        self.chat_models = None;
+        self.chat_role_models = None;
+        self.chat_image_limit_task = None;
+        self.chat_image_limit = None;
         self.scroll.reset(0);
         self.selected_opening = None;
         self.history.reset_edits();
@@ -370,8 +373,11 @@ impl Client {
         self.work_items_page = 0;
         self.work_details_page = 0;
         self.work_overview.reset(0);
-        self.chat_models = None;
-        self.load_chat_models(self.right_area == Some(RightArea::ChatSettings), window, cx);
+        self.chat_image_limit = None;
+        self.load_chat_image_limit(cx);
+        if self.right_area == Some(RightArea::ChatSettings) {
+            self.reset_chat_role_models(cx);
+        }
         let work_id = id.clone();
         let work_tab = opening.clone();
         self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
@@ -512,9 +518,7 @@ impl Client {
                                     this.queue_created_document(&opening, &id, &event);
                                     this.apply_transcript_event(event.clone(), cx);
                                     if boundary {
-                                        let discovering = this.chat_models_task.is_some()
-                                            && this.right_area == Some(RightArea::ChatSettings);
-                                        this.load_chat_models(discovering, window, cx);
+                                        this.load_chat_image_limit(cx);
                                     }
                                     if !matches!(event.body, EventBody::Progress {
                                         worker_report: Some(fuzukue_server_protocol::WorkerReport::Activity { .. }
@@ -894,33 +898,6 @@ impl Client {
                             }
                         }
                     }
-                    Ok(Response::ConversationModel { model, default }) => {
-                        if this.selected.as_deref() == Some(&id) {
-                            if let Some(Ok(models)) = &mut this.chat_models {
-                                models.current = None;
-                                models.model = model;
-                                models.default = default;
-                            } else {
-                                this.load_chat_models(false, window, cx);
-                            }
-                        }
-                    }
-                    Ok(Response::ConversationModelSettings { selection, default, next, last_used, catalog }) => {
-                        if this.selected.as_deref() == Some(&id) {
-                            this.chat_models_task = None;
-                            if let Some(Ok(models)) = &mut this.chat_models {
-                                models.update_settings(chat_settings::ModelSettings {
-                                    selection, default, next, last_used, catalog,
-                                });
-                            } else {
-                                this.load_chat_models(true, window, cx);
-                            }
-                        }
-                    }
-                    Ok(Response::Error { code, .. }) if code == "conversation_model"
-                        && matches!(request, Request::SetConversationModelSettings { .. }) => {
-                        draft.error = Some(this.locale.text("fuzukue-client-model-selection-failed").into());
-                    }
                     Ok(response) => draft.error = Some(unexpected(response).to_string()),
                     Err(err) => draft.error = Some(err.to_string()),
                 }
@@ -1275,7 +1252,6 @@ impl Client {
                     .gap_2()
                     .px_6()
                     .pb_5()
-                    .child(self.chat_model_control(cx))
                     .when(answering_worker, |composer| {
                         composer.child(
                             h_flex()

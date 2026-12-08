@@ -166,7 +166,8 @@ def codex_fixture():
                 continue
             if original.startswith("Fixture delegate "):
                 for task in original.removeprefix("Fixture delegate ").split(","):
-                    assert call_tool(thread, "delegate", instruction=task)["job_id"]
+                    role = {"WAIT_ALPHA": "heavy", "WAIT_BETA": "bulk"}.get(task, "light")
+                    assert call_tool(thread, "delegate", instruction=task, role=role)["job_id"]
                 answer(thread, turn, "Jobs queued")
                 continue
             if original.startswith("Fixture cancel "):
@@ -244,7 +245,7 @@ def codex_fixture():
                         answer(tid, turn_id, text)
                         held.pop(tid)
                 continue
-            if original == "fallback":
+            if original.startswith("fallback"):
                 assert any(event.get("text") == "hello" for event in received["history"])
             if original.startswith("remember"):
                 assert "history" not in received
@@ -521,16 +522,18 @@ project_model = "fixture-worker"
             dead(restarted_pid)
             config.write_text(text.replace("fixture-front", "changed-front").replace('"low"', '"high"'))
             start()
-            finish(a, post(a, "remember-after-restart"), reply="remember-after-restart")
-            assert saved(a) == first
+            finish(a, post(a, "fallback-after-config-change"), reply="fallback-after-config-change")
+            changed = saved(a)
+            assert changed[0] != first[0]
+            assert changed[1:] == ("changed-front", "high")
 
             stop()
             (home / "mock-codex.json").unlink()
             start()
             finish(a, post(a, "fallback"), reply="fallback")
             replacement = saved(a)
-            assert replacement[0] != first[0]
-            assert replacement[1:] == first[1:]
+            assert replacement[0] != changed[0]
+            assert replacement[1:] == changed[1:]
             new = create("New settings")
             finish(new, post(new, "new"), reply="new")
             assert saved(new)[1:] == ("changed-front", "high")
@@ -544,13 +547,32 @@ project_model = "fixture-worker"
 
             choices = model_choices(a)
             assert choices["models"] == ["changed-front", "fixture-consult"], choices
-            assert choices["model"] is None and choices["current"] == "fixture-front", choices
+            assert choices["model"] is None and choices["current"] == "changed-front", choices
             request(address, op="set_conversation_model", thread_id=a, model="fixture-consult")
             stop()
             start()
             assert model_choices(a)["model"] == "fixture-consult"
             finish(a, post(a, "Report fixture model"), reply="Running model: fixture-consult")
             assert model_choices(a)["current"] == "fixture-consult"
+
+            before = saved(a)
+            (home / "cancel-ready").unlink(missing_ok=True)
+            held = post(a, "cancel")
+            for _ in range(400):
+                if (home / "cancel-ready").exists():
+                    break
+                time.sleep(0.025)
+            assert (home / "cancel-ready").exists()
+            selected = dict(backend="codex", model="fixture-consult", effort="low")
+            result = request(address, op="set_role_model", thread_id=a, role="front", selection=selected)
+            assert result["overrides"]["front"] == selected, result
+            assert saved(a) == before
+            request(address, op="cancel", thread_id=a)
+            finish(a, held, "cancelled")
+            finish(a, post(a, "fallback-after-role-edit"), reply="fallback-after-role-edit")
+            assert saved(a)[1:] == ("fixture-consult", "low")
+            assert saved(a)[0] != before[0]
+            finish(a, post(a, "remember-new-role-settings"), reply="remember-new-role-settings")
             assert model_choices(new)["model"] is None
             finish(new, post(new, "Report fixture model"), reply="Running model: changed-front")
             request(address, op="set_conversation_model", thread_id=a, model=None)

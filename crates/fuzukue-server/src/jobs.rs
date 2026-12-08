@@ -50,6 +50,7 @@ pub(crate) struct Delegate {
     test: Option<ProjectTest>,
     #[serde(default)]
     skills: Vec<String>,
+    role: Option<fuzukue_server_protocol::WorkRole>,
     model: Option<String>,
     effort: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -862,8 +863,23 @@ fn prepare(
         message["memory_reference"] = serde_json::to_value(memory)?;
     }
     let workspace = &route.project_workspace;
-    let model = model.as_deref().unwrap_or(&route.project_model);
-    let effort = effort.as_ref().or(route.project_effort.as_ref());
+    let role = spec.role.unwrap_or_default().into();
+    let choice = if spec.role.is_none()
+        && server.store.role_model(None, role)?.is_none()
+        && server.store.role_model(Some(&turn.thread_id), role)?.is_none()
+    {
+        // Jobs saved before roles were introduced can carry a model or use their route's default.
+        let mut choice = crate::model_roles::configured_worker_model(route);
+        if let Some(model) = model {
+            choice.model.clone_from(model);
+        }
+        if effort.is_some() {
+            choice.effort.clone_from(effort);
+        }
+        choice
+    } else {
+        server.resolve_role_model(&turn.thread_id, role)?
+    };
     let plan = turn.permission_mode == PermissionMode::Plan;
     let confirm = turn.permission_mode == PermissionMode::Confirm;
     let writable = worker_writable(route.writable, turn.permission_mode);
@@ -875,13 +891,11 @@ fn prepare(
     } else {
         "on_request"
     };
-    let adapter = route
-        .project_adapter
-        .unwrap_or(toryo_core::AgentAdapter::Codex);
+    let adapter = crate::model_roles::adapter(choice.backend);
     let codex = adapter == toryo_core::AgentAdapter::Codex;
     let mut input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":adapter,
-        "model":model, "effort":effort, "instruction":message.to_string(), "developer_instructions":developer,
+        "model":choice.model, "effort":choice.effort, "instruction":message.to_string(), "developer_instructions":developer,
         "codex_approval":codex.then_some(approval),
         "plan":plan,
         "claude_prompts":!codex,

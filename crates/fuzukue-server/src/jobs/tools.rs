@@ -195,7 +195,8 @@ pub(crate) fn call(
                 Some(value) => serde_json::from_value::<bool>(value)?,
                 None => true,
             };
-            let spec: Delegate = serde_json::from_value(args)?;
+            let mut spec: Delegate = serde_json::from_value(args)?;
+            spec.role = Some(spec.role.unwrap_or_default());
             check_text(&spec.instruction)?;
             let route = server.settings.workspace(spec.workspace.as_deref())?;
             if let Some(path) = &spec.working_directory {
@@ -328,14 +329,14 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the configured workspace, model, effort, and skills unless you need to select them. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":string,"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},
                  "test":{"type":"object","description":"Build or test command for this job's isolated working folder","properties":{
                      "argv":{"type":"array","items":string,"minItems":1}, "timeout":{"type":"integer","minimum":1}
                  },"required":["argv","timeout"],"additionalProperties":false},
-                 "model":string,"effort":string,"start":{"type":"boolean","default":true},
+                 "role":{"type":"string","enum":["light","heavy","bulk"],"default":"light"},"start":{"type":"boolean","default":true},
                  "closes":{"type":"array","items":{"type":"integer"}},
                  "refs":{"type":"array","items":{"type":"integer"}},
                  "generation":{"type":"object","properties":{

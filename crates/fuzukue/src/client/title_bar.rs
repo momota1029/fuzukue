@@ -215,6 +215,7 @@ impl Client {
         let address = self.address;
         let locale = self.locale;
         let sounds = self.sound_setting.clone();
+        let models = super::chat_settings::RoleModels::open(self, None, cx);
         let roots: Entity<Vec<String>> = cx.new(|_| Vec::new());
         let list = roots.clone();
         cx.spawn(async move |_, cx| {
@@ -226,7 +227,7 @@ impl Client {
             }
         })
         .detach();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let settings = sounds.read(cx);
             let enabled = settings.enabled;
             let sound_error = settings.error.clone();
@@ -237,10 +238,16 @@ impl Client {
             let sounds = sounds.clone();
             dialog
                 .title(locale.text("fuzukue-client-global-settings"))
-                .w(px(380.))
+                .w(px(480.))
                 .child(
                     v_flex()
+                        .id("global-settings-content")
+                        .max_h(window.viewport_size().height * 0.72)
+                        .overflow_y_scroll()
                         .gap_3()
+                        .pr_1()
+                        .child(div().font_semibold().child(locale.text("fuzukue-client-model-defaults")))
+                        .child(models.clone())
                         .child(div().child(format!(
                             "{} · {address}",
                             locale.text("fuzukue-client-server-address")

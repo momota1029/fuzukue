@@ -1,389 +1,510 @@
-use std::net::SocketAddr;
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
-    negotiation, ConversationBackend, ConversationModelOption, ConversationModelSelection,
-    Request, Response, WorkerModel,
+    CLAUDE_IMAGE_LIMIT, ConversationBackend, ConversationModelOption, ConversationModelSelection,
+    ModelRole, Request, Response, negotiation,
 };
 use gpui_kit::{
+    Anchor, AnyElement, Context, Entity, WeakEntity, Window,
     assets::IconName,
     base::{Disableable as _, Selectable as _, StyledExt as _},
     component::{
+        ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+        h_flex,
+        menu::{DropdownMenu as _, PopupMenuItem},
+        v_flex,
     },
     div,
     prelude::*,
-    Context, Window,
 };
 
-use super::{unexpected, wire::Connection, Client};
+use super::{Client, RightArea, unexpected, wire::Connection};
 
-pub(super) struct ChatModels {
-    pub(super) model: Option<String>,
-    pub(super) default: String,
-    pub(super) current: Option<String>,
-    pub(super) choices: Option<Vec<String>>,
-    pub(super) claude_image_limit: Option<u64>,
-    workers: Vec<WorkerModel>,
+pub(super) struct RoleModels {
+    locale: Locale,
+    address: SocketAddr,
+    thread: Option<String>,
+    client: WeakEntity<Client>,
     pub(super) settings: Option<ModelSettings>,
+    pub(super) pending: bool,
+    error: Option<String>,
 }
 
 pub(super) struct ModelSettings {
-    pub(super) selection: Option<ConversationModelSelection>,
-    pub(super) default: ConversationModelSelection,
-    pub(super) next: ConversationModelSelection,
-    pub(super) last_used: Option<ConversationModelSelection>,
-    pub(super) catalog: Option<Vec<ConversationModelOption>>,
+    pub(super) defaults: BTreeMap<ModelRole, ConversationModelSelection>,
+    pub(super) overrides: BTreeMap<ModelRole, ConversationModelSelection>,
+    catalog: Vec<ConversationModelOption>,
 }
 
-impl ChatModels {
-    pub(super) fn current(&self) -> &str {
-        self.current.as_deref().or(self.model.as_deref()).unwrap_or(&self.default)
+impl RoleModels {
+    pub(super) fn open(
+        client: &Client,
+        thread: Option<String>,
+        cx: &mut Context<Client>,
+    ) -> Entity<Self> {
+        let address = client.address;
+        let locale = client.locale;
+        let owner = cx.weak_entity();
+        cx.new(|cx: &mut Context<Self>| {
+            let request = Request::GetRoleModelSettings {
+                thread_id: thread.clone(),
+                discover: true,
+            };
+            cx.spawn(async move |view, cx| {
+                let result = role_command(address, &request).await;
+                let _ = view.update(cx, |this, cx| this.receive(result, cx));
+            })
+            .detach();
+            Self {
+                locale,
+                address,
+                thread,
+                client: owner,
+                settings: None,
+                pending: true,
+                error: None,
+            }
+        })
     }
 
-    async fn load(address: SocketAddr, thread_id: String, discover: bool) -> Result<Self> {
-        let mut connection = Connection::connect(address).await?;
-        let settings_supported = connection.supports(negotiation::CONVERSATION_MODEL_SETTINGS) == Some(true);
-        let catalog = connection.supports(negotiation::CONVERSATION_MODEL_CHOICES) == Some(true);
-        let request = if settings_supported {
-            Request::GetConversationModelSettings { thread_id, discover }
-        } else if catalog {
-            Request::GetConversationModelChoices { thread_id }
-        } else {
-            Request::GetConversationModel { thread_id }
-        };
-        let response = connection.exchange(&request).await?;
-        let workers = match connection.exchange(&Request::GetChatModels).await {
-            Ok(Response::ChatModels { workers, .. }) => workers,
-            _ => Vec::new(),
-        };
-        let (model, default, current, choices, claude_image_limit) = match response {
-            Response::ConversationModelChoices { models, model, default, current, claude_image_limit } if catalog => {
-                (model, default, current, Some(models), claude_image_limit)
+    fn receive(&mut self, result: Result<Response>, cx: &mut Context<Self>) {
+        self.pending = false;
+        self.error = None;
+        match result {
+            Ok(Response::RoleModelSettings {
+                defaults,
+                overrides,
+                catalog,
+            }) if ModelRole::ALL
+                .iter()
+                .all(|role| defaults.contains_key(role)) =>
+            {
+                let catalog = catalog
+                    .or_else(|| self.settings.take().map(|settings| settings.catalog))
+                    .unwrap_or_default();
+                self.settings = Some(ModelSettings {
+                    defaults,
+                    overrides,
+                    catalog,
+                });
             }
-            Response::ConversationModel { model, default } if !catalog => (model, default, None, None, None),
-            Response::ConversationModelSettings { selection, default, next, last_used, catalog } if settings_supported => {
-                let mut models = Self {
-                    model: None, default: String::new(), current: None, choices: None,
-                    claude_image_limit: None, workers, settings: None,
+            result => {
+                let key = match result {
+                    Ok(Response::Error { code, .. }) if code == "conversation_model" => {
+                        "fuzukue-client-model-selection-failed"
+                    }
+                    _ if self.settings.is_some() => "fuzukue-client-model-selection-failed",
+                    _ => "fuzukue-client-models-unavailable",
                 };
-                models.update_settings(ModelSettings { selection, default, next, last_used, catalog });
-                return Ok(models);
+                self.error = Some(self.locale.text(key).into());
             }
-            response => return Err(unexpected(response)),
+        }
+        cx.notify();
+    }
+
+    fn save(
+        &mut self,
+        role: ModelRole,
+        selection: Option<ConversationModelSelection>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.error = None;
+        let address = self.address;
+        let thread = self.thread.clone();
+        let client = self.client.clone();
+        cx.spawn(async move |view, cx| {
+            let request = Request::SetRoleModel {
+                thread_id: thread.clone(),
+                role,
+                selection,
+            };
+            let result = role_command(address, &request).await;
+            if let Ok(Response::RoleModelSettings { defaults, .. }) = &result {
+                let _ = client.update(cx, |client, cx| {
+                    if let Some(panel) = client
+                        .chat_role_models
+                        .as_ref()
+                        .filter(|_| thread.is_none())
+                    {
+                        panel.update(cx, |panel, cx| {
+                            if let Some(settings) = panel.settings.as_mut() {
+                                settings.defaults.clone_from(defaults);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    if role == ModelRole::Front
+                        && thread
+                            .as_ref()
+                            .is_none_or(|thread| client.selected.as_ref() == Some(thread))
+                    {
+                        client.load_chat_image_limit(cx);
+                    }
+                });
+            }
+            let _ = view.update(cx, |this, cx| this.receive(result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn role_row(
+        &self,
+        role: ModelRole,
+        settings: &ModelSettings,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = &self.locale;
+        let prefix = if self.thread.is_some() {
+            "chat"
+        } else {
+            "global"
         };
-        Ok(Self { model, default, current, choices, claude_image_limit, workers, settings: None })
+        let id = format!("{prefix}-model-{}", role.as_str());
+        let label = locale.text(match role {
+            ModelRole::Front => "fuzukue-client-model-role-front",
+            ModelRole::Light => "fuzukue-client-model-role-light",
+            ModelRole::Heavy => "fuzukue-client-model-role-heavy",
+            ModelRole::Consult => "fuzukue-client-model-role-consult",
+            ModelRole::Bulk => "fuzukue-client-model-role-bulk",
+        });
+        let default = &settings.defaults[&role];
+        let selection = settings.overrides.get(&role);
+        let mut heading = h_flex()
+            .justify_between()
+            .gap_2()
+            .child(div().font_semibold().child(label));
+        if self.thread.is_some() {
+            let choice = default.clone();
+            heading =
+                heading.child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(format!("{id}-inherit"))
+                                .small()
+                                .ghost()
+                                .label(locale.text("fuzukue-client-model-inherit"))
+                                .selected(selection.is_none())
+                                .disabled(self.pending)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.settings.as_ref().is_some_and(|settings| {
+                                        settings.overrides.contains_key(&role)
+                                    }) {
+                                        this.save(role, None, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("{id}-override"))
+                                .small()
+                                .ghost()
+                                .label(locale.text("fuzukue-client-model-override"))
+                                .selected(selection.is_some())
+                                .disabled(self.pending)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.settings.as_ref().is_some_and(|settings| {
+                                        !settings.overrides.contains_key(&role)
+                                    }) {
+                                        this.save(role, Some(choice.clone()), cx);
+                                    }
+                                })),
+                        ),
+                );
+        }
+
+        let editable = if self.thread.is_some() {
+            selection
+        } else {
+            Some(default)
+        };
+        v_flex()
+            .gap_1()
+            .child(heading)
+            .children(editable.map(|choice| self.model_fields(&id, role, choice, settings, cx)))
     }
 
-    pub(super) fn update_settings(&mut self, mut settings: ModelSettings) {
-        self.model = settings.selection.as_ref().map(|item| item.model.clone());
-        self.default.clone_from(&settings.default.model);
-        self.current = settings.last_used.as_ref().map(|item| item.model.clone());
-        self.claude_image_limit = (settings.next.backend
-            == Some(ConversationBackend::Claude)).then_some(fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT);
-        if settings.catalog.is_none() {
-            settings.catalog = self.settings.as_mut().and_then(|previous| previous.catalog.take());
-        }
-        self.settings = Some(settings);
+    fn model_fields(
+        &self,
+        id: &str,
+        role: ModelRole,
+        choice: &ConversationModelSelection,
+        settings: &ModelSettings,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let model = settings
+            .catalog
+            .iter()
+            .find(|option| Some(option.backend) == choice.backend && option.model == choice.model);
+        let model_options = settings
+            .catalog
+            .iter()
+            .map(|option| {
+                let selected =
+                    Some(option.backend) == choice.backend && option.model == choice.model;
+                let selection = ConversationModelSelection {
+                    backend: Some(option.backend),
+                    model: option.model.clone(),
+                    effort: choice
+                        .effort
+                        .clone()
+                        .filter(|effort| option.efforts.contains(effort)),
+                };
+                (
+                    model_label(selection.backend, &option.label),
+                    selected,
+                    selection,
+                )
+            })
+            .collect();
+        let effort_options = std::iter::once(None)
+            .chain(
+                model
+                    .into_iter()
+                    .flat_map(|option| option.efforts.iter().cloned().map(Some)),
+            )
+            .map(|effort| {
+                (
+                    effort_label(&self.locale, effort.as_deref()),
+                    choice.effort == effort,
+                    ConversationModelSelection {
+                        effort,
+                        ..choice.clone()
+                    },
+                )
+            })
+            .collect();
+        let model_field = self.locale.text("fuzukue-client-model-field");
+        let effort_field = self.locale.text("fuzukue-client-model-effort");
+        let current = model_label(
+            choice.backend,
+            model.map_or(choice.model.as_str(), |option| &option.label),
+        );
+
+        h_flex()
+            .items_end()
+            .gap_2()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().text_xs().child(model_field))
+                    .child(self.dropdown(
+                        format!("{id}-model"),
+                        model_field,
+                        current,
+                        role,
+                        model_options,
+                        cx,
+                    )),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_xs().child(effort_field))
+                    .child(self.dropdown(
+                        format!("{id}-effort"),
+                        effort_field,
+                        effort_label(&self.locale, choice.effort.as_deref()),
+                        role,
+                        effort_options,
+                        cx,
+                    )),
+            )
+    }
+
+    fn dropdown(
+        &self,
+        id: String,
+        field: &str,
+        current: String,
+        role: ModelRole,
+        options: Vec<(String, bool, ConversationModelSelection)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let view = cx.weak_entity();
+        Button::new(id.clone())
+            .outline()
+            .small()
+            .w_full()
+            .justify_start()
+            .label(current.clone())
+            .icon(IconName::ChevronDown)
+            .tooltip(current)
+            .accessibility_label(field.to_owned())
+            .disabled(self.pending || options.iter().all(|(_, selected, _)| *selected))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                for (index, (label, checked, selection)) in options.iter().enumerate() {
+                    let option_id = format!("{id}-option-{index}");
+                    let label = label.clone();
+                    let view = view.clone();
+                    let selection = selection.clone();
+                    let checked = *checked;
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div().id(option_id.clone()).child(label.clone())
+                        })
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            if !checked {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.save(role, Some(selection.clone()), cx)
+                                });
+                            }
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 }
 
-fn backend_label(backend: ConversationBackend) -> &'static str {
+impl Render for RoleModels {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_3()
+            .text_sm()
+            .children(
+                self.settings.as_ref().into_iter().flat_map(|settings| {
+                    ModelRole::ALL.map(|role| self.role_row(role, settings, cx))
+                }),
+            )
+            .when(self.settings.is_none() && self.pending, |panel| {
+                panel.child(self.locale.text("fuzukue-client-models-loading"))
+            })
+            .children(
+                self.error
+                    .as_ref()
+                    .map(|error| div().text_color(cx.theme().danger).child(error.clone())),
+            )
+    }
+}
+
+fn model_label(backend: Option<ConversationBackend>, label: &str) -> String {
     match backend {
-        ConversationBackend::Codex => "Codex",
-        ConversationBackend::Claude => "Claude",
+        Some(ConversationBackend::Claude) => format!("Claude · {label}"),
+        Some(ConversationBackend::Codex) => format!("Codex · {label}"),
+        None => label.to_owned(),
     }
 }
 
-fn model_label(choice: &ConversationModelSelection, default: Option<ConversationBackend>) -> String {
-    choice.backend.or(default).map_or_else(|| choice.model.clone(), |backend| {
-        format!("{} · {}", backend_label(backend), choice.model)
-    })
+fn effort_label(locale: &Locale, effort: Option<&str>) -> String {
+    let key = match effort {
+        None => "fuzukue-client-model-effort-default",
+        Some("none") => "fuzukue-client-model-effort-none",
+        Some("minimal") => "fuzukue-client-model-effort-minimal",
+        Some("low") => "fuzukue-client-model-effort-low",
+        Some("medium") => "fuzukue-client-model-effort-medium",
+        Some("high") => "fuzukue-client-model-effort-high",
+        Some("xhigh") => "fuzukue-client-model-effort-xhigh",
+        Some("max") => "fuzukue-client-model-effort-max",
+        Some(effort) => return effort.to_owned(),
+    };
+    locale.text(key).into()
 }
 
-fn effort_label(locale: &fuzukue_i18n::Locale, effort: &str) -> String {
-    match effort {
-        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => {
-            locale.text(&format!("fuzukue-client-model-effort-{effort}")).into()
+async fn role_command(address: SocketAddr, request: &Request) -> Result<Response> {
+    let mut connection = Connection::connect(address).await?;
+    if connection.supports(negotiation::ROLE_MODEL_SETTINGS) != Some(true) {
+        bail!("The server does not support role model settings");
+    }
+    connection.send(request).await?;
+    // Discovery may take up to eight seconds on the server.
+    smol::future::race(connection.receive(), async {
+        smol::Timer::after(Duration::from_secs(12)).await;
+        bail!("The server did not respond to the model settings request in time")
+    })
+    .await
+}
+
+async fn chat_image_limit(address: SocketAddr, thread_id: String) -> Result<Option<u64>> {
+    let mut connection = Connection::connect(address).await?;
+    let request = if connection.supports(negotiation::CONVERSATION_MODEL_SETTINGS) == Some(true) {
+        Request::GetConversationModelSettings {
+            thread_id,
+            discover: false,
         }
-        _ => effort.to_owned(),
+    } else if connection.supports(negotiation::CONVERSATION_MODEL_CHOICES) == Some(true) {
+        Request::GetConversationModelChoices { thread_id }
+    } else {
+        return Ok(None);
+    };
+    match connection.exchange(&request).await? {
+        Response::ConversationModelSettings { next, .. } => {
+            Ok((next.backend == Some(ConversationBackend::Claude)).then_some(CLAUDE_IMAGE_LIMIT))
+        }
+        Response::ConversationModelChoices {
+            claude_image_limit, ..
+        } => Ok(claude_image_limit),
+        response => Err(unexpected(response)),
     }
 }
 
 impl Client {
-    pub(super) fn chat_model_control(&self, cx: &Context<Self>) -> impl IntoElement {
-        let label = self.locale.text("fuzukue-client-conversation-model");
-        let models = self.chat_models.as_ref().and_then(|result| result.as_ref().ok());
-        let next = models.map(|models| match &models.settings {
-            Some(settings) => {
-                let mut model = model_label(&settings.next, settings.default.backend);
-                if let Some(effort) = &settings.next.effort {
-                    model.push_str(" · ");
-                    model.push_str(&effort_label(&self.locale, effort));
-                }
-                model
-            }
-            None => models.model.as_deref().unwrap_or(&models.default).to_owned(),
-        });
-        let last = models.and_then(|models| {
-            if let Some(settings) = &models.settings {
-                return settings.last_used.as_ref().map(|choice| model_label(choice, None));
-            }
-            models.current.clone()
-        });
-        let used = last.map(|model| {
-            let mut args = fuzukue_i18n::FluentArgs::new();
-            args.set("model", model);
-            self.locale.format("fuzukue-client-last-used-model", &args)
-        });
-        let label = next.map_or_else(|| label.to_owned(), |model| {
-            let mut args = fuzukue_i18n::FluentArgs::new();
-            args.set("model", model);
-            self.locale.format("fuzukue-client-next-model", &args)
-        });
-        h_flex().gap_2().flex_wrap()
-            .child(Button::new("chat-settings")
-                .small().ghost().max_w_full().overflow_hidden()
-                .tooltip(label.clone()).label(label).icon(IconName::ChevronDown)
-                .selected(self.right_area == Some(super::RightArea::ChatSettings))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.right_area == Some(super::RightArea::ChatSettings) {
-                        this.select_right_area(None, cx);
-                    } else {
-                        this.open_chat_settings(window, cx);
-                    }
-                })))
-            .children(used.map(|label| div().text_xs().text_color(cx.theme().muted_foreground)
-                .child(label)))
-    }
-
     pub(super) fn chat_settings_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let id = self.selected.as_ref()?;
-        let theme = cx.theme();
-        let draft = &self.drafts[id];
-        let disabled = self.chat_models_task.is_some()
-            || draft.action_pending
-            || draft.post.as_ref().is_some_and(|post| post.sending)
-            || self.stream_error.is_some()
-            || self.transcript.as_ref().is_none_or(|transcript| transcript.active);
-        let models = match &self.chat_models {
-            Some(Ok(models)) => {
-                let group = v_flex().gap_1();
-                let group = if let Some(settings) = &models.settings {
-                    group.child(self.model_settings_choices(id, settings, disabled, cx))
-                } else {
-                    let group = group.child(format!(
-                        "{} · {}", self.locale.text("fuzukue-client-front-model"), models.current()
-                    ));
-                    match &models.choices {
-                        Some(choices) if !choices.is_empty() => {
-                            let mut args = fuzukue_i18n::FluentArgs::new();
-                            args.set("model", models.default.as_str());
-                            group
-                                .child(self.model_choice(
-                                    "chat-model-default".into(),
-                                    self.locale.format("fuzukue-client-use-default-model", &args),
-                                    id, Request::SetConversationModel { thread_id: id.clone(), model: None },
-                                    models.model.is_none(), disabled, cx,
-                                ))
-                                .children(choices.iter().enumerate().map(|(index, model)| {
-                                    self.model_choice(
-                                        format!("chat-model-{index}"), model.clone(), id,
-                                        Request::SetConversationModel { thread_id: id.clone(), model: Some(model.clone()) },
-                                        models.model.as_ref() == Some(model), disabled, cx,
-                                    )
-                                }))
-                        }
-                        _ => group.child(self.locale.text("fuzukue-client-models-unavailable")),
-                    }
-                };
-                group.when(!models.workers.is_empty(), |group| {
-                    group.child(div().mt_2().font_semibold()
-                        .child(self.locale.text("fuzukue-client-worker-model")))
-                        .children(models.workers.iter().map(|worker| {
-                            div().text_color(theme.muted_foreground)
-                                .child(format!("{} · {}", worker.workspace, worker.model))
-                        }))
-                })
-            }
-            Some(Err(error)) => v_flex()
-                .text_color(theme.danger)
-                .child(self.locale.text("fuzukue-client-models-unavailable"))
-                .child(error.clone()),
-            None => v_flex().child(self.locale.text("fuzukue-client-models-loading")),
-        };
-        Some(v_flex().id("chat-settings-content")
-            .h_full().overflow_y_scroll().p_3().gap_2().text_sm()
-            .child(div().font_semibold().child(self.locale.text("fuzukue-client-conversation-model")))
-            .children(self.permission_menu(id, cx))
-            .child(models)
-            .children(draft.error.as_ref().map(|error| {
-                div().text_color(theme.danger).child(error.clone())
-            })))
-    }
-
-    fn model_settings_choices(
-        &self, thread: &str, settings: &ModelSettings, disabled: bool, cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let mut args = fuzukue_i18n::FluentArgs::new();
-        args.set("model", model_label(&settings.default, None));
-        let mut list = v_flex().gap_1().child(self.settings_choice(
-            "chat-model-default".into(), self.locale.format("fuzukue-client-use-default-model", &args),
-            thread, None, settings.selection.is_none(), disabled, cx,
-        ));
-        if self.chat_models_task.is_some() {
-            list = list.child(self.locale.text("fuzukue-client-models-loading"));
-        }
-        let Some(catalog) = &settings.catalog else { return list };
-        if catalog.is_empty() {
-            return list.child(self.locale.text("fuzukue-client-models-unavailable"));
-        }
-        for backend in [ConversationBackend::Codex, ConversationBackend::Claude] {
-            let mut options = catalog.iter().filter(|option| option.backend == backend).peekable();
-            if options.peek().is_none() {
-                continue;
-            }
-            list = list.child(div().mt_2().font_semibold().child(backend_label(backend)));
-            for option in options {
-                let selected = settings.selection.as_ref().filter(|choice| {
-                    choice.backend.or(settings.default.backend) == Some(backend) && choice.model == option.model
-                });
-                let id = format!("chat-model-{}-{}", backend.as_str(), option.model);
-                let choice = ConversationModelSelection {
-                    backend: Some(backend), model: option.model.clone(), effort: None,
-                };
-                list = list.child(self.settings_choice(
-                    id.clone(), option.label.clone(), thread, Some(choice.clone()), selected.is_some(), disabled, cx,
-                ));
-                if let Some(selected) = selected.filter(|_| !option.efforts.is_empty()) {
-                    let mut row = h_flex().gap_1().flex_wrap().child(
-                        self.locale.text("fuzukue-client-model-effort")
-                    ).child(self.settings_choice(
-                        format!("{id}-effort-default"),
-                        self.locale.text("fuzukue-client-model-effort-default").into(),
-                        thread, Some(choice.clone()), selected.effort.is_none(), disabled, cx,
-                    ));
-                    for effort in &option.efforts {
-                        row = row.child(self.settings_choice(
-                            format!("{id}-effort-{effort}"), effort_label(&self.locale, effort), thread,
-                            Some(ConversationModelSelection { effort: Some(effort.clone()), ..choice.clone() }),
-                            selected.effort.as_ref() == Some(effort), disabled, cx,
-                        ));
-                    }
-                    list = list.child(row);
-                }
-            }
-        }
-        list
-    }
-
-    fn settings_choice(
-        &self, id: String, label: String, thread: &str, selection: Option<ConversationModelSelection>,
-        selected: bool, disabled: bool, cx: &Context<Self>,
-    ) -> Button {
-        self.model_choice(
-            id, label, thread,
-            Request::SetConversationModelSettings { thread_id: thread.to_owned(), selection },
-            selected, disabled, cx,
+        Some(
+            v_flex()
+                .id("chat-settings-content")
+                .h_full()
+                .overflow_y_scroll()
+                .p_3()
+                .gap_3()
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(self.locale.text("chat-settings-title")),
+                )
+                .children(self.permission_menu(id, cx))
+                .children(self.chat_role_models.clone())
+                .children(
+                    self.drafts[id]
+                        .error
+                        .as_ref()
+                        .map(|error| div().text_color(cx.theme().danger).child(error.clone())),
+                ),
         )
     }
 
-    fn model_choice(
-        &self, id: String, label: String, thread: &str, request: Request,
-        selected: bool, disabled: bool, cx: &Context<Self>,
-    ) -> Button {
-        let thread = thread.to_owned();
-        Button::new(id).small().ghost().justify_start().selected(selected).disabled(disabled)
-            .label(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !selected && this.selected.as_ref() == Some(&thread) {
-                    this.action(thread.clone(), request.clone(), None, window, cx);
-                }
-            }))
-    }
-
-    pub(super) fn load_chat_models(&mut self, discover: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat_models_task = None;
-        if let Some(thread) = self.selected.clone() {
+    pub(super) fn load_chat_image_limit(&mut self, cx: &mut Context<Self>) {
+        self.chat_image_limit_task = self.selected.clone().map(|thread| {
             let address = self.address;
-            self.chat_models_task = Some(cx.spawn_in(window, async move |view, cx| {
-                let mut result = ChatModels::load(address, thread.clone(), discover).await;
-                let _ = view.update_in(cx, |this, _, cx| {
+            cx.spawn(async move |view, cx| {
+                let limit = chat_image_limit(address, thread.clone()).await;
+                let _ = view.update(cx, |this, cx| {
                     if this.selected.as_ref() == Some(&thread) {
-                        if let (Ok(next), Some(Ok(previous))) = (&mut result, &mut this.chat_models) {
-                            if let Some(settings) = next.settings.as_mut().filter(|settings| settings.catalog.is_none()) {
-                                settings.catalog = previous.settings.as_mut().and_then(|settings| settings.catalog.take());
-                            }
-                        }
-                        this.chat_models = Some(result.map_err(|error| error.to_string()));
-                        this.chat_models_task = None;
+                        this.chat_image_limit = limit.ok().flatten();
+                        this.chat_image_limit_task = None;
                         cx.notify();
                     }
                 });
-            }));
-        }
+            })
+        });
     }
 
-    pub(super) fn open_chat_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.right_area != Some(super::RightArea::ChatSettings)
-            && self.selected.as_ref().is_some_and(|id| !self.drafts[id].action_pending)
-        {
-            self.load_chat_models(true, window, cx);
-        }
-        self.select_right_area(Some(super::RightArea::ChatSettings), cx);
+    pub(super) fn reset_chat_role_models(&mut self, cx: &mut Context<Self>) {
+        self.chat_role_models = self
+            .selected
+            .clone()
+            .map(|thread| RoleModels::open(self, Some(thread), cx));
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use anyhow::ensure;
-    use serde_json::{json, Value};
-    use smol::{
-        io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-        net::TcpListener,
-        Timer,
-    };
-    use std::time::Duration;
-
-    #[test]
-    fn older_server_keeps_saved_model_visible_without_requesting_choices() {
-        smol::block_on(async {
-            let listener = TcpListener::bind("127.0.0.1:0").await?;
-            let address = listener.local_addr()?;
-            let old_server = async {
-                let (socket, _) = listener.accept().await?;
-                let mut socket = BufReader::new(socket);
-                let mut line = String::new();
-                for (op, response) in [
-                    ("hello", json!({"type": "error", "code": "invalid_request", "message": "Old server"})),
-                    ("get_conversation_model", json!({"type": "conversation_model", "model": "saved", "default": "front"})),
-                    ("get_chat_models", json!({"type": "chat_models", "front": "front", "workers": []})),
-                ] {
-                    line.clear();
-                    socket.read_line(&mut line).await?;
-                    let request: Value = serde_json::from_str(&line)?;
-                    ensure!(request["op"] == op, "Unexpected operation: {request}");
-                    socket.get_mut().write_all(format!("{response}\n").as_bytes()).await?;
-                }
-                Ok::<_, anyhow::Error>(())
-            };
-            let result = smol::future::race(async {
-                let (server, client) = smol::future::zip(
-                    old_server, ChatModels::load(address, "thread".into(), true),
-                ).await;
-                server?;
-                client
-            }, async {
-                Timer::after(Duration::from_secs(5)).await;
-                anyhow::bail!("Timed out communicating with the old server")
-            }).await?;
-            assert_eq!(result.current(), "saved");
-            assert_eq!(result.default, "front");
-            assert!(result.choices.is_none());
-            assert!(result.claude_image_limit.is_none());
-            Ok::<_, anyhow::Error>(())
-        }).unwrap();
+    pub(super) fn toggle_chat_settings(&mut self, cx: &mut Context<Self>) {
+        if self.right_area == Some(RightArea::ChatSettings) {
+            self.select_right_area(None, cx);
+            self.chat_role_models = None;
+        } else if self.selected.is_some() {
+            self.reset_chat_role_models(cx);
+            self.select_right_area(Some(RightArea::ChatSettings), cx);
+        }
     }
 }

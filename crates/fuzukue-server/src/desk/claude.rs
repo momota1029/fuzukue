@@ -70,10 +70,14 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
     bail!("Claude Code did not return a model catalog")
 }
 
-pub(super) async fn consult(server: &Server, question: &str, instruction: &str) -> Result<String> {
+pub(super) async fn consult(
+    server: &Server, question: &str, instruction: &str,
+    choice: &fuzukue_server_protocol::ConversationModelSelection,
+) -> Result<String> {
     let executable = executable();
     let launch = ClaudeLaunch {
-        model: server.settings.consult_model().to_owned(),
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
         permission_mode: Some(ClaudePermissionMode::DontAsk),
         restricted: true,
         unattended: true,

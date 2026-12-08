@@ -837,36 +837,44 @@ impl Runner {
         if std::env::var_os("FUZUKUE_SHOT_LONG_CONVERSATION").is_some() {
             self.conversation_baseline(cx).await?;
         }
+        self.assert_visible(cx, "chat-model-front-model", false)?;
+        self.click(cx, "title-settings")?;
+        self.wait_visible(cx, "global-model-bulk-model").await?;
+        self.capture(cx, "fuzukue-client-global-models.png")?;
+        self.choose_model_option(cx, "global-model-heavy-model", 1).await?;
+        self.wait_role_model(cx, None, "heavy", "fixture-consult", None).await?;
+        self.key(cx, "escape")?;
+
         self.click(cx, "chat-settings")?;
-        self.wait(cx, "configured chat models", |view| view.right_area == Some(super::RightArea::ChatSettings)
-            && view.chat_models_task.is_none()
-            && view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|models| models.current() == "fixture-model" && models.choices.is_some())).await?;
+        self.wait_visible(cx, "chat-model-front-override").await?;
+        self.assert_visible(cx, "chat-model-front-model", false)?;
+        self.click(cx, "chat-model-front-override")?;
+        self.wait_visible(cx, "chat-model-front-model").await?;
+        self.choose_model_option(cx, "chat-model-front-model", 1).await?;
+        self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", None).await?;
+        self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
+        self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", Some("high")).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
-        self.click(cx, "chat-model-1")?;
-        self.wait(cx, "model selection saved", |view| {
-            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
-        }).await?;
         self.capture(cx, "dogfood-chat-model.png")?;
-        ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: delegated.clone() }).await?,
-            Response::ConversationModel { model: Some(model), .. } if model == "fixture-consult"));
         ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,
             Response::ConversationModel { model: None, .. }));
-        self.click(cx, "chat-model-default")?;
-        self.wait(cx, "model reset to default", |view| {
-            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|models| models.model.is_none())
-        }).await?;
+        self.click(cx, "chat-model-front-inherit")?;
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            let visible = cx.update_window(self.handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.shot_element_bounds("chat-model-front-model").is_some()
+            })?;
+            if !visible { break; }
+            ensure!(Instant::now() < until, "The inherited role still shows override controls");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
         self.click(cx, "chat-settings")?;
         ensure!(matches!(wire::command(address, &Request::SetConversationModel {
             thread_id: delegated.clone(), model: Some("fixture-consult".into()),
         }).await?, Response::ConversationModel { .. }));
         self.click(cx, "chat-settings")?;
-        self.wait(cx, "model refresh picked up a remote change", |view| {
-            view.chat_models.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|models| models.model.as_deref() == Some("fixture-consult"))
-        }).await?;
+        self.wait_visible(cx, "chat-model-front-model").await?;
         self.click(cx, "permission-mode")?;
         self.capture(cx, "fuzukue-client-permission-mode.png")?;
         self.key(cx, "escape")?;
@@ -1074,40 +1082,62 @@ impl Runner {
         Ok(())
     }
 
-    async fn verify_chat_model_flow(&self, thread: &str, other: &str, cx: &mut AsyncApp) -> Result<()> {
-        fn models(view: &Client) -> Option<&super::chat_settings::ModelSettings> {
-            view.chat_models.as_ref()?.as_ref().ok()?.settings.as_ref()
-        }
+    async fn choose_model_option(&self, cx: &mut AsyncApp, field: &str, index: usize) -> Result<()> {
+        self.click(cx, field)?;
+        let option = format!("{field}-option-{index}");
+        self.wait_visible(cx, &option).await?;
+        self.click(cx, &option)
+    }
 
+    async fn wait_role_model(
+        &self, cx: &mut AsyncApp, thread: Option<&str>, role: &str, model: &str, effort: Option<&str>,
+    ) -> Result<()> {
+        let address = self.update(cx, |view, _, _| view.address)?;
+        let request = Request::GetRoleModelSettings { thread_id: thread.map(str::to_owned), discover: false };
+        let start = Instant::now();
+        loop {
+            let response = wire::command(address, &request).await?;
+            let response = serde_json::to_value(response)?;
+            let scope = if thread.is_some() { "overrides" } else { "defaults" };
+            let choice = &response[scope][role];
+            if choice["model"] == model && choice["effort"].as_str() == effort {
+                // Let the settings pane consume the response before opening its next field.
+                smol::Timer::after(Duration::from_millis(50)).await;
+                return Ok(());
+            }
+            ensure!(start.elapsed() < Duration::from_secs(12), "Waiting for {scope}/{role}: {response}");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+    }
+
+    async fn verify_chat_model_flow(&self, thread: &str, other: &str, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::{ConversationBackend, ModelRole};
         self.click(cx, "chat-settings")?;
-        self.wait(cx, "the CLI model catalogs", |view| {
-            view.chat_models_task.is_none() && models(view)
-                .and_then(|models| models.catalog.as_ref()).is_some_and(|options| options.len() == 4)
-        }).await?;
-        self.click(cx, "chat-model-claude-fixture-sonnet")?;
-        self.wait(cx, "Claude model saved", |view| {
-            models(view).is_some_and(|models| models.next.model == "fixture-sonnet")
-        }).await?;
-        self.click(cx, "chat-model-claude-fixture-sonnet-effort-high")?;
-        self.wait(cx, "Claude effort saved", |view| {
-            models(view).is_some_and(|models| models.next.effort.as_deref() == Some("high"))
-        }).await?;
+        self.wait_visible(cx, "chat-model-front-override").await?;
+        self.click(cx, "chat-model-front-override")?;
+        self.wait_visible(cx, "chat-model-front-model").await?;
+        self.choose_model_option(cx, "chat-model-front-model", 2).await?;
+        self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("low")).await?;
+        self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
+        self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("high")).await?;
         self.capture(cx, "chat-model-picker.png")?;
         self.click(cx, "chat-settings")?;
 
+        let address = self.update(cx, |view, _, _| view.address)?;
         self.find_thread(cx, other).await?;
-        self.wait(cx, "other conversation keeps the server default", |view| {
-            view.selected.as_deref() == Some(other) && models(view).is_some_and(|models| {
-                models.selection.is_none() && models.next.model == "fixture-front"
-            })
+        self.wait(cx, "the other conversation opened", |view| {
+            view.selected.as_deref() == Some(other) && !view.sidebar_search.visible && !view.tab_busy
         }).await?;
+        let response = wire::command(address, &Request::GetRoleModelSettings {
+            thread_id: Some(other.into()), discover: false,
+        }).await?;
+        ensure!(matches!(response, Response::RoleModelSettings { overrides, defaults, .. }
+            if overrides.is_empty() && defaults[&ModelRole::Front].model == "fixture-front"));
         self.find_thread(cx, thread).await?;
-        self.wait(cx, "saved model and effort on reopening the conversation", |view| {
-            view.selected.as_deref() == Some(thread)
+        self.wait(cx, "the restored Claude selection applies its image limit", |view| {
+            view.selected.as_deref() == Some(thread) && !view.sidebar_search.visible && !view.tab_busy
+                && view.chat_image_limit.is_some()
                 && view.transcript.as_ref().is_some_and(|transcript| !transcript.active)
-                && models(view).is_some_and(|models| {
-                    models.next.model == "fixture-sonnet" && models.next.effort.as_deref() == Some("high")
-                })
         }).await?;
         self.update(cx, |view, window, cx| {
             view.drafts[thread].input.update(cx, |input, cx| {
@@ -1115,21 +1145,25 @@ impl Runner {
             });
         })?;
         self.click(cx, "send")?;
-        self.wait(cx, "the actual Claude model was reported", |view| {
+        self.wait(cx, "Claude responded to the next turn", |view| {
             view.transcript.as_ref().is_some_and(|transcript| {
                 !transcript.active && transcript.lines.last().is_some_and(|line| {
                     line.role == Role::Reply && line.text == "Claude native reply"
                 })
-            }) && models(view).and_then(|models| models.last_used.as_ref())
-                .is_some_and(|model| model.model == "fixture-sonnet-actual")
+            })
         }).await?;
+        let response = wire::command(address, &Request::GetConversationModelSettings {
+            thread_id: thread.into(), discover: false,
+        }).await?;
+        ensure!(matches!(response, Response::ConversationModelSettings { last_used: Some(model), .. }
+            if model.backend == Some(ConversationBackend::Claude) && model.model == "fixture-sonnet-actual"));
         self.capture(cx, "chat-model-used.png")?;
 
         self.click(cx, "chat-settings")?;
-        self.wait(cx, "model list refreshed", |view| view.chat_models_task.is_none()).await?;
-        self.click(cx, "chat-model-default")?;
-        self.wait(cx, "server default restored", |view| {
-            models(view).is_some_and(|models| models.selection.is_none() && models.next.model == "fixture-front")
+        self.wait_visible(cx, "chat-model-front-inherit").await?;
+        self.click(cx, "chat-model-front-inherit")?;
+        self.wait(cx, "the inherited Codex model restores the image limit", |view| {
+            view.chat_image_limit.is_none() && view.chat_image_limit_task.is_none()
         }).await?;
         self.click(cx, "chat-settings")?;
         Ok(())

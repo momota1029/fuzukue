@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     ConversationModelSelection, DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab,
-    EventBody, Request, Response,
+    EventBody, ModelRole, Request, Response,
 };
 use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
@@ -413,6 +413,7 @@ impl Server {
                         negotiation::CLIENT_PUSH_UPDATE,
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::CONVERSATION_MODEL_SETTINGS,
+                        negotiation::ROLE_MODEL_SETTINGS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::THREAD_HISTORY_PAGES,
@@ -647,6 +648,13 @@ impl Server {
                         request => request,
                     };
                     let result = match request {
+                        Request::GetRoleModelSettings { thread_id, discover } => {
+                            let catalog = if discover { Some(self.desk.catalog(self).await) } else { None };
+                            self.role_model_settings(thread_id.as_deref(), catalog)
+                        }
+                        Request::SetRoleModel { thread_id, role, selection } => {
+                            self.set_role_model(thread_id.as_deref(), role, selection.as_ref()).await
+                        }
                         Request::GetConversationModelSettings { thread_id, discover } => {
                             let catalog = if discover && self.store.conversation_model_setting(&thread_id)?.is_some() {
                                 Some(self.desk.catalog(self).await)
@@ -700,6 +708,53 @@ impl Server {
         ))
     }
 
+    fn role_model_settings(
+        &self, thread: Option<&str>, catalog: Option<Vec<fuzukue_server_protocol::ConversationModelOption>>,
+    ) -> Result<Response> {
+        if let Some(thread) = thread {
+            if self.store.conversation_model_setting(thread)?.is_none() {
+                return Ok(missing());
+            }
+        }
+        let mut defaults = std::collections::BTreeMap::new();
+        let mut overrides = std::collections::BTreeMap::new();
+        for role in ModelRole::ALL {
+            let default = self.default_role_model(role)?;
+            if let Some(thread) = thread {
+                if let Some(choice) = self.role_override(thread, role, &default)? {
+                    overrides.insert(role, choice);
+                }
+            }
+            defaults.insert(role, default);
+        }
+        Ok(Response::RoleModelSettings { defaults, overrides, catalog })
+    }
+
+    async fn set_role_model(
+        &self, thread: Option<&str>, role: ModelRole, selection: Option<&ConversationModelSelection>,
+    ) -> Result<Response> {
+        if let Some(choice) = selection {
+            let Some(backend) = choice.backend else {
+                return Ok(error("conversation_model", "Choose a backend for the model"));
+            };
+            let current = match thread {
+                Some(thread) => self.resolve_role_model(thread, role)?,
+                None => self.default_role_model(role)?,
+            };
+            let configured = choice.backend == current.backend && choice.model == current.model
+                && (choice.effort.is_none() || choice.effort == current.effort);
+            if !configured && !self.desk.models(self, backend).await.unwrap_or_default().iter().any(|model| {
+                model.model == choice.model && choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort))
+            }) {
+                return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+            }
+        }
+        match self.store.set_role_model(thread, role, selection) {
+            Ok(()) => self.role_model_settings(thread, None),
+            Err(err) => Ok(error("conversation_model", &err.to_string())),
+        }
+    }
+
     fn conversation_model_settings(
         &self,
         thread: &str,
@@ -710,9 +765,9 @@ impl Server {
         }
         let selection = self.store.conversation_selection(thread)?;
         Ok(Response::ConversationModelSettings {
-            next: Desk::next_model(self, thread, selection.as_ref())?,
+            next: self.resolve_role_model(thread, ModelRole::Front)?,
             selection,
-            default: Desk::default_model(self),
+            default: self.default_role_model(ModelRole::Front)?,
             last_used: self.store.last_conversation_model(thread)?,
             catalog,
         })
@@ -959,6 +1014,7 @@ impl Server {
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
             | Request::WatchConversationAlerts
+            | Request::GetRoleModelSettings { .. } | Request::SetRoleModel { .. }
             | Request::GetConversationModelSettings { .. } | Request::SetConversationModelSettings { .. }
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
             | Request::ApplyManagedUpdate { .. } | Request::ManagedUpdateStatus

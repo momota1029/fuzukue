@@ -282,7 +282,8 @@ impl Connection {
                 runtime: RUNTIME.to_owned(),
                 model_provider: opened["modelProvider"].as_str().map(str::to_owned),
                 model: Some(model.to_owned()),
-                effort: opened["reasoningEffort"].as_str().map(str::to_owned),
+                // Preserve the requested setting so an omitted effort can resume with the CLI default.
+                effort: effort.map(str::to_owned),
             },
             resumed,
         })

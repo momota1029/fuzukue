@@ -38,6 +38,10 @@ def bridge(root):
             job = call["request"]
             command = json.loads(call["input"]["instruction"])["command"]
             task = re.search(r"DRAFT_JOB|WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
+            expected = root / "expected-role-models.json"
+            if expected.exists() and task in (choices := json.loads(expected.read_text())):
+                worker = call["input"]
+                assert [worker["model"], worker["effort"]] == choices[task], worker
             if task in {"DRAFT_JOB", "NATIVE_APPROVAL", "PLAN_JOB"}:
                 worker = call["input"]
                 plan = task == "PLAN_JOB"
@@ -271,6 +275,18 @@ timeout = 10000
         created = request(address, op="create_thread", title="Asynchronous test")["thread"]
         thread = created["id"]
         assert created["permission_mode"] == snapshot()["permission_mode"] == "accept_edits"
+        if mock_desk:
+            heavy = dict(backend="codex", model="fixture-consult", effort="high")
+            bulk = dict(backend="codex", model="fixture-front", effort="low")
+            response = request(address, op="set_role_model", role="heavy", selection=heavy)
+            assert response["defaults"]["heavy"] == heavy, response
+            response = request(address, op="set_role_model", thread_id=thread, role="bulk", selection=bulk)
+            assert response["overrides"]["bulk"] == bulk, response
+            (gate / "expected-role-models.json").write_text(json.dumps({
+                "WAIT_ALPHA": [heavy["model"], heavy["effort"]],
+                "WAIT_BETA": [bulk["model"], bulk["effort"]],
+                "NATIVE_FORM": ["fixture", None],
+            }))
         ask("delegate", "Fixture delegate WAIT_ALPHA,WAIT_BETA",
             "Call the delegate tool twice now. Use exactly WAIT_ALPHA as the first instruction "
             "and exactly WAIT_BETA as the second. These are running-job fixtures. "

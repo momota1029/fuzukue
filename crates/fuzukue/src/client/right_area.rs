@@ -69,6 +69,13 @@ impl Client {
                         include_bytes!("../../assets/icons/inbox.svg").as_slice(),
                         "fuzukue-client-inbox",
                     ),
+                    (
+                        RightArea::ChatSettings,
+                        "chat-settings",
+                        IconName::Menu,
+                        include_bytes!("../../assets/icons/settings.svg").as_slice(),
+                        "chat-settings-title",
+                    ),
                 ]
                 .into_iter()
                 .map(|(area, id, icon, svg, key)| {
@@ -80,12 +87,13 @@ impl Client {
                         .selected(self.right_area == Some(area))
                         .tooltip(label)
                         .accessibility_label(label)
-                        .disabled(area == RightArea::Inbox && self.selected.is_none())
+                        .disabled(matches!(area, RightArea::Inbox | RightArea::ChatSettings) && self.selected.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_right_area(
-                                (this.right_area != Some(area)).then_some(area),
-                                cx,
-                            );
+                            if area == RightArea::ChatSettings {
+                                this.toggle_chat_settings(cx);
+                            } else {
+                                this.select_right_area((this.right_area != Some(area)).then_some(area), cx);
+                            }
                         }))
                 }),
             )

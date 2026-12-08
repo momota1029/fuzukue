@@ -171,10 +171,55 @@ pub struct EditorTabProtection {
     pub pending_save: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRole {
+    Front,
+    Light,
+    Heavy,
+    Consult,
+    Bulk,
+}
+
+impl ModelRole {
+    pub const ALL: [Self; 5] = [Self::Front, Self::Light, Self::Heavy, Self::Consult, Self::Bulk];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Light => "light",
+            Self::Heavy => "heavy",
+            Self::Consult => "consult",
+            Self::Bulk => "bulk",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkRole {
+    #[default]
+    Light,
+    Heavy,
+    Bulk,
+}
+
+impl From<WorkRole> for ModelRole {
+    fn from(role: WorkRole) -> Self {
+        match role {
+            WorkRole::Light => Self::Light,
+            WorkRole::Heavy => Self::Heavy,
+            WorkRole::Bulk => Self::Bulk,
+        }
+    }
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    GetRoleModelSettings { thread_id: Option<String>, #[serde(default)] discover: bool },
+    SetRoleModel { thread_id: Option<String>, role: ModelRole, selection: Option<ConversationModelSelection> },
     /// Read the thread's model settings and optionally discover models through the CLIs.
     GetConversationModelSettings {
         thread_id: String,
@@ -736,6 +781,11 @@ pub enum Response {
     ClientUpdateChunk { data: String },
     ClientUpdateComplete,
     ConversationAlert,
+    RoleModelSettings {
+        defaults: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
+        overrides: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
+        catalog: Option<Vec<ConversationModelOption>>,
+    },
     ConversationModelSettings {
         selection: Option<ConversationModelSelection>,
         default: ConversationModelSelection,

@@ -12,8 +12,8 @@ use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
 use fuzukue_server_protocol::{
-    ConversationBackend, ConversationModelOption, ConversationModelSelection, Event, EventBody,
-    PermissionMode,
+    ConversationBackend, ConversationModelOption, Event, EventBody,
+    ModelRole, PermissionMode,
 };
 
 #[derive(Default)]
@@ -28,46 +28,7 @@ pub struct Request<'a> {
 
 impl Desk {
     pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
-        Self::backend(adapter).as_str()
-    }
-
-    fn backend(adapter: Option<toryo_core::AgentAdapter>) -> ConversationBackend {
-        if adapter == Some(toryo_core::AgentAdapter::Claude) {
-            ConversationBackend::Claude
-        } else {
-            ConversationBackend::Codex
-        }
-    }
-
-    pub(crate) fn default_model(server: &Server) -> ConversationModelSelection {
-        ConversationModelSelection {
-            backend: Some(Self::backend(server.settings.desk.adapter)),
-            model: server.settings.models.front.clone(),
-            effort: server.settings.models.front_effort.clone(),
-        }
-    }
-
-    pub(crate) fn next_model(
-        server: &Server, thread: &str, selection: Option<&ConversationModelSelection>,
-    ) -> Result<ConversationModelSelection> {
-        let mut next = Self::default_model(server);
-        if let Some(selection) = selection {
-            next.model.clone_from(&selection.model);
-            if selection.backend.is_some() {
-                next.backend = selection.backend;
-                next.effort.clone_from(&selection.effort);
-            }
-        }
-        // Codex resumes its pinned model and effort; Claude applies the requested flags.
-        if next.backend == Some(ConversationBackend::Codex) {
-            if let Some(saved) = server.store.conversation(thread)?.filter(|saved| saved.runtime == codex::RUNTIME) {
-                if let Some(model) = saved.model {
-                    next.model = model;
-                    next.effort = saved.effort;
-                }
-            }
-        }
-        Ok(next)
+        crate::model_roles::backend(adapter).as_str()
     }
 
     pub(crate) async fn catalog(&self, server: &Server) -> Vec<ConversationModelOption> {
@@ -108,8 +69,7 @@ impl Desk {
                 })).collect()
             );
         }
-        let choice = store.conversation_selection(&turn.thread_id)?;
-        let next = Self::next_model(server, &turn.thread_id, choice.as_ref())?;
+        let next = server.resolve_role_model(&turn.thread_id, ModelRole::Front)?;
         let model = next.model.as_str();
         let effort = next.effort.as_deref();
         let saved = store.conversation(&turn.thread_id)?;
@@ -117,7 +77,10 @@ impl Desk {
             let saved = saved.as_ref().filter(|c| c.runtime == claude::RUNTIME);
             return claude::reply(server, turn, request, saved, model, effort).await;
         }
-        let saved = saved.filter(|c| c.runtime == codex::RUNTIME);
+        // Codex sessions pin their model. Reopen with transcript history if the setting changed.
+        let saved = saved.filter(|c| {
+            c.runtime == codex::RUNTIME && c.model.as_deref() == Some(model) && c.effort.as_deref() == effort
+        });
         let servers = memory::codex_servers(server, turn)?;
         let mcp_servers = Some(&servers);
         let connection = self.codex.connection(home).await?;
@@ -169,15 +132,16 @@ impl Desk {
     pub(crate) async fn isolated_reply(
         &self, server: &Server, turn: &Turn, input: &str, instruction: &str,
     ) -> Result<Option<String>> {
-        if server.settings.desk.adapter == Some(toryo_core::AgentAdapter::Claude) {
-            return claude::consult(server, input, instruction).await.map(Some);
+        let choice = server.resolve_role_model(&turn.thread_id, ModelRole::Consult)?;
+        if choice.backend == Some(ConversationBackend::Claude) {
+            return claude::consult(server, input, instruction, &choice).await.map(Some);
         }
         let connection = self.codex.connection(&server.home).await?;
         let opened = connection.open(ThreadSettings {
             cwd: &server.home,
             developer: instruction,
-            model: server.settings.consult_model(),
-            effort: None,
+            model: &choice.model,
+            effort: choice.effort.as_deref(),
             ephemeral: true,
             mode: PermissionMode::Plan,
             mcp_servers: None,

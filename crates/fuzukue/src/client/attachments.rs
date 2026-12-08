@@ -443,8 +443,7 @@ impl Client {
                 let retry_thread = thread.clone();
                 let reduce_thread = thread.clone();
                 let token = file.token;
-                let claude_limit = self.chat_models.as_ref()
-                    .and_then(|models| models.as_ref().ok()?.claude_image_limit);
+                let claude_limit = self.chat_image_limit;
                 let warning = file.stored.as_ref().and_then(|stored| {
                     claude_attachment_warning(stored, claude_limit, &self.locale)
                 });

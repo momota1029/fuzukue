@@ -221,6 +221,49 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
 }
 
 #[tokio::test]
+async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let first = server.store.create("First")?.id;
+    let second = server.store.create("Second")?.id;
+    server.store.set_conversation_model(&first, Some("legacy-front"))?;
+    server.store.admit(&first, "active", "This turn is already running")?;
+
+    let mut io = connect(Arc::clone(&server)).await?;
+    let ack = hello(&mut io, Hello::local(&[negotiation::ROLE_MODEL_SETTINGS])).await?;
+    assert_eq!(ack["enabled_capabilities"], json!([negotiation::ROLE_MODEL_SETTINGS]));
+
+    request(&mut io, json!({"op":"get_role_model_settings","thread_id":first})).await?;
+    let settings = reply(&mut io).await?;
+    assert_eq!(settings["defaults"].as_object().unwrap().len(), 5);
+    assert_eq!(settings["overrides"]["front"]["model"], "legacy-front");
+    assert_eq!(settings["overrides"].as_object().unwrap().len(), 1);
+    let light = &settings["defaults"]["light"];
+
+    request(&mut io, json!({"op":"set_role_model","role":"light","selection":light})).await?;
+    assert_eq!(reply(&mut io).await?["defaults"]["light"], *light);
+    request(&mut io, json!({"op":"set_role_model","thread_id":first,"role":"light","selection":light})).await?;
+    assert_eq!(reply(&mut io).await?["overrides"]["light"], *light);
+    let mut changed = server.default_role_model(ModelRole::Light)?;
+    changed.effort = Some("high".into());
+    server.store.set_role_model(None, ModelRole::Light, Some(&changed))?;
+    assert_eq!(server.resolve_role_model(&second, ModelRole::Light)?, changed);
+    assert_ne!(server.resolve_role_model(&first, ModelRole::Light)?, changed);
+
+    request(&mut io, json!({"op":"set_role_model","thread_id":first,"role":"front","selection":null})).await?;
+    let settings = reply(&mut io).await?;
+    assert!(settings["overrides"].get("front").is_none());
+    assert_eq!(server.resolve_role_model(&first, ModelRole::Front)?.model, "fixture");
+    assert!(server.store.active_turn(&first)?.is_some());
+
+    let reopened = fixture(home.path())?;
+    assert!(reopened.store.role_model(None, ModelRole::Light)?.is_some());
+    assert!(reopened.store.role_model(Some(&first), ModelRole::Light)?.is_some());
+    assert!(reopened.store.role_model(Some(&second), ModelRole::Light)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn conversation_model_choices_report_claude_image_limit() -> Result<()> {
     let home = tempfile::tempdir()?;
     let mut server = fixture(home.path())?;

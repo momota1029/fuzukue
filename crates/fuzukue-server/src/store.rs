@@ -20,7 +20,9 @@ pub(crate) use jobs::{DocumentPublication, WorkerJob, WorkerOutcome};
 pub(crate) mod memory;
 pub(crate) mod todos;
 
-const SCHEMA_VERSION: u32 = 17;
+mod model_roles;
+
+const SCHEMA_VERSION: u32 = 18;
 
 pub struct Store(Mutex<Connection>);
 
@@ -271,6 +273,7 @@ impl Store {
             jobs::migrate_drafts(&tx)?;
         }
         memory::init(&tx)?;
+        model_roles::init(&tx)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_models (
               thread_id TEXT PRIMARY KEY REFERENCES threads(id), model TEXT NOT NULL
           );
@@ -364,11 +367,19 @@ impl Store {
     pub(crate) fn set_conversation_selection(
         &self, thread: &str, selection: Option<&ConversationModelSelection>,
     ) -> Result<()> {
+        self.write_conversation_selection(thread, selection, true)
+    }
+
+    pub(crate) fn write_conversation_selection(
+        &self, thread: &str, selection: Option<&ConversationModelSelection>, legacy: bool,
+    ) -> Result<()> {
         self.write(|tx| {
             anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", [thread], |r| r.get::<_, bool>(0))?,
                 "Unknown conversation");
-            anyhow::ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id = ?1 AND finished = 0)", [thread], |r| r.get::<_, bool>(0))?,
-                "The conversation is busy");
+            if legacy {
+                anyhow::ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id = ?1 AND finished = 0)", [thread], |r| r.get::<_, bool>(0))?,
+                    "The conversation is busy");
+            }
             let values = selection.map(|choice| {
                 let backend = choice.backend.map(|backend| backend.as_str());
                 (choice.model.as_str(), backend, choice.effort.as_deref())
@@ -385,8 +396,9 @@ impl Store {
             }) == values {
                 return Ok(());
             }
-            // Import transcript history on the next turn while retaining the last model for display.
-            tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [thread])?;
+            if legacy {
+                tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [thread])?;
+            }
             if let Some((model, backend, effort)) = values {
                 tx.execute("INSERT INTO conversation_models(thread_id, model, backend, effort) VALUES (?1, ?2, ?3, ?4)
                     ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model,
