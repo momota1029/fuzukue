@@ -238,6 +238,16 @@ def codex_fixture():
                 continue
             if original == "crash":
                 os._exit(9)
+            if original.startswith("snapshot-hold"):
+                held[thread] = turn, original
+                Path("snapshot-ready").touch()
+                continue
+            if original.startswith("snapshot-release"):
+                target = next(tid for tid, (_, text) in held.items() if text.startswith("snapshot-hold"))
+                held_turn, _ = held.pop(target)
+                answer(target, held_turn, "/".join(state[target]))
+                answer(thread, turn, original)
+                continue
             if original.startswith("parallel-") or original == "cancel":
                 held[thread] = turn, original
                 if original == "cancel":
@@ -509,6 +519,27 @@ project_model = "fixture-worker"
                 fb.result()
             assert saved(b)[0].split("-")[0] == str(pid)
             assert saved(a) == first
+
+            # Change each settings scope while a turn is in progress and report
+            # the model and effort captured by the original turn.
+            snapshot_a, snapshot_b = create("Snapshot"), create("Snapshot release")
+            for label, scope in (("global", None), ("chat", snapshot_a)):
+                (home / "snapshot-ready").unlink(missing_ok=True)
+                held_cursor = post(snapshot_a, "snapshot-hold-" + label)
+                for _ in range(400):
+                    if (home / "snapshot-ready").exists():
+                        break
+                    time.sleep(0.025)
+                assert (home / "snapshot-ready").exists()
+                selected = dict(backend="codex", model="fixture-consult", effort="high")
+                request(address, op="set_role_model", thread_id=scope, role="front", selection=selected)
+                finish(snapshot_b, post(snapshot_b, "snapshot-release-" + label), reply="snapshot-release-" + label)
+                finish(snapshot_a, held_cursor, reply="fixture-front/low")
+                finish(snapshot_a, post(snapshot_a, "Report fixture model selected " + label), reply="Running model: fixture-consult")
+                assert saved(snapshot_a)[1:] == ("fixture-consult", "high")
+                request(address, op="set_role_model", thread_id=scope, role="front", selection=None)
+                finish(snapshot_a, post(snapshot_a, "Report fixture model reset " + label), reply="Running model: fixture-front")
+                assert saved(snapshot_a)[1:] == ("fixture-front", "low")
 
             cursor = post(b, "cancel")
             for _ in range(200):

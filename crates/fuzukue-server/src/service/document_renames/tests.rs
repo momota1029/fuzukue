@@ -352,15 +352,29 @@ async fn lost_reply(obscure_identity: bool) -> Result<()> {
         let mut toryo = BufReader::new(UnixStream::connect(socket).await?);
         let mut frame = String::new();
         toryo.read_line(&mut frame).await?;
+        let greeting: Value = serde_json::from_str(&frame)?;
+        ensure!(greeting["type"] == "authenticated", "expected Toryo greeting");
+        eprintln!("proxy: bridge connected; Toryo authenticated");
         bridge.write_all(frame.as_bytes()).await?;
         let mut bridge = BufReader::new(bridge);
+        frame.clear();
+        bridge.read_line(&mut frame).await?;
+        toryo.write_all(frame.as_bytes()).await?;
+        let hello: Value = serde_json::from_str(&frame)?;
+        ensure!(hello["op"] == "hello", "expected bridge negotiation hello");
+        frame.clear();
+        toryo.read_line(&mut frame).await?;
+        let ack: Value = serde_json::from_str(&frame)?;
+        ensure!(ack["type"] == "hello_ack", "expected Toryo hello acknowledgment");
+        bridge.get_mut().write_all(frame.as_bytes()).await?;
+        eprintln!("proxy: hello and acknowledgment forwarded");
         frame.clear();
         bridge.read_line(&mut frame).await?;
         toryo.write_all(frame.as_bytes()).await?;
         let command: Value = serde_json::from_str(&frame)?;
         let request_id = command["command"]["request"]
             .as_str()
-            .context("Toryo request ID missing")?;
+            .with_context(|| format!("Toryo request ID missing in proxy frame: {command}"))?;
         frame.clear();
         toryo.read_line(&mut frame).await?;
         let reply: Value = serde_json::from_str(&frame)?;
@@ -368,17 +382,27 @@ async fn lost_reply(obscure_identity: bool) -> Result<()> {
             reply["type"] == "document_renamed",
             "Toryo did not perform the move"
         );
+        eprintln!("proxy: rename reply received and held");
         drop(toryo);
         received
             .send(request_id.to_owned())
             .map_err(|_| anyhow::anyhow!("rename caller ended early"))?;
         discard.await?;
+        eprintln!("proxy: release received; bridge reply discarded");
         Ok::<(), anyhow::Error>(())
     });
     let via_proxy = fixture.server(&proxy_path)?;
     let sent = request.clone();
     let renaming = tokio::spawn(async move { call(&via_proxy, sent).await });
-    let toryo_request = timeout(Duration::from_secs(10), reply_held).await??;
+    let toryo_request = match timeout(Duration::from_secs(10), reply_held).await? {
+        Ok(request) => request,
+        Err(error) => {
+            return Err(anyhow::anyhow!(
+                "reply channel {error}; proxy: {:?}",
+                proxy_task.await
+            ));
+        }
+    };
     assert_eq!(fs::read_to_string(fixture.root.join(DESTINATION))?, TEXT);
     assert!(!fixture.root.join(SOURCE).exists());
     assert_eq!(get(&server, id).await?, original);
