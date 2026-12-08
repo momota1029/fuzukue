@@ -77,6 +77,79 @@ impl Drop for Profile {
     }
 }
 
+pub(crate) fn check_local_installation(root: &Path) -> io::Result<()> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{EqualSid, OWNER_SECURITY_INFORMATION};
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+
+    let mut parts = root.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(unsupported_file());
+    };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+        return Err(unsupported_file());
+    };
+    let volume = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    let mut filesystem = [0; 16];
+    // SAFETY: The volume is terminated and the filesystem buffer is writable.
+    if unsafe {
+        GetVolumeInformationW(
+            volume.as_ptr(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            filesystem.as_mut_ptr(),
+            filesystem.len() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if !filesystem.starts_with(&[
+        u16::from(b'N'),
+        u16::from(b'T'),
+        u16::from(b'F'),
+        u16::from(b'S'),
+        0,
+    ]) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "handoff requires a local NTFS root",
+        ));
+    }
+
+    let user = current_user()?;
+    let path = wide(root.as_os_str());
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: The path is terminated. The owner pointer belongs to the returned descriptor.
+    let result = unsafe {
+        GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    win32(result)?;
+    let owned = !owner.is_null() && unsafe { EqualSid(owner, user_sid(&user)) } != 0;
+    unsafe { LocalFree(descriptor) };
+    if !owned {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "handoff root belongs to another user",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn current_user_sid() -> io::Result<OsString> {
     let user = current_user()?;
     sid_string(user_sid(&user))

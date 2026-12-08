@@ -9,7 +9,7 @@ mod install;
 mod release;
 mod serve_feed;
 
-pub use install::previous_updater;
+pub use install::{previous_updater, HandoffInstallation};
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::signed_update::*;
@@ -180,6 +180,8 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}:{}:{}", value.current, value.min, value.max);
             Ok(())
         }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-participant"), 1) => handoff::serve_participant(path(0)),
         #[cfg(target_os = "linux")]
         (Some("supervise"), 1) => install::supervise(path(0)),
         (Some("idle"), 1) => {

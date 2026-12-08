@@ -23,9 +23,18 @@ fn cohort(revision: &str, byte: &str) -> Cohort {
 }
 
 fn plan(operation: Operation) -> Plan {
+    let applying = operation == Operation::Apply;
+    let target = cohort("b", "b");
     let slots = Slots {
         before: cohort("a", "a"),
-        target: cohort("b", "b"),
+        previous: (!applying).then(|| target.clone()),
+        target,
+        accepted: AcceptedRelease {
+            sequence: if applying { 6 } else { 7 },
+            revision: "a".repeat(40),
+            digest: "a".repeat(64),
+            held: None,
+        },
     };
     Plan {
         handoff: Handoff {
@@ -37,7 +46,7 @@ fn plan(operation: Operation) -> Plan {
         operation,
         channel: "dogfood".into(),
         sequence: 7,
-        manifest_sha256: "b".repeat(64),
+        manifest_sha256: if applying { "b" } else { "a" }.repeat(64),
         windows: slots.clone(),
         wsl: slots,
         wsl_identity: WslIdentity {
@@ -400,6 +409,11 @@ fn handoff_durable_record_survives_process_exit() -> Result<()> {
         for (boundary, _) in sequence.iter().enumerate() {
             for after in [false, true] {
                 let root = tempfile::tempdir()?;
+                #[cfg(unix)]
+                std::fs::set_permissions(
+                    root.path(),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o700),
+                )?;
                 let store = JournalStore::open(root.path())?;
                 let status = Command::new(std::env::current_exe()?)
                     .args([

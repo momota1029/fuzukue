@@ -1,5 +1,5 @@
 use super::*;
-use crate::update_channel::handoff::store::{check_directory, check_file};
+use crate::update_channel::handoff::store::{check_directory, check_file, check_installation_root};
 use fuzukue_server_protocol::updater::{verified_payload, CARRIER};
 use std::io::ErrorKind;
 
@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 /// manifest. In that case the exact manifest can be recovered from the caller's
 /// configured feed using the digest in the accepted previous slot.
 pub fn previous_updater(root: &Path, feed: Option<&Path>) -> Result<Vec<u8>> {
-    check_directory(root)?;
+    check_installation_root(root)?;
     check_file(&state_path(root))?;
     let lock = root.join("installation.lock");
     match fs::symlink_metadata(&lock) {

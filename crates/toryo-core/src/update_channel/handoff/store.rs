@@ -14,7 +14,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const JOURNAL_NAME: &str = "handoff-v1.json";
+pub(in crate::update_channel) const JOURNAL_NAME: &str = "handoff-v1.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,7 +32,7 @@ pub struct JournalStore {
 impl JournalStore {
     /// Find the fixed journal location without following a link or junction.
     pub fn open(root: &Path) -> Result<Self> {
-        check_directory(root)?;
+        check_installation_root(root)?;
         Ok(Self {
             path: root.join(JOURNAL_NAME),
         })
@@ -95,6 +95,29 @@ fn result(journal: &Journal) -> Option<HandoffResult> {
         restart_nonce: request.restart_nonce.clone(),
         outcome,
     })
+}
+
+pub(in crate::update_channel) fn check_installation_root(root: &Path) -> Result<()> {
+    check_directory(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = fs::symlink_metadata(root)?;
+        // SAFETY: geteuid reads the calling process's effective user ID.
+        let uid = unsafe { libc::geteuid() };
+        ensure!(
+            metadata.uid() == uid,
+            "handoff root belongs to another user"
+        );
+        ensure!(
+            metadata.mode() & 0o022 == 0,
+            "the handoff root must exclude group and world writes"
+        );
+    }
+    #[cfg(windows)]
+    crate::windows::check_local_installation(root)?;
+    Ok(())
 }
 
 pub(in crate::update_channel) fn check_directory(path: &Path) -> Result<()> {

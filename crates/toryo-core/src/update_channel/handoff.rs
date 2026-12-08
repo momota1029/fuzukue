@@ -1,6 +1,11 @@
 //! Windows-coordinated handoff. Both backends hold their installation locks
 //! during reconciliation and independently verify artifacts and state.
 
+pub mod participant;
+#[cfg(target_os = "linux")]
+pub(super) use participant::linux::serve as serve_participant;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use participant::linux::session as participant_session;
 #[cfg(windows)]
 mod probe;
 pub(super) mod store;
@@ -54,25 +59,39 @@ fn read_protocol<'de, D: Deserializer<'de>>(input: D) -> Result<Protocol, D::Err
     Ok(Protocol { current, min, max })
 }
 
-fn read_cohort<'de, D: Deserializer<'de>>(input: D) -> Result<Cohort, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct WireCohort {
-        toryo: Version,
-        server: Version,
-        client: Version,
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireCohort {
+    toryo: Version,
+    server: Version,
+    client: Version,
+}
 
-    let WireCohort {
-        toryo,
-        server,
-        client,
-    } = WireCohort::deserialize(input)?;
-    Ok(BTreeMap::from([
-        (Role::Toryo, toryo),
-        (Role::Server, server),
-        (Role::Client, client),
-    ]))
+impl From<WireCohort> for Cohort {
+    fn from(roles: WireCohort) -> Self {
+        BTreeMap::from([
+            (Role::Toryo, roles.toryo),
+            (Role::Server, roles.server),
+            (Role::Client, roles.client),
+        ])
+    }
+}
+
+fn read_cohort<'de, D: Deserializer<'de>>(input: D) -> Result<Cohort, D::Error> {
+    WireCohort::deserialize(input).map(Into::into)
+}
+
+fn read_optional_cohort<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Cohort>, D::Error> {
+    Option::<WireCohort>::deserialize(input).map(|cohort| cohort.map(Into::into))
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptedRelease {
+    pub sequence: u64,
+    pub revision: String,
+    pub digest: String,
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -82,6 +101,9 @@ pub struct Slots {
     pub before: Cohort,
     #[serde(deserialize_with = "read_cohort")]
     pub target: Cohort,
+    #[serde(deserialize_with = "read_optional_cohort")]
+    pub previous: Option<Cohort>,
+    pub accepted: AcceptedRelease,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -117,7 +139,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         use fuzukue_server_protocol::signed_update::revision;
 
         ensure!(self.handoff.is_valid(), "invalid handoff identifiers");
@@ -144,7 +166,6 @@ impl Plan {
             !self.wsl_identity.distribution.is_empty()
                 && !self.wsl_identity.distribution.starts_with('-')
                 && !self.wsl_identity.distribution.chars().any(char::is_control)
-                && self.wsl_identity.uid > 0
                 && self.wsl_identity.root.starts_with('/')
                 && self.wsl_identity.root[1..].split('/').all(|part| {
                     !matches!(part, "" | "." | "..") && !part.chars().any(char::is_control)
@@ -152,7 +173,52 @@ impl Plan {
             "invalid WSL identity"
         );
         for slots in [&self.windows, &self.wsl] {
-            for cohort in [&slots.before, &slots.target] {
+            let accepted = &slots.accepted;
+            revision(&accepted.revision)?;
+            if let Some(held) = &accepted.held {
+                revision(held)?;
+            }
+            ensure!(
+                accepted.sequence > 0 && hex(&accepted.digest, 64),
+                "invalid accepted release"
+            );
+            match self.operation {
+                Operation::Apply => {
+                    let version = slots
+                        .target
+                        .get(&Role::Server)
+                        .context("missing target server")?;
+                    ensure!(
+                        self.sequence >= accepted.sequence
+                            && version.digest == self.manifest_sha256
+                            && slots.target.values().all(|role| role == version),
+                        "apply target does not match one selected release"
+                    );
+                    if self.sequence == accepted.sequence {
+                        ensure!(
+                            version.revision == accepted.revision
+                                && version.digest == accepted.digest,
+                            "apply changed the accepted release without advancing its sequence"
+                        );
+                    }
+                    if accepted.held.as_ref() == Some(&version.revision) {
+                        ensure!(
+                            self.sequence > accepted.sequence && version.digest == accepted.digest,
+                            "a held revision requires the same contents at a higher sequence"
+                        );
+                    }
+                }
+                Operation::Revert | Operation::Recover => ensure!(
+                    self.sequence == accepted.sequence
+                        && self.manifest_sha256 == accepted.digest
+                        && slots.previous.as_ref() == Some(&slots.target),
+                    "recovery target is not the accepted previous slot"
+                ),
+            }
+            for cohort in [&slots.before, &slots.target]
+                .into_iter()
+                .chain(slots.previous.iter())
+            {
                 ensure!(cohort.len() == ORDER.len(), "incomplete component cohort");
                 for role in ORDER {
                     let version = cohort.get(&role).context("missing component")?;
