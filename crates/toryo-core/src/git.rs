@@ -153,11 +153,15 @@ pub(crate) fn command_with_index(work: &Path, git_dir: &Path, index: &Path) -> C
 
 pub(crate) fn command(root: &Path) -> Command {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    let hooks_path = "core.hooksPath=%(prefix)//dev/null";
+    #[cfg(not(windows))]
+    let hooks_path = "core.hooksPath=/dev/null";
     command.current_dir(root).stdin(Stdio::null()).args([
         "-c",
         "core.fsmonitor=false",
         "-c",
-        "core.hooksPath=/dev/null",
+        hooks_path,
         "--literal-pathspecs",
     ]);
     #[cfg(windows)]
