@@ -49,6 +49,10 @@ pub(super) fn initialize(address: Option<SocketAddr>) -> Result<Option<SocketAdd
     {
         return Ok(address);
     }
+    activate(root, address).map(Some)
+}
+
+pub(super) fn activate(root: PathBuf, address: Option<SocketAddr>) -> Result<SocketAddr> {
     let settings = Settings::load(&root)
         .map_err(|_| Reprovision("The saved enrollment settings are invalid"))?;
     ensure!(
@@ -62,8 +66,8 @@ pub(super) fn initialize(address: Option<SocketAddr>) -> Result<Option<SocketAdd
             settings,
             retry: Mutex::default(),
         })
-        .ok();
-    Ok(Some(endpoint))
+        .map_err(|_| anyhow::anyhow!("This window already has an enrolled identity"))?;
+    Ok(endpoint)
 }
 
 pub(super) fn configured() -> Option<&'static Remote> {

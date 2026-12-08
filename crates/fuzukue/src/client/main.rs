@@ -46,9 +46,7 @@ use right_area::RightArea;
 
 use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
-use anyhow::{bail, Context as _, Result};
-#[cfg(windows)]
-use anyhow::ensure;
+use anyhow::{bail, ensure, Context as _, Result};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
@@ -1439,6 +1437,10 @@ fn main() -> Result<()> {
         println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
         return Ok(());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--send-client-key")) {
+        return fuzukue_server::remote_enrollment::send_client_key(std::env::args_os().skip(2));
+    }
     if client_profile().is_some_and(|path| !path.is_absolute()) {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
@@ -1491,7 +1493,9 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let choose_connection = args.next_if(|arg| arg == "--choose-connection").is_some();
     let (address, document) = launch_args(args)?;
+    ensure!(!choose_connection || address.is_none(), "Choose either a connection or a fixed address");
     #[cfg(windows)]
     let (address, local, failure) = if let Some(root) = native_root {
         ensure!(address.is_none(), "Choose either a local installation or a remote address");
@@ -1531,7 +1535,7 @@ fn main() -> Result<()> {
             }
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
                 cx.new(|cx| connections::Launcher::with_startup_error(
-                    client_state_dir().join(connections::FILE_NAME), address, document, failure, window, cx,
+                    client_state_dir().join(connections::FILE_NAME), address, document, failure, choose_connection, window, cx,
                 ))
             })
             .expect("open fuzukue-client window");

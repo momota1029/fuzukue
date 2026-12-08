@@ -6,6 +6,7 @@ mod model_roles;
 pub mod service;
 pub mod remote_enrollment;
 mod enrollment_transfer;
+pub mod enrollment_receiver;
 mod settings;
 mod store;
 mod running_work;

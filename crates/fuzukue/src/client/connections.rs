@@ -173,6 +173,7 @@ impl Launcher {
         address: Option<SocketAddr>,
         document: Option<PathBuf>,
         failure: Option<String>,
+        choose_connection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -192,7 +193,7 @@ impl Launcher {
         launcher.reload();
         if let Some(error) = failure {
             launcher.error = Some(error);
-        } else if let Some(address) = address.or(launcher.saved.default) {
+        } else if let Some(address) = address.or_else(|| launcher.saved.default.filter(|_| !choose_connection)) {
             launcher.connect(address, None, window, cx);
         }
         launcher
@@ -280,7 +281,54 @@ impl Launcher {
         cx.notify();
     }
 
+    #[cfg(windows)]
+    fn receive_key(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if super::remote_enrollment::configured().is_some() {
+            self.error = Some("This window already has an enrolled identity".to_owned());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let profile = super::client_state_dir();
+        let (tx, rx) = smol::channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = fuzukue_server::enrollment_receiver::receive_client_key(&profile, &command, |dir| {
+                tx.send_blocking(Ok(dir)).context("The enrollment window closed")
+            });
+            if let Err(error) = result {
+                let _ = tx.send_blocking(Err(error));
+            }
+        });
+        self.pending = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match rx.recv().await {
+                Ok(Ok(dir)) => super::remote_enrollment::activate(dir, None),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.into()),
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.pending = None;
+                match result {
+                    Ok(address) => this.connect(address, None, window, cx),
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            let command = self.form.address.read(cx).value();
+            if command.split_whitespace().next() == Some("receive-key") {
+                self.receive_key(command.to_string(), window, cx);
+                return;
+            }
+        }
         match self.form.destination(self.locale, cx) {
             Ok(destination) => self.connect(destination.address, Some(destination), window, cx),
             Err(error) => {
@@ -463,7 +511,7 @@ pub(super) async fn verify_startup(
      -> Result<(AnyWindowHandle, Entity<Launcher>)> {
         Ok(cx.update(|cx| {
             gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
-                cx.new(|cx| Launcher::with_startup_error(path, None, None, None, window, cx))
+                cx.new(|cx| Launcher::with_startup_error(path, None, None, None, false, window, cx))
             })
         })?)
     };
