@@ -283,7 +283,17 @@ pub fn verify_channel(bytes: &[u8], name: &str, public: &[u8]) -> Result<Channel
 }
 
 pub fn verify_release(bytes: &[u8], channel: &Channel) -> Result<Release> {
-    if hash(bytes) != channel.manifest_sha256 {
+    verify_release_identity(bytes, &channel.revision, &channel.manifest_sha256)
+}
+
+/// Verify a retained release against the revision and manifest hash already
+/// accepted into the installation state from a signed channel.
+pub fn verify_release_identity(
+    bytes: &[u8],
+    revision: &str,
+    manifest_sha256: &str,
+) -> Result<Release> {
+    if hash(bytes) != manifest_sha256 {
         bail!("release manifest SHA-256 mismatch");
     }
     let release: Release = serde_json::from_slice(bytes)?;
@@ -297,7 +307,7 @@ pub fn verify_release(bytes: &[u8], channel: &Channel) -> Result<Release> {
     platforms.sort_unstable();
     platforms.dedup();
     validate(&release, &platforms)?;
-    if release.revision != channel.revision {
+    if release.revision != revision {
         bail!("release revision does not match the channel");
     }
     Ok(release)

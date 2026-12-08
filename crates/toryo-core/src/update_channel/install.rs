@@ -1,4 +1,8 @@
 use super::*;
+
+mod updater_slot;
+pub use updater_slot::previous_updater;
+
 use fuzukue_server_protocol::update::{Component, Phase, Status};
 use std::{
     collections::BTreeMap,
@@ -173,8 +177,8 @@ pub(super) fn init(root: &Path, feed: &Path, public: &Path, name: &str) -> Resul
     }
     let key = read_bytes(public)?;
     let channel = release::read_channel(feed, name, &key)?;
-    let (release, source) = release::read_release(feed, &channel)?;
-    release::install_release(root, &release, feed, &source, Platform::native()?)?;
+    let manifest = release::ReleaseManifest::read(feed, &channel)?;
+    manifest.install(root, feed, Platform::native()?)?;
     atomic_write(&root.join("trusted-public-key"), &key)?;
     if let Some(locator) = feed::locator(feed)?.to_str() {
         atomic_write(
@@ -190,7 +194,7 @@ pub(super) fn init(root: &Path, feed: &Path, public: &Path, name: &str) -> Resul
             sequence: channel.sequence,
             channel_revision: channel.revision.clone(),
             channel_digest: channel.manifest_sha256.clone(),
-            current: cohort((&release, &channel).into()),
+            current: cohort((&manifest.release, &channel).into()),
             previous: None,
             transaction: None,
             held: None,
@@ -401,9 +405,9 @@ fn apply_locked(
         }
         return Ok(());
     }
-    let (release, source) = release::read_release(feed, &channel)?;
+    let manifest = release::ReleaseManifest::read(feed, &channel)?;
     check_known_revision(state, &channel)?;
-    let version: Version = (&release, &channel).into();
+    let version: Version = (&manifest.release, &channel).into();
     let mut target = state.current.clone();
     for &role in roles {
         target.insert(role, version.clone());
@@ -414,7 +418,7 @@ fn apply_locked(
         advance(state, channel);
         return write_json(&state_path(root), &state);
     }
-    release::install_release(root, &release, feed, &source, Platform::native()?)?;
+    manifest.install(root, feed, Platform::native()?)?;
     state.transaction = Some(Transaction {
         kind: Change::Apply,
         order,
@@ -1213,6 +1217,65 @@ mod tests {
         assert!(state.current.values().all(|v| v.revision == PRIOR));
         assert!(fixture.root.join("versions").join(PRIOR).exists());
         assert!(fixture.root.join("versions").join(NEXT).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_checks_previous_updater_against_accepted_release() -> Result<()> {
+        use fuzukue_server_protocol::updater::{CARRIER, OVERLAY_MAGIC};
+
+        const PREVIOUS: &str = "3333333333333333333333333333333333333333";
+        let fixture = RollbackFixture::new()?;
+        fixture.write_release(PREVIOUS)?;
+        let source = fixture.feed.join("releases").join(PREVIOUS);
+        let manifest_path = source.join("manifest.json");
+        let mut manifest: Release = read_json(&manifest_path)?;
+        let mut payload = vec![0; 80];
+        payload[..2].copy_from_slice(b"MZ");
+        payload[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        payload[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+        let mut carrier = payload.clone();
+        carrier.extend_from_slice(&payload);
+        carrier.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        carrier.extend_from_slice(OVERLAY_MAGIC);
+        let artifact = Artifact {
+            platform: WINDOWS_X64,
+            role: Role::Server,
+            file: CARRIER.into(),
+            size: carrier.len() as u64,
+            sha256: hash(&carrier),
+        };
+        fs::write(artifact.path(&source), &carrier)?;
+        manifest.windows_enrollment.push(artifact);
+        write_json(&manifest_path, &manifest)?;
+        fixture.offer(PREVIOUS, 5, true)?;
+        let public = fs::read(fixture._sandbox.path().join("public"))?;
+        let channel = release::read_channel(&fixture.feed, CHANNEL, &public)?;
+        let verified = release::ReleaseManifest::read(&fixture.feed, &channel)?;
+
+        let root = fixture._sandbox.path().join("windows");
+        verified.install(&root, &fixture.feed, WINDOWS_X64)?;
+        let mut schema1 = load(&fixture.root)?;
+        schema1.previous = Some(cohort((&verified.release, &channel).into()));
+        write_json(&state_path(&root), &schema1)?;
+        assert_eq!(previous_updater(&root, None)?, payload);
+
+        // Old installers retain the carrier and accepted digest, so they can
+        // supply the same manifest from the historical release object.
+        let previous = root.join("versions").join(PREVIOUS);
+        let retained = previous.join(release::RETAINED_MANIFEST);
+        fs::remove_file(&retained)?;
+        fixture.offer(PRIOR, 6, true)?;
+        assert!(previous_updater(&root, None).is_err());
+        assert_eq!(previous_updater(&root, Some(&fixture.feed))?, payload);
+
+        // A present but changed local manifest is an error, even with a feed.
+        fs::write(&retained, b"{}")?;
+        assert!(previous_updater(&root, Some(&fixture.feed)).is_err());
+        fs::remove_file(retained)?;
+        carrier[80] ^= 1;
+        fs::write(previous.join("server").join(CARRIER), carrier)?;
+        assert!(previous_updater(&root, Some(&fixture.feed)).is_err());
         Ok(())
     }
 

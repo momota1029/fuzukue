@@ -1,6 +1,8 @@
 use super::*;
 use std::{io, path::PathBuf};
 
+pub(super) const RETAINED_MANIFEST: &str = "release-manifest.json";
+
 pub(super) fn verify_copy(source: &Path, destination: Option<&Path>, artifact: &Artifact) -> Result<()> {
     let metadata = source
         .symlink_metadata()
@@ -52,9 +54,39 @@ pub(super) fn read_channel(feed: &Path, name: &str, public: &[u8]) -> Result<Cha
 }
 
 pub(super) fn read_release(feed: &Path, channel: &Channel) -> Result<(Release, PathBuf)> {
-    let root = Path::new("releases").join(&channel.revision);
-    let bytes = read_metadata(feed::open(feed, &root.join("manifest.json"))?)?;
-    Ok((verify_release(&bytes, channel)?, root))
+    let manifest = ReleaseManifest::read(feed, channel)?;
+    Ok((manifest.release, manifest.source))
+}
+
+pub(super) struct ReleaseManifest {
+    pub release: Release,
+    source: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl ReleaseManifest {
+    pub fn read(feed: &Path, channel: &Channel) -> Result<Self> {
+        let source = Path::new("releases").join(&channel.revision);
+        let bytes = read_metadata(feed::open(feed, &source.join("manifest.json"))?)?;
+        let release = verify_release(&bytes, channel)?;
+        Ok(Self {
+            release,
+            source,
+            bytes,
+        })
+    }
+
+    pub fn install(&self, root: &Path, feed: &Path, platform: Platform) -> Result<()> {
+        install_release(root, &self.release, feed, &self.source, platform)?;
+
+        // Retain the exact signed-head-bound manifest before selecting the slot.
+        // Older schema 1 binaries continue to read the same state and role files.
+        let path = root
+            .join("versions")
+            .join(&self.release.revision)
+            .join(RETAINED_MANIFEST);
+        atomic_write(&path, &self.bytes)
+    }
 }
 
 pub(super) fn client_release(feed: &Path, name: &str, public: &[u8]) -> Result<super::ClientRelease> {

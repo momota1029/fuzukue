@@ -4,9 +4,12 @@
 #[path = "../../../tools/self-release/lib.rs"]
 pub mod developer;
 mod feed;
+pub mod handoff;
 mod install;
 mod release;
 mod serve_feed;
+
+pub use install::previous_updater;
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::signed_update::*;
@@ -97,7 +100,10 @@ mod state_write_interrupt {
     }
 
     pub(super) fn at_boundary(path: &Path, committed: bool) {
-        if path.file_name().is_none_or(|name| name != "state.json") {
+        if path
+            .file_name()
+            .is_none_or(|name| name != "state.json" && name != "handoff-v1.json")
+        {
             return;
         }
         CUT.with(|cut| {
