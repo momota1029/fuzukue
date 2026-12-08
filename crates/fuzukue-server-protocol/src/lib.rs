@@ -214,10 +214,49 @@ impl From<WorkRole> for ModelRole {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunningWorkQuery {
+    pub job_id: Option<String>,
+    pub language: Option<String>,
+}
+
+impl RunningWorkQuery {
+    /// Bind an owner proof to this request and this connection's one-use nonce.
+    pub fn proof_message(&self, nonce: &[u8; 32]) -> Vec<u8> {
+        let mut message = b"fuzukue:running-work-status:v1\0".to_vec();
+        message.extend_from_slice(nonce);
+        message.extend(serde_json::to_vec(self).expect("serializing a status query"));
+        message
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RunningWorkReport {
+    pub jobs: Vec<RunningWorkSummary>,
+    pub unavailable: Vec<RunningWorkUnavailable>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunningWorkSummary {
+    pub job_id: String,
+    pub host: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunningWorkUnavailable {
+    pub host: String,
+    pub job_id: Option<String>,
+    pub reason: String,
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    RunningWorkChallenge,
+    RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
     GetRoleModelSettings { thread_id: Option<String>, #[serde(default)] discover: bool },
     SetRoleModel { thread_id: Option<String>, role: ModelRole, selection: Option<ConversationModelSelection> },
     /// Read the thread's model settings and optionally discover models through the CLIs.
@@ -773,6 +812,8 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    RunningWorkChallenge { nonce: [u8; 32] },
+    RunningWorkStatus { report: RunningWorkReport },
     ConversationAlertsReady,
     ClientUpdatesReady { update: Option<update::ClientUpdate> },
     UpdateAvailable { update: update::ClientUpdate },

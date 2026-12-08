@@ -18,6 +18,7 @@ pub(super) fn fixture(home: &Path) -> Result<Server> {
         wake_jobs: Notify::new(),
         draft_sessions: Default::default(),
         document_paths: RwLock::new(()),
+        running_work_locks: Default::default(),
     })
 }
 

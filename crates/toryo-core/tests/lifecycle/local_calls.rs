@@ -598,3 +598,38 @@ async fn cancellation_racing_completion_publishes_one_terminal_result() {
         Response::End,
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_work_owner_routes_snapshot_live_command_logs() {
+    use toryo_core::{client::Endpoint, local::AgentCall};
+
+    let fixture = Fixture::new().await;
+    let started = fixture.submit().await;
+    let job = started.job.clone();
+    let mut api = LocalServer::bind(fixture.core.clone(), owner()).unwrap();
+    let endpoint = Endpoint::Unix(api.socket_path().to_owned());
+    let key = api.enable_agent_access().unwrap().to_owned();
+    let api = tokio::spawn(api.serve());
+
+    assert_eq!(
+        endpoint.agent_call(&key, AgentCall::RunningJobs { job: None }).await.unwrap(),
+        Response::RunningJobs(vec![job.clone()]),
+    );
+    assert!(endpoint.agent_call("invalid-key", AgentCall::RunningJobs { job: None }).await.is_err());
+    let Response::WorkActivityHead(head) = endpoint.agent_call(
+        &key, AgentCall::WorkActivityHead { job: job.clone() },
+    ).await.unwrap() else {
+        panic!("expected live activity head");
+    };
+    assert_eq!(head.state, JobState::Running);
+    assert_eq!(head.context["argv"][0], "controlled");
+    let Response::WorkActivityPage(page) = endpoint.agent_call(&key, AgentCall::WorkActivityPage {
+        job, after: None, through: head.through,
+    }).await.unwrap() else {
+        panic!("expected live activity page");
+    };
+    assert_eq!(page.through, head.through);
+    assert_eq!(page.records[0]["output"], "original");
+    assert_eq!(page.records[1]["output"], "runner stderr");
+    api.abort();
+}

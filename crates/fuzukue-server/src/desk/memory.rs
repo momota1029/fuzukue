@@ -165,6 +165,15 @@ async fn handle(
                         server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
                     _ => Err(anyhow::anyhow!("Supply a question of 1 to 65536 bytes during an active turn")),
                 }
+            } else if name == "running_work_status" {
+                match turn.as_ref().filter(|turn| turn.source() == "user") {
+                    Some(_) => match serde_json::from_value(args) {
+                        Ok(query) => server.running_work_status(Some(&thread), query).await
+                            .and_then(|report| Ok(serde_json::to_value(report)?)),
+                        Err(error) => Err(error.into()),
+                    },
+                    None => Err(anyhow::anyhow!("Running-work status requires a user turn")),
+                }
             } else if name == "push" {
                 match turn.as_ref() {
                     Some(turn) => jobs::tools::push(&server, turn, args).await,

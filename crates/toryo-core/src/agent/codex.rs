@@ -786,6 +786,7 @@ async fn follow_turn(
         if matches!(
             method,
             "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
                 | "item/started"
                 | "item/completed"
                 | "turn/started"

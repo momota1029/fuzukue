@@ -115,6 +115,7 @@ pub struct ThreadSettings<'a> {
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub ephemeral: bool,
+    pub summary_only: bool,
     pub mode: PermissionMode,
     pub mcp_servers: Option<&'a BTreeMap<String, toml::Table>>,
 }
@@ -225,12 +226,17 @@ impl Connection {
                 "sandbox_workspace_write":{"network_access":false}
             }
         });
+        if settings.summary_only {
+            params["config"]["features"] = json!({"shell_tool":false,"apply_patch_freeform":false});
+            params["approvalPolicy"] = json!("never");
+        }
         if let Some(provider) = model_provider {
             params["modelProvider"] = json!(provider);
         }
         if let Some(effort) = effort {
             params["config"]["model_reasoning_effort"] = json!(effort);
         }
+        let expected_approval = params["approvalPolicy"].clone();
         let (opened, resumed) = if let Some(saved) = saved {
             let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
             if let Some((_, mode)) = idle {
@@ -256,7 +262,7 @@ impl Connection {
             ensure!(
                 opened["cwd"] == json!(settings.cwd)
                     && opened["runtimeWorkspaceRoots"] == json!([settings.cwd])
-                    && opened["approvalPolicy"] == approval_policy
+                    && opened["approvalPolicy"] == expected_approval
                     && opened["sandbox"]["type"] == sandbox_type
                     && (settings.mode == PermissionMode::AllowAll || opened["sandbox"]["networkAccess"] == false),
                 "Codex did not confirm the desk working directory and permission policy"
@@ -350,6 +356,24 @@ impl Connection {
 
     pub async fn disconnect(&self, id: String) {
         let _ = self.commands.send(Command::Disconnect(id)).await;
+    }
+
+    pub async fn summarize(&self, conversation: &Conversation, input: String) -> Result<String> {
+        let (tx, mut events) = mpsc::channel(256);
+        let thread = &conversation.id;
+        let started = self.call("turn/start", json!({
+            "threadId":thread,
+            "input":[{"type":"text","text":input,"text_elements":[]}],
+            "effort":conversation.effort,
+            "approvalPolicy":"never",
+            "sandboxPolicy":{"type":"readOnly","networkAccess":false},
+        }), Some(tx)).await?;
+        let turn = field(&started["turn"], "id")?;
+        let result = follow(&mut events, turn, &|| Ok(false), None, TURN_TIMEOUT).await;
+        if result.is_err() {
+            let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
+        }
+        result?.context("Status summarization returned no text")
     }
 
     pub async fn turn(

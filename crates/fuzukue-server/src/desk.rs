@@ -92,6 +92,7 @@ impl Desk {
                     model,
                     effort,
                     ephemeral: false,
+                    summary_only: false,
                     mode: turn.permission_mode,
                     mcp_servers,
                 },
@@ -143,6 +144,7 @@ impl Desk {
             model: &choice.model,
             effort: choice.effort.as_deref(),
             ephemeral: true,
+            summary_only: false,
             mode: PermissionMode::Plan,
             mcp_servers: None,
         }, None).await?;
@@ -152,6 +154,29 @@ impl Desk {
             cancel: false, permission_mode: PermissionMode::Plan,
         };
         let result = connection.turn(&opened.conversation, input.to_owned(), server, &read_only_turn, None).await;
+        connection.disconnect(opened.conversation.id).await;
+        result
+    }
+
+    pub(crate) async fn summarize_running_work(
+        &self, server: &Server, choice: &fuzukue_server_protocol::ConversationModelSelection,
+        input: String, instruction: &str,
+    ) -> Result<String> {
+        if choice.backend == Some(ConversationBackend::Claude) {
+            return claude::consult(server, &input, instruction, choice).await;
+        }
+        let connection = self.codex.connection(&server.home).await?;
+        let opened = connection.open(ThreadSettings {
+            cwd: &server.home,
+            developer: instruction,
+            model: &choice.model,
+            effort: choice.effort.as_deref(),
+            ephemeral: true,
+            summary_only: true,
+            mode: PermissionMode::Plan,
+            mcp_servers: None,
+        }, None).await?;
+        let result = connection.summarize(&opened.conversation, input).await;
         connection.disconnect(opened.conversation.id).await;
         result
     }

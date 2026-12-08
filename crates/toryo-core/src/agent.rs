@@ -312,10 +312,10 @@ pub(crate) struct AgentEntry {
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
-    questions: BTreeMap<AgentInputId, AgentQuestion>,
-    events: Vec<AgentEvent>,
+    pub(crate) questions: BTreeMap<AgentInputId, AgentQuestion>,
+    pub(crate) events: Vec<AgentEvent>,
     last_state: Option<(JobState, Option<SlotRef>)>,
-    active: Option<(AgentInputId, AgentPermissionRevision)>,
+    pub(crate) active: Option<(AgentInputId, AgentPermissionRevision)>,
     commands: Vec<AgentCommandResult>,
     finishing: bool,
 }

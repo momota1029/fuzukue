@@ -120,6 +120,13 @@ pub enum AgentCall {
         job: JobId,
         after: Option<EventCursor>,
     },
+    RunningJobs { job: Option<JobId> },
+    WorkActivityHead { job: JobId },
+    WorkActivityPage {
+        job: JobId,
+        after: Option<crate::work_activity::Cursor>,
+        through: crate::work_activity::Cursor,
+    },
     Result {
         job: JobId,
     },
@@ -270,6 +277,13 @@ pub(super) async fn serve(
             .await
             .map(Response::AgentPermissions),
         AgentCall::Status { job } => session.agent_status(job).await.map(Response::AgentStatus),
+        AgentCall::RunningJobs { job } => session
+            .call(move |core, actor| core.running_jobs(actor, job.as_ref())).await.map(Response::RunningJobs),
+        AgentCall::WorkActivityHead { job } => session
+            .call(move |core, actor| core.work_activity_head(actor, &job)).await.map(Response::WorkActivityHead),
+        AgentCall::WorkActivityPage { job, after, through } => session
+            .call(move |core, actor| core.work_activity_page(actor, &job, after, through))
+            .await.map(Response::WorkActivityPage),
         AgentCall::Result { job } => session.agent_result(job).await.map(Response::AgentResult),
         AgentCall::Cancel { request, job } if job.0.starts_with("agent-") => {
             session.cancel(request, job).await.map(Response::Accepted)

@@ -539,3 +539,44 @@ async fn protocol_history_pages_preserve_legacy_snapshot_and_resume_after_live_a
     assert_eq!(reply(&mut resumed).await?["event"]["cursor"], 124);
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn running_work_protocol_requires_a_query_bound_owner_proof() -> Result<()> {
+    use fuzukue_server_protocol::RunningWorkQuery;
+    use ring::hmac;
+
+    let home = tempfile::tempdir()?;
+    let credential = home.path().join("fixture-key");
+    std::fs::write(&credential, "fixture-status-owner-key")?;
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(&format!(
+        "port = 0\n[models]\nfront = 'test'\n[[toryo]]\nhost = 'fixture'\nproject_model = 'test'\nowner_key_file = {:?}\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        credential, home.path().join("absent.sock"),
+    ))?;
+    let server = Arc::new(server);
+    let query = RunningWorkQuery { job_id: None, language: Some("en".into()) };
+    let key = hmac::Key::new(hmac::HMAC_SHA256, b"fixture-status-owner-key");
+    let mut first = connect(Arc::clone(&server)).await?;
+    request(&mut first, json!({"op":"running_work_challenge"})).await?;
+    let nonce: [u8; 32] = serde_json::from_value(reply(&mut first).await?["nonce"].clone())?;
+    let sig = hmac::sign(&key, &query.proof_message(&nonce));
+    request(&mut first, json!({
+        "op":"running_work_status","proof":sig.as_ref(),"query":{"job_id":"other","language":"en"},
+    })).await?;
+    assert_eq!(reply(&mut first).await?["code"], "unauthorized");
+
+    let mut second = connect(Arc::clone(&server)).await?;
+    request(&mut second, json!({"op":"running_work_challenge"})).await?;
+    let nonce: [u8; 32] = serde_json::from_value(reply(&mut second).await?["nonce"].clone())?;
+    let sig = hmac::sign(&key, &query.proof_message(&nonce));
+    request(&mut second, json!({"op":"running_work_status","proof":sig.as_ref(),"query":query})).await?;
+    let response = reply(&mut second).await?;
+    assert_eq!(response["type"], "running_work_status", "{response}");
+    assert_eq!(response["report"]["unavailable"][0]["host"], "fixture");
+
+    let mut replay = connect(server).await?;
+    request(&mut replay, json!({"op":"running_work_status","proof":sig.as_ref(),"query":query})).await?;
+    assert_eq!(reply(&mut replay).await?["code"], "unauthorized");
+    Ok(())
+}
