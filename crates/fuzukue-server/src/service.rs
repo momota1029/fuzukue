@@ -721,7 +721,7 @@ impl Server {
         for role in ModelRole::ALL {
             let default = self.default_role_model(role)?;
             if let Some(thread) = thread {
-                if let Some(choice) = self.role_override(thread, role, &default)? {
+                if let Some(choice) = self.role_override(thread, role)? {
                     overrides.insert(role, choice);
                 }
             }

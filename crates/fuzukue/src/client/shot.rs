@@ -837,9 +837,16 @@ impl Runner {
         if std::env::var_os("FUZUKUE_SHOT_LONG_CONVERSATION").is_some() {
             self.conversation_baseline(cx).await?;
         }
-        self.assert_visible(cx, "chat-model-front-model", false)?;
+        let roles = ["front", "light", "heavy", "consult", "bulk"];
+        for role in roles {
+            self.assert_visible(cx, &format!("chat-model-{role}-model"), false)?;
+            self.assert_visible(cx, &format!("chat-model-{role}-effort"), false)?;
+        }
         self.click(cx, "title-settings")?;
-        self.wait_visible(cx, "global-model-bulk-model").await?;
+        for role in roles {
+            self.wait_visible(cx, &format!("global-model-{role}-model")).await?;
+            self.assert_visible(cx, &format!("global-model-{role}-effort"), true)?;
+        }
         self.capture(cx, "fuzukue-client-global-models.png")?;
         self.choose_model_option(cx, "global-model-heavy-model", 1).await?;
         self.wait_role_model(cx, None, "heavy", "fixture-consult", None).await?;
@@ -854,6 +861,12 @@ impl Runner {
         self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", None).await?;
         self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
         self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", Some("high")).await?;
+        for role in ["light", "heavy", "consult", "bulk"] {
+            self.assert_visible(cx, &format!("chat-model-{role}-model"), false)?;
+            self.click(cx, &format!("chat-model-{role}-override"))?;
+            self.wait_visible(cx, &format!("chat-model-{role}-model")).await?;
+            self.assert_visible(cx, &format!("chat-model-{role}-effort"), true)?;
+        }
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
         self.capture(cx, "dogfood-chat-model.png")?;
         ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,

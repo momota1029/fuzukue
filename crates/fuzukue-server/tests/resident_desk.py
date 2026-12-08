@@ -150,6 +150,10 @@ def codex_fixture():
                 assert "original_request" not in received
                 answer(thread, turn, "Worker update: " + event["status"] + " " + event["text"])
                 continue
+            if original.startswith("Fixture consult "):
+                result = call_tool(thread, "consult", question=original)
+                answer(thread, turn, json.dumps(result))
+                continue
             if original.startswith("Fixture draft "):
                 task = original.removeprefix("Fixture draft ")
                 result = call_tool(thread, "delegate", instruction=task, start=False)
@@ -217,7 +221,7 @@ def codex_fixture():
                 assert "Synthetic preference body" not in json.dumps(received["memory_index"])
             if original == "Return from Claude":
                 assert any(event.get("text") == "Claude native reply" for event in received["history"])
-            if original == "Report fixture model":
+            if original.startswith("Report fixture model"):
                 answer(thread, turn, "Running model: " + state[thread][0])
                 continue
             if original == "Wake this thread":
@@ -363,10 +367,17 @@ def claude_fixture(args):
             return
 
         assert request["type"] == "user"
-        received = json.loads(request["message"]["content"])
+        content = request["message"]["content"]
         model = args[args.index("--model") + 1]
         assert model == "fixture-sonnet", model
-        assert args[args.index("--effort") + 1] == "high"
+        effort = args[args.index("--effort") + 1]
+        if content.endswith(("Fixture consult high", "Fixture consult low")):
+            assert "--no-session-persistence" in args
+            assert content.endswith("Fixture consult " + effort), (content, effort)
+            emit(type="result", subtype="success", is_error=False, result="Consulted with " + effort)
+            continue
+        received = json.loads(content)
+        assert effort == "high"
         session = "513af9b4-08ec-4a78-8be1-2c5b844e0458"
         if "--resume" in args:
             assert args[args.index("--resume") + 1] == session
@@ -627,6 +638,27 @@ project_model = "fixture-worker"
             assert choose(codex)["last_used"]["model"] == "fixture-sonnet-actual"
             finish(switch, post(switch, "Return from Claude"), reply="Return from Claude")
             assert settings()["last_used"] == codex
+
+            changed_default = dict(backend="codex", model="fixture-front", effort="low")
+            response = request(address, op="set_role_model", role="front", selection=changed_default)
+            assert response["defaults"]["front"] == changed_default, response
+            finish(new, post(new, "Report fixture model after global change"), reply="Running model: fixture-front")
+            assert saved(new)[1:] == ("fixture-front", "low")
+            finish(switch, post(switch, "Report fixture model after global change"), reply="Running model: fixture-consult")
+            assert saved(switch)[1:] == ("fixture-consult", "low")
+            request(address, op="set_role_model", thread_id=switch, role="front", selection=None)
+            finish(switch, post(switch, "Report fixture model after clearing override"), reply="Running model: fixture-front")
+            assert saved(switch)[1:] == ("fixture-front", "low")
+
+            response = request(address, op="set_role_model", role="consult", selection=chosen)
+            assert response["defaults"]["consult"] == chosen, response
+            selected_consult = {**chosen, "effort": "low"}
+            response = request(address, op="set_role_model", thread_id=switch,
+                               role="consult", selection=selected_consult)
+            assert response["overrides"]["consult"] == selected_consult, response
+            for thread, effort in [(new, "high"), (switch, "low")]:
+                finish(thread, post(thread, "Fixture consult " + effort),
+                       reply=json.dumps({"advice": "Consulted with " + effort}))
 
             new_pid = int(saved(switch)[0].split("-")[0])
             event_thread = create("External events")

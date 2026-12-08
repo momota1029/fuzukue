@@ -61,16 +61,17 @@ impl Server {
         &self,
         thread: &str,
         role: ModelRole,
-        default: &ConversationModelSelection,
     ) -> Result<Option<ConversationModelSelection>> {
         Ok(self
             .store
             .role_model(Some(thread), role)?
             .map(|mut choice| {
-                // Earlier front-desk overrides stored only a model ID.
+                // Older front-desk choices belonged to the configured desk backend.
+                // Preserve that pairing when the editable global default changes.
                 if choice.backend.is_none() {
-                    choice.backend = default.backend;
-                    choice.effort.clone_from(&default.effort);
+                    let legacy_default = self.initial_role_model(ModelRole::Front);
+                    choice.backend = legacy_default.backend;
+                    choice.effort = legacy_default.effort;
                 }
                 choice
             }))
@@ -81,9 +82,9 @@ impl Server {
         thread: &str,
         role: ModelRole,
     ) -> Result<ConversationModelSelection> {
-        let default = self.default_role_model(role)?;
-        Ok(self
-            .role_override(thread, role, &default)?
-            .unwrap_or(default))
+        match self.role_override(thread, role)? {
+            Some(choice) => Ok(choice),
+            None => self.default_role_model(role),
+        }
     }
 }

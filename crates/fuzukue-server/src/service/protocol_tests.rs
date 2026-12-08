@@ -250,10 +250,24 @@ async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()
     assert_eq!(server.resolve_role_model(&second, ModelRole::Light)?, changed);
     assert_ne!(server.resolve_role_model(&first, ModelRole::Light)?, changed);
 
+    let legacy_front = server.resolve_role_model(&first, ModelRole::Front)?;
+    let changed_front = ConversationModelSelection {
+        backend: Some(fuzukue_server_protocol::ConversationBackend::Claude),
+        model: "fixture-sonnet".into(),
+        effort: Some("high".into()),
+    };
+    server.store.set_role_model(None, ModelRole::Front, Some(&changed_front))?;
+    assert_eq!(server.resolve_role_model(&second, ModelRole::Front)?, changed_front);
+    assert_eq!(server.resolve_role_model(&first, ModelRole::Front)?, legacy_front);
+    request(&mut io, json!({"op":"get_role_model_settings","thread_id":first})).await?;
+    let settings = reply(&mut io).await?;
+    assert_eq!(settings["overrides"]["front"], json!(legacy_front));
+    assert_eq!(settings["defaults"]["front"], json!(changed_front));
+
     request(&mut io, json!({"op":"set_role_model","thread_id":first,"role":"front","selection":null})).await?;
     let settings = reply(&mut io).await?;
     assert!(settings["overrides"].get("front").is_none());
-    assert_eq!(server.resolve_role_model(&first, ModelRole::Front)?.model, "fixture");
+    assert_eq!(server.resolve_role_model(&first, ModelRole::Front)?, changed_front);
     assert!(server.store.active_turn(&first)?.is_some());
 
     let reopened = fixture(home.path())?;
