@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod negotiation;
 pub mod update;
+pub mod updater;
 pub mod signed_update;
 pub mod server_home;
 mod document_edit;

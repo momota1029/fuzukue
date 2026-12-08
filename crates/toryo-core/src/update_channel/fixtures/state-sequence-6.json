@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "channel": "dogfood",
+  "sequence": 6,
+  "channel_revision": "2222222222222222222222222222222222222222",
+  "channel_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "current": {
+    "toryo": {
+      "revision": "2222222222222222222222222222222222222222",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    },
+    "server": {
+      "revision": "2222222222222222222222222222222222222222",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    },
+    "client": {
+      "revision": "2222222222222222222222222222222222222222",
+      "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    }
+  },
+  "previous": {
+    "toryo": {
+      "revision": "1111111111111111111111111111111111111111",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    },
+    "server": {
+      "revision": "1111111111111111111111111111111111111111",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    },
+    "client": {
+      "revision": "1111111111111111111111111111111111111111",
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "protocol": {
+        "current": 3,
+        "min": 1,
+        "max": 3
+      }
+    }
+  },
+  "transaction": null,
+  "held": null,
+  "failure": null
+}
