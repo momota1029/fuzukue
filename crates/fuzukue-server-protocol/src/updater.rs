@@ -100,6 +100,21 @@ pub struct Handoff {
 }
 
 impl Handoff {
+    /// Read a single bounded request up to EOF from an inherited pipe.
+    pub fn read(input: impl Read) -> Result<Self> {
+        let mut frame = Vec::new();
+        input
+            .take((MAX_HANDOFF_BYTES + 1) as u64)
+            .read_to_end(&mut frame)?;
+        ensure!(
+            frame.len() <= MAX_HANDOFF_BYTES,
+            "oversized handoff request"
+        );
+        let request: Self = serde_json::from_slice(&frame).context("invalid handoff request")?;
+        ensure!(request.is_valid(), "invalid handoff identifiers or version");
+        Ok(request)
+    }
+
     /// Validate the version and identifier syntax before authenticating the
     /// caller and comparing the request to the durable journal.
     pub fn is_valid(&self) -> bool {
@@ -114,6 +129,50 @@ fn valid_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Receipt of a v1 request. The caller still needs the durable outcome.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acknowledgement {
+    version: u32,
+    transaction_id: String,
+}
+
+impl Acknowledgement {
+    /// Send a transaction-bound receipt after authenticating the caller.
+    pub fn send(request: &Handoff, mut output: impl io::Write) -> Result<()> {
+        ensure!(request.is_valid(), "invalid handoff acknowledgement");
+        serde_json::to_writer(
+            &mut output,
+            &Self {
+                version: request.version,
+                transaction_id: request.transaction_id.clone(),
+            },
+        )?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        Ok(())
+    }
+
+    /// Check a bounded receipt against the request sent on the input pipe.
+    pub fn check(request: &Handoff, input: impl Read) -> Result<()> {
+        use std::io::{BufRead, BufReader};
+
+        let mut line = Vec::new();
+        BufReader::new(input.take((MAX_HANDOFF_BYTES + 1) as u64)).read_until(b'\n', &mut line)?;
+        ensure!(
+            !line.is_empty() && line.len() <= MAX_HANDOFF_BYTES,
+            "updater did not return a bounded recover acknowledgement"
+        );
+        let receipt: Self =
+            serde_json::from_slice(&line).context("invalid updater acknowledgement")?;
+        ensure!(
+            receipt.version == request.version && receipt.transaction_id == request.transaction_id,
+            "updater acknowledged a different handoff"
+        );
+        Ok(())
+    }
 }
 
 /// Result of a handoff after durable completion or recovery.
@@ -149,6 +208,37 @@ pub enum Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handoff_request_and_acknowledgement_use_the_same_transaction() -> Result<()> {
+        let request = Handoff {
+            version: HANDOFF_VERSION,
+            transaction_id: "a".repeat(32),
+            restart_nonce: "b".repeat(32),
+        };
+        let frame = serde_json::to_vec(&request)?;
+        assert_eq!(Handoff::read(frame.as_slice())?, request);
+        let mut concatenated = frame.clone();
+        concatenated.extend(&frame);
+        assert!(Handoff::read(concatenated.as_slice()).is_err());
+        let mut oversized = frame;
+        oversized.resize(MAX_HANDOFF_BYTES + 1, b' ');
+        assert!(Handoff::read(oversized.as_slice()).is_err());
+
+        let mut receipt = Vec::new();
+        Acknowledgement::send(&request, &mut receipt)?;
+        Acknowledgement::check(&request, receipt.as_slice())?;
+        let other = Handoff {
+            transaction_id: "c".repeat(32),
+            ..request.clone()
+        };
+        assert!(Acknowledgement::check(&other, receipt.as_slice()).is_err());
+        receipt.pop();
+        receipt.resize(MAX_HANDOFF_BYTES + 1, b' ');
+        assert!(Acknowledgement::check(&request, receipt.as_slice()).is_err());
+        assert!(Acknowledgement::check(&request, &b"1\n"[..]).is_err());
+        Ok(())
+    }
 
     fn pe() -> Vec<u8> {
         let mut bytes = vec![0; 80];

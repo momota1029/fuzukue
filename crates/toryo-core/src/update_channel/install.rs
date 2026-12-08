@@ -821,6 +821,10 @@ mod tests {
 
     impl RollbackFixture {
         fn new() -> Result<Self> {
+            Self::with_server(None)
+        }
+
+        fn with_server(server: Option<&[u8]>) -> Result<Self> {
             let sandbox = tempfile::tempdir()?;
             let public = sandbox.path().join("public");
             let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
@@ -831,8 +835,8 @@ mod tests {
                 key: Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
             };
             fs::write(&public, fixture.key.public_key().as_ref())?;
-            fixture.write_release(PRIOR)?;
-            fixture.write_release(HELD)?;
+            fixture.write_release_with_server(PRIOR, server)?;
+            fixture.write_release_with_server(HELD, server)?;
             fixture.offer(PRIOR, 3, true)?;
             init(&fixture.root, &fixture.feed, &public, CHANNEL)?;
             fixture.offer(HELD, 4, true)?;
@@ -843,6 +847,10 @@ mod tests {
         }
 
         fn write_release(&self, revision: &str) -> Result<()> {
+            self.write_release_with_server(revision, None)
+        }
+
+        fn write_release_with_server(&self, revision: &str, server: Option<&[u8]>) -> Result<()> {
             let directory = self.feed.join("releases").join(revision);
             let mut platforms = vec![LINUX_X64, WINDOWS_X64, Platform::native()?];
             platforms.sort_unstable();
@@ -851,13 +859,17 @@ mod tests {
             for platform in platforms {
                 for role in ORDER {
                     for file in platform.files(role) {
-                        let bytes = format!("{revision}/{file}");
+                        let fixture = format!("{revision}/{file}");
+                        let bytes = match (platform, role, file.as_str(), server) {
+                            (WINDOWS_X64, Role::Server, "fuzukue-server.exe", Some(server)) => server,
+                            _ => fixture.as_bytes(),
+                        };
                         let artifact = Artifact {
                             platform,
                             role,
                             file,
                             size: bytes.len() as u64,
-                            sha256: hash(bytes.as_bytes()),
+                            sha256: hash(bytes),
                         };
                         let path = artifact.path(&directory);
                         fs::create_dir_all(path.parent().unwrap())?;
@@ -1314,6 +1326,11 @@ mod tests {
         use fuzukue_server_protocol::updater::Handoff;
         use std::process::Stdio;
 
+        #[cfg(windows)]
+        mod windows_tests {
+            include!("install/handoff_windows_tests.rs");
+        }
+
         fn host() -> Host {
             if cfg!(windows) {
                 Host::Windows
@@ -1339,7 +1356,13 @@ mod tests {
         }
 
         fn setup(operation: Operation) -> Result<(RollbackFixture, Journal, Option<Vec<u8>>)> {
-            let fixture = RollbackFixture::new()?;
+            setup_with_fixture(operation, RollbackFixture::new()?)
+        }
+
+        fn setup_with_fixture(
+            operation: Operation,
+            fixture: RollbackFixture,
+        ) -> Result<(RollbackFixture, Journal, Option<Vec<u8>>)> {
             fixture.offer(HELD, 5, true)?;
             #[cfg(unix)]
             fs::set_permissions(
