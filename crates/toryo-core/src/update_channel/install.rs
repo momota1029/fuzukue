@@ -367,6 +367,23 @@ fn apply_locked(
     ensure!(expected.is_none_or(|sequence| channel.sequence == sequence),
         "the signed channel no longer offers the selected sequence");
     let held = state.held.as_ref() == Some(&channel.revision);
+    if held {
+        if expected.is_some() {
+            // The restart request selects a signed sequence. Retrying a held release
+            // requires a fresh publication of the same release.
+            ensure!(
+                channel.sequence > state.sequence,
+                "the held revision requires a higher channel sequence"
+            );
+            ensure!(
+                state.channel_revision != channel.revision
+                    || state.channel_digest == channel.manifest_sha256,
+                "a known revision has changed contents"
+            );
+        } else if channel.sequence > state.sequence {
+            bail!("this revision is held after manual rollback");
+        }
+    }
     if channel.sequence == state.sequence
         && (held || roles.iter().all(|role| state.current[role].revision == channel.revision))
     {
@@ -377,9 +394,6 @@ fn apply_locked(
             prune_versions(root, state);
         }
         return Ok(());
-    }
-    if state.held.as_ref() == Some(&channel.revision) {
-        bail!("this revision is held after manual rollback");
     }
     let (release, source) = release::read_release(feed, &channel)?;
     check_known_revision(state, &channel)?;
@@ -421,6 +435,9 @@ fn check_known_revision(state: &State, channel: &Channel) -> Result<()> {
 }
 
 fn advance(state: &mut State, channel: Channel) {
+    if state.held.as_ref() == Some(&channel.revision) {
+        state.held = None;
+    }
     state.sequence = channel.sequence;
     state.channel_revision = channel.revision;
     state.channel_digest = channel.manifest_sha256;
@@ -744,6 +761,212 @@ pub(super) fn status(root: &Path) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair as _},
+    };
+
+    const PRIOR: &str = "1111111111111111111111111111111111111111";
+    const HELD: &str = "2222222222222222222222222222222222222222";
+    const CHANNEL: &str = "dogfood";
+
+    struct RollbackFixture {
+        _sandbox: tempfile::TempDir,
+        root: PathBuf,
+        feed: PathBuf,
+        key: Ed25519KeyPair,
+    }
+
+    impl RollbackFixture {
+        fn new() -> Result<Self> {
+            let sandbox = tempfile::tempdir()?;
+            let public = sandbox.path().join("public");
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+            let fixture = Self {
+                root: sandbox.path().join("installation"),
+                feed: sandbox.path().join("feed"),
+                _sandbox: sandbox,
+                key: Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
+            };
+            fs::write(&public, fixture.key.public_key().as_ref())?;
+            fixture.write_release(PRIOR)?;
+            fixture.write_release(HELD)?;
+            fixture.offer(PRIOR, 3, true)?;
+            init(&fixture.root, &fixture.feed, &public, CHANNEL)?;
+            fixture.offer(HELD, 4, true)?;
+            apply(&fixture.root, &fixture.feed, CHANNEL, None)?;
+            revert(&fixture.root, None)?;
+            fixture.assert_held()?;
+            Ok(fixture)
+        }
+
+        fn write_release(&self, revision: &str) -> Result<()> {
+            let directory = self.feed.join("releases").join(revision);
+            let mut platforms = vec![LINUX_X64, WINDOWS_X64, Platform::native()?];
+            platforms.sort_unstable();
+            platforms.dedup();
+            let mut artifacts = Vec::new();
+            for platform in platforms {
+                for role in ORDER {
+                    for file in platform.files(role) {
+                        let bytes = format!("{revision}/{file}");
+                        let artifact = Artifact {
+                            platform,
+                            role,
+                            file,
+                            size: bytes.len() as u64,
+                            sha256: hash(bytes.as_bytes()),
+                        };
+                        let path = artifact.path(&directory);
+                        fs::create_dir_all(path.parent().unwrap())?;
+                        fs::write(path, bytes)?;
+                        artifacts.push(artifact);
+                    }
+                }
+            }
+            write_json(
+                &directory.join("manifest.json"),
+                &Release {
+                    schema: SCHEMA,
+                    revision: revision.into(),
+                    protocol: Protocol {
+                        current: 3,
+                        min: 1,
+                        max: 3,
+                    },
+                    artifacts,
+                    windows_launcher: None,
+                    windows_enrollment: Vec::new(),
+                },
+            )
+        }
+
+        fn offer(&self, revision: &str, sequence: u64, valid_signature: bool) -> Result<()> {
+            let release = self
+                .feed
+                .join("releases")
+                .join(revision)
+                .join("manifest.json");
+            let payload = serde_json::to_vec(&Channel {
+                schema: SCHEMA,
+                name: CHANNEL.into(),
+                sequence,
+                revision: revision.into(),
+                manifest_sha256: hash(&fs::read(release)?),
+            })?;
+            let signature = if valid_signature {
+                STANDARD.encode(self.key.sign(&payload).as_ref())
+            } else {
+                STANDARD.encode([0; 64])
+            };
+            let head = release::channel_path(&self.feed, CHANNEL)?;
+            fs::create_dir_all(head.parent().unwrap())?;
+            write_json(
+                &head,
+                &SignedChannel {
+                    payload: STANDARD.encode(payload),
+                    signature,
+                },
+            )
+        }
+
+        fn apply_from_supervisor(&self, selected: u64) -> Result<()> {
+            let _lease = exclusive(&self.root)?;
+            let mut state = load(&self.root)?;
+            apply_locked(
+                &self.root,
+                &self.feed,
+                CHANNEL,
+                &[],
+                &ORDER,
+                &mut state,
+                Some(selected),
+            )
+        }
+
+        fn assert_held(&self) -> Result<()> {
+            let state = load(&self.root)?;
+            assert_eq!(state.held.as_deref(), Some(HELD));
+            assert_eq!(state.sequence, 4);
+            assert!(state
+                .current
+                .values()
+                .all(|version| version.revision == PRIOR));
+            assert!(state.previous.is_none());
+            assert!(state.transaction.is_none());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn update_channel_reapplies_held_revision_only_at_the_selected_higher_sequence() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        assert!(fixture.apply_from_supervisor(4).is_err());
+        fixture.assert_held()?;
+
+        fixture.offer(HELD, 5, true)?;
+        assert!(fixture.apply_from_supervisor(6).is_err());
+        fixture.assert_held()?;
+        fixture.apply_from_supervisor(5)?;
+
+        let state = load(&fixture.root)?;
+        assert_eq!(state.sequence, 5);
+        assert!(state.held.is_none());
+        assert!(state.transaction.is_none());
+        assert!(state
+            .current
+            .values()
+            .all(|version| version.revision == HELD));
+        assert!(state
+            .previous
+            .unwrap()
+            .values()
+            .all(|version| version.revision == PRIOR));
+        assert_eq!(status(&fixture.root)?.phase, Phase::Ready);
+        Ok(())
+    }
+
+    #[test]
+    fn update_channel_automatic_apply_keeps_the_rollback_hold() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        assert!(!check(&fixture.root, &fixture.feed, CHANNEL)?);
+        apply(&fixture.root, &fixture.feed, CHANNEL, None)?;
+        fixture.assert_held()?;
+
+        fixture.offer(HELD, 5, true)?;
+        assert!(!check(&fixture.root, &fixture.feed, CHANNEL)?);
+        let error = apply(&fixture.root, &fixture.feed, CHANNEL, None).unwrap_err();
+        assert!(error.to_string().contains("held after manual rollback"));
+        fixture.assert_held()
+    }
+
+    #[test]
+    fn update_channel_rejects_invalid_signature_when_reapplying_a_hold() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        fixture.offer(HELD, 5, false)?;
+        let error = fixture.apply_from_supervisor(5).unwrap_err();
+        assert!(error.to_string().contains("invalid channel signature"));
+        fixture.assert_held()
+    }
+
+    #[test]
+    fn update_channel_rejects_changed_contents_when_reapplying_a_hold() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        let manifest = fixture
+            .feed
+            .join("releases")
+            .join(HELD)
+            .join("manifest.json");
+        let mut release: Release = read_json(&manifest)?;
+        release.protocol.min = 2;
+        write_json(&manifest, &release)?;
+        fixture.offer(HELD, 5, true)?;
+
+        let error = fixture.apply_from_supervisor(5).unwrap_err();
+        assert!(error.to_string().contains("a known revision has changed contents"));
+        fixture.assert_held()
+    }
 
     #[test]
     fn update_channel_checks_every_intermediate_protocol_mix() {
