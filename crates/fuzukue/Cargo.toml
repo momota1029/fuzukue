@@ -15,7 +15,7 @@ required-features = ["fuzukue-client"]
 
 [features]
 headless-shot = ["dep:gpui-shot"]
-fuzukue-client = ["dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core"]
+fuzukue-client = ["dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core"]
 
 [target.'cfg(not(windows))'.dependencies]
 open = { version = "5", optional = true }
@@ -43,6 +43,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dw
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 raw-window-handle = "0.6"
 mime_guess = { version = "2", optional = true }
+tokio-util = { version = "0.7", features = ["compat"], optional = true }
 fuzukue-proto = { path = "../fuzukue-proto" }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
 fuzukue-view = { path = "../fuzukue-view" }

@@ -35,7 +35,7 @@ updater は `toryo-core` の既存 update 機能を共通ライブラリとし�
 
 ## 初回の信頼と freshness
 
-fresh install では installer に Ed25519 公開鍵 fingerprint と channel を表示する。利用者は、HNO3 の settings／CLI など既に信頼している machine に表示された fingerprint と channel を目視で比較する。一致した場合に限りその鍵を trust として pin し、不一致なら停止する。期限や bootstrap record は設けず、fresh install 用の新しい署名 metadata schema も追加しない。EXE 自身の表示だけでは EXE の真正性を証明できない。ZnO も同じ比較を行い、client EXE と公開情報のみ配置する。現行 remote-client archive がこの手順を満たすとは仮定しない。
+通常の fresh install では installer に Ed25519 公開鍵 fingerprint と channel を表示する。利用者は、HNO3 の settings／CLI など既に信頼している machine に表示された fingerprint と channel を目視で比較する。一致した場合に限りその鍵を trust として pin し、不一致なら停止する。期限や bootstrap record は設けず、fresh install 用の新しい署名 metadata schema も追加しない。EXE 自身の表示だけでは EXE の真正性を証明できない。HNO3→ZnO の tailnet 配送による初回導入は例外とし、相互に認証した Tailscale node identity を信頼の起点として EXE、更新署名公開鍵／channel pin、server TLS pin、ZnO 専用秘密鍵を一体で配送し、fingerprint の目視比較は行わない。手順と初回起動の前提は [remote-client 仕様](remote-client-spec-2026-12-08.md) §4 に従う。現行 remote-client archive がこの手順を満たすとは仮定しない。
 
 ## WSL 成果物と Linux 操作
 

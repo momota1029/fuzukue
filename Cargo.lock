@@ -1160,8 +1160,10 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml 0.8.23",
  "toryo-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -1171,9 +1173,14 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
+ "tokio-rustls",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

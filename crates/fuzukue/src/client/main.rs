@@ -34,6 +34,7 @@ mod tabs;
 mod tab_inactivity;
 mod transcript;
 mod wire;
+mod remote_enrollment;
 mod work_pane;
 mod right_area;
 mod history;
@@ -1504,10 +1505,12 @@ fn main() -> Result<()> {
             Err(error) => (None, None, Some(format!("{error:#}"))),
         }
     } else {
-        (address, None, None)
+        (remote_enrollment::initialize(address)?, None, None)
     };
     #[cfg(not(windows))]
     let failure = None;
+    #[cfg(not(windows))]
+    let address = remote_enrollment::initialize(address)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {

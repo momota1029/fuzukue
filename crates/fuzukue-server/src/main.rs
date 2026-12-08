@@ -744,6 +744,7 @@ fn main() -> anyhow::Result<()> {
                 Path::new(probe),
             );
         }
+        Some("remote-enrollment") => return fuzukue_server::remote_enrollment::command(std::env::args_os().skip(2)),
         _ => {}
     }
     fixture()?;

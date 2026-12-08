@@ -163,6 +163,7 @@ pub(super) struct Launcher {
     error: Option<String>,
     update_error: Option<String>,
     pending: Option<Task<()>>,
+    retrying: bool,
     client: Option<Entity<Client>>,
 }
 
@@ -185,6 +186,7 @@ impl Launcher {
             error: None,
             update_error: client_push::startup_error(),
             pending: None,
+            retrying: false,
             client: None,
         };
         launcher.reload();
@@ -218,13 +220,29 @@ impl Launcher {
         }
         self.error = None;
         self.pending = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match wire::command(address, &Request::ListThreads).await {
-                Ok(Response::Threads { .. }) => Ok(()),
-                Ok(response) => Err(unexpected(response)),
-                Err(error) => Err(error),
+            let result = loop {
+                let result = match wire::command(address, &Request::ListThreads).await {
+                    Ok(Response::Threads { .. }) => Ok(()),
+                    Ok(response) => Err(unexpected(response)),
+                    Err(error) if super::remote_enrollment::configured().is_some()
+                        && !super::remote_enrollment::permanent(&error) && wire::transient(&error) => {
+                        let remote = super::remote_enrollment::configured().expect("enrolled client");
+                        remote.observe(&Err::<(), _>(error));
+                        if view.update_in(cx, |this, _, cx| {
+                            this.retrying = true;
+                            cx.notify();
+                        }).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                };
+                break result;
             };
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
+                this.retrying = false;
                 if let Err(error) = result {
                     this.error = Some(format!(
                         "{} · {address}\n{}",
@@ -355,7 +373,9 @@ impl Render for Launcher {
                                 h_flex().justify_end().child(
                                     Button::new("connect-client")
                                         .primary()
-                                        .label(locale.text(if connecting {
+                                        .label(locale.text(if self.retrying {
+                                            "sidebar-reconnecting"
+                                        } else if connecting {
                                             "fuzukue-client-connecting"
                                         } else {
                                             "fuzukue-client-connect"
