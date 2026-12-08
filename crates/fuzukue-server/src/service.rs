@@ -87,6 +87,7 @@ pub struct Server {
     wake_jobs: Notify,
     draft_sessions: tab_inactivity::DraftSessions,
     document_paths: RwLock<()>,
+    pub(crate) running_work_locks: crate::running_work::JobLocks,
 }
 
 pub fn run() -> Result<()> {
@@ -111,6 +112,7 @@ pub fn run() -> Result<()> {
                 wake_jobs: Notify::new(),
                 draft_sessions: Default::default(),
                 document_paths: RwLock::new(()),
+                running_work_locks: Default::default(),
             });
             let result = tokio::select! {
                 result = Arc::clone(&server).serve() => result,
@@ -182,6 +184,17 @@ impl Server {
             let server = Arc::clone(&self);
             connections.spawn(async move { server.client_updates.watch_feed(feed).await });
         }
+        let server = Arc::clone(&self);
+        connections.spawn(async move {
+            let mut retention = interval(Duration::from_secs(60));
+            retention.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                retention.tick().await;
+                if let Err(error) = server.maintain_running_work_cursors().await {
+                    eprintln!("fuzukue-server running-work retention: {error:#}");
+                }
+            }
+        });
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
@@ -208,8 +221,9 @@ impl Server {
                     let server = Arc::clone(&self);
                     let requests = Arc::clone(&requests);
                     connections.spawn(async move {
+                        let local = stream.peer_addr()?.ip().is_loopback();
                         let (input, output) = stream.into_split();
-                        server.client_with_shutdown(input, output, &requests).await
+                        server.client_with_shutdown(input, output, &requests, local).await
                     });
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
@@ -347,7 +361,7 @@ impl Server {
         input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        self.client_with_shutdown(input, output, &RwLock::new(false)).await
+        self.client_with_shutdown(input, output, &RwLock::new(false), true).await
     }
 
     async fn client_with_shutdown(
@@ -355,8 +369,10 @@ impl Server {
         input: impl AsyncRead + Unpin,
         mut output: impl AsyncWrite + Unpin,
         requests: &RwLock<bool>,
+        local: bool,
     ) -> Result<()> {
         let mut input = BufReader::new(input);
+        let mut status_nonce: Option<[u8; 32]> = None;
         let mut upload = None;
         let mut first = true;
         let mut durable_replay = false;
@@ -405,6 +421,26 @@ impl Server {
                 permit.take();
             }
             match request {
+                Ok(Request::RunningWorkChallenge) if local => {
+                    let nonce = rand::random();
+                    status_nonce = Some(nonce);
+                    send(&mut output, Response::RunningWorkChallenge { nonce }).await?;
+                }
+                Ok(Request::RunningWorkStatus { query, proof }) if local => {
+                    let response = match status_nonce.take() {
+                        Some(nonce) if self.verify_running_work_proof(&nonce, &query, &proof).await.is_ok() => {
+                            match self.running_work_status(None, query).await {
+                                Ok(report) => Response::RunningWorkStatus { report },
+                                Err(err) => error("running_work_status", &err.to_string()),
+                            }
+                        }
+                        _ => error("unauthorized", "A valid Toryo owner proof is required"),
+                    };
+                    return send(&mut output, response).await;
+                }
+                Ok(Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }) => {
+                    return send(&mut output, error("unauthorized", "Status requires a loopback owner connection")).await;
+                }
                 Ok(Request::Hello { offer }) if can_negotiate => {
                     let mut capabilities = vec![
                         negotiation::DOCUMENT_EVENTS,
@@ -1014,6 +1050,7 @@ impl Server {
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
             | Request::WatchConversationAlerts
+            | Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }
             | Request::GetRoleModelSettings { .. } | Request::SetRoleModel { .. }
             | Request::GetConversationModelSettings { .. } | Request::SetConversationModelSettings { .. }
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }

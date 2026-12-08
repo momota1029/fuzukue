@@ -321,6 +321,10 @@ pub(crate) struct JobEntry {
     #[serde(default)]
     pub(crate) policy: Option<ExecutionPolicy>,
     pub(crate) result: Option<JobResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) work_activity_expires_at: Option<Time>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) work_activity_output_purged: bool,
     #[serde(default, skip_serializing_if = "crate::worker_reports::Journal::is_empty")]
     pub(crate) worker_reports: crate::worker_reports::Journal,
     /// Committed status and assigned slot in cursor order, including the terminal state.
@@ -407,6 +411,8 @@ mod compatibility_tests {
             boot_id: None,
             policy: None,
             result: None,
+            work_activity_expires_at: None,
+            work_activity_output_purged: false,
             worker_reports: Default::default(),
             progress: Vec::new(),
         };

@@ -91,7 +91,7 @@ def codex_fixture():
             expected_tools = {
                 "memory_save", "memory_list", "memory_read", "memory_update",
                 "memory_delete", "memory_condense", "memory_restore", "memo_read", "memo_search",
-                "delegate", "start_job", "list_jobs", "job_status", "message_worker",
+                "delegate", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
                 "answer_worker", "cancel_job", "push",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",
@@ -153,6 +153,13 @@ def codex_fixture():
             if original.startswith("Fixture consult "):
                 result = call_tool(thread, "consult", question=original)
                 answer(thread, turn, json.dumps(result))
+                continue
+            if original == "Fixture running work in Japanese":
+                result = call_tool(thread, "running_work_status", language="ja")
+                assert result["language"] == "ja", result
+                assert result["jobs"] == [], result
+                assert result["unavailable"][0]["host"] == "unavailable-test-route", result
+                answer(thread, turn, "Status fixture used Japanese")
                 continue
             if original.startswith("Fixture draft "):
                 task = original.removeprefix("Fixture draft ")
@@ -505,6 +512,7 @@ project_model = "fixture-worker"
                 return
             check_attachments(address, create, finish, stop, start)
             a, b = create("First"), create("Second")
+            finish(a, post(a, "Fixture running work in Japanese"), reply="Status fixture used Japanese")
             events = finish(a, post(a, "hello"), reply="hello")
             assert any(event.get("text") == "memory_save · fuzukue" for event in events), events
             first = saved(a)

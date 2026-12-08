@@ -52,6 +52,7 @@ pub mod update_channel;
 #[cfg(windows)]
 mod windows;
 mod workspaces;
+pub mod work_activity;
 
 #[cfg(test)]
 mod observation_tests;

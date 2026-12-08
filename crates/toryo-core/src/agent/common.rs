@@ -103,7 +103,8 @@ impl CommonAgentEvent {
                 command, success, end: None, reason: if success { None } else { subtype }, original: None,
             }),
             ClaudeStreamEvent::Session { .. } | ClaudeStreamEvent::FileEdited { .. }
-                | ClaudeStreamEvent::CommandRan { .. } => None,
+                | ClaudeStreamEvent::CommandRan { .. } | ClaudeStreamEvent::ShellStarted { .. }
+                | ClaudeStreamEvent::ShellResult { .. } => None,
         }
     }
 }

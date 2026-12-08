@@ -1,4 +1,8 @@
 #[cfg(any(unix, windows))]
+#[path = "toryo/status.rs"]
+mod status;
+
+#[cfg(any(unix, windows))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     use anyhow::{bail, Context};
@@ -26,16 +30,6 @@ async fn main() -> anyhow::Result<()> {
         }
         return toryo_core::update_channel::run(&args[1..]);
     }
-    let mut args = args.into_iter();
-    let (Some(address), Some(key_path), Some(kind), None) =
-        (args.next(), args.next(), args.next(), args.next())
-    else {
-        bail!("{usage}");
-    };
-    if kind != "owner" && kind != "agent" {
-        bail!("{usage}");
-    }
-
     // The client also carries the owner credential while job processes are running.
     #[cfg(target_os = "linux")]
     if unsafe {
@@ -49,6 +43,19 @@ async fn main() -> anyhow::Result<()> {
     } == -1
     {
         return Err(io::Error::last_os_error().into());
+    }
+
+    if args.first().is_some_and(|arg| arg == "status") {
+        return status::run(&args[1..]).await;
+    }
+    let mut args = args.into_iter();
+    let (Some(address), Some(key_path), Some(kind), None) =
+        (args.next(), args.next(), args.next(), args.next())
+    else {
+        bail!("{usage}");
+    };
+    if kind != "owner" && kind != "agent" {
+        bail!("{usage}");
     }
 
     let mut stdin = io::stdin().lock();

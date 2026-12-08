@@ -288,3 +288,63 @@ async fn standalone_codex_client_interactive_smoke() {
     );
     server.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn running_work_cli_discovers_fixture_endpoint_and_uses_report_language() -> anyhow::Result<()> {
+    use fuzukue_server_protocol::{
+        server_home::USER_HOME_VAR, Request, Response, RunningWorkQuery, RunningWorkReport,
+    };
+    use ring::hmac;
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    let home = tempfile::tempdir()?;
+    let config = home.path().join(".fuzukue-server");
+    std::fs::create_dir(&config)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    std::fs::write(config.join("config.toml"), format!(
+        "port = {}\n[toryo]\nhost = 'fixture'\nowner_key_file = 'fixture.key'\n",
+        listener.local_addr()?.port(),
+    ))?;
+    std::fs::write(config.join("fixture.key"), "fixture-owner\n")?;
+    let endpoint = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut stream = BufReader::new(stream);
+        let mut frame = String::new();
+        stream.read_line(&mut frame).await?;
+        assert!(matches!(serde_json::from_str(&frame)?, Request::RunningWorkChallenge));
+        let nonce = [7; 32];
+        let mut challenge = serde_json::to_vec(&Response::RunningWorkChallenge { nonce })?;
+        challenge.push(b'\n');
+        stream.write_all(&challenge).await?;
+        frame.clear();
+        stream.read_line(&mut frame).await?;
+        let Request::RunningWorkStatus { query, proof } = serde_json::from_str(&frame)? else {
+            anyhow::bail!("expected a status request");
+        };
+        assert!(query.language.is_none());
+        let key = hmac::Key::new(hmac::HMAC_SHA256, b"fixture-owner");
+        hmac::verify(&key, &RunningWorkQuery::default().proof_message(&nonce), &proof)
+            .map_err(|_| anyhow::anyhow!("fixture key did not sign the request"))?;
+        let mut result = serde_json::to_vec(&Response::RunningWorkStatus {
+            report: RunningWorkReport { language: "ja".into(), ..RunningWorkReport::default() },
+        })?;
+        result.push(b'\n');
+        stream.write_all(&result).await?;
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new(env!("CARGO_BIN_EXE_toryo"))
+            .arg("status")
+            .env(USER_HOME_VAR, home.path())
+            .env_remove("FUZUKUE_ENVIRONMENT_ROUTES")
+            .env_remove("TORYO_OWNER_KEY_FILE")
+            .kill_on_drop(true)
+            .output(),
+    ).await??;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    endpoint.await??;
+    assert_eq!(String::from_utf8(output.stdout)?.trim(), "実行中のジョブはありません。");
+    Ok(())
+}

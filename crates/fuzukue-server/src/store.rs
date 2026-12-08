@@ -274,6 +274,17 @@ impl Store {
         }
         memory::init(&tx)?;
         model_roles::init(&tx)?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS running_work_cursors (
+            host TEXT NOT NULL, job_id TEXT NOT NULL, cursor TEXT NOT NULL,
+            PRIMARY KEY (host, job_id)
+        );")?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('running_work_cursors') WHERE name = 'expires_at')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            tx.execute_batch("ALTER TABLE running_work_cursors ADD COLUMN expires_at INTEGER;")?;
+        }
         tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_models (
               thread_id TEXT PRIMARY KEY REFERENCES threads(id), model TEXT NOT NULL
           );
@@ -299,6 +310,65 @@ impl Store {
         }
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
+    }
+
+    pub(crate) fn running_work_aliases(&self) -> Result<Vec<(String, String, String)>> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, json_extract(remote, '$.host'), json_extract(remote, '$.job')
+                 FROM worker_jobs WHERE outcome IS NULL AND json_extract(remote, '$.job') IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn running_work_cursor(&self, host: &str, job: &str) -> Result<Option<toryo_core::work_activity::Cursor>> {
+        self.read(|conn| {
+            let cursor: Option<String> = conn.query_row(
+                "SELECT cursor FROM running_work_cursors WHERE host = ?1 AND job_id = ?2",
+                params![host, job], |row| row.get(0),
+            ).optional()?;
+            Ok(cursor.map(|value| serde_json::from_str(&value)).transpose()?)
+        })
+    }
+
+    pub(crate) fn save_running_work_cursor(&self, host: &str, job: &str, cursor: toryo_core::work_activity::Cursor) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "INSERT INTO running_work_cursors (host, job_id, cursor) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(host, job_id) DO UPDATE SET cursor = excluded.cursor",
+                params![host, job, serde_json::to_string(&cursor)?],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn running_work_cursors_awaiting_expiry(&self) -> Result<Vec<(String, String)>> {
+        self.read(|conn| {
+            let mut query = conn.prepare(
+                "SELECT host, job_id FROM running_work_cursors WHERE expires_at IS NULL ORDER BY host, job_id",
+            )?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn expire_running_work_cursors(
+        &self,
+        now: i64,
+        deadlines: &[(String, String, toryo_core::Time)],
+    ) -> Result<()> {
+        self.write(|tx| {
+            let mut update = tx.prepare(
+                "UPDATE running_work_cursors SET expires_at = ?3 WHERE host = ?1 AND job_id = ?2",
+            )?;
+            for (host, job, deadline) in deadlines {
+                update.execute(params![host, job, i64::try_from(deadline.0)?])?;
+            }
+            tx.execute("DELETE FROM running_work_cursors WHERE expires_at <= ?1", [now])?;
+            Ok(())
+        })
     }
 
     pub(crate) fn conversation_model(&self, thread: &str) -> Result<Option<String>> {

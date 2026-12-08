@@ -24,6 +24,9 @@ pub enum ClaudeStreamEvent {
     ToolCompleted { id: String, is_error: bool },
     FileEdited { path: String },
     CommandRan { command: String },
+    ShellStarted { id: String, command: String },
+    /// Shell or command-tool result as reported by Claude, including failures.
+    ShellResult { id: String, command: String, is_error: bool, content: Value },
     Usage {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -42,7 +45,7 @@ pub struct ClaudeStreamDecoder {
     emitted_text: bool,
     seen_tools: std::collections::BTreeSet<String>,
     edit_paths: std::collections::BTreeMap<String, String>,
-    shell_commands: std::collections::BTreeMap<String, String>,
+    shell_commands: std::collections::BTreeMap<String, (String, bool)>,
 }
 
 impl ClaudeStreamDecoder {
@@ -96,15 +99,27 @@ impl ClaudeStreamDecoder {
                                     {
                                         self.edit_paths.insert(id.to_owned(), path.to_owned());
                                     }
-                                } else if name == "Bash" {
-                                    if let Some(command) = item["input"]["command"].as_str() {
-                                        self.shell_commands.insert(id.to_owned(), command.to_owned());
-                                    }
                                 }
                                 if self.seen_tools.insert(id.to_owned()) {
                                     events.push(ClaudeStreamEvent::ToolStarted {
                                         id: id.to_owned(), name: name.to_owned(),
                                     });
+                                }
+                                let shell = name == "Bash";
+                                let command = if shell {
+                                    item["input"]["command"].as_str().map(str::to_owned)
+                                } else if crate::work_activity::command_tool(name) {
+                                    Some(format!("{name} {}", item["input"]))
+                                } else {
+                                    None
+                                };
+                                if let Some(command) = command {
+                                    if !self.shell_commands.contains_key(id) {
+                                        events.push(ClaudeStreamEvent::ShellStarted {
+                                            id: id.to_owned(), command: command.clone(),
+                                        });
+                                        self.shell_commands.insert(id.to_owned(), (command, shell));
+                                    }
                                 }
                             }
                         }
@@ -122,8 +137,14 @@ impl ClaudeStreamDecoder {
                                 if let Some(path) = self.edit_paths.remove(id).filter(|_| !is_error) {
                                     events.push(ClaudeStreamEvent::FileEdited { path });
                                 }
-                                if let Some(command) = self.shell_commands.remove(id).filter(|_| !is_error) {
-                                    events.push(ClaudeStreamEvent::CommandRan { command });
+                                if let Some((command, shell)) = self.shell_commands.remove(id) {
+                                    events.push(ClaudeStreamEvent::ShellResult {
+                                        id: id.to_owned(), command: command.clone(), is_error,
+                                        content: item.get("content").cloned().unwrap_or(Value::Null),
+                                    });
+                                    if shell && !is_error {
+                                        events.push(ClaudeStreamEvent::CommandRan { command });
+                                    }
                                 }
                             }
                         }
@@ -211,6 +232,22 @@ mod tests {
     }
 
     #[test]
+    fn shell_results_include_failed_command_and_output() {
+        let mut decoder = ClaudeStreamDecoder::default();
+        decoder.decode(&json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"failed-shell","name":"Bash","input":{"command":"cargo test"}}
+        ]}}));
+        assert_eq!(decoder.decode(&json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"failed-shell","is_error":true,
+             "content":"test failed: assertion"}
+        ]}})), vec![
+            ClaudeStreamEvent::ToolCompleted { id: "failed-shell".into(), is_error: true },
+            ClaudeStreamEvent::ShellResult { id: "failed-shell".into(), command: "cargo test".into(),
+                is_error: true, content: json!("test failed: assertion") },
+        ]);
+    }
+
+    #[test]
     fn ignores_unrelated_metadata_and_reports_failure() {
         let mut decoder = ClaudeStreamDecoder::default();
         assert!(decoder.decode(&json!({"type":"system","subtype":"informational",
@@ -236,6 +273,7 @@ fn dogfood_claude_reports_completed_shell_and_edit_tools() {
         {"type":"tool_result","tool_use_id":"failed","is_error":true}
     ]}})), vec![
         ClaudeStreamEvent::ToolCompleted { id: "shell".into(), is_error: false },
+        ClaudeStreamEvent::ShellResult { id: "shell".into(), command: "cargo test".into(), is_error: false, content: Value::Null },
         ClaudeStreamEvent::CommandRan { command: "cargo test".into() },
         ClaudeStreamEvent::ToolCompleted { id: "edit".into(), is_error: false },
         ClaudeStreamEvent::FileEdited { path: "src/lib.rs".into() },

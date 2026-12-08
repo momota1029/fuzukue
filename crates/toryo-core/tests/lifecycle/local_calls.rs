@@ -598,3 +598,56 @@ async fn cancellation_racing_completion_publishes_one_terminal_result() {
         Response::End,
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_work_owner_routes_snapshot_live_command_logs() {
+    use toryo_core::{client::Endpoint, local::AgentCall};
+
+    let fixture = Fixture::new().await;
+    let started = fixture.submit().await;
+    let job = started.job.clone();
+    let directory = fs::read_dir(fixture._temp.path().join("management/jobs"))
+        .unwrap().next().unwrap().unwrap().path();
+    for stream in ["stdout", "stderr"] {
+        use std::io::Write;
+        fs::OpenOptions::new().append(true).open(directory.join(stream)).unwrap()
+            .write_all(b"\n").unwrap();
+    }
+    let mut api = LocalServer::bind(fixture.core.clone(), owner()).unwrap();
+    let endpoint = Endpoint::Unix(api.socket_path().to_owned());
+    let key = api.enable_agent_access().unwrap().to_owned();
+    let api = tokio::spawn(api.serve());
+
+    assert_eq!(
+        endpoint.agent_call(&key, AgentCall::RunningJobs { job: None }).await.unwrap(),
+        Response::RunningJobs(vec![job.clone()]),
+    );
+    assert!(endpoint.agent_call("invalid-key", AgentCall::RunningJobs { job: None }).await.is_err());
+    let Response::WorkActivityHead(head) = endpoint.agent_call(
+        &key, AgentCall::WorkActivityHead { job: job.clone() },
+    ).await.unwrap() else {
+        panic!("expected live activity head");
+    };
+    assert_eq!(head.state, JobState::Running);
+    assert_eq!(head.context["argv"][0], "controlled");
+    let Response::WorkActivityPage(page) = endpoint.agent_call(&key, AgentCall::WorkActivityPage {
+        job: job.clone(), after: None, through: head.through,
+    }).await.unwrap() else {
+        panic!("expected live activity page");
+    };
+    assert!(page.through.at(head.through));
+    assert_eq!(page.records[0]["output"], "original\n");
+    assert_eq!(page.records[1]["output"], "runner stderr\n");
+    let expiry = || endpoint.agent_call(&key, AgentCall::WorkActivityExpiry { jobs: vec![job.clone()] });
+    assert_eq!(expiry().await.unwrap(), Response::WorkActivityExpiry(Default::default()));
+    started.finish.send(RunOutcome::Exit(0)).unwrap();
+    tokio::task::block_in_place(|| result(&fixture.core, &job));
+    let Response::WorkActivityExpiry(deadlines) = expiry().await.unwrap() else {
+        panic!("expected a completed activity deadline");
+    };
+    assert_eq!(deadlines.len(), 1);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    let week = 7 * 24 * 60 * 60 * 1000;
+    assert!((now + week - 10_000..=now + week).contains(&deadlines[&job].0));
+    api.abort();
+}
