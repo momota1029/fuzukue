@@ -34,6 +34,7 @@ mod tabs;
 mod tab_inactivity;
 mod transcript;
 mod wire;
+mod remote_enrollment;
 mod work_pane;
 mod right_area;
 mod history;
@@ -1477,6 +1478,7 @@ fn main() -> Result<()> {
     }
 
     let (address, document) = launch_args(args)?;
+    let address = remote_enrollment::initialize(address)?;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {

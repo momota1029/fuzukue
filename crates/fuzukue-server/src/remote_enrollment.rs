@@ -1,0 +1,842 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::OsString,
+    fs,
+    io::{Read, Write},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use fuzukue_server_protocol::{
+    enrollment::{
+        self, read_frame, storage, tailscale, tls, write_frame, Approval, Authentication, Delivery,
+        Id, Key, Offer, Peer, Receipt, Settings, CLIENT_EXE, DELIVERY_TIMEOUT, IO_TIMEOUT,
+    },
+    signed_update::WINDOWS_X64,
+};
+use ring::{rand::SystemRandom, signature::Ed25519KeyPair};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpSocket, TcpStream},
+    time::{interval, sleep, timeout},
+};
+use tokio_rustls::{server::TlsStream, TlsAcceptor};
+use zeroize::Zeroizing;
+
+use crate::enrollment_transfer::{copy_executable, finish_package, package_digest, write_file};
+
+const SERVER_FILE: &str = "server.json";
+const TLS_KEY: &str = "tls-key.bin";
+const OFFER: &str = "offer.json";
+const APPROVAL: &str = "approval.json";
+const STAGED_KEY: &str = "pending-key.bin";
+const ACTIVE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Host {
+    node: String,
+    endpoint: SocketAddr,
+}
+
+#[derive(Clone)]
+struct Registry(PathBuf);
+
+#[derive(Debug)]
+struct Device {
+    settings: Settings,
+    peer: Peer,
+    receiver: SocketAddr,
+    acknowledged: bool,
+    proved: bool,
+    revoked: bool,
+}
+
+impl Registry {
+    fn initialize(&self) -> Result<()> {
+        let db = Connection::open(self.0.join("devices.sqlite"))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS devices (
+                id BLOB PRIMARY KEY, generation INTEGER NOT NULL UNIQUE,
+                node TEXT NOT NULL, login TEXT NOT NULL, settings TEXT NOT NULL,
+                receiver TEXT NOT NULL, created INTEGER NOT NULL,
+                acknowledged INTEGER NOT NULL DEFAULT 0, proved INTEGER NOT NULL DEFAULT 0,
+                revoked INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS live_node ON devices(node) WHERE revoked = 0;",
+        )?;
+        Ok(())
+    }
+
+    fn open(&self) -> Result<Connection> {
+        let db = Connection::open_with_flags(
+            self.0.join("devices.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        db.busy_timeout(Duration::from_millis(500))?;
+        Ok(db)
+    }
+
+    fn find(&self, id: Id) -> Result<Option<Device>> {
+        let db = self.open()?;
+        let row = db.query_row(
+            "SELECT settings,node,login,receiver,acknowledged,proved,revoked FROM devices WHERE id = ?1",
+            [&id[..]], |row| Ok((
+                row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?, row.get(4)?, row.get(5)?, row.get(6)?,
+            )),
+        ).optional()?;
+        row.map(
+            |(settings, node, login, receiver, acknowledged, proved, revoked)| {
+                Ok(Device {
+                    settings: serde_json::from_str(&settings)?,
+                    peer: Peer { node, login },
+                    receiver: receiver.parse()?,
+                    acknowledged,
+                    proved,
+                    revoked,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    fn staging(&self, id: Id) -> PathBuf {
+        self.0.join(id_string(id))
+    }
+
+    fn update(&self, id: Id, query: &str) -> Result<bool> {
+        Ok(self.open()?.execute(query, [&id[..]])? == 1)
+    }
+
+    fn acknowledge(&self, id: Id) -> Result<()> {
+        ensure!(
+            self.update(
+                id,
+                "UPDATE devices SET acknowledged = 1 WHERE id = ?1 AND revoked = 0"
+            )?,
+            "Enrollment was revoked"
+        );
+        self.cleanup(id)
+    }
+
+    fn proved(&self, id: Id) -> Result<bool> {
+        if !self.update(
+            id,
+            "UPDATE devices SET proved = 1 WHERE id = ?1 AND revoked = 0",
+        )? {
+            return Ok(false);
+        }
+        // The proof commits even if Windows briefly has a staging file open.
+        self.cleanup(id)?;
+        Ok(true)
+    }
+
+    fn is_active(&self, id: Id) -> Result<bool> {
+        Ok(self
+            .open()?
+            .query_row(
+                "SELECT NOT revoked FROM devices WHERE id = ?1",
+                [&id[..]],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    fn cleanup(&self, id: Id) -> Result<()> {
+        if self
+            .find(id)?
+            .is_some_and(|row| row.revoked || (row.acknowledged && row.proved))
+        {
+            match fs::remove_dir_all(self.staging(id)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                other => other?,
+            }
+        }
+        Ok(())
+    }
+
+    fn sweep(&self) -> Result<()> {
+        let db = self.open()?;
+        let mut query =
+            db.prepare("SELECT id FROM devices WHERE revoked OR (acknowledged AND proved)")?;
+        let ids = query.query_map([], |row| row.get::<_, Vec<u8>>(0))?;
+        for id in ids {
+            let id = id?
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("Invalid registered key ID"))?;
+            self.cleanup(id)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct RemoteAuth {
+    local: SocketAddr,
+    registry: Registry,
+    acceptor: TlsAcceptor,
+    pin: Key,
+    node: String,
+    attempts: Mutex<HashMap<Id, VecDeque<Instant>>>,
+}
+
+impl RemoteAuth {
+    pub(crate) async fn load(root: PathBuf, address: SocketAddr) -> Result<Self> {
+        ensure!(root.is_absolute(), "Use an absolute enrollment root");
+        let host = load_host(&root)?;
+        ensure!(
+            host.endpoint == address,
+            "Enrollment endpoint does not match the Tailscale listener"
+        );
+        tailscale::check_local(address, &host.node).await?;
+        let private = storage::unprotect(
+            &storage::read_small(&root.join(TLS_KEY), 8192)?,
+            host.node.as_bytes(),
+        )?;
+        let (config, pin) = tls::server(&private)?;
+        let registry = Registry(root);
+        registry.open()?;
+        registry.sweep()?;
+        Ok(Self {
+            local: address,
+            registry,
+            acceptor: TlsAcceptor::from(config),
+            pin,
+            node: host.node,
+            attempts: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub(crate) async fn authenticate(
+        &self,
+        socket: TcpStream,
+    ) -> Result<(TlsStream<TcpStream>, Id, Peer, SocketAddr)> {
+        let address = socket.peer_addr()?;
+        ensure!(
+            socket.local_addr()? == self.local,
+            "Wrong enrolled listener"
+        );
+        let peer = tailscale::authenticate(address).await?;
+        let (stream, id) = self
+            .authenticate_peer(socket, &peer, async {
+                Ok(tailscale::authenticate(address).await? == peer)
+            })
+            .await?;
+        Ok((stream, id, peer, address))
+    }
+
+    async fn authenticate_peer(
+        &self,
+        socket: TcpStream,
+        peer: &Peer,
+        revalidate: impl std::future::Future<Output = Result<bool>>,
+    ) -> Result<(TlsStream<TcpStream>, Id)> {
+        let mut stream = self.acceptor.accept(socket).await?;
+        let Authentication::Identify(id) = read_frame(&mut stream).await? else {
+            bail!("Expected an enrollment key ID");
+        };
+        let device = self.registry.find(id)?.filter(|device| {
+            !device.revoked
+                && &device.peer == peer
+                && device.settings.server_node == self.node
+                && device.settings.endpoint == self.local
+                && device.settings.tls_pin == self.pin
+        });
+        let Some(device) = device.filter(|_| self.allow_attempt(id)) else {
+            write_frame(&mut stream, &Authentication::Denied).await?;
+            bail!("Remote enrollment denied");
+        };
+
+        let nonce: Key = enrollment::random()?;
+        let binding = tls::server_binding(stream.get_ref().1)?;
+        write_frame(&mut stream, &Authentication::Challenge(nonce)).await?;
+        // The nonce has one use, on this socket, within the enclosing authentication deadline.
+        let proof = match read_frame(&mut stream).await? {
+            Authentication::Proof(value) if value.len() == 88 => STANDARD.decode(value).ok(),
+            _ => None,
+        };
+        let verified = proof.is_some_and(|proof| {
+            enrollment::verify_proof(
+                device.settings.client_public,
+                &device.settings,
+                nonce,
+                binding,
+                &proof,
+            )
+            .is_ok()
+        });
+        if !verified || !revalidate.await? || !self.registry.proved(id)? {
+            write_frame(&mut stream, &Authentication::Denied).await?;
+            bail!("Remote enrollment denied");
+        }
+        write_frame(&mut stream, &Authentication::Accepted).await?;
+        Ok((stream, id))
+    }
+
+    fn allow_attempt(&self, id: Id) -> bool {
+        let now = Instant::now();
+        let mut attempts = self.attempts.lock().unwrap();
+        attempts.retain(|_, history| {
+            history
+                .back()
+                .is_some_and(|time| now.duration_since(*time) < Duration::from_secs(10))
+        });
+        let history = attempts.entry(id).or_default();
+        history.retain(|time| now.duration_since(*time) < Duration::from_secs(10));
+        if history.len() >= 120 {
+            return false;
+        }
+        history.push_back(now);
+        true
+    }
+
+    pub(crate) fn check(&self, id: Id) -> Result<()> {
+        ensure!(
+            self.registry.is_active(id)?,
+            "Remote enrollment has been revoked"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn expires(&self, id: Id, peer: Peer, address: SocketAddr) -> Result<()> {
+        let check = async {
+            let mut revocations = interval(Duration::from_millis(500));
+            let mut identity = interval(Duration::from_secs(15));
+            identity.tick().await;
+            loop {
+                tokio::select! {
+                    _ = revocations.tick() => self.check(id)?,
+                    _ = identity.tick() => {
+                        ensure!(tailscale::authenticate(address).await? == peer, "Remote peer identity changed");
+                    }
+                }
+            }
+        };
+        timeout(ACTIVE_LIMIT, check)
+            .await
+            .context("Remote enrollment session expired")?
+    }
+}
+
+fn load_host(root: &Path) -> Result<Host> {
+    let host: Host = serde_json::from_slice(&storage::read_small(&root.join(SERVER_FILE), 8192)?)?;
+    enrollment::validate_node(&host.node)?;
+    enrollment::endpoint(host.endpoint)?;
+    Ok(host)
+}
+
+fn lock(root: &Path) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("management.lock"))?;
+    file.try_lock()
+        .context("Another enrollment management command is writing")?;
+    Ok(file)
+}
+
+async fn initialize(root: PathBuf, host: Host) -> Result<()> {
+    tailscale::check_local(host.endpoint, &host.node).await?;
+    storage::private_root(&root)?;
+    let _lock = lock(&root)?;
+    ensure!(
+        !root.join(SERVER_FILE).exists(),
+        "Enrollment is already initialized"
+    );
+    if !root.join(TLS_KEY).exists() {
+        let private = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+            .map_err(|_| anyhow::anyhow!("Cannot generate the server TLS signing key"))?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&root)?;
+        temporary.write_all(&storage::protect(private.as_ref(), host.node.as_bytes())?)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist_noclobber(root.join(TLS_KEY))?;
+    }
+    let private = storage::unprotect(
+        &storage::read_small(&root.join(TLS_KEY), 8192)?,
+        host.node.as_bytes(),
+    )?;
+    tls::server(&private)?;
+    Registry(root.clone()).initialize()?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&root)?;
+    serde_json::to_writer(&mut temporary, &host)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(root.join(SERVER_FILE))?;
+    Ok(())
+}
+
+async fn register(
+    root: PathBuf,
+    peer: Peer,
+    receiver: SocketAddr,
+    feed: &Path,
+    update_key: &Path,
+    channel: &str,
+) -> Result<Id> {
+    peer.validate()?;
+    enrollment::endpoint(receiver)?;
+    let _lock = lock(&root)?;
+    let host = load_host(&root)?;
+    let auth = RemoteAuth::load(root.clone(), host.endpoint).await?;
+    let registry = auth.registry;
+    let db = registry.open()?;
+    ensure!(
+        !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE node = ?1 AND NOT revoked)",
+            [&peer.node],
+            |row| row.get::<_, bool>(0)
+        )?,
+        "This device already has a live enrollment"
+    );
+    let generation: i64 = db.query_row(
+        "SELECT COALESCE(MAX(generation), 0) + 1 FROM devices",
+        [],
+        |row| row.get(0),
+    )?;
+    let seed = Zeroizing::new(enrollment::random::<32>()?);
+    let settings = Settings {
+        delivery: enrollment::random()?,
+        generation: generation.try_into()?,
+        endpoint: host.endpoint,
+        server_node: host.node,
+        client_node: peer.node.clone(),
+        tls_pin: auth.pin,
+        client_public: enrollment::public(&enrollment::pair(&seed[..])?),
+    };
+    let signed = toryo_core::update_channel::ClientRelease::read(feed, channel, update_key)?;
+    let offer = Offer {
+        channel: channel.to_owned(),
+        update_public: storage::read_small(update_key, 32)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("Expected a raw Ed25519 public key"))?,
+        signed_head: STANDARD.encode(signed.metadata.channel.as_bytes()),
+        manifest: STANDARD.encode(signed.metadata.release.as_bytes()),
+        settings,
+    };
+    let verified = offer.verify()?;
+    let stage = tempfile::tempdir_in(&root)?;
+    let exe = stage.path().join(CLIENT_EXE);
+    let (input, size) = signed.open_client(WINDOWS_X64)?;
+    ensure!(
+        size == verified.artifact().size,
+        "Feed artifact length mismatch"
+    );
+    let mut output = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&exe)?;
+    ensure!(
+        std::io::copy(&mut input.take(size + 1), &mut output)? == size,
+        "Feed artifact length mismatch"
+    );
+    output.sync_all()?;
+    drop(output);
+    let mut input = tokio::fs::File::open(&exe).await?;
+    let mut digest = package_digest(&offer)?;
+    copy_executable(
+        &mut input,
+        &mut tokio::io::sink(),
+        verified.artifact(),
+        &mut digest,
+    )
+    .await?;
+    drop(input);
+
+    let id = offer.settings.delivery;
+    let approval = Approval {
+        delivery: id,
+        sender_node: offer.settings.server_node.clone(),
+        recipient_node: offer.settings.client_node.clone(),
+        offer_hash: offer.digest()?,
+        package_hash: finish_package(digest, &seed[..]),
+    };
+    write_file(
+        &stage.path().join(APPROVAL),
+        &serde_json::to_vec(&approval)?,
+    )?;
+    write_file(&stage.path().join(OFFER), &serde_json::to_vec(&offer)?)?;
+    write_file(
+        &stage.path().join(STAGED_KEY),
+        &storage::protect(&seed[..], &id)?,
+    )?;
+    let final_path = registry.staging(id);
+    ensure!(!final_path.exists(), "Enrollment key ID conflict");
+    fs::rename(stage.path(), &final_path)?;
+    let result = db.execute(
+        "INSERT INTO devices(id,generation,node,login,settings,receiver,created) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![&id[..], generation, peer.node, peer.login, serde_json::to_string(&offer.settings)?,
+            receiver.to_string(), i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?],
+    );
+    if result.is_err() {
+        fs::remove_dir_all(&final_path)?;
+    }
+    result?;
+    Ok(id)
+}
+
+async fn delivery_socket(host: &Host, device: &Device) -> Result<TcpStream> {
+    let socket = TcpSocket::new_v4()?;
+    socket.bind(SocketAddr::new(host.endpoint.ip(), 0))?;
+    let socket = timeout(IO_TIMEOUT, socket.connect(device.receiver)).await??;
+    ensure!(
+        socket.local_addr()?.ip() == host.endpoint.ip(),
+        "Delivery used the wrong local socket"
+    );
+    ensure!(
+        tailscale::authenticate(socket.peer_addr()?).await? == device.peer,
+        "Delivery peer identity mismatch"
+    );
+    tailscale::check_local(host.endpoint, &host.node).await?;
+    Ok(socket)
+}
+
+async fn send_once(
+    host: &Host,
+    registry: &Registry,
+    device: &Device,
+    offer: &Offer,
+    approval: &Approval,
+) -> Result<Receipt> {
+    let mut authorization = delivery_socket(host, device).await?;
+    ensure!(
+        registry.is_active(offer.settings.delivery)?,
+        "Enrollment was revoked"
+    );
+    write_frame(&mut authorization, &Delivery::Authorize(approval.clone())).await?;
+    let response: Receipt = read_frame(&mut authorization).await?;
+    ensure!(
+        response == Receipt::Authorized,
+        "The receiver declined authorization for this package"
+    );
+    drop(authorization);
+
+    let mut socket = delivery_socket(host, device).await?;
+    ensure!(
+        registry.is_active(offer.settings.delivery)?,
+        "Enrollment was revoked"
+    );
+    write_frame(&mut socket, &Delivery::Package(Box::new(offer.clone()))).await?;
+    let mut receipt: Receipt = read_frame(&mut socket).await?;
+    if receipt == Receipt::Ready {
+        let stage = registry.staging(offer.settings.delivery);
+        let artifact = offer.verify()?;
+        let mut exe = tokio::fs::File::open(stage.join(CLIENT_EXE)).await?;
+        let mut digest = package_digest(offer)?;
+        copy_executable(&mut exe, &mut socket, artifact.artifact(), &mut digest).await?;
+        ensure!(
+            registry.is_active(offer.settings.delivery)?,
+            "Enrollment was revoked"
+        );
+        ensure!(
+            tailscale::authenticate(socket.peer_addr()?).await? == device.peer,
+            "Delivery peer identity changed"
+        );
+        // The receiver verifies the complete signed executable before reading the seed.
+        let seed = storage::unprotect(
+            &storage::read_small(&stage.join(STAGED_KEY), 8192)?,
+            &offer.settings.delivery,
+        )?;
+        ensure!(
+            enrollment::public(&enrollment::pair(&seed)?) == offer.settings.client_public,
+            "Staged key does not match enrollment"
+        );
+        ensure!(
+            finish_package(digest, &seed) == approval.package_hash,
+            "Staged package hash mismatch"
+        );
+        socket.write_all(&seed).await?;
+        socket.shutdown().await?;
+        receipt = read_frame(&mut socket).await?;
+    }
+    Ok(receipt)
+}
+
+async fn deliver(root: PathBuf, id: Id) -> Result<()> {
+    let host = load_host(&root)?;
+    let delivery_lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(format!("delivery-{}.lock", id_string(id))))?;
+    delivery_lock
+        .try_lock()
+        .context("This enrollment is already being delivered")?;
+    let registry = Registry(root);
+    let device = registry.find(id)?.context("Unknown enrollment key ID")?;
+    ensure!(!device.revoked, "Enrollment was revoked");
+    if device.acknowledged && device.proved {
+        return registry.cleanup(id);
+    }
+    let offer: Offer = serde_json::from_slice(&storage::read_small(
+        &registry.staging(id).join(OFFER),
+        3 * 1024 * 1024,
+    )?)?;
+    ensure!(
+        offer.settings == device.settings,
+        "Staging does not match the registered device"
+    );
+    offer.verify()?;
+    let approval: Approval = serde_json::from_slice(&storage::read_small(
+        &registry.staging(id).join(APPROVAL),
+        8192,
+    )?)?;
+    ensure!(
+        approval.delivery == id
+            && approval.offer_hash == offer.digest()?
+            && approval.sender_node == host.node
+            && approval.recipient_node == device.peer.node,
+        "Staged approval does not match the registered package"
+    );
+    let mut attempt = 0_u32;
+    loop {
+        let result = tokio::select! {
+            result = timeout(DELIVERY_TIMEOUT, send_once(&host, &registry, &device, &offer, &approval)) => {
+                result.unwrap_or_else(|e| Err(e.into()))
+            }
+            _ = async {
+                loop {
+                    if !registry.is_active(id).unwrap_or(false) { break; }
+                    sleep(Duration::from_millis(500)).await;
+                }
+            } => bail!("Enrollment is no longer active"),
+        };
+        match result {
+            Ok(receipt) if receipt == enrollment::stored(&device.settings) => {
+                return registry.acknowledge(id)
+            }
+            Ok(_) => bail!("The receiver rejected this delivery or returned a mismatched receipt"),
+            Err(error)
+                if error
+                    .chain()
+                    .any(|e| e.is::<std::io::Error>() || e.is::<tokio::time::error::Elapsed>()) =>
+            {
+                eprintln!("Waiting for the receiver for {}: {error:#}", id_string(id));
+                sleep(enrollment::retry_delay(attempt)).await;
+                attempt = attempt.saturating_add(1);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn id_string(id: Id) -> String {
+    id.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn parse_id(text: &str) -> Result<Id> {
+    ensure!(
+        text.len() == 32 && text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Invalid key ID"
+    );
+    let mut id = [0; 16];
+    for (index, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)?;
+    }
+    Ok(id)
+}
+
+pub fn command(args: impl Iterator<Item = OsString>) -> Result<()> {
+    let args = args.collect::<Vec<_>>();
+    let [verb, root, operands @ ..] = args.as_slice() else {
+        bail!(USAGE)
+    };
+    let root = PathBuf::from(root);
+    ensure!(root.is_absolute(), "Use an absolute enrollment root");
+    let text = |value: &OsString| {
+        value
+            .clone()
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("Invalid enrollment argument"))
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        match (verb.to_str(), operands) {
+            (Some("init"), [node, endpoint]) => initialize(root, Host {
+                node: text(node)?, endpoint: text(endpoint)?.parse()?,
+            }).await,
+            (Some("register"), [node, login, receiver, feed, update_key, channel]) => {
+                let id = register(root, Peer { node: text(node)?, login: text(login)? },
+                    text(receiver)?.parse()?, Path::new(feed), Path::new(update_key), &text(channel)?).await?;
+                println!("{}", id_string(id));
+                Ok(())
+            }
+            (Some("deliver"), [id]) => deliver(root, parse_id(&text(id)?)?).await,
+            (Some("revoke"), [id]) => {
+                let id = parse_id(&text(id)?)?;
+                let registry = Registry(root);
+                ensure!(registry.update(id, "UPDATE devices SET revoked = 1 WHERE id = ?1")?, "Unknown enrollment key ID");
+                registry.cleanup(id)
+            }
+            (Some("list"), []) => {
+                let registry = Registry(root);
+                registry.sweep()?;
+                let db = registry.open()?;
+                let mut query = db.prepare("SELECT lower(hex(id)),node,login,created,acknowledged,proved,revoked FROM devices ORDER BY generation")?;
+                let mut rows = query.query([])?;
+                while let Some(row) = rows.next()? {
+                    let (ack, proof, revoked): (bool, bool, bool) = (row.get(4)?, row.get(5)?, row.get(6)?);
+                    println!("{}", serde_json::json!({
+                        "key_id": row.get::<_, String>(0)?, "node": row.get::<_, String>(1)?,
+                        "login": row.get::<_, String>(2)?, "created": row.get::<_, i64>(3)?,
+                        "delivery_confirmed": ack,
+                        "state": if revoked { "revoked" } else if proof { "enrolled" } else { "pending" },
+                    }));
+                }
+                Ok(())
+            }
+            _ => bail!(USAGE),
+        }
+    })
+}
+
+const USAGE: &str = "fuzukue-server remote-enrollment init ROOT HNO3_NODE ENDPOINT
+fuzukue-server remote-enrollment register ROOT ZNO_NODE ZNO_LOGIN RECEIVER_ENDPOINT FEED UPDATE_PUBLIC_KEY CHANNEL
+fuzukue-server remote-enrollment deliver ROOT KEY_ID
+fuzukue-server remote-enrollment list ROOT
+fuzukue-server remote-enrollment revoke ROOT KEY_ID";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    fn fixture(root: &Path) -> (RemoteAuth, Settings, Peer, Key) {
+        let registry = Registry(root.to_owned());
+        registry.initialize().unwrap();
+        let peer = Peer {
+            node: "test-ZnO".into(),
+            login: "zno@example.test".into(),
+        };
+        let private = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let (config, pin) = tls::server(private.as_ref()).unwrap();
+        let seed = enrollment::random().unwrap();
+        let settings = Settings {
+            delivery: [3; 16],
+            generation: 1,
+            endpoint: "100.65.3.1:49964".parse().unwrap(),
+            server_node: "test-HNO3".into(),
+            client_node: peer.node.clone(),
+            tls_pin: pin,
+            client_public: enrollment::public(&enrollment::pair(&seed).unwrap()),
+        };
+        registry.open().unwrap().execute(
+            "INSERT INTO devices(id,generation,node,login,settings,receiver,created) VALUES (?1,1,?2,?3,?4,'100.65.3.2:50210',0)",
+            params![&settings.delivery[..], peer.node, peer.login, serde_json::to_string(&settings).unwrap()],
+        ).unwrap();
+        fs::create_dir(registry.staging(settings.delivery)).unwrap();
+        let auth = RemoteAuth {
+            local: settings.endpoint,
+            registry,
+            acceptor: TlsAcceptor::from(config),
+            pin,
+            node: settings.server_node.clone(),
+            attempts: Mutex::default(),
+        };
+        (auth, settings, peer, seed)
+    }
+
+    async fn attempt(
+        auth: &RemoteAuth,
+        settings: &Settings,
+        peer: &Peer,
+        seed: &Key,
+    ) -> (Result<()>, Result<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (stream, _) = listener.accept().await?;
+            let (_, _) = auth
+                .authenticate_peer(stream, peer, std::future::ready(Ok(true)))
+                .await?;
+            Ok(())
+        };
+        let client = async {
+            let stream = TcpStream::connect(address).await?;
+            tls::authenticate(stream, settings, seed).await?;
+            Ok(())
+        };
+        timeout(IO_TIMEOUT, async { tokio::join!(server, client) })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn enrollment_uses_pinned_tls_registered_key_and_current_node() {
+        let root = tempfile::tempdir().unwrap();
+        let (auth, settings, peer, seed) = fixture(root.path());
+        let id = settings.delivery;
+        let mut bad_tls = settings.clone();
+        bad_tls.tls_pin[0] ^= 1;
+        let (server, client) = attempt(&auth, &bad_tls, &peer, &seed).await;
+        assert!(server.is_err());
+        assert!(client.unwrap_err().is::<enrollment::Reprovision>());
+
+        let mut other_peer = peer.clone();
+        other_peer.node = "test-different-node".into();
+        let (server, client) = attempt(&auth, &settings, &other_peer, &seed).await;
+        assert!(server.is_err());
+        assert!(client.unwrap_err().is::<enrollment::Reprovision>());
+
+        let wrong_seed = enrollment::random().unwrap();
+        let mut wrong_key = settings.clone();
+        wrong_key.client_public = enrollment::public(&enrollment::pair(&wrong_seed).unwrap());
+        let (server, client) = attempt(&auth, &wrong_key, &peer, &wrong_seed).await;
+        assert!(server.is_err());
+        assert!(client.unwrap_err().is::<enrollment::Reprovision>());
+        assert!(!auth.registry.find(id).unwrap().unwrap().proved);
+
+        let (server, client) = attempt(&auth, &settings, &peer, &seed).await;
+        server.unwrap();
+        client.unwrap();
+        assert!(auth.registry.find(id).unwrap().unwrap().proved);
+        assert!(auth.registry.staging(id).is_dir());
+        auth.registry.acknowledge(id).unwrap();
+        assert!(!auth.registry.staging(id).exists());
+
+        auth.registry
+            .update(id, "UPDATE devices SET revoked = 1 WHERE id = ?1")
+            .unwrap();
+        assert!(auth
+            .expires(id, peer.clone(), settings.endpoint)
+            .await
+            .is_err());
+        let (server, client) = attempt(&auth, &settings, &peer, &seed).await;
+        assert!(server.is_err());
+        assert!(client.unwrap_err().is::<enrollment::Reprovision>());
+    }
+
+    #[test]
+    fn enrollment_proof_is_bound_to_nonce_endpoint_and_tls_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, settings, _, seed) = fixture(root.path());
+        let device = enrollment::pair(&seed).unwrap();
+        let nonce = [8; 32];
+        let binding = [9; 32];
+        let signed = device.sign(&enrollment::proof_message(&settings, nonce, binding));
+        let verify = |settings: &Settings, nonce, binding| {
+            enrollment::verify_proof(
+                settings.client_public,
+                settings,
+                nonce,
+                binding,
+                signed.as_ref(),
+            )
+        };
+        verify(&settings, nonce, binding).unwrap();
+        assert!(verify(&settings, [4; 32], binding).is_err());
+        assert!(verify(&settings, nonce, [3; 32]).is_err());
+        let mut other = settings.clone();
+        other.endpoint.set_port(other.endpoint.port() + 1);
+        assert!(verify(&other, nonce, binding).is_err());
+    }
+}

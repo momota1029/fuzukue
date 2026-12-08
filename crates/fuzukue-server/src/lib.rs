@@ -4,6 +4,8 @@ mod desk;
 mod jobs;
 mod model_roles;
 pub mod service;
+pub mod remote_enrollment;
+mod enrollment_transfer;
 mod settings;
 mod store;
 mod running_work;

@@ -2354,6 +2354,7 @@ dependencies = [
  "sudare-math",
  "sys-locale",
  "tempfile",
+ "tokio-util",
  "toml 0.8.23",
  "tree-sitter",
  "tree-sitter-julia",
@@ -2423,9 +2424,14 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -7781,6 +7787,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "windows-sys 0.61.2",
 ]
@@ -7815,6 +7822,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "libc",
  "pin-project-lite",

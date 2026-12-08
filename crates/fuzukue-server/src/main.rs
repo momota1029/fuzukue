@@ -700,6 +700,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("serve") => return fuzukue_server::service::run(),
+        Some("remote-enrollment") => return fuzukue_server::remote_enrollment::command(std::env::args_os().skip(2)),
         _ => {}
     }
     fixture()?;

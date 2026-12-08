@@ -2,6 +2,7 @@ use crate::{
     attachments,
     desk::{memory, Desk},
     jobs,
+    remote_enrollment::RemoteAuth,
     settings::{self, Settings},
     store::{
         documents::DocumentOutcome,
@@ -132,14 +133,23 @@ fn managed_tailnet_address(value: &str, port: u16) -> Result<SocketAddr> {
     Ok(address)
 }
 
-async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -> Result<()> {
+async fn accept_tailnet(
+    address: SocketAddr,
+    root: PathBuf,
+    clients: mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>,
+) -> Result<()> {
     let mut reported = false;
-    let listener = loop {
-        match TcpListener::bind(address).await {
-            Ok(listener) => break listener,
+    let (listener, auth) = loop {
+        let prepare = async {
+            let auth = RemoteAuth::load(root.clone(), address).await?;
+            let listener = TcpListener::bind(address).await?;
+            Ok::<_, anyhow::Error>((listener, Arc::new(auth)))
+        };
+        match prepare.await {
+            Ok(ready) => break ready,
             Err(error) => {
                 if !reported {
-                    eprintln!("Waiting for the Tailscale listener at {address}: {error}");
+                    eprintln!("Waiting for authenticated Tailscale listener at {address}: {error:#}");
                     reported = true;
                 }
                 sleep(Duration::from_secs(2)).await;
@@ -148,7 +158,7 @@ async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -
     };
     eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
     while let Ok((stream, _)) = listener.accept().await {
-        if clients.send(stream).await.is_err() {
+        if clients.send((stream, Arc::clone(&auth))).await.is_err() {
             break;
         }
     }
@@ -157,6 +167,8 @@ async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -
 
 impl Server {
     async fn serve(self: Arc<Self>) -> Result<()> {
+        anyhow::ensure!(!fuzukue_server_protocol::update::operator::is_tailscale(self.settings.listen_address.into()),
+            "Use the authenticated listener for a Tailscale address");
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
@@ -175,11 +187,17 @@ impl Server {
         let (tailnet_clients, mut tailnet) = mpsc::channel(1);
         if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
             anyhow::ensure!(self.settings.listen_address.is_loopback(), "Expected a loopback primary listener");
-            connections.spawn(accept_tailnet(
-                managed_tailnet_address(&address, self.settings.port)?,
-                tailnet_clients,
-            ));
+            if let Some(root) = std::env::var_os("FUZUKUE_REMOTE_ENROLLMENT") {
+                connections.spawn(accept_tailnet(
+                    managed_tailnet_address(&address, self.settings.port)?,
+                    root.into(),
+                    tailnet_clients,
+                ));
+            } else {
+                eprintln!("The Tailscale listener requires FUZUKUE_REMOTE_ENROLLMENT.");
+            }
         }
+        let remote_capacity = Arc::new(tokio::sync::Semaphore::new(64));
         if let Some(feed) = client_updates::Feed::configured(&self.settings) {
             let server = Arc::clone(&self);
             connections.spawn(async move { server.client_updates.watch_feed(feed).await });
@@ -211,20 +229,32 @@ impl Server {
         loop {
             tokio::select! {
                 _ = &mut serve_operator => unreachable!(),
-                client = async {
-                    tokio::select! {
-                        client = listener.accept() => client.map(|(stream, _)| stream),
-                        Some(stream) = tailnet.recv() => Ok(stream),
-                    }
-                } => {
-                    let stream = client?;
+                client = listener.accept() => {
+                    let (stream, peer) = client?;
                     let server = Arc::clone(&self);
                     let requests = Arc::clone(&requests);
                     connections.spawn(async move {
-                        let local = stream.peer_addr()?.ip().is_loopback();
                         let (input, output) = stream.into_split();
-                        server.client_with_shutdown(input, output, &requests, local).await
+                        server.client_with_shutdown(input, output, &requests, peer.ip().is_loopback(), None).await
                     });
+                }
+                Some((socket, auth)) = tailnet.recv() => {
+                    if let Ok(permit) = Arc::clone(&remote_capacity).try_acquire_owned() {
+                        let server = Arc::clone(&self);
+                        let requests = Arc::clone(&requests);
+                        connections.spawn(async move {
+                            let _permit = permit;
+                            let (stream, id, peer, address) = tokio::time::timeout(
+                                fuzukue_server_protocol::enrollment::IO_TIMEOUT,
+                                auth.authenticate(socket),
+                            ).await??;
+                            let (input, output) = tokio::io::split(stream);
+                            tokio::select! {
+                                result = auth.expires(id, peer, address) => result,
+                                result = server.client_with_shutdown(input, output, &requests, false, Some((&auth, id))) => result,
+                            }
+                        });
+                    }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 _ = inactivity.tick() => {
@@ -361,7 +391,7 @@ impl Server {
         input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        self.client_with_shutdown(input, output, &RwLock::new(false), true).await
+        self.client_with_shutdown(input, output, &RwLock::new(false), true, None).await
     }
 
     async fn client_with_shutdown(
@@ -370,6 +400,7 @@ impl Server {
         mut output: impl AsyncWrite + Unpin,
         requests: &RwLock<bool>,
         local: bool,
+        enrollment: Option<(&RemoteAuth, fuzukue_server_protocol::enrollment::Id)>,
     ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut status_nonce: Option<[u8; 32]> = None;
@@ -402,6 +433,9 @@ impl Server {
                 )
                 .await?;
                 return Ok(());
+            }
+            if let Some((auth, id)) = enrollment {
+                auth.check(id)?;
             }
             let can_negotiate = std::mem::replace(&mut first, false);
             let request = serde_json::from_slice::<Request>(&frame);
@@ -454,7 +488,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::THREAD_HISTORY_PAGES,
                     ];
-                    if operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
+                    if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
                         capabilities.push(negotiation::MANAGED_UPDATE);
                     }
                     let Some(ack) = Hello::local(&capabilities).negotiate(&offer) else {
