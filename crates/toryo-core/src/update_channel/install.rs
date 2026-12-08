@@ -1252,22 +1252,26 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn handoff_checks_previous_updater_against_accepted_release() -> Result<()> {
+    fn fixture_pe_header() -> Vec<u8> {
+        let mut header = vec![0; 80];
+        header[..2].copy_from_slice(b"MZ");
+        header[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        header[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+        header
+    }
+
+    fn add_windows_updater(
+        fixture: &RollbackFixture,
+        revision: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>> {
         use fuzukue_server_protocol::updater::{CARRIER, OVERLAY_MAGIC};
 
-        const PREVIOUS: &str = "3333333333333333333333333333333333333333";
-        let fixture = RollbackFixture::new()?;
-        fixture.write_release(PREVIOUS)?;
-        let source = fixture.feed.join("releases").join(PREVIOUS);
+        let source = fixture.feed.join("releases").join(revision);
         let manifest_path = source.join("manifest.json");
         let mut manifest: Release = read_json(&manifest_path)?;
-        let mut payload = vec![0; 80];
-        payload[..2].copy_from_slice(b"MZ");
-        payload[60..64].copy_from_slice(&64_u32.to_le_bytes());
-        payload[64..70].copy_from_slice(b"PE\0\0\x64\x86");
-        let mut carrier = payload.clone();
-        carrier.extend_from_slice(&payload);
+        let mut carrier = fixture_pe_header();
+        carrier.extend_from_slice(payload);
         carrier.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         carrier.extend_from_slice(OVERLAY_MAGIC);
         let artifact = Artifact {
@@ -1280,6 +1284,18 @@ mod tests {
         fs::write(artifact.path(&source), &carrier)?;
         manifest.windows_enrollment.push(artifact);
         write_json(&manifest_path, &manifest)?;
+        Ok(carrier)
+    }
+
+    #[test]
+    fn handoff_checks_previous_updater_against_accepted_release() -> Result<()> {
+        use fuzukue_server_protocol::updater::CARRIER;
+
+        const PREVIOUS: &str = "3333333333333333333333333333333333333333";
+        let fixture = RollbackFixture::new()?;
+        fixture.write_release(PREVIOUS)?;
+        let payload = fixture_pe_header();
+        let mut carrier = add_windows_updater(&fixture, PREVIOUS, &payload)?;
         fixture.offer(PREVIOUS, 5, true)?;
         let public = fs::read(fixture._sandbox.path().join("public"))?;
         let channel = release::read_channel(&fixture.feed, CHANNEL, &public)?;

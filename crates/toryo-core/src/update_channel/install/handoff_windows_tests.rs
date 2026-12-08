@@ -332,3 +332,52 @@ fn handoff_v1_native_revert_launches_previous() -> Result<()> {
 fn handoff_v1_native_recover_launches_previous_after_interruption() -> Result<()> {
     native_handoff(Operation::Apply, true)
 }
+
+#[test]
+#[ignore = "requires FUZUKUE_STAGE1_PREVIOUS_UPDATER pointing to a stage 1 Windows updater"]
+fn handoff_opt_in_requires_previous_updater_with_v1_recover() -> Result<()> {
+    use crate::update_channel::handoff::activate_recovery_opt_in;
+
+    const STAGE1: &str = "3333333333333333333333333333333333333333";
+    let stage1: PathBuf = env::var_os("FUZUKUE_STAGE1_PREVIOUS_UPDATER")
+        .context("missing stage 1 updater")?
+        .into();
+    ensure!(
+        stage1.is_absolute(),
+        "stage 1 updater path must be absolute"
+    );
+    let payload = fs::read(stage1)?;
+    let (probe, prepared, _) = setup(Operation::Recover)?;
+    let store = JournalStore::open(&probe.root)?;
+    store.write(&prepared)?;
+
+    let installation = RollbackFixture::new()?;
+    let activated = std::cell::Cell::new(false);
+    let activate = |_: &str| {
+        activated.set(true);
+        Ok(())
+    };
+    let error =
+        activate_recovery_opt_in(&installation.root, None, &probe.root, activate).unwrap_err();
+    assert!(format!("{error:#}").contains("installation has no previous slot"));
+    assert!(!activated.get());
+
+    installation.write_release(STAGE1)?;
+    add_windows_updater(&installation, STAGE1, &payload)?;
+    installation.offer(STAGE1, 5, true)?;
+    installation.apply_from_supervisor(5)?;
+    installation.offer(PRIOR, 6, true)?;
+    installation.apply_from_supervisor(6)?;
+    assert_eq!(previous_updater(&installation.root, None)?, payload);
+
+    let error =
+        activate_recovery_opt_in(&installation.root, None, &probe.root, activate).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(
+        message.contains("recover acknowledgement") || message.contains("write v1 recover request"),
+        "{message}"
+    );
+    assert!(!activated.get());
+    assert_eq!(store.read()?, Some(prepared));
+    Ok(())
+}

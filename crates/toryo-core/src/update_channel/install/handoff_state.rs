@@ -29,6 +29,11 @@ impl HandoffInstallation {
         JournalStore::open(&self.root)
     }
 
+    #[cfg(windows)]
+    pub(in crate::update_channel) fn previous_updater(&self, feed: Option<&Path>) -> Result<Vec<u8>> {
+        updater_slot::previous_updater_locked(&self.root, feed)
+    }
+
     /// Verify the stage 2 plan against the pinned signed channel and installed
     /// manifests. Match every schema 1 state, including mixed role pointers,
     /// against a state reachable through this specific plan.

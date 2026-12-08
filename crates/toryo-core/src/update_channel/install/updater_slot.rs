@@ -17,6 +17,10 @@ pub fn previous_updater(root: &Path, feed: Option<&Path>) -> Result<Vec<u8>> {
         Err(error) => return Err(error).context("inspect installation lock"),
     }
     let _lease = shared(root)?;
+    previous_updater_locked(root, feed)
+}
+
+pub(super) fn previous_updater_locked(root: &Path, feed: Option<&Path>) -> Result<Vec<u8>> {
     let state = load(root)?;
     ensure!(
         state.transaction.is_none(),

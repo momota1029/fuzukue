@@ -1,7 +1,7 @@
 //! Recover capability check for the previous updater before enabling opt-in.
 
 use super::{Journal, JournalStore, Operation, Phase};
-use crate::update_channel::{atomic_write, previous_updater};
+use crate::update_channel::{atomic_write, HandoffInstallation};
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{
     signed_update::hash,
@@ -23,14 +23,28 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Verify a previous-slot updater using an isolated installation prepared for
 /// a v1 recover request. The fixture must have its own Windows and WSL roots
-/// and a fresh recover journal in the prepared phase. Success returns the
-/// payload digest. The caller must bind its opt-in decision to that same
-/// previous slot under the installation lock.
+/// and a fresh recover journal in the prepared phase. Success returns a
+/// snapshot of the payload digest. Use `activate_recovery_opt_in` to enable
+/// orchestration while the verified slot is still locked.
 pub fn check_previous_recovery(
     install: &Path,
     feed: Option<&Path>,
     fixture_root: &Path,
 ) -> Result<String> {
+    activate_recovery_opt_in(install, feed, fixture_root, |sha256| Ok(sha256.to_owned()))
+}
+
+/// Enable orchestration only after the previous-slot updater durably completes
+/// an isolated v1 recover probe. The callback receives the verified updater
+/// digest and runs under the same exclusive installation lease as the slot
+/// verification. It must only persist the decision and must not reacquire
+/// the installation lease or start another handoff.
+pub fn activate_recovery_opt_in<T>(
+    install: &Path,
+    feed: Option<&Path>,
+    fixture_root: &Path,
+    activate: impl FnOnce(&str) -> Result<T>,
+) -> Result<T> {
     let store = JournalStore::open(fixture_root)?;
     let fixture = fs::canonicalize(fixture_root)?;
     let install_root = fs::canonicalize(install)?;
@@ -45,12 +59,13 @@ pub fn check_previous_recovery(
         prepared.plan.operation == Operation::Recover && prepared.phase == Phase::Prepared,
         "recover probe requires a fresh recover journal"
     );
-    let payload = previous_updater(install, feed)?;
+    let installation = HandoffInstallation::lock(install)?;
+    let payload = installation.previous_updater(feed)?;
     let work = tempfile::tempdir_in(fixture_root)?;
     let updater = work.path().join(EXECUTABLE);
     atomic_write(&updater, &payload)?;
     run_probe(&updater, fixture_root, &store, &prepared)?;
-    Ok(hash(&payload))
+    activate(&hash(&payload))
 }
 
 pub(super) fn run_probe(

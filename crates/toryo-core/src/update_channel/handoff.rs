@@ -10,7 +10,7 @@ pub(super) use participant::linux::session as participant_session;
 mod probe;
 pub(super) mod store;
 #[cfg(windows)]
-pub use probe::check_previous_recovery;
+pub use probe::{activate_recovery_opt_in, check_previous_recovery};
 pub use store::JournalStore;
 
 use anyhow::{ensure, Context, Result};
