@@ -3,7 +3,7 @@ set -euo pipefail
 
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
-update_feed=
+update_feed=${FUZUKUE_UPDATE_FEED:-}
 client_address=
 channel=dogfood
 local_workspace=false
@@ -23,12 +23,17 @@ done
 update_root="$state/update-install"
 updater="$state/update-bootstrap/toryo"
 local_feed="$state/update-feed"
-if [[ -z $update_feed && $channel == dogfood && -f $local_feed/channels/dogfood/manifest.json ]]; then
-    update_feed=$local_feed
-elif [[ -z $update_feed && -f $update_root/update-feed-source ]]; then
+if [[ -z $update_feed && -f $update_root/update-feed-source ]]; then
     update_feed=$(<"$update_root/update-feed-source")
 fi
+if [[ -z $update_feed && $channel == dogfood && -f $local_feed/channels/dogfood/manifest.json ]]; then
+    update_feed=$local_feed
+fi
 update_feed=${update_feed:-"$local_feed"}
+if [[ ${1:-} == resolve-feed ]]; then
+    printf '%s\n' "$update_feed"
+    exit 0
+fi
 bin=${FUZUKUE_UPDATE_TORYO_DIR:-"$state/bin"}
 management="$state/toryo"
 key="$state/owner-key"

@@ -430,7 +430,43 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let setup = scripts.join("setup-self-update-wsl.sh");
     fs::write(&setup, include_bytes!("../../../scripts/setup-self-update-wsl.sh"))?;
     let launcher = include_bytes!("../../../scripts/dogfood-wsl.sh");
-    fs::write(scripts.join("dogfood-wsl.sh"), launcher)?;
+    let launcher_path = scripts.join("dogfood-wsl.sh");
+    fs::write(&launcher_path, launcher)?;
+    fs::create_dir_all(local_feed.join("channels/dogfood"))?;
+    fs::write(local_feed.join("channels/dogfood/manifest.json"), b"{}")?;
+    fs::write(
+        install.join("update-feed-source"),
+        shared_feed.to_string_lossy().as_bytes(),
+    )?;
+    let resolve_feed = |extra: &[&str], env_feed: Option<&str>| -> Result<String> {
+        let output = Command::new("bash")
+            .arg(&launcher_path)
+            .args(["--state"])
+            .arg(&state)
+            .args(["--channel", "dogfood"])
+            .env("FUZUKUE_UPDATE_FEED", env_feed.unwrap_or(""))
+            .args(extra)
+            .arg("resolve-feed")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    };
+    assert_eq!(resolve_feed(&[], None)?, shared_feed.to_string_lossy());
+    let override_feed = root.join("explicit-feed");
+    let env_feed = root.join("environment-feed");
+    let env_feed = env_feed.to_str().unwrap();
+    assert_eq!(resolve_feed(&[], Some(env_feed))?, env_feed);
+    assert_eq!(
+        resolve_feed(&["--update-feed", override_feed.to_str().unwrap()], Some(env_feed))?,
+        override_feed.to_string_lossy(),
+    );
+    fs::remove_file(install.join("update-feed-source"))?;
+    assert_eq!(resolve_feed(&[], None)?, local_feed.to_string_lossy());
+    fs::remove_file(local_feed.join("channels/dogfood/manifest.json"))?;
 
     // Only WSL path translation is stubbed. Both repository paths are native
     // paths inside the test fixture.
