@@ -190,7 +190,7 @@ pub fn migrate_native(root: &Path, distribution: &str, linux_root: &str) -> Resu
         !probe::native_orchestration_enabled(root)?,
         "installation is already opted in"
     );
-    let current = installation.current_cohort()?;
+    let current = installation.migration_cohort()?;
     let version = &current[&Role::Toryo];
     let mut identity = WslIdentity {
         distribution: distribution.to_owned(),

@@ -1384,6 +1384,50 @@ mod tests {
             }
         }
 
+        #[test]
+        fn native_enrollment_restores_manifestless_legacy_slots() -> Result<()> {
+            const NEXT: &str = "3333333333333333333333333333333333333333";
+            let fixture = RollbackFixture::new()?;
+            let root = fixture._sandbox.path().join("legacy-installation");
+            let public = fixture._sandbox.path().join("public");
+            fixture.write_release(NEXT)?;
+            fixture.offer(PRIOR, 6, true)?;
+            init(&root, &fixture.feed, &public, CHANNEL)?;
+            #[cfg(unix)]
+            fs::set_permissions(
+                &root,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )?;
+            fixture.offer(HELD, 7, true)?;
+            apply(&root, &fixture.feed, CHANNEL, None)?;
+            fixture.offer(NEXT, 8, true)?;
+            apply(&root, &fixture.feed, CHANNEL, None)?;
+            for revision in [HELD, NEXT] {
+                fs::remove_file(root.join("versions").join(revision).join(release::RETAINED_MANIFEST))?;
+            }
+            let original_state = fs::read(state_path(&root))?;
+            let installation = HandoffInstallation::lock(&root)?;
+            let previous_source = fixture.feed.join("releases").join(HELD).join("manifest.json");
+            let previous_bytes = fs::read(&previous_source)?;
+            let previous_destination = root.join("versions").join(HELD).join(release::RETAINED_MANIFEST);
+            fs::write(&previous_source, b"{}")?;
+            let error = installation.migration_cohort().unwrap_err();
+            assert!(format!("{error:#}").contains("release manifest SHA-256 mismatch"));
+            assert!(!previous_destination.exists());
+            assert_eq!(fs::read(state_path(&root))?, original_state);
+
+            fs::write(previous_source, &previous_bytes)?;
+            assert_eq!(installation.migration_cohort()?[&Role::Server].revision, NEXT);
+            assert_eq!(fs::read(previous_destination)?, previous_bytes);
+            let current_source = fixture.feed.join("releases").join(NEXT).join("manifest.json");
+            let current_destination = root.join("versions").join(NEXT).join(release::RETAINED_MANIFEST);
+            assert_eq!(fs::read(current_destination)?, fs::read(current_source)?);
+            fs::remove_dir_all(&fixture.feed)?;
+            assert_eq!(installation.migration_cohort()?[&Role::Server].revision, NEXT);
+            assert_eq!(fs::read(state_path(&root))?, original_state);
+            Ok(())
+        }
+
         fn host() -> Host {
             if cfg!(windows) {
                 Host::Windows

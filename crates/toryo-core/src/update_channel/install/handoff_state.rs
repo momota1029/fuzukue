@@ -55,7 +55,7 @@ impl HandoffInstallation {
 
     #[cfg(target_os = "linux")]
     pub(in crate::update_channel) fn enroll_linux(&self, id: &str, fingerprint: &str, expected_digest: &str) -> Result<()> {
-        let state = self.state_for_preparation()?;
+        let state = Self::state_for_launch(&self.root)?;
         ensure!(
             state.channel_digest == expected_digest,
             "WSL has a different accepted signed release"
@@ -68,8 +68,44 @@ impl HandoffInstallation {
         check_installation_file(&identity)?;
         if identity.exists() {
             ensure!(read_bytes(&identity)? == id.as_bytes(), "WSL is enrolled to a different installation");
-        } else {
+        }
+        self.retain_enrollment_manifests(&state)?;
+        if !identity.exists() {
             atomic_write(&identity, id.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Restore missing legacy manifests and verify the slots for enrollment.
+    #[cfg(any(windows, test))]
+    pub(in crate::update_channel) fn migration_cohort(&self) -> Result<Cohort> {
+        let state = Self::state_for_launch(&self.root)?;
+        self.retain_enrollment_manifests(&state)?;
+        Ok(planned_versions(&state.current))
+    }
+
+    fn retain_enrollment_manifests(&self, state: &State) -> Result<()> {
+        let feed = crate::update_channel::installed_feed(&self.root, &state.channel);
+        for versions in std::iter::once(&state.current).chain(state.previous.iter()) {
+            for version in versions.values() {
+                let directory = self.root.join("versions").join(&version.revision);
+                check_directory(&directory)?;
+                let manifest = directory.join(release::RETAINED_MANIFEST);
+                check_installation_file(&manifest)?;
+                if manifest.exists() {
+                    continue;
+                }
+                // The legacy installer pinned this digest when it accepted the signed selection.
+                // The feed head may have advanced since this cohort was installed.
+                let source = Path::new("releases").join(&version.revision).join("manifest.json");
+                let bytes = read_metadata(feed::open(&feed, &source)?)
+                    .with_context(|| format!("read legacy release manifest for {}", version.revision))?;
+                let release = verify_release_identity(&bytes, &version.revision, &version.digest)
+                    .with_context(|| format!("verify legacy release manifest for {}", version.revision))?;
+                ensure!(release.protocol == version.protocol, "installed protocol disagrees with manifest");
+                atomic_write(&manifest, &bytes)?;
+            }
+            self.verify_artifacts(&planned_versions(versions))?;
         }
         Ok(())
     }
@@ -425,7 +461,7 @@ fn check_installation_file(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => check_file(path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).context("inspect installation lock"),
+        Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
     }
 }
 
