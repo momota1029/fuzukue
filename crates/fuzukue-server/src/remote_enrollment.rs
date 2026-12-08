@@ -379,6 +379,7 @@ async fn register(
     feed: &Path,
     update_key: &Path,
     channel: &str,
+    resume: bool,
 ) -> Result<Id> {
     peer.validate()?;
     enrollment::endpoint(receiver)?;
@@ -387,14 +388,36 @@ async fn register(
     let auth = RemoteAuth::load(root.clone(), host.endpoint).await?;
     let registry = auth.registry;
     let db = registry.open()?;
-    ensure!(
-        !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE node = ?1 AND NOT revoked)",
+    let registered: Option<Id> = db
+        .query_row(
+            "SELECT id FROM devices WHERE node = ?1 AND NOT revoked",
             [&peer.node],
-            |row| row.get::<_, bool>(0)
-        )?,
-        "This device already has a live enrollment"
-    );
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = registered {
+        ensure!(resume, "This device already has a live enrollment");
+        let device = registry.find(id)?.context("Enrollment no longer exists")?;
+        ensure!(
+            device.peer == peer && device.receiver == receiver && !device.revoked,
+            "Registered recipient differs from the requested node, login or address"
+        );
+        if !(device.acknowledged && device.proved) {
+            let offer: Offer = serde_json::from_slice(&storage::read_small(
+                &registry.staging(id).join(OFFER),
+                3 * 1024 * 1024,
+            )?)?;
+            let signed = toryo_core::update_channel::ClientRelease::read(feed, channel, update_key)?;
+            ensure!(
+                offer.channel == channel
+                    && offer.update_public.as_slice() == storage::read_small(update_key, 32)?
+                    && offer.signed_head == STANDARD.encode(signed.metadata.channel.as_bytes())
+                    && offer.manifest == STANDARD.encode(signed.metadata.release.as_bytes()),
+                "Pending enrollment is pinned to another signed package; use the original feed to retry"
+            );
+        }
+        return Ok(id);
+    }
     let generation: i64 = db.query_row(
         "SELECT COALESCE(MAX(generation), 0) + 1 FROM devices",
         [],
@@ -643,6 +666,12 @@ fn parse_id(text: &str) -> Result<Id> {
     Ok(id)
 }
 
+pub fn send_client_key(args: impl Iterator<Item = OsString>) -> Result<()> {
+    let args: Vec<_> = args.collect();
+    ensure!(args.len() == 7, "Usage: fuzukue-client --send-client-key ROOT NODE LOGIN RECEIVER_ENDPOINT FEED UPDATE_PUBLIC_KEY CHANNEL");
+    command(std::iter::once(OsString::from("send-client-key")).chain(args))
+}
+
 pub fn command(args: impl Iterator<Item = OsString>) -> Result<()> {
     let args = args.collect::<Vec<_>>();
     let [verb, root, operands @ ..] = args.as_slice() else {
@@ -664,9 +693,13 @@ pub fn command(args: impl Iterator<Item = OsString>) -> Result<()> {
             (Some("init"), [node, endpoint]) => initialize(root, Host {
                 node: text(node)?, endpoint: text(endpoint)?.parse()?,
             }).await,
-            (Some("register"), [node, login, receiver, feed, update_key, channel]) => {
-                let id = register(root, Peer { node: text(node)?, login: text(login)? },
-                    text(receiver)?.parse()?, Path::new(feed), Path::new(update_key), &text(channel)?).await?;
+            (Some(action @ ("register" | "send-client-key")), [node, login, receiver, feed, update_key, channel]) => {
+                let send = action == "send-client-key";
+                let id = register(root.clone(), Peer { node: text(node)?, login: text(login)? },
+                    text(receiver)?.parse()?, Path::new(feed), Path::new(update_key), &text(channel)?, send).await?;
+                if send {
+                    deliver(root, id).await?;
+                }
                 println!("{}", id_string(id));
                 Ok(())
             }

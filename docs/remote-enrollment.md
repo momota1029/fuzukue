@@ -2,6 +2,25 @@
 
 HNO3 の Windows 側で `fuzukue-server` を動かす。WSL は更新フィード用のビルドと署名を担当する。ZnO に置くのは `fuzukue-receiver.exe` と、receiver が導入する `fuzukue-client.exe` のみ。ビルドにはブランチの Windows MSVC ツールチェーンを使う。更新フィードにはリモート登録に対応するクライアントを発行する。receiver は Windows 側のチェックアウトで `cargo.exe build --release -p fuzukue-server --bin fuzukue-receiver` からビルドする。
 
+## 起動済みの Windows クライアントに端末鍵を送る
+
+受信する端末で通常の `fuzukue-client.exe` を開く。接続先入力欄に以下を入力し、「接続」を押す。別のウィンドウが同じ端末で受信中の場合は、そのウィンドウとは異なる空きポートを選ぶ。
+
+```text
+receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN
+```
+
+`RECEIVER_IP` は受信側 Windows の Tailscale IPv4、`RECEIVER_NODE` と `SENDER_NODE` はそれぞれの Windows ノードの stable ID。`SENDER_LOGIN` は送信ノードの Tailscale 上のログイン名。受信を選んだウィンドウが指定した送信元だけを待ち受ける。
+
+送信側では下記「HNO3 からの配送」に従ってサーバーの登録用ディレクトリを初期化し、そのディレクトリを設定したサーバーを起動する。同じ Windows ユーザーの PowerShell から通常のクライアント EXE を指定して送信する。
+
+```powershell
+& $clientExe --send-client-key $serverRoot $receiverNode $receiverLogin `
+    $receiverEndpoint $feed $updatePublicKey dogfood
+```
+
+`$receiverEndpoint` は受信欄に入力した IP とポート、`$receiverLogin` は受信ノードの Tailscale ログイン名。`$feed` は送信する Windows クライアントの署名済みフィード、`$updatePublicKey` はその公開鍵ファイル。このコマンドは対象ノード専用の鍵を登録し、署名済み EXE とともに配送する。受信後は同じウィンドウが認証接続を開始する。途中で中断した場合は同じ送信引数で再実行する。保留中の配送では元の署名済みパッケージを再利用し、受領と所持証明の両方が済んだ端末については鍵を新規発行しない。
+
 ## Receiver の初期信頼
 
 確認済みの Windows OpenSSH 接続を使い、厳格な host key 検証を有効にして、対象 Windows ユーザーのプロファイルへ receiver と登録スクリプトを配置する。receiver のハッシュは信頼済みのビルド結果から得る。以下の変数は隔離環境または承認済みの実機で、管理経路から照合した値を設定する。
