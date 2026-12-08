@@ -265,9 +265,15 @@ impl Launcher {
                         }
                     }
                     let document = this.document.take();
+                    #[cfg(windows)]
+                    let launcher = cx.weak_entity();
                     this.client = Some(cx.new(|cx| {
                         let mut client = Client::new(address, document, window, cx);
                         client.connection_file = this.path.clone();
+                        #[cfg(windows)]
+                        {
+                            client.launcher = Some(launcher);
+                        }
                         client.client_update.error = this.update_error.take();
                         if let Err(error) = client_push::connected() {
                             client.client_update.error = Some(format!("{error:#}"));
@@ -278,6 +284,15 @@ impl Launcher {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    #[cfg(windows)]
+    pub(super) fn choose_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.client = None;
+        self.form = ConnectionForm::new(window, cx);
+        self.error = None;
+        self.reload();
         cx.notify();
     }
 

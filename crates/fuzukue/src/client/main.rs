@@ -35,6 +35,8 @@ mod tab_inactivity;
 mod transcript;
 mod wire;
 mod remote_enrollment;
+#[cfg(windows)]
+mod enrollment_commands;
 mod work_pane;
 mod right_area;
 mod history;
@@ -108,6 +110,8 @@ struct Post {
 struct Client {
     address: SocketAddr,
     connection_file: PathBuf,
+    #[cfg(windows)]
+    launcher: Option<gpui_kit::WeakEntity<connections::Launcher>>,
     locale: Locale,
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
@@ -187,6 +191,8 @@ impl Client {
         let mut client = Self {
             address,
             connection_file: client_state_dir().join(connections::FILE_NAME),
+            #[cfg(windows)]
+            launcher: None,
             locale,
             sidebar_search,
             sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
@@ -1497,9 +1503,9 @@ fn main() -> Result<()> {
     let (address, document) = launch_args(args)?;
     ensure!(!choose_connection || address.is_none(), "Choose either a connection or a fixed address");
     #[cfg(windows)]
-    let (address, local, failure) = if let Some(root) = native_root {
+    let (address, local, failure) = if let Some(root) = &native_root {
         ensure!(address.is_none(), "Choose either a local installation or a remote address");
-        match toryo_core::update_channel::handoff::NativeClient::start(&root) {
+        match toryo_core::update_channel::handoff::NativeClient::start(root) {
             Ok(local) => {
                 if client_profile().is_none() {
                     std::env::set_var("FUZUKUE_CLIENT_STATE_DIR", root.join("client-profile"));
@@ -1522,6 +1528,9 @@ fn main() -> Result<()> {
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             #[cfg(windows)]
             if let Some(local) = local {
+                if let Some(root) = native_root {
+                    cx.set_global(enrollment_commands::NativeEnrollment(root));
+                }
                 let executor = cx.background_executor().clone();
                 cx.spawn(async move |cx| {
                     loop {

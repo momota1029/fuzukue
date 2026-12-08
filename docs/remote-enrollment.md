@@ -4,22 +4,25 @@ HNO3 の Windows 側で `fuzukue-server` を動かす。WSL は更新フィー�
 
 ## 起動済みの Windows クライアントに端末鍵を送る
 
-受信する端末で通常の `fuzukue-client.exe` を開く。接続先入力欄に以下を入力し、「接続」を押す。直前の接続先が自動で開く場合は、通常のクライアント EXE に `--choose-connection` を付けて起動する。別のウィンドウが同じ端末で受信中の場合は、そのウィンドウとは異なる空きポートを選ぶ。
+ZnO で受信用の `fuzukue-client.exe` を通常どおり開く。保存済みの接続先が自動で開いたら、追加メニューの「接続先を選ぶ」で接続先入力欄に戻る。受信に使うウィンドウで以下を入力し、「接続」を押す。同じ端末の別ウィンドウでも受信する場合は、ウィンドウごとに空きポートを割り当てる。
 
 ```text
 receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN
 ```
 
-`RECEIVER_IP` は受信側 Windows の Tailscale IPv4、`RECEIVER_NODE` と `SENDER_NODE` はそれぞれの Windows ノードの stable ID。`SENDER_LOGIN` は送信ノードの Tailscale 上のログイン名。受信を選んだウィンドウが指定した送信元だけを待ち受ける。
+`RECEIVER_IP` は受信側 Windows の Tailscale IPv4、`RECEIVER_NODE` と `SENDER_NODE` はそれぞれの Windows ノードの stable ID。`SENDER_LOGIN` は送信ノードの Tailscale 上のログイン名。受信ウィンドウは指定した送信元を実ソケットの WhoIs で確認し、送信されたパッケージの受信ポートと実行中の EXE のハッシュを照合する。
 
-送信側では下記「HNO3 からの配送」に従ってサーバーの登録用ディレクトリを初期化し、そのディレクトリを設定したサーバーを起動する。同じ Windows ユーザーの PowerShell から通常のクライアント EXE を指定して送信する。
+HNO3 では送信に使うネイティブインストールのウィンドウを選び、追加メニューから「クライアント鍵を送る」を開く。ダイアログに表示されたインストール先を確認し、以下を入力する。`RECEIVER_IP:PORT` は ZnO の受信欄と同じ値、`RECEIVER_LOGIN` は受信ノードの Tailscale ログイン名。
 
-```powershell
-& $clientExe --send-client-key $serverRoot $receiverNode $receiverLogin `
-    $receiverEndpoint $feed $updatePublicKey dogfood
+```text
+send-key RECEIVER_IP:PORT RECEIVER_NODE RECEIVER_LOGIN
 ```
 
-`$receiverEndpoint` は受信欄に入力した IP とポート、`$receiverLogin` は受信ノードの Tailscale ログイン名。`$feed` は送信する Windows クライアントの署名済みフィード、`$updatePublicKey` はその公開鍵ファイル。このコマンドは対象ノード専用の鍵を登録し、署名済み EXE とともに配送する。受信後は同じウィンドウが認証接続を開始する。途中で中断した場合は同じ送信引数で再実行する。保留中の配送では元の署名済みパッケージを再利用し、受領と所持証明の両方が済んだ端末については鍵を新規発行しない。
+送信元は通常起動時のインストールに固定される。パッケージの生成にはそのインストールのチャンネル、記録されたフィード、信頼済み更新公開鍵、および実行中の署名済み EXE を使う。記録されたフィードがない旧インストールでは既存の更新フィード解決規則を使う。フィードが別の EXE を指していれば署名済みハッシュとの照合で配送前に停止する。
+
+同じ Windows ユーザーで、選んだネイティブインストールの `remote-enrollment` サブディレクトリを下記の `remote-enrollment init` で初期化する。ネイティブサーバーは起動時にその登録先の Tailscale エンドポイントを使い、ループバックの起動完了通知とは独立して認証付き待ち受けを始める。従来の `FUZUKUE_REMOTE_ENROLLMENT` で指定した登録先も、インストール専用の登録先がない場合に使える。
+
+受領後は ZnO の同じウィンドウが認証接続を開始する。中断した場合は同じインストールから同じコマンドで再試行する。保留中の配送は元の署名済みパッケージに固定され、受領と所持証明の両方が済んだ端末の鍵は再発行しない。PowerShell からフィードや公開鍵を明示して送る必要がある場合は、従来の `fuzukue-client --send-client-key ROOT NODE LOGIN RECEIVER_ENDPOINT FEED UPDATE_PUBLIC_KEY CHANNEL` も使える。
 
 ## Receiver の初期信頼
 
@@ -39,7 +42,7 @@ receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN
 
 ## HNO3 からの配送
 
-配送ポートは HNO3 Windows identity から ZnO identity へ、サーバーポートは ZnO identity から HNO3 Windows identity へそれぞれ限定する。OS の着信規則も受信側の Tailscale インターフェースに限定する。サーバーの `FUZUKUE_REMOTE_ENROLLMENT` に `$serverRoot`、`FUZUKUE_DOGFOOD_TAILSCALE_LISTEN` に HNO3 Windows の Tailscale IPv4 を設定する。初期化、配送、サーバー起動は同じ HNO3 Windows ユーザーで行う。保存先は新規の専用ディレクトリとする。
+配送ポートは HNO3 Windows identity から ZnO identity へ、サーバーポートは ZnO identity から HNO3 Windows identity へそれぞれ限定する。OS の着信規則も受信側の Tailscale インターフェースに限定する。ネイティブ起動では `$serverRoot` を対象インストールの `remote-enrollment` にし、`$serverEndpoint` に HNO3 の Tailscale IPv4 とサーバーポートを指定する。従来のサーバー起動を使う場合は `FUZUKUE_REMOTE_ENROLLMENT` に `$serverRoot`、`FUZUKUE_DOGFOOD_TAILSCALE_LISTEN` に HNO3 Windows の Tailscale IPv4 を設定する。初期化、配送、サーバー起動は同じ HNO3 Windows ユーザーで行う。保存先は新規の専用ディレクトリとする。
 
 ```powershell
 & $serverExe remote-enrollment init $serverRoot $senderNode $serverEndpoint

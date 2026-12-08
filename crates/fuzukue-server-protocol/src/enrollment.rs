@@ -77,11 +77,16 @@ pub struct Settings {
     pub client_node: String,
     pub tls_pin: Key,
     pub client_public: Key,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<SocketAddr>,
 }
 
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         endpoint(self.endpoint)?;
+        if let Some(receiver) = self.receiver {
+            endpoint(receiver)?;
+        }
         ensure!(self.generation > 0, "Invalid enrollment generation");
         validate_node(&self.server_node)?;
         validate_node(&self.client_node)?;
@@ -260,6 +265,9 @@ pub fn proof_message(settings: &Settings, nonce: Key, binding: Key) -> Vec<u8> {
     message.extend_from_slice(&settings.delivery);
     message.extend_from_slice(&nonce);
     message.extend_from_slice(&binding);
+    if let Some(receiver) = settings.receiver {
+        message.extend_from_slice(receiver.to_string().as_bytes());
+    }
     message
 }
 

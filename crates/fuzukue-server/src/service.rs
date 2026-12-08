@@ -2,7 +2,7 @@ use crate::{
     attachments,
     desk::{memory, Desk},
     jobs,
-    remote_enrollment::RemoteAuth,
+    remote_enrollment::{self, RemoteAuth},
     settings::{self, Settings},
     store::{
         documents::DocumentOutcome,
@@ -171,6 +171,14 @@ async fn accept_tailnet(
             }
         }
     };
+    forward_tailnet(listener, auth, clients).await
+}
+
+async fn forward_tailnet(
+    listener: TcpListener,
+    auth: Arc<RemoteAuth>,
+    clients: mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>,
+) -> Result<()> {
     eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
     while let Ok((stream, _)) = listener.accept().await {
         if clients.send((stream, Arc::clone(&auth))).await.is_err() {
@@ -180,8 +188,63 @@ async fn accept_tailnet(
     Ok(())
 }
 
+fn tailnet_listener(
+    settings: &Settings,
+    native: Option<&NativeService<'_>>,
+) -> Result<Option<(SocketAddr, PathBuf)>> {
+    let address = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN").ok();
+    let root = match native {
+        Some(native) => Some(remote_enrollment::native_enrollment_root(native.root)),
+        None => std::env::var_os("FUZUKUE_REMOTE_ENROLLMENT").map(PathBuf::from),
+    };
+    let Some(root) = root else {
+        if address.is_some() {
+            anyhow::ensure!(settings.listen_address.is_loopback(), "Expected a loopback primary listener");
+            eprintln!("The Tailscale listener requires FUZUKUE_REMOTE_ENROLLMENT.");
+        }
+        return Ok(None);
+    };
+    let installed_endpoint = if native.is_some() {
+        remote_enrollment::configured_endpoint(&root)?
+    } else {
+        None
+    };
+    let address = match (installed_endpoint, address) {
+        (Some(endpoint), _) => Some(endpoint),
+        (None, Some(address)) => Some(managed_tailnet_address(&address, settings.port)?),
+        (None, None) => None,
+    };
+    if address.is_some() {
+        anyhow::ensure!(settings.listen_address.is_loopback(), "Expected a loopback primary listener");
+    }
+    Ok(address.map(|address| (address, root)))
+}
+
 impl Server {
     async fn serve(self: Arc<Self>, native: Option<&NativeService<'_>>) -> Result<()> {
+        let tailnet = match tailnet_listener(&self.settings, native) {
+            Err(error) if native.is_some() => {
+                eprintln!("Cannot configure the authenticated Tailscale listener: {error:#}");
+                None
+            }
+            result => result?,
+        };
+        self.serve_with_tailnet(native, move |clients| async move {
+            match tailnet {
+                Some((address, root)) => accept_tailnet(address, root, clients).await,
+                None => Ok(()),
+            }
+        }).await
+    }
+
+    async fn serve_with_tailnet<F>(
+        self: Arc<Self>,
+        native: Option<&NativeService<'_>>,
+        listen_tailnet: impl FnOnce(mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>) -> F,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
         anyhow::ensure!(!fuzukue_server_protocol::update::operator::is_tailscale(self.settings.listen_address.into()),
             "Use the authenticated listener for a Tailscale address");
         let listener =
@@ -208,18 +271,8 @@ impl Server {
         let (tailnet_clients, mut tailnet) = mpsc::channel(1);
         if let Some(native) = native {
             (native.publish_ready)(listener.local_addr()?)?;
-        } else if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
-            anyhow::ensure!(self.settings.listen_address.is_loopback(), "Expected a loopback primary listener");
-            if let Some(root) = std::env::var_os("FUZUKUE_REMOTE_ENROLLMENT") {
-                connections.spawn(accept_tailnet(
-                    managed_tailnet_address(&address, self.settings.port)?,
-                    root.into(),
-                    tailnet_clients,
-                ));
-            } else {
-                eprintln!("The Tailscale listener requires FUZUKUE_REMOTE_ENROLLMENT.");
-            }
         }
+        connections.spawn(listen_tailnet(tailnet_clients));
         let remote_capacity = Arc::new(tokio::sync::Semaphore::new(64));
         if let Some(feed) = client_updates::Feed::configured(&self.settings) {
             let server = Arc::clone(&self);

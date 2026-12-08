@@ -124,6 +124,10 @@ impl Receiver {
                 && offer.settings.endpoint.ip() == sender.ip(),
             "Delivery does not match the authenticated nodes",
         );
+        ensure!(
+            offer.settings.receiver.is_none_or(|receiver| receiver == self.address),
+            "Package was addressed to a different receiver endpoint"
+        );
         let verified = offer.verify()?;
         if let Some(expected) = &self.running_exe_hash {
             ensure!(
@@ -152,6 +156,11 @@ impl Receiver {
                 return Ok(Receipt::Conflict);
             }
         }
+
+        ensure!(
+            self.running_exe_hash.is_none() || offer.settings.receiver.is_some(),
+            "Package does not identify the selected receiver endpoint"
+        );
 
         let stage = tempfile::tempdir_in(&self.root)?;
         let destination = self
@@ -406,8 +415,9 @@ impl Receiver {
                 if let Some((dir, settings)) = self.current()? {
                     ensure!(
                         settings.server_node == self.sender.node
-                            && settings.client_node == self.node,
-                        "Persisted registration does not match the selected nodes"
+                            && settings.client_node == self.node
+                            && settings.receiver.is_none_or(|receiver| receiver == self.address),
+                        "Persisted registration does not match the selected receiver"
                     );
                     ensure!(
                         Some(executable_hash(&dir.join(CLIENT_EXE))?) == self.running_exe_hash,
@@ -486,7 +496,7 @@ pub async fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod enrollment_tests {
+pub(crate) mod enrollment_tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use fuzukue_server_protocol::{
@@ -499,11 +509,21 @@ mod enrollment_tests {
     use tokio::io::{duplex, AsyncWriteExt};
 
     fn fixture(delivery: Id, generation: u64) -> (Offer, Vec<u8>, [u8; 32], Approval) {
+        signed_fixture(delivery, generation, "dogfood", 12)
+    }
+
+    pub(crate) fn signed_fixture(
+        delivery: Id,
+        generation: u64,
+        channel: &str,
+        variant: u8,
+    ) -> (Offer, Vec<u8>, [u8; 32], Approval) {
         let seed = [31; 32];
-        let signer = enrollment::pair(&[12; 32]).unwrap();
+        let signer = enrollment::pair(&[variant; 32]).unwrap();
         let mut executable = vec![b'M'; 64 * 1024 - 4];
+        executable[2] = variant;
         executable.extend_from_slice(PROOF_DOMAIN);
-        let revision = "2".repeat(40);
+        let revision = format!("{variant:02x}").repeat(20);
         let protocol = Protocol {
             current: 3,
             min: 1,
@@ -533,7 +553,7 @@ mod enrollment_tests {
         let manifest = serde_json::to_vec(&release).unwrap();
         let channel = Channel {
             schema: signed_update::SCHEMA,
-            name: "dogfood".into(),
+            name: channel.into(),
             sequence: 7,
             revision,
             manifest_sha256: hash(&manifest),
@@ -552,6 +572,7 @@ mod enrollment_tests {
                 client_node: "test-ZnO".into(),
                 tls_pin: [9; 32],
                 client_public: enrollment::public(&enrollment::pair(&seed).unwrap()),
+                receiver: Some("100.65.2.2:50210".parse().unwrap()),
             },
             channel: channel.name,
             update_public: enrollment::public(&signer),
@@ -615,6 +636,41 @@ mod enrollment_tests {
         };
         let (result, receipt) = tokio::join!(rx, tx);
         (receipt, result, approvals)
+    }
+
+    #[tokio::test]
+    async fn selected_receiver_rejects_same_node_wrong_endpoint_before_reading_key() {
+        let root = tempfile::tempdir().unwrap();
+        let (offer, exe, seed, approval) = fixture([3; 16], 1);
+        let mut selected = receiver(root.path());
+        selected.running_exe_hash = Some(signed_update::hash(&exe));
+        let mut other = receiver(root.path());
+        other.address.set_port(selected.address.port() + 1);
+        other.running_exe_hash = selected.running_exe_hash.clone();
+
+        let (receipt, result, _) = send(
+            &other,
+            Some((approval.clone(), Instant::now() + IO_TIMEOUT_FOR_TEST)),
+            Delivery::Package(Box::new(offer.clone())),
+            None,
+            |_, _| panic!("a different receiver must not store the device key"),
+        )
+        .await;
+        assert_eq!(receipt, Receipt::Rejected);
+        assert!(result.unwrap_err().to_string().contains("different receiver endpoint"));
+        assert!(other.current().unwrap().is_none());
+
+        let (receipt, result, _) = send(
+            &selected,
+            Some((approval, Instant::now() + IO_TIMEOUT_FOR_TEST)),
+            Delivery::Package(Box::new(offer.clone())),
+            Some((&exe, &seed)),
+            |_, _| Ok(vec![7; 70]),
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(receipt, enrollment::stored(&offer.settings));
+        assert_eq!(selected.current().unwrap().unwrap().1.receiver, Some(selected.address));
     }
 
     #[tokio::test]

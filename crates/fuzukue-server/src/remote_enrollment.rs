@@ -27,6 +27,7 @@ use tokio::{
     time::{interval, sleep, timeout},
 };
 use tokio_rustls::{server::TlsStream, TlsAcceptor};
+use toryo_core::update_channel::ClientRelease;
 use zeroize::Zeroizing;
 
 use crate::enrollment_transfer::{copy_executable, finish_package, package_digest, write_file};
@@ -187,6 +188,8 @@ pub(crate) struct RemoteAuth {
     pin: Key,
     node: String,
     attempts: Mutex<HashMap<Id, VecDeque<Instant>>>,
+    #[cfg(test)]
+    test_transport: Option<(SocketAddr, HashMap<SocketAddr, Peer>)>,
 }
 
 impl RemoteAuth {
@@ -213,7 +216,25 @@ impl RemoteAuth {
             pin,
             node: host.node,
             attempts: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            test_transport: None,
         })
+    }
+
+    fn listener_address(&self) -> SocketAddr {
+        #[cfg(test)]
+        if let Some((address, _)) = &self.test_transport {
+            return *address;
+        }
+        self.local
+    }
+
+    async fn identify(&self, address: SocketAddr) -> Result<Peer> {
+        #[cfg(test)]
+        if let Some((_, peers)) = &self.test_transport {
+            return peers.get(&address).cloned().context("Unknown test peer");
+        }
+        tailscale::authenticate(address).await
     }
 
     pub(crate) async fn authenticate(
@@ -222,13 +243,13 @@ impl RemoteAuth {
     ) -> Result<(TlsStream<TcpStream>, Id, Peer, SocketAddr)> {
         let address = socket.peer_addr()?;
         ensure!(
-            socket.local_addr()? == self.local,
+            socket.local_addr()? == self.listener_address(),
             "Wrong enrolled listener"
         );
-        let peer = tailscale::authenticate(address).await?;
+        let peer = self.identify(address).await?;
         let (stream, id) = self
             .authenticate_peer(socket, &peer, async {
-                Ok(tailscale::authenticate(address).await? == peer)
+                Ok(self.identify(address).await? == peer)
             })
             .await?;
         Ok((stream, id, peer, address))
@@ -316,7 +337,7 @@ impl RemoteAuth {
                 tokio::select! {
                     _ = revocations.tick() => self.check(id)?,
                     _ = identity.tick() => {
-                        ensure!(tailscale::authenticate(address).await? == peer, "Remote peer identity changed");
+                        ensure!(self.identify(address).await? == peer, "Remote peer identity changed");
                     }
                 }
             }
@@ -324,6 +345,22 @@ impl RemoteAuth {
         timeout(ACTIVE_LIMIT, check)
             .await
             .context("Remote enrollment session expired")?
+    }
+}
+
+pub(crate) fn native_enrollment_root(install: &Path) -> PathBuf {
+    let local = install.join("remote-enrollment");
+    if local.join(SERVER_FILE).is_file() {
+        return local;
+    }
+    std::env::var_os("FUZUKUE_REMOTE_ENROLLMENT").map_or(local, PathBuf::from)
+}
+
+pub(crate) fn configured_endpoint(root: &Path) -> Result<Option<SocketAddr>> {
+    match fs::symlink_metadata(root.join(SERVER_FILE)) {
+        Ok(_) => Ok(Some(load_host(root)?.endpoint)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -390,20 +427,83 @@ fn active_delivery(db: &Connection, peer: &Peer, receiver: SocketAddr) -> Result
     }
 }
 
+struct PackageSource {
+    feed: PathBuf,
+    update_key: PathBuf,
+    channel: String,
+    native_exe: Option<PathBuf>,
+}
+
+impl PackageSource {
+    #[cfg(any(windows, test))]
+    fn native(install: &Path, running_exe: &Path) -> Result<Self> {
+        use fuzukue_server_protocol::update::FEED_SOURCE_FILE;
+        use toryo_core::update_channel::{installed_feed, status};
+
+        ensure!(install.is_absolute(), "Use an absolute native installation root");
+        let state = status(install)?;
+        let client = state.components.iter().find(|item| item.name == "client")
+            .context("The native installation has no current client")?;
+        let executable = install.join("versions").join(&client.current).join("client").join(CLIENT_EXE);
+        ensure!(
+            fs::canonicalize(&executable)? == fs::canonicalize(running_exe)?,
+            "The running executable belongs to a different native installation"
+        );
+        let feed = match fs::read_to_string(install.join(FEED_SOURCE_FILE)) {
+            Ok(source) => {
+                ensure!(!source.is_empty(), "The selected native installation has an empty feed source");
+                PathBuf::from(source)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                installed_feed(install, &state.channel)
+            }
+            Err(error) => return Err(error).context("Read the selected native installation's feed source"),
+        };
+        Ok(Self {
+            feed,
+            update_key: install.join("trusted-public-key"),
+            channel: state.channel,
+            native_exe: Some(executable),
+        })
+    }
+
+    fn read(&self) -> Result<ClientRelease> {
+        ClientRelease::read(&self.feed, &self.channel, &self.update_key)
+            .with_context(|| format!("Read the signed {} release from {}", self.channel, self.feed.display()))
+    }
+
+    fn open_client(&self, signed: &ClientRelease) -> Result<(Box<dyn Read>, u64)> {
+        match &self.native_exe {
+            Some(path) => {
+                let file = fs::File::open(path)?;
+                let size = file.metadata()?.len();
+                Ok((Box::new(file), size))
+            }
+            None => signed.open_client(WINDOWS_X64),
+        }
+    }
+}
+
 async fn register(
     root: PathBuf,
     peer: Peer,
     receiver: SocketAddr,
-    feed: &Path,
-    update_key: &Path,
-    channel: &str,
+    source: &PackageSource,
     resume: bool,
 ) -> Result<Id> {
     peer.validate()?;
     enrollment::endpoint(receiver)?;
+    ensure!(root.is_absolute(), "Use an absolute enrollment root");
     let _lock = lock(&root)?;
     let host = load_host(&root)?;
     let auth = RemoteAuth::load(root.clone(), host.endpoint).await?;
+    ensure!(peer.node != host.node, "Enrollment requires two distinct nodes");
+    if source.native_exe.is_some() {
+        ensure!(
+            tailscale::authenticate(receiver).await? == peer,
+            "The receiver endpoint belongs to a different Tailscale node or login"
+        );
+    }
     let registry = auth.registry;
     registry.initialize()?;
     let db = registry.open()?;
@@ -419,14 +519,20 @@ async fn register(
                 &registry.staging(id).join(OFFER),
                 3 * 1024 * 1024,
             )?)?;
-            let signed = toryo_core::update_channel::ClientRelease::read(feed, channel, update_key)?;
+            let signed = source.read()?;
             ensure!(
-                offer.channel == channel
-                    && offer.update_public.as_slice() == storage::read_small(update_key, 32)?
+                offer.channel == source.channel
+                    && offer.update_public.as_slice() == storage::read_small(&source.update_key, 32)?
                     && offer.signed_head == STANDARD.encode(signed.metadata.channel.as_bytes())
                     && offer.manifest == STANDARD.encode(signed.metadata.release.as_bytes()),
                 "Pending enrollment is pinned to another signed package; use the original feed to retry"
             );
+            if source.native_exe.is_some() {
+                ensure!(
+                    offer.settings.receiver == Some(receiver),
+                    "Pending enrollment predates endpoint binding; revoke it before enrolling this window"
+                );
+            }
         }
         return Ok(id);
     }
@@ -444,45 +550,21 @@ async fn register(
         client_node: peer.node.clone(),
         tls_pin: auth.pin,
         client_public: enrollment::public(&enrollment::pair(&seed[..])?),
+        // Explicit register/deliver also supports older standalone receivers.
+        receiver: resume.then_some(receiver),
     };
-    let signed = toryo_core::update_channel::ClientRelease::read(feed, channel, update_key)?;
+    let signed = source.read()?;
     let offer = Offer {
-        channel: channel.to_owned(),
-        update_public: storage::read_small(update_key, 32)?
+        channel: source.channel.clone(),
+        update_public: storage::read_small(&source.update_key, 32)?
             .try_into()
             .map_err(|_| anyhow::anyhow!("Expected a raw Ed25519 public key"))?,
         signed_head: STANDARD.encode(signed.metadata.channel.as_bytes()),
         manifest: STANDARD.encode(signed.metadata.release.as_bytes()),
         settings,
     };
-    let verified = offer.verify()?;
     let stage = tempfile::tempdir_in(&root)?;
-    let exe = stage.path().join(CLIENT_EXE);
-    let (input, size) = signed.open_client(WINDOWS_X64)?;
-    ensure!(
-        size == verified.artifact().size,
-        "Feed artifact length mismatch"
-    );
-    let mut output = fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&exe)?;
-    ensure!(
-        std::io::copy(&mut input.take(size + 1), &mut output)? == size,
-        "Feed artifact length mismatch"
-    );
-    output.sync_all()?;
-    drop(output);
-    let mut input = tokio::fs::File::open(&exe).await?;
-    let mut digest = package_digest(&offer)?;
-    copy_executable(
-        &mut input,
-        &mut tokio::io::sink(),
-        verified.artifact(),
-        &mut digest,
-    )
-    .await?;
-    drop(input);
+    let digest = stage_client(source, &signed, &offer, stage.path()).await?;
 
     let id = offer.settings.delivery;
     let approval = Approval {
@@ -514,6 +596,44 @@ async fn register(
     }
     result?;
     Ok(id)
+}
+
+async fn stage_client(
+    source: &PackageSource,
+    signed: &ClientRelease,
+    offer: &Offer,
+    stage: &Path,
+) -> Result<sha2::Sha256> {
+    let verified = offer.verify()?;
+    let exe = stage.join(CLIENT_EXE);
+    let (input, size) = source.open_client(signed)?;
+    let mismatch = if source.native_exe.is_some() {
+        "Selected native executable does not match the configured signed release"
+    } else {
+        "Feed artifact does not match the signed release"
+    };
+    ensure!(size == verified.artifact().size, "{mismatch}");
+    let mut output = fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&exe)?;
+    ensure!(
+        std::io::copy(&mut input.take(size + 1), &mut output)? == size,
+        "{mismatch}"
+    );
+    output.sync_all()?;
+    drop(output);
+    let mut input = tokio::fs::File::open(&exe).await?;
+    let mut digest = package_digest(offer)?;
+    copy_executable(
+        &mut input,
+        &mut tokio::io::sink(),
+        verified.artifact(),
+        &mut digest,
+    )
+    .await
+    .context(mismatch)?;
+    Ok(digest)
 }
 
 async fn delivery_socket(host: &Host, device: &Device) -> Result<TcpStream> {
@@ -615,8 +735,9 @@ async fn deliver(root: PathBuf, id: Id) -> Result<()> {
         3 * 1024 * 1024,
     )?)?;
     ensure!(
-        offer.settings == device.settings,
-        "Staging does not match the registered device"
+        offer.settings == device.settings
+            && offer.settings.receiver.is_none_or(|receiver| receiver == device.receiver),
+        "Staging does not match the registered device or receiver endpoint"
     );
     offer.verify()?;
     let approval: Approval = serde_json::from_slice(&storage::read_small(
@@ -678,6 +799,30 @@ fn parse_id(text: &str) -> Result<Id> {
     Ok(id)
 }
 
+/// Deliver the verified release from the native installation running this client.
+#[cfg(windows)]
+pub fn send_native_client_key(install: &Path, command: &str) -> Result<String> {
+    let fields: Vec<_> = command.split_whitespace().collect();
+    let ["send-key", receiver, node, login] = fields.as_slice() else {
+        bail!("Usage: send-key RECEIVER_IP:PORT RECEIVER_NODE RECEIVER_LOGIN");
+    };
+    let receiver = enrollment::endpoint(receiver.parse()?)?;
+    let peer = Peer { node: (*node).into(), login: (*login).into() };
+    peer.validate()?;
+    let source = PackageSource::native(install, &std::env::current_exe()?)?;
+    let root = native_enrollment_root(install);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let id = register(root.clone(), peer, receiver, &source, true).await?;
+        timeout(Duration::from_secs(600), deliver(root, id))
+            .await
+            .context("The receiver did not confirm delivery in time")??;
+        Ok(id_string(id))
+    })
+}
+
 pub fn send_client_key(args: impl Iterator<Item = OsString>) -> Result<()> {
     let args: Vec<_> = args.collect();
     ensure!(args.len() == 7, "Usage: fuzukue-client --send-client-key ROOT NODE LOGIN RECEIVER_ENDPOINT FEED UPDATE_PUBLIC_KEY CHANNEL");
@@ -707,8 +852,14 @@ pub fn command(args: impl Iterator<Item = OsString>) -> Result<()> {
             }).await,
             (Some(action @ ("register" | "send-client-key")), [node, login, receiver, feed, update_key, channel]) => {
                 let send = action == "send-client-key";
+                let source = PackageSource {
+                    feed: feed.into(),
+                    update_key: update_key.into(),
+                    channel: text(channel)?,
+                    native_exe: None,
+                };
                 let id = register(root.clone(), Peer { node: text(node)?, login: text(login)? },
-                    text(receiver)?.parse()?, Path::new(feed), Path::new(update_key), &text(channel)?, send).await?;
+                    text(receiver)?.parse()?, &source, send).await?;
                 if send {
                     deliver(root, id).await?;
                 }
@@ -751,9 +902,21 @@ fuzukue-server remote-enrollment list ROOT
 fuzukue-server remote-enrollment revoke ROOT KEY_ID";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    pub(crate) fn listener_fixture(
+        root: &Path,
+        listener: SocketAddr,
+        authorized: SocketAddr,
+        unauthorized: SocketAddr,
+    ) -> (RemoteAuth, Settings, Key) {
+        let (mut auth, settings, peer, seed) = fixture(root);
+        let other = Peer { node: "other-node".into(), login: peer.login.clone() };
+        auth.test_transport = Some((listener, HashMap::from([(authorized, peer), (unauthorized, other)])));
+        (auth, settings, seed)
+    }
 
     fn fixture(root: &Path) -> (RemoteAuth, Settings, Peer, Key) {
         let registry = Registry(root.to_owned());
@@ -773,6 +936,7 @@ mod tests {
             client_node: peer.node.clone(),
             tls_pin: pin,
             client_public: enrollment::public(&enrollment::pair(&seed).unwrap()),
+            receiver: Some("100.65.3.2:50210".parse().unwrap()),
         };
         registry.open().unwrap().execute(
             "INSERT INTO devices(id,generation,node,login,settings,receiver,created) VALUES (?1,1,?2,?3,?4,'100.65.3.2:50210',0)",
@@ -786,8 +950,93 @@ mod tests {
             pin,
             node: settings.server_node.clone(),
             attempts: Mutex::default(),
+            test_transport: None,
         };
         (auth, settings, peer, seed)
+    }
+
+    fn source_fixture(install: &Path, offer: &Offer, executable: &[u8]) -> Result<PathBuf> {
+        use fuzukue_server_protocol::{signed_update, update::FEED_SOURCE_FILE};
+        use serde_json::json;
+
+        let picked = offer.verify()?;
+        let revision = &picked.head.revision;
+        let executable_path = install.join("versions").join(revision).join("client").join(CLIENT_EXE);
+        let feed = install.join("signed-feed");
+        let head_dir = feed.join("channels").join(&offer.channel);
+        let release_dir = feed.join("releases").join(revision);
+        fs::create_dir_all(executable_path.parent().unwrap())?;
+        fs::create_dir_all(&head_dir)?;
+        fs::create_dir_all(&release_dir)?;
+        fs::write(&executable_path, executable)?;
+        fs::write(head_dir.join("manifest.json"), STANDARD.decode(&offer.signed_head)?)?;
+        fs::write(release_dir.join("manifest.json"), STANDARD.decode(&offer.manifest)?)?;
+        fs::write(install.join(FEED_SOURCE_FILE), feed.to_string_lossy().as_bytes())?;
+        fs::write(install.join("trusted-public-key"), offer.update_public)?;
+        let version = json!({
+            "revision": revision,
+            "digest": picked.head.manifest_sha256,
+            "protocol": picked.release.protocol,
+        });
+        fs::write(install.join("state.json"), serde_json::to_vec(&json!({
+            "schema": signed_update::SCHEMA,
+            "channel": offer.channel,
+            "sequence": picked.head.sequence,
+            "channel_revision": revision,
+            "channel_digest": picked.head.manifest_sha256,
+            "current": { "client": version, "server": version, "toryo": version },
+        }))?)?;
+        Ok(executable_path)
+    }
+
+    #[tokio::test]
+    async fn selected_native_installation_supplies_its_own_signed_package() -> Result<()> {
+        use crate::enrollment_receiver::enrollment_tests::signed_fixture;
+
+        let home = tempfile::tempdir()?;
+        use fuzukue_server_protocol::update::LOCAL_FEED_DIR;
+
+        let first = home.path().join("first-install");
+        let second = home.path().join("second-install");
+        let (first_offer, first_exe, _, _) = signed_fixture([3; 16], 1, "dogfood", 12);
+        let (second_offer, second_exe, _, _) = signed_fixture([4; 16], 1, "dogfood", 13);
+        let first_exe_path = source_fixture(&first, &first_offer, &first_exe)?;
+        let second_exe_path = source_fixture(&second, &second_offer, &second_exe)?;
+        for (install, port) in [(&first, 49964), (&second, 49965)] {
+            let root = install.join("remote-enrollment");
+            fs::create_dir(&root)?;
+            let endpoint = SocketAddr::new("100.65.2.1".parse()?, port);
+            let host = Host { node: "test-HNO3".into(), endpoint };
+            fs::write(root.join(SERVER_FILE), serde_json::to_vec(&host)?)?;
+            assert_eq!(native_enrollment_root(install), root);
+            assert_eq!(configured_endpoint(&root)?, Some(endpoint));
+        }
+        let shared_head = home.path().join(LOCAL_FEED_DIR).join("channels/dogfood");
+        fs::create_dir_all(&shared_head)?;
+        fs::write(shared_head.join("manifest.json"), STANDARD.decode(&first_offer.signed_head)?)?;
+
+        for (install, executable_path, offer, expected_executable) in [
+            (&first, &first_exe_path, &first_offer, &first_exe),
+            (&second, &second_exe_path, &second_offer, &second_exe),
+        ] {
+            let source = PackageSource::native(install, executable_path)?;
+            assert_eq!(source.channel, offer.channel);
+            assert_eq!(source.update_key, install.join("trusted-public-key"));
+            assert_eq!(source.feed, install.join("signed-feed"));
+            let release = source.read()?;
+            assert_eq!(STANDARD.encode(&release.metadata.channel), offer.signed_head);
+            let stage = tempfile::tempdir()?;
+            stage_client(&source, &release, offer, stage.path()).await?;
+            assert_eq!(fs::read(stage.path().join(CLIENT_EXE))?, *expected_executable);
+        }
+
+        assert!(PackageSource::native(&first, &second_exe_path).is_err());
+        let source = PackageSource::native(&second, &second_exe_path)?;
+        let release = source.read()?;
+        fs::write(&second_exe_path, &first_exe)?;
+        let stage = tempfile::tempdir()?;
+        assert!(stage_client(&source, &release, &second_offer, stage.path()).await.is_err());
+        Ok(())
     }
 
     #[test]
@@ -909,6 +1158,10 @@ mod tests {
         assert!(verify(&settings, nonce, [3; 32]).is_err());
         let mut other = settings.clone();
         other.endpoint.set_port(other.endpoint.port() + 1);
+        assert!(verify(&other, nonce, binding).is_err());
+        let mut other = settings.clone();
+        let receiver = other.receiver.as_mut().unwrap();
+        receiver.set_port(receiver.port() + 1);
         assert!(verify(&other, nonce, binding).is_err());
     }
 }
