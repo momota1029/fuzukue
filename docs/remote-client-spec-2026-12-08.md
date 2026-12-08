@@ -60,8 +60,8 @@ Windows PC「ZnO」から、同じ tailnet 上の Windows ホストで動く fuz
 - 接続時に protocol の対応範囲と更新機能を確認する。互換なら通常動作、互換外なら通常操作を止め、理由と必要な更新を表示する。更新用の最小プロトコルが互換で認証済みの場合はクライアント更新を可能にし、そうでなければ検証済み初期アーカイブによる手動復旧を案内する。サーバーだけが古い場合はホスト側更新を案内し、ZnO から server を更新しない。
 - 通常接続の互換判定は現行 handshake の `protocol_min`/`protocol_max` 範囲と capability を使い、両端の範囲に共通 version がなければ操作を fail closed する。client-update 用 protocol の互換性は通常操作の互換性と別に判定し、その更新経路が使えない場合に通常接続へ誤ってフォールバックしない。受け入れでは重なる範囲、境界値、非重複範囲、未知 capability を記録する。
 - 役割と配置を固定する。HNO3 の Windows 側が fuzukue-server と tailnet listener を持ち、HNO3 の WSL が Toryo のビルド／署名 worker と dogfood feed の鍵を持つ。ZnO は Windows の client-only 配置とし、server、Toryo worker、署名秘密鍵を置かない。self-release README にある Windows/WSL 両 worker の一般運用と WSL dogfood key の記載を、この分離の根拠とする。
-- ZnO の初回 client EXE は、期待 SHA-256 fingerprint を HNO3 から信頼できる別経路で受け取り、ZnO で展開した EXE の SHA-256 と目視比較してから初回起動する。不一致なら起動・登録・秘密情報入力をせず停止する。配布アーカイブ自身の署名検証と EXE fingerprint の比較は別々に記録し、片方で他方を代替しない。
-- enrollment 方式は未決とする。一回限りコード案と passkey 案を並列に提示し、peer identity/login との結び付け、再送・失効、秘密情報の保管、失敗時の拒否を満たす設計を比較する。採用方式が決まるまで pairing code や bearer 発行を確定要件にしない。
+- ZnO の初回 client EXE と更新署名の公開鍵／channel pin、server TLS pin、端末専用秘密鍵は §4 の HNO3→ZnO tailnet 認証済み配送で一体として受け取る。HNO3 の tailnet identity を信頼の起点とし、fingerprint の目視比較は行わない。受信物の完全性と対象を確認し、不一致なら起動・登録せず停止する。
+- enrollment は §4 の端末専用鍵ファイル方式とする。接続ごとに秘密鍵の所持を証明し、peer identity／login との結び付けと失効を必須とする。
 - 更新検証の受け入れでは、同一の署名済み更新 fixture と固定済み公開鍵を Windows client と WSL 上の検証手順の双方に与え、有効な Ed25519 署名・release/channel 結合・protocol 範囲・OS/architecture・サイズ/hash が両方で受理されること、署名改ざん・鍵違い・対象違い・protocol 非互換が両方で拒否されることを記録する。検証結果には fixture と公開鍵 fingerprint、artifact hash、OS/tool version、終了状態を含め、秘密鍵は ZnO に置かない。
 
 ### 未決
@@ -76,16 +76,16 @@ Windows PC「ZnO」から、同じ tailnet 上の Windows ホストで動く fuz
 - [自己更新 installer](../scripts/install-self-update-windows.ps1) は `remote-client/windows-x64.zip` が存在しない場合、client EXE と署名付き更新の初期状態をまとめる（236–260 行）。これは更新用の初期化であり peer 認証の enrollment ではない。既存ファイルを再生成せず、ZnO 固有の鍵、接続先、自動転送、配置、起動を提供しない。[運用説明](../tools/self-release/README.md) も別 PC での展開と起動を要求する。既存 archive が standalone 単一 EXE、初回の真正性検証、自動配置を満たすと仮定しない。
 - [client 接続処理](../crates/fuzukue/src/conn.rs) は Remote URL と任意 bearer を使えるが、鍵による所持証明ではない。[server listener](../crates/fuzukue-server/src/service.rs) は Tailscale アドレスへ bind を再試行する一方、accept 時の peer を破棄し通常処理へ渡す。現行 v2 の remote 認証は未実装である。Windows の [autostart script](../scripts/remote-operation/install-autostart.ps1) は HNO3 側の server 用で ZnO の client 受信・起動ではない。既存の signed update push は接続後の更新に再利用でき、未導入機への初回配送ではない。
 - 既存の [tailnet 配布](../crates/fuzukue/src/tailnet.rs) は peer の online 状態を見て送信を試み、まず既存配布 API に notify し、404 の場合は client バイナリと Remote URL を入れた settings.toml を `tailscale file cp` で送る。[配布 UI](../crates/fuzukue/src/distribution.rs) は online peer の保留 job を試し成功時に除去する。この経路に秘密鍵・所持証明・受信後の安全な配置や初回起動は実装されていない。Taildrop の送信成功はインストールや接続成功を意味しない。
-- この checkout の確認だけでは ZnO での自動ファイル受信、リモート実行、ログオン時 client 起動を確認できない。Tailscale の接続性自体は転送先への配置・実行権限や受信側の常駐処理を作らない。実機で利用可能な配送機構とその権限を確認するまで、自動導入は未達である。
+- ZnO は現在オフラインであり、既存の受信・リモート実行経路とログオン時 client 起動の実機確認は保留中である。Taildrop はファイルを届けるが実行しない。Tailscale SSH server は Windows では利用できない。ZnO に既存の remote-exec 経路が見つからない限り、最初の配送物を受信して起動するために利用者による ZnO 上での一回の初回起動を見込む。その後は自動で処理する。
 
 ### 決定: provisioning と初回起動
 
 1. HNO3 管理者は ZnO の安定した Tailscale device identity、許可 login、送信先、HNO3 endpoint を信頼済み管理経路で確認し、ACL/grants を設定する。実 peer を whois で得られない構成や認証未実装の server は remote listener を開かない。
 2. HNO3 のローカル管理操作で OS の暗号学的乱数から ZnO 専用 Ed25519 鍵対を新規生成する。公開鍵、鍵 ID、ZnO device identity、login、状態、作成日時を原子的に登録し、公開鍵だけを server の認可 DB に保存する。状態は配送待ちから、有効な所持証明の確認後に登録済みとする。配送待ちも当該 peer と鍵の認証に限り許可する。秘密鍵は制限付き一時保管に限り、ログ・引数・環境変数・通常の feed・共有 archive に入れない。
-3. HNO3 は standalone Windows client EXE、ZnO 専用秘密鍵、endpoint、鍵 ID、server TLS 公開鍵 pin、更新署名の信頼鍵／必要な初期状態を対象端末向け bootstrap として用意する。リリース署名鍵と端末認証鍵は別物とする。受信側が事前に信頼した検証鍵で配送物の署名・対象・EXE hash を検証し、検証前に実行しない。既存の [Windows EXE 仕様](windows-exe-launcher-spec-2026-12-08.md) の初回 fingerprint 目視照合は、自動化に必要な事前信頼がまだ実証されていないため引き続き必須であり、この手順と整合する自動 trust bootstrap の実装が別途必要。
-4. 配送には Tailscale 経由で ZnO の既存の認証済み受信サービスへ送る方式を採用する。例えば、両端で事前設定・検証済みの SSH/SFTP と固定 host key を使い、ZnO の対象 Windows ユーザー専用の受信場所に送る。これは候補であり、ZnO に SSH/SFTP、受信者の権限、host key pin、HNO3→ZnO の別途最小 ACL が存在することは未確認。Tailscale 暗号化に加え受信者認証を必須とし、別 peer や共有領域に秘密鍵を送らない。受信サービスと verifier の事前導入なしにゼロタッチ配送は成立しない。
-5. ZnO の事前信頼されたユーザー単位 receiver／installer が受信完了を原子的に検出し、対象・署名・hash と server pin を検証する。秘密鍵を直ちに同じユーザーの DPAPI で暗号化し、例えば `%LOCALAPPDATA%\\Fuzukue\\credentials\\<server-id>\\<key-id>.bin` に制限 ACL で一時ファイルから原子的に保存する。平文 staging の ACL を制限し、成功・失敗時に消去し、平文を長期保管しない。DPAPI 保存に失敗したら接続も完了通知もせず安全に停止する。EXE と remote 設定も専用場所へ原子的に配置し、server／Toryo を起動しない。
-6. receiver はインストール済み EXE をその Windows ユーザーとして一度起動し、client は保存済み remote 設定と資格情報で自動接続する。ログオン後の継続起動が必要なら同ユーザーの Startup shortcut または scheduled task を installer が登録する。既存 server 用 autostart を流用した実装はない。ZnO がオフラインなら受信側の可用性回復後に配送を再試行する。
+3. HNO3 は standalone Windows client EXE、ZnO 専用秘密鍵、endpoint、鍵 ID、server TLS 公開鍵 pin、更新署名公開鍵／channel pin と必要な初期状態を一体の対象端末向け bootstrap として用意する。リリース署名鍵と端末認証鍵は別物とする。信頼の起点は Tailscale の node identity であり、HNO3 は tailnet 接続の ZnO identity を配送先として認証し、ZnO は同じ接続の HNO3 identity を送信元として認証する（例えば WhoIs／node key を使用）。この認証により HNO3 から届いた pin を信頼し、fingerprint の目視比較は行わない。identity を確認できない場合は配送・受理を停止する。
+4. 配送経路は両端が tailnet 接続上の相手 node identity を認証できるものとし、HNO3→ZnO の通信に必要な別途最小 ACL と対象 Windows ユーザーの受信権限を実機で確定する。別 peer や共有領域に秘密鍵を送らない。受信・初回起動を担う既存経路が ZnO にあるかは未確認であり、なければ利用者が一度起動する。Taildrop によるファイル配達だけでは自動実行や送信元認証済みの受理は成立しない。
+5. ZnO のユーザー単位 receiver／installer は tailnet 接続で HNO3 の node identity を認証して配送物を受理し、受信完了を原子的に検出して対象と完全性を確認する。配送された更新署名鍵／channel と server TLS 公開鍵を pin する。秘密鍵を直ちに同じユーザーの DPAPI で暗号化し、例えば `%LOCALAPPDATA%\\Fuzukue\\credentials\\<server-id>\\<key-id>.bin` に制限 ACL で一時ファイルから原子的に保存する。平文 staging の ACL を制限し、成功・失敗時に消去し、平文を長期保管しない。DPAPI 保存に失敗したら接続も完了通知もせず安全に停止する。EXE と remote 設定も専用場所へ原子的に配置し、server／Toryo を起動しない。
+6. 初回の受信・起動は既存 remote-exec 経路がなければ利用者が ZnO で一度行う。その後 receiver／installer はインストール済み EXE をその Windows ユーザーとして起動し、client は保存済み remote 設定と資格情報で自動接続する。ログオン後の継続起動が必要なら同ユーザーの Startup shortcut または scheduled task を installer が登録する。既存 server 用 autostart を流用した実装はない。ZnO がオフラインなら受信側の可用性回復後に配送を再試行する。
 7. ZnO は鍵ファイルの永続化後に配送 ID と公開鍵 fingerprint だけを返し、HNO3 はそれを照合する。HNO3 は保存確認と最初の認証成功後に staging の秘密鍵を消去する。途中で結果が不明なら同じ配送 ID で状態を照会し、重複配送は上書きや再登録を起こさない。秘密鍵の残存や漏えいが疑われれば当該鍵を失効し、新規鍵で再開する。安全な消去はストレージの性質に依存するため、可能なら暗号化一時保管を用いる。
 
 ### 接続時の認証、再試行、失効
@@ -97,10 +97,10 @@ Windows PC「ZnO」から、同じ tailnet 上の Windows ホストで動く fuz
 
 ### アプリ層の受け入れ試験と未解決事項
 
-- 登録済み ZnO: 実 peer と whois の device/login が一致し、所持証明後に HTTP、WebSocket、更新 metadata と artifact が成功する。再起動と通信断から自動復帰する。秘密鍵がネットワークやログに出ないこと、保存先の ACL と DPAPI を確認する。
+- 登録済み ZnO: 実 peer と whois の device/login が一致し、所持証明後に HTTP、WebSocket、更新 metadata と artifact が成功する。再起動と通信断から自動復帰する。接続認証時に秘密鍵自体が送信されず、ログに出ないこと、保存先の ACL と DPAPI を確認する。
 - 未登録 peer: ACL で落ちる場合はネットワーク層の証跡に限る。隔離した試験環境でアプリまで到達させ、許可 login でも未登録 device・未知鍵・他 peer の鍵は HTTP／WebSocket／更新を拒否し、機密データを返さないことを別途確認する。偽 IP ヘッダー、whois 障害、署名不正、nonce 再利用・同時使用、server pin 不一致も試す。
 - 失効済み ZnO: 新規要求・再接続・保存済み session を拒否し、既存 WebSocket と転送を終了する。再登録後は新鍵だけ成功し旧鍵と旧配送物は拒否する。
-- 実装前に receiver の存在・起動・認証・対象ユーザーと Tailscale 上の転送 ACL、server TLS と pin 配布、署名検証器の独立した信頼、Windows／WSL の実 peer 保持を実機で確定する。receiver、DPAPI 書込み、鍵管理、challenge/session、全経路の認可と失効、初回設定・client 自動起動は現行実装の不足であり、これらの試験はまだ実施されていない。
+- 実装前に ZnO の既存 remote-exec／receiver の存在・起動・対象ユーザー、配送時の両端の tailnet node identity 認証と転送 ACL、server TLS と pin 配布、Windows／WSL の実 peer 保持を実機で確定する。receiver、DPAPI 書込み、鍵管理、challenge/session、全経路の認可と失効、初回設定・client 自動起動は現行実装の不足であり、これらの試験はまだ実施されていない。
 
 ## 5. 実装順序と受け入れ基準
 
