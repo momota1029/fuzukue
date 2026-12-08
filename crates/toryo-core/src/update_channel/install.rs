@@ -1022,39 +1022,118 @@ mod tests {
     }
 
     #[test]
-    fn durable_journal_positions_resume_without_losing_the_high_water_mark() -> Result<()> {
-        for next in 0..=ORDER.len() {
-            let fixture = RollbackFixture::new()?;
-            let mut state = load(&fixture.root)?;
-            let before = state.current.clone();
-            let mut target = before.clone();
-            for version in target.values_mut() {
-                version.revision = HELD.into();
-                version.digest = state.channel_digest.clone();
+    fn journal_interrupt_child() -> Result<()> {
+        let Some(root) = std::env::var_os("FUZUKUE_TEST_JOURNAL_ROOT") else {
+            return Ok(());
+        };
+        let root = Path::new(&root);
+        let cut = std::env::var("FUZUKUE_TEST_JOURNAL_INDEX")?.parse()?;
+        let after_commit = std::env::var("FUZUKUE_TEST_JOURNAL_AFTER")?.parse()?;
+        state_write_interrupt::CUT.set(Some((cut, after_commit)));
+        match std::env::var("FUZUKUE_TEST_JOURNAL_OPERATION")?.as_str() {
+            "apply" => apply(root, &root.with_file_name("feed"), CHANNEL, None),
+            "revert" => revert(root, None),
+            _ => bail!("unknown journal test operation"),
+        }
+    }
+
+    #[test]
+    fn journal_resumes_after_process_exit_at_every_apply_and_revert_write() -> Result<()> {
+        let writes = ORDER.len() + 2;
+        let previous_toryo = std::env::var_os("FUZUKUE_STAGE1_PREVIOUS_TORYO")
+            .filter(|_| std::env::var_os("FUZUKUE_STAGE1_WINDOWS_INTEROP").is_none());
+        for operation in ["apply", "revert"] {
+            for cut in 0..writes {
+                for after_commit in [false, true] {
+                    let fixture = RollbackFixture::new()?;
+                    fixture.offer(HELD, 5, true)?;
+                    let is_apply = operation == "apply";
+                    if !is_apply {
+                        fixture.apply_from_supervisor(5)?;
+                    }
+                    let initial = load(&fixture.root)?;
+                    let output = Command::new(std::env::current_exe()?)
+                        .args([
+                            "--exact",
+                            "update_channel::install::tests::journal_interrupt_child",
+                        ])
+                        .env("FUZUKUE_TEST_JOURNAL_ROOT", &fixture.root)
+                        .env("FUZUKUE_TEST_JOURNAL_OPERATION", operation)
+                        .env("FUZUKUE_TEST_JOURNAL_INDEX", cut.to_string())
+                        .env("FUZUKUE_TEST_JOURNAL_AFTER", after_commit.to_string())
+                        .env("FUZUKUE_UPDATE_EXPECT_SEQUENCE", "5")
+                        .output()?;
+                    assert_eq!(
+                        output.status.code(),
+                        Some(state_write_interrupt::EXIT_CODE),
+                        "{operation} write {cut} after_commit={after_commit}: {} {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+
+                    let interrupted = load(&fixture.root)?;
+                    if let Some(previous_toryo) = &previous_toryo {
+                        let status = Command::new(previous_toryo)
+                            .args(["update", "status"])
+                            .arg(&fixture.root)
+                            .output()?;
+                        assert!(
+                            status.status.success(),
+                            "{operation} write {cut} after_commit={after_commit}: {status:?}"
+                        );
+                        let status: Status = serde_json::from_slice(&status.stdout)?;
+                        assert_eq!(status.sequence, interrupted.sequence);
+                    }
+                    let committed = cut + usize::from(after_commit);
+                    if committed == 0 {
+                        assert_eq!(
+                            serde_json::to_value(&interrupted)?,
+                            serde_json::to_value(&initial)?
+                        );
+                    } else if committed < writes {
+                        assert_eq!(interrupted.sequence, 5);
+                        let journal = interrupted.transaction.as_ref().unwrap();
+                        assert_eq!(journal.next, committed - 1);
+                        for (index, role) in journal.order.iter().enumerate() {
+                            let versions = if index < journal.next {
+                                &journal.target
+                            } else {
+                                &journal.before
+                            };
+                            assert_eq!(interrupted.current[role], versions[role]);
+                        }
+                    } else {
+                        assert!(interrupted.transaction.is_none());
+                    }
+
+                    if is_apply {
+                        fixture.apply_from_supervisor(5)?;
+                    } else {
+                        revert(&fixture.root, None)?;
+                    }
+                    let recovered = load(&fixture.root)?;
+                    assert_eq!(recovered.sequence, 5);
+                    assert_eq!(recovered.channel_revision, HELD);
+                    assert!(recovered.transaction.is_none());
+                    assert!(recovered.failure.is_none());
+                    assert_eq!(recovered.held.as_deref(), (!is_apply).then_some(HELD));
+                    assert!(recovered
+                        .current
+                        .values()
+                        .all(|v| v.revision == if is_apply { HELD } else { PRIOR }));
+                    if is_apply {
+                        assert!(recovered
+                            .previous
+                            .unwrap()
+                            .values()
+                            .all(|v| v.revision == PRIOR));
+                    } else {
+                        assert!(recovered.previous.is_none());
+                    }
+                    assert!(fixture.root.join("versions").join(PRIOR).is_dir());
+                    assert!(fixture.root.join("versions").join(HELD).is_dir());
+                }
             }
-            for role in ORDER.iter().take(next) {
-                state.current.insert(*role, target[role].clone());
-            }
-            state.sequence = 6;
-            state.transaction = Some(Transaction {
-                kind: Change::Apply,
-                order: ORDER.to_vec(),
-                next,
-                before,
-                target,
-            });
-            write_json(&state_path(&fixture.root), &state)?;
-            let mut reloaded = load(&fixture.root)?;
-            finish(&fixture.root, &mut reloaded)?;
-            let recovered = load(&fixture.root)?;
-            assert_eq!(recovered.sequence, 6);
-            assert!(recovered.transaction.is_none());
-            assert!(recovered.current.values().all(|v| v.revision == HELD));
-            assert!(recovered
-                .previous
-                .unwrap()
-                .values()
-                .all(|v| v.revision == PRIOR));
         }
         Ok(())
     }

@@ -6,6 +6,8 @@ use crate::update_channel::{
 };
 use fuzukue_server_protocol::update::Phase;
 
+mod windows_updater_compat;
+
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -111,21 +113,31 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
             let temp = tempfile::tempdir().unwrap();
             let script = temp.path().join(WINDOWS_LAUNCHER);
             fs::write(&script, "exit 0").unwrap();
-            package.windows_launcher = Some(package_file(
-                fs::File::open(&script).unwrap(),
-                &script,
-                &windows,
-                WINDOWS_X64,
-                Role::Server,
-                WINDOWS_LAUNCHER.into(),
-            ).unwrap());
+            package.windows_launcher = Some(
+                package_file(
+                    fs::File::open(&script).unwrap(),
+                    &script,
+                    &windows,
+                    WINDOWS_X64,
+                    Role::Server,
+                    WINDOWS_LAUNCHER.into(),
+                )
+                .unwrap(),
+            );
             for name in ["fuzukue-launcher.exe", "fuzukue.ico"] {
                 let file = temp.path().join(name);
                 fs::write(&file, name).unwrap();
-                package.windows_enrollment.push(package_file(
-                    fs::File::open(&file).unwrap(), &file, &windows,
-                    WINDOWS_X64, Role::Server, name.into(),
-                ).unwrap());
+                package.windows_enrollment.push(
+                    package_file(
+                        fs::File::open(&file).unwrap(),
+                        &file,
+                        &windows,
+                        WINDOWS_X64,
+                        Role::Server,
+                        name.into(),
+                    )
+                    .unwrap(),
+                );
             }
             write_json(&path, &package).unwrap();
         }
@@ -139,7 +151,10 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
             for root in [&install_root, &apps_root, &worker_root, &client_root] {
                 install::init(root, &feed, &public, "dogfood").unwrap();
                 assert_eq!(
-                    fs::read_to_string(root.join(fuzukue_server_protocol::update::FEED_SOURCE_FILE)).unwrap(),
+                    fs::read_to_string(
+                        root.join(fuzukue_server_protocol::update::FEED_SOURCE_FILE)
+                    )
+                    .unwrap(),
                     feed.to_str().unwrap(),
                 );
             }
@@ -162,8 +177,11 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
         max: 4,
     };
     let retained = install::protocol(&worker_root, Role::Toryo).unwrap();
-    let worker_lease = fs::File::options().read(true).write(true)
-        .open(worker_root.join("installation.lock")).unwrap();
+    let worker_lease = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(worker_root.join("installation.lock"))
+        .unwrap();
     worker_lease.lock_shared().unwrap();
     assert!(install::check(&worker_root, &feed, "dogfood").unwrap());
     assert_eq!(install::status(&worker_root).unwrap().sequence, 1);
@@ -173,20 +191,42 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     let status = install::status(&apps_root).unwrap();
     assert_eq!(status.sequence, 2);
     for component in &status.components {
-        assert_eq!(&component.current, if component.name == "toryo" { &old } else { &new });
+        assert_eq!(
+            &component.current,
+            if component.name == "toryo" {
+                &old
+            } else {
+                &new
+            }
+        );
         assert_eq!(component.previous.as_ref(), Some(&old));
     }
     install::revert_apps(&apps_root, &[retained, retained]).unwrap();
     install::apply_apps(&apps_root, &feed, "dogfood", &[retained]).unwrap();
     assert_eq!(install::status(&apps_root).unwrap().phase, Phase::Reverted);
-    assert!(install::status(&apps_root).unwrap().components.iter().all(|c| c.current == old));
+    assert!(install::status(&apps_root)
+        .unwrap()
+        .components
+        .iter()
+        .all(|c| c.current == old));
     let server = install::protocol(&install_root, Role::Server).unwrap();
     install::apply_client(&client_root, &feed, "dogfood", server).unwrap();
     for component in &install::status(&client_root).unwrap().components {
-        assert_eq!(&component.current, if component.name == "client" { &new } else { &old });
+        assert_eq!(
+            &component.current,
+            if component.name == "client" {
+                &new
+            } else {
+                &old
+            }
+        );
     }
     install::revert_client(&client_root, server).unwrap();
-    assert!(install::status(&client_root).unwrap().components.iter().all(|c| c.current == old));
+    assert!(install::status(&client_root)
+        .unwrap()
+        .components
+        .iter()
+        .all(|c| c.current == old));
 
     let incompatible = Some((Role::Toryo, remote));
     assert!(install::apply(&install_root, &feed, "dogfood", incompatible).is_err());
@@ -206,7 +246,11 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     assert!(install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).is_err());
     assert!(!installed_launcher.exists());
     fs::write(&launcher_path, "exit 0").unwrap();
-    let icon = release.windows_enrollment.iter().find(|a| a.file == "fuzukue.ico").unwrap();
+    let icon = release
+        .windows_enrollment
+        .iter()
+        .find(|a| a.file == "fuzukue.ico")
+        .unwrap();
     let icon_path = icon.path(&feed.join(&relative));
     fs::write(&icon_path, "tampered").unwrap();
     assert!(install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).is_err());
@@ -224,7 +268,10 @@ fn update_channel_publishes_verifies_switches_and_holds_after_revert() {
     install_release(&windows_install, &release, &feed, &relative, WINDOWS_X64).unwrap();
     assert_eq!(fs::read_to_string(&installed_launcher).unwrap(), "exit 0");
     for artifact in &release.windows_enrollment {
-        assert_eq!(fs::read_to_string(installed_launcher.parent().unwrap().join(&artifact.file)).unwrap(), artifact.file);
+        assert_eq!(
+            fs::read_to_string(installed_launcher.parent().unwrap().join(&artifact.file)).unwrap(),
+            artifact.file
+        );
     }
 
     let platform = Platform::native().unwrap();
@@ -290,9 +337,27 @@ fn update_channel_self_build_retries_a_signed_revision_at_the_same_sequence() {
     fixture(&windows, &first, protocol, WINDOWS_X64);
     let other_feed = root.join("other-feed");
     // Existing enrollments start with a single signed feed.
-    publish_packages(&repo, &[&feed], &linux, &windows, "dogfood", None, &private, Some(&first)).unwrap();
+    publish_packages(
+        &repo,
+        &[&feed],
+        &linux,
+        &windows,
+        "dogfood",
+        None,
+        &private,
+        Some(&first),
+    )
+    .unwrap();
     let publish = |revision| {
-        publish_self(&repo, [&feed, &other_feed], &linux, &windows, "dogfood", revision, &private)
+        publish_self(
+            &repo,
+            [&feed, &other_feed],
+            &linux,
+            &windows,
+            "dogfood",
+            revision,
+            &private,
+        )
     };
     assert_eq!(publish(&first).unwrap(), 1);
     assert_eq!(publish(&first).unwrap(), 1);
@@ -309,13 +374,15 @@ fn update_channel_self_build_retries_a_signed_revision_at_the_same_sequence() {
     let incomplete = other_feed.join("releases").join(&second);
     fs::create_dir(&incomplete).unwrap();
     assert!(publish(&second).is_err());
-    assert_eq!(fs::read(channel_path(&feed, "dogfood").unwrap()).unwrap(), first_head);
+    assert_eq!(
+        fs::read(channel_path(&feed, "dogfood").unwrap()).unwrap(),
+        first_head
+    );
     assert_eq!(fs::read(&other_head).unwrap(), first_head);
     fs::remove_dir(incomplete).unwrap();
     #[cfg(unix)]
-    let readers = [&feed, &other_feed].map(|root| {
-        fs::File::open(channel_path(root, "dogfood").unwrap()).unwrap()
-    });
+    let readers = [&feed, &other_feed]
+        .map(|root| fs::File::open(channel_path(root, "dogfood").unwrap()).unwrap());
     assert_eq!(publish(&second).unwrap(), 2);
     #[cfg(unix)]
     for mut reader in readers {
@@ -347,14 +414,20 @@ fn update_channel_self_build_retries_a_signed_revision_at_the_same_sequence() {
     assert_eq!(publish(&third).unwrap(), 3);
     install::apply(&install, &other_feed, "dogfood", None).unwrap();
     let versions = install.join("versions");
-    let mut retained: Vec<_> = fs::read_dir(&versions).unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    let mut retained: Vec<_> = fs::read_dir(&versions)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
     retained.sort();
     let mut expected = [second.clone(), third];
     expected.sort();
     assert_eq!(retained, expected);
     install::revert(&install, None).unwrap();
-    assert!(install::status(&install).unwrap().components.iter().all(|role| role.current == second));
+    assert!(install::status(&install)
+        .unwrap()
+        .components
+        .iter()
+        .all(|role| role.current == second));
 }
 
 #[cfg(target_os = "linux")]
@@ -366,7 +439,11 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let temp = std::env::temp_dir();
     let sandbox = if temp.to_string_lossy().contains('%') {
         let executable = std::env::current_exe()?;
-        tempfile::tempdir_in(executable.parent().context("Missing Cargo test directory")?)?
+        tempfile::tempdir_in(
+            executable
+                .parent()
+                .context("Missing Cargo test directory")?,
+        )?
     } else {
         tempfile::tempdir_in(temp)?
     };
@@ -396,18 +473,33 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let protocol = git_protocol(&repo, &revision)?;
     fixture(&linux, &revision, protocol, LINUX_X64);
     fixture(&windows, &revision, protocol, WINDOWS_X64);
-    publish_packages(&repo, &[&shared_feed], &linux, &windows, "dogfood", None, &private, Some(&revision))?;
+    publish_packages(
+        &repo,
+        &[&shared_feed],
+        &linux,
+        &windows,
+        "dogfood",
+        None,
+        &private,
+        Some(&revision),
+    )?;
     install::init(&install, &shared_feed, &public, "dogfood")?;
     let original_state = fs::read(install.join("state.json"))?;
-    assert_eq!(crate::update_channel::installed_feed(&install, "dogfood"), shared_feed);
+    assert_eq!(
+        crate::update_channel::installed_feed(&install, "dogfood"),
+        shared_feed
+    );
 
     fs::create_dir_all(&enrollment)?;
     let config = enrollment.join("dogfood.toml");
-    fs::write(&config, toml::to_string(&serde_json::json!({
-        "repository": repo, "feed": shared_feed, "signing_key": private,
-        "build_management": state.join("release-work"),
-        "windows_root": windows_root, "wsl_state": state, "channel": "dogfood",
-    }))?)?;
+    fs::write(
+        &config,
+        toml::to_string(&serde_json::json!({
+            "repository": repo, "feed": shared_feed, "signing_key": private,
+            "build_management": state.join("release-work"),
+            "windows_root": windows_root, "wsl_state": state, "channel": "dogfood",
+        }))?,
+    )?;
     fs::write(enrollment.join("enrolled-ref"), "refs/heads/dev/v11\n")?;
     fs::write(enrollment.join("bootstrap-revision"), &revision)?;
     // The fixture already has a bootstrap. No cross-platform build is needed to
@@ -428,7 +520,10 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let scripts = repo.join("scripts");
     fs::create_dir(&scripts)?;
     let setup = scripts.join("setup-self-update-wsl.sh");
-    fs::write(&setup, include_bytes!("../../../scripts/setup-self-update-wsl.sh"))?;
+    fs::write(
+        &setup,
+        include_bytes!("../../../scripts/setup-self-update-wsl.sh"),
+    )?;
     let launcher = include_bytes!("../../../scripts/dogfood-wsl.sh");
     let launcher_path = scripts.join("dogfood-wsl.sh");
     fs::write(&launcher_path, launcher)?;
@@ -461,7 +556,10 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let env_feed = env_feed.to_str().unwrap();
     assert_eq!(resolve_feed(&[], Some(env_feed))?, env_feed);
     assert_eq!(
-        resolve_feed(&["--update-feed", override_feed.to_str().unwrap()], Some(env_feed))?,
+        resolve_feed(
+            &["--update-feed", override_feed.to_str().unwrap()],
+            Some(env_feed)
+        )?,
         override_feed.to_string_lossy(),
     );
     fs::remove_file(install.join("update-feed-source"))?;
@@ -475,25 +573,50 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let wslpath = bin.join("wslpath");
     fs::write(&wslpath, "#!/bin/sh\nprintf '%s\\n' \"$2\"\n")?;
     fs::set_permissions(wslpath, fs::Permissions::from_mode(0o700))?;
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())),
-    )?;
-    let prepared = Command::new("bash").env("PATH", path).arg(setup).arg("prepare")
-        .args([&repo, &state, &windows_root, &windows_repo]).arg("9876").output()?;
-    assert!(prepared.status.success(), "{}", String::from_utf8_lossy(&prepared.stderr));
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))?;
+    let prepared = Command::new("bash")
+        .env("PATH", path)
+        .arg(setup)
+        .arg("prepare")
+        .args([&repo, &state, &windows_root, &windows_repo])
+        .arg("9876")
+        .output()?;
+    assert!(
+        prepared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepared.stderr)
+    );
 
     let resolve_args = [
-        "resolve".into(), config.into_os_string(), revision.clone().into(),
+        "resolve".into(),
+        config.into_os_string(),
+        revision.clone().into(),
     ];
     super::super::run(&resolve_args)?;
     assert_eq!(git(&repo, &["symbolic-ref", "HEAD"]), "refs/heads/dev/v11");
     assert_eq!(fs::read(install.join("state.json"))?, original_state);
-    assert_eq!(fs::read(windows_root.join("trusted-public-key"))?, original_key);
+    assert_eq!(
+        fs::read(windows_root.join("trusted-public-key"))?,
+        original_key
+    );
     assert_eq!(fs::read(public)?, original_key);
-    assert_eq!(fs::read(state.join("update-bootstrap/dogfood-wsl.sh"))?, launcher);
+    assert_eq!(
+        fs::read(state.join("update-bootstrap/dogfood-wsl.sh"))?,
+        launcher
+    );
 
     assert_eq!(
-        publish_self(&repo, [&shared_feed, &local_feed], &linux, &windows, "dogfood", &revision, &private)?,
+        publish_self(
+            &repo,
+            [&shared_feed, &local_feed],
+            &linux,
+            &windows,
+            "dogfood",
+            &revision,
+            &private
+        )?,
         1,
     );
     let source = crate::update_channel::installed_feed(&install, "dogfood");
@@ -508,15 +631,24 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     fixture(&linux, &next, protocol, LINUX_X64);
     fixture(&windows, &next, protocol, WINDOWS_X64);
     assert_eq!(
-        publish_self(&repo, [&shared_feed, &local_feed], &linux, &windows, "dogfood", &next, &private)?,
+        publish_self(
+            &repo,
+            [&shared_feed, &local_feed],
+            &linux,
+            &windows,
+            "dogfood",
+            &next,
+            &private
+        )?,
         2,
     );
     assert!(install::check(&install, &source, "dogfood")?);
     install::apply(&install, &source, "dogfood", None)?;
     let status = install::status(&install)?;
     assert_eq!(status.sequence, 2);
-    assert!(status.components.iter().all(|role| {
-        role.current == next && role.previous.as_ref() == Some(&revision)
-    }));
+    assert!(status
+        .components
+        .iter()
+        .all(|role| { role.current == next && role.previous.as_ref() == Some(&revision) }));
     Ok(())
 }

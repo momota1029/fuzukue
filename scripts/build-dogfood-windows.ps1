@@ -36,6 +36,9 @@ try {
     if (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-launcher.rs' -PathType Leaf) {
         $executables += 'fuzukue-launcher.exe'
     }
+    if ($ChannelBuild -and (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-updater.rs' -PathType Leaf)) {
+        $executables += 'fuzukue-updater.exe'
+    }
     foreach ($name in $executables) {
         Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "release\$name") -Destination $bin
     }

@@ -39,7 +39,10 @@ try {
     }
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     & (Join-Path $Source 'scripts\build-dogfood-windows.ps1') -Root $root -Source $Source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
-    if (!$ReleaseTool) {
+    # Use the archived source's packager when it introduces the updater carrier.
+    # An orchestrator may still have passed an older release tool.
+    $updaterSource = Join-Path $Source 'crates\toryo-core\src\bin\fuzukue-updater.rs'
+    if (!$ReleaseTool -or (Test-Path -LiteralPath $updaterSource -PathType Leaf)) {
         & cargo.exe build --locked --offline --release --manifest-path (Join-Path $Source 'Cargo.toml') -p toryo-core --features developer-release --bin fuzukue-release
         if ($LASTEXITCODE -ne 0) { throw 'Cannot build the development release tool.' }
         $ReleaseTool = Join-Path $env:CARGO_TARGET_DIR 'release\fuzukue-release.exe'
@@ -80,7 +83,7 @@ try {
     # Older promoted snapshots predate the enrollment kit.
     $launcherSource = Join-Path $source 'crates\toryo-core\src\bin\fuzukue-launcher.rs'
     if (Test-Path -LiteralPath $launcherSource -PathType Leaf) {
-        $launcher = Join-Path $bin 'fuzukue-launcher.exe'
+        $launcher = Join-Path $package 'artifacts\server\windows-x64\fuzukue-launcher.exe'
         $bytes = [IO.File]::ReadAllBytes($launcher)
         if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {
             throw 'Packaged launcher is missing the Windows GUI subsystem.'
