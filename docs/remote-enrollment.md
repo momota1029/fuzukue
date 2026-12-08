@@ -4,7 +4,7 @@ HNO3 の Windows 側で `fuzukue-server` を動かす。WSL は更新フィー�
 
 ## 起動済みの Windows クライアントに端末鍵を送る
 
-受信する端末で通常の `fuzukue-client.exe` を開く。接続先入力欄に以下を入力し、「接続」を押す。別のウィンドウが同じ端末で受信中の場合は、そのウィンドウとは異なる空きポートを選ぶ。
+受信する端末で通常の `fuzukue-client.exe` を開く。接続先入力欄に以下を入力し、「接続」を押す。直前の接続先が自動で開く場合は、通常のクライアント EXE に `--choose-connection` を付けて起動する。別のウィンドウが同じ端末で受信中の場合は、そのウィンドウとは異なる空きポートを選ぶ。
 
 ```text
 receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN

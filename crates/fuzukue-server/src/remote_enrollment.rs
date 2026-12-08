@@ -61,14 +61,17 @@ impl Registry {
     fn initialize(&self) -> Result<()> {
         let db = Connection::open(self.0.join("devices.sqlite"))?;
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS devices (
+            "BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS devices (
                 id BLOB PRIMARY KEY, generation INTEGER NOT NULL UNIQUE,
                 node TEXT NOT NULL, login TEXT NOT NULL, settings TEXT NOT NULL,
                 receiver TEXT NOT NULL, created INTEGER NOT NULL,
                 acknowledged INTEGER NOT NULL DEFAULT 0, proved INTEGER NOT NULL DEFAULT 0,
                 revoked INTEGER NOT NULL DEFAULT 0
             );
-            CREATE UNIQUE INDEX IF NOT EXISTS live_node ON devices(node) WHERE revoked = 0;",
+            CREATE UNIQUE INDEX IF NOT EXISTS live_receiver ON devices(node, receiver) WHERE revoked = 0;
+            DROP INDEX IF EXISTS live_node;
+            COMMIT;",
         )?;
         Ok(())
     }
@@ -372,6 +375,21 @@ async fn initialize(root: PathBuf, host: Host) -> Result<()> {
     Ok(())
 }
 
+fn active_delivery(db: &Connection, peer: &Peer, receiver: SocketAddr) -> Result<Option<Id>> {
+    let row: Option<(Id, String)> = db.query_row(
+        "SELECT id,login FROM devices WHERE node = ?1 AND receiver = ?2 AND NOT revoked",
+        params![peer.node, receiver.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    match row {
+        Some((id, login)) => {
+            ensure!(login == peer.login, "Receiver belongs to a different Tailscale login");
+            Ok(Some(id))
+        }
+        None => Ok(None),
+    }
+}
+
 async fn register(
     root: PathBuf,
     peer: Peer,
@@ -387,15 +405,9 @@ async fn register(
     let host = load_host(&root)?;
     let auth = RemoteAuth::load(root.clone(), host.endpoint).await?;
     let registry = auth.registry;
+    registry.initialize()?;
     let db = registry.open()?;
-    let registered: Option<Id> = db
-        .query_row(
-            "SELECT id FROM devices WHERE node = ?1 AND NOT revoked",
-            [&peer.node],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = registered {
+    if let Some(id) = active_delivery(&db, &peer, receiver)? {
         ensure!(resume, "This device already has a live enrollment");
         let device = registry.find(id)?.context("Enrollment no longer exists")?;
         ensure!(
@@ -776,6 +788,33 @@ mod tests {
             attempts: Mutex::default(),
         };
         (auth, settings, peer, seed)
+    }
+
+    #[test]
+    fn live_receiver_migration_keeps_each_instances_key() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Registry(root.path().to_owned());
+        registry.initialize()?;
+        let db = registry.open()?;
+        db.execute_batch("DROP INDEX live_receiver; CREATE UNIQUE INDEX live_node ON devices(node) WHERE revoked=0")?;
+        let peer = Peer { node: "test-ZnO".into(), login: "zno@example.test".into() };
+        let first = "100.65.3.2:49975".parse()?;
+        let second = "100.65.3.2:49976".parse()?;
+        let insert = |id: u8, endpoint: SocketAddr| db.execute(
+            "INSERT INTO devices (id,generation,node,login,settings,receiver,created)
+             VALUES (?1,?2,?3,?4,'{}',?5,0)",
+            params![&[id;16][..], id, peer.node, peer.login, endpoint.to_string()],
+        );
+        insert(1, first)?;
+        registry.initialize()?;
+        insert(2, second)?;
+        registry.initialize()?;
+        assert_eq!(active_delivery(&db, &peer, first)?, Some([1; 16]));
+        assert_eq!(active_delivery(&db, &peer, second)?, Some([2; 16]));
+        assert!(insert(3, first).is_err());
+        let wrong_login = Peer { login: "other@example.test".into(), ..peer };
+        assert!(active_delivery(&db, &wrong_login, second).is_err());
+        Ok(())
     }
 
     async fn attempt(
