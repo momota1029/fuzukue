@@ -1,6 +1,9 @@
 //! Windows and WSL Toryo instances owned by the native server.
 
-use super::{runtime::new_id, NativeRuntime};
+use super::{
+    runtime::{new_id, worker_actor},
+    NativeRuntime,
+};
 use crate::windows::Job;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::signed_update::Role;
@@ -55,7 +58,7 @@ impl NativeWorkers {
         let windows_owner_key = root.join("owner-key");
         let mut windows = Command::new(runtime.executable(Role::Toryo, "toryo-server.exe"))
             .arg(&management)
-            .arg(windows_host)
+            .arg(worker_actor(runtime.root(), windows_host))
             .args(["--agent-owner", "--owner-key-file"])
             .arg(&windows_owner_key)
             .stdin(Stdio::null())
@@ -73,7 +76,8 @@ impl NativeWorkers {
         }
 
         let run = new_id()?;
-        let (mut command, wsl_bridge, wsl_user) = runtime.wsl_worker(&run, wsl_host)?;
+        let wsl_actor = worker_actor(runtime.root(), wsl_host);
+        let (mut command, wsl_bridge, wsl_user) = runtime.wsl_worker(&run, wsl_actor)?;
         let mut wsl = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

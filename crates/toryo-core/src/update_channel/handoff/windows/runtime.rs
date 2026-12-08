@@ -456,6 +456,16 @@ fn legacy_home(root: &Path) -> Option<&Path> {
     .then_some(parent)
 }
 
+pub(super) fn worker_actor<'a>(root: &Path, route_host: &'a str) -> &'a str {
+    if legacy_home(root).is_some() {
+        // The legacy supervisor used this owner on both hosts. The route host
+        // names identify server routes and were never workspace owners.
+        "fuzukue-dogfood"
+    } else {
+        route_host
+    }
+}
+
 pub(super) fn executable(root: &Path, cohort: &Cohort, role: Role, file: &str) -> PathBuf {
     root.join("versions")
         .join(&cohort[&role].revision)
@@ -569,4 +579,46 @@ pub(super) fn start_updater(
         return Err(error);
     }
     Ok(child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ActorId, Error, RunSettings, ToryoCore};
+
+    #[test]
+    fn legacy_native_workers_keep_access_to_existing_projects() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let installation = fixture.path().join("update-install");
+        fs::create_dir(&installation)?;
+        fs::write(fixture.path().join("self-update.json"), "{}")?;
+        let project = fixture.path().join("project");
+        fs::create_dir(&project)?;
+        ensure!(crate::git::read_command(&project)
+            .args(["init", "--quiet"])
+            .status()?
+            .success());
+        fs::write(project.join("legacy.txt"), "legacy workspace")?;
+
+        let core = ToryoCore::open(fixture.path().join("toryo"))?;
+        let legacy_owner = ActorId("fuzukue-dogfood".into());
+        let workspace = core.register_workspace(
+            &legacy_owner,
+            &"register-legacy-project".into(),
+            &project,
+            RunSettings::default(),
+        )?.accepted;
+        for host in ["dogfood-wsl", "dogfood-windows"] {
+            assert!(matches!(
+                core.list_files(&ActorId(host.into()), &workspace.id, ""),
+                Err(Error::Forbidden)
+            ));
+            let actor = ActorId(worker_actor(&installation, host).into());
+            assert!(core.list_files(&actor, &workspace.id, "")?
+                .iter()
+                .any(|file| file.name == "legacy.txt"));
+            assert_eq!(worker_actor(&fixture.path().join("fresh"), host), host);
+        }
+        Ok(())
+    }
 }
