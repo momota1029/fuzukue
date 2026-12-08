@@ -3,7 +3,7 @@ set -euo pipefail
 
 state="$HOME/.local/state/fuzukue-dogfood"
 repo="$HOME/fuzukue-dogfood"
-update_feed=
+update_feed=${FUZUKUE_UPDATE_FEED:-}
 client_address=
 channel=dogfood
 local_workspace=false

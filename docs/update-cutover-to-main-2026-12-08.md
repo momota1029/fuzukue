@@ -48,7 +48,7 @@ The 2026-12-08 inventory records both native installs at sequence 5, revision `0
      -Root (Join-Path $env:LOCALAPPDATA 'Fuzukue-SelfUpdate')
    ```
 
-   This start uses the updated `self-update.json`; it directs Windows to `C:\Users\momot\fuzukue` and WSL to `/home/momota1029/fuzukue`. Do not pass a feed override. The recorded fixed feed remains authoritative unless an operator intentionally supplies an explicit override.
+   This start uses the updated `self-update.json`; it directs Windows to `C:\Users\momot\fuzukue` and WSL to `/home/momota1029/fuzukue`. Use the Windows managed owner route, not generic WSL supervise. The normal entry clears feed override environment variables. A fresh launch can automatically check and apply an offered release: inspect the signed channel and confirm that any offered update is intended before starting. If the required sequence or revision must remain pinned and a newer release is offered, stop and resolve that before launching.
 
 7. Verify both hosts before resuming dogfood work: both launch routes resolve to the main checkouts; both installs retain the same feed-source paths, trusted-key file presence, sequence, current revision, previous revision, and no-hold state recorded before the window; and the prior version directories are still present. Confirm the new WSL Toryo workspace is open and the dogfood worker is healthy. If any check fails, pause work and use the existing owner rollback procedure while leaving the v11 checkout and registration intact.
 
@@ -58,7 +58,7 @@ After the new routes have operated successfully and the owner has confirmed no r
 
 - Retire the old WSL Toryo workspace registration for `/home/momota1029/fuzukue-integration-v11` and its old workspace-id through the Toryo owner session. Confirm the new workspace is open before removing the old registration.
 - Remove the v11 checkout `/home/momota1029/fuzukue-integration-v11` and its `target/self-update` enrollment only after checking that no launcher, publisher, or job still references it.
-- Retire the separate, disposable `refs/heads/dev` self-update enrollment under `/home/momota1029/fuzukue/target/self-update` after confirming the re-enrollment check is finished. Remove the enrollment metadata only; keep the Git branch itself if it has another use.
+- The former disposable `refs/heads/dev` enrollment uses the same `/home/momota1029/fuzukue/target/self-update` path as the new main enrollment. After setup, retain that directory and its new main configuration; do not delete it as obsolete dev metadata. Keep the Git branch itself if it has another use.
 - Remove the dead Start-menu shortcuts `Fuzukue.lnk` and `Fuzukue Dogfood.lnk`; inventory found both targets missing. Keep the active `Fuzukue Self Update.lnk`.
 
 Keep both native `update-install` trees, both fixed feeds, both trusted-key files, and all current/previous version history. Do not retire the v11 registration or checkout as part of the initial route switch.
