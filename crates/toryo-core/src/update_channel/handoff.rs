@@ -10,7 +10,12 @@ pub(super) use participant::linux::session as participant_session;
 mod probe;
 pub(super) mod store;
 #[cfg(windows)]
-pub use probe::{activate_recovery_opt_in, check_previous_recovery};
+pub use probe::{
+    activate_recovery_opt_in, check_previous_recovery, enable_native_orchestration,
+    native_orchestration_enabled,
+};
+#[cfg(windows)]
+pub(super) use probe::NATIVE_OPT_IN;
 pub use store::JournalStore;
 #[cfg(windows)]
 mod windows;

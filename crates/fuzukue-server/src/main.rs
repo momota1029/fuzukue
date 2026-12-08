@@ -700,6 +700,22 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("serve") => return fuzukue_server::service::run(),
+        #[cfg(windows)]
+        Some("native-opt-in") => {
+            use std::path::Path;
+            use toryo_core::update_channel::handoff::enable_native_orchestration;
+
+            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let [root, probe, feed @ ..] = args.as_slice() else {
+                anyhow::bail!("Usage: fuzukue-server native-opt-in INSTALL_ROOT RECOVERY_FIXTURE [FEED]");
+            };
+            anyhow::ensure!(feed.len() <= 1, "expected at most one feed path");
+            return enable_native_orchestration(
+                Path::new(root),
+                feed.first().map(Path::new),
+                Path::new(probe),
+            );
+        }
         _ => {}
     }
     fixture()?;

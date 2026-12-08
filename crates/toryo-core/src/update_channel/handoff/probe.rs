@@ -1,7 +1,7 @@
 //! Recover capability check for the previous updater before enabling opt-in.
 
-use super::{Journal, JournalStore, Operation, Phase};
-use crate::update_channel::{atomic_write, HandoffInstallation};
+use super::{identifier, store::check_file, Journal, JournalStore, Operation, Phase};
+use crate::update_channel::{atomic_write, read_bytes, read_json, write_json, HandoffInstallation};
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{
     signed_update::hash,
@@ -21,6 +21,67 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(180);
+pub(in crate::update_channel) const NATIVE_OPT_IN: &str = "native-orchestration-v1.json";
+pub(super) const INSTALL_ID: &str = "handoff-install-id";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeOptIn {
+    install_id: String,
+    recovery_updater_sha256: String,
+}
+
+pub(super) fn install_id(root: &Path) -> Result<String> {
+    let path = root.join(INSTALL_ID);
+    check_file(&path)?;
+    let id = String::from_utf8(read_bytes(&path)?)?;
+    ensure!(identifier(&id), "invalid handoff installation identity");
+    Ok(id)
+}
+
+/// Check whether the installed previous updater completed the v1 recovery
+/// probe when this installation opted in to native orchestration.
+pub fn native_orchestration_enabled(root: &Path) -> Result<bool> {
+    use super::store::check_installation_root;
+
+    check_installation_root(root)?;
+    let path = root.join(NATIVE_OPT_IN);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("inspect native orchestration opt-in"),
+        Ok(_) => check_file(&path)?,
+    }
+    let mark: NativeOptIn = read_json(&path)?;
+    ensure!(
+        mark.install_id == install_id(root)?
+            && mark.recovery_updater_sha256.len() == 64
+            && mark.recovery_updater_sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+        "invalid native orchestration opt-in"
+    );
+    Ok(true)
+}
+
+/// Persist native opt-in while the verified previous updater is still leased.
+pub fn enable_native_orchestration(
+    root: &Path,
+    feed: Option<&Path>,
+    fixture_root: &Path,
+) -> Result<()> {
+    activate_recovery_opt_in(root, feed, fixture_root, |digest| {
+        ensure!(
+            JournalStore::open(root)?.read()?.is_none(),
+            "installation already entered native handoff"
+        );
+        ensure!(
+            !native_orchestration_enabled(root)?,
+            "native orchestration is already enabled"
+        );
+        write_json(&root.join(NATIVE_OPT_IN), &NativeOptIn {
+            install_id: install_id(root)?,
+            recovery_updater_sha256: digest.to_owned(),
+        })
+    })
+}
 
 /// Verify a previous-slot updater using an isolated installation prepared for
 /// a v1 recover request. The fixture must have its own Windows and WSL roots

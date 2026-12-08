@@ -334,6 +334,27 @@ fn handoff_v1_native_recover_launches_previous_after_interruption() -> Result<()
 }
 
 #[test]
+fn native_opt_in_is_scoped_to_install_identity_and_blocks_legacy_launch() -> Result<()> {
+    use crate::update_channel::handoff::{native_orchestration_enabled, NATIVE_OPT_IN};
+
+    let installation = RollbackFixture::new()?;
+    let root = &installation.root;
+    assert!(!native_orchestration_enabled(root)?);
+    let id = "11111111111111111111111111111111";
+    fs::write(root.join("handoff-install-id"), id)?;
+    write_json(&root.join(NATIVE_OPT_IN), &serde_json::json!({
+        "install_id": id,
+        "recovery_updater_sha256": "a".repeat(64),
+    }))?;
+    assert!(native_orchestration_enabled(root)?);
+    assert!(forbid_legacy_handoff(root).is_err());
+    fs::write(root.join("handoff-install-id"), "22222222222222222222222222222222")?;
+    assert!(native_orchestration_enabled(root).is_err());
+    assert!(forbid_legacy_handoff(root).is_err());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires FUZUKUE_STAGE1_PREVIOUS_UPDATER pointing to a stage 1 Windows updater"]
 fn handoff_opt_in_requires_previous_updater_with_v1_recover() -> Result<()> {
     use crate::update_channel::handoff::activate_recovery_opt_in;

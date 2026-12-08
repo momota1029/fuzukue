@@ -63,6 +63,12 @@ enum Change {
 }
 
 fn forbid_legacy_handoff(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    match fs::symlink_metadata(root.join(handoff::NATIVE_OPT_IN)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect native orchestration opt-in"),
+        Ok(_) => bail!("this installation opted in to native orchestration"),
+    }
     let path = root.join(handoff::store::JOURNAL_NAME);
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
