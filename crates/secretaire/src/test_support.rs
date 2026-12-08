@@ -16,25 +16,49 @@ pub(crate) mod tex;
 
 pub(crate) struct TestDir(tempfile::TempDir);
 
+#[test]
+fn checkout_temp_does_not_spill_fixtures_into_the_checkout_parent() -> io::Result<()> {
+    let outer = TestDir::try_new()?;
+    let checkout = outer.path().join("checkout");
+    fs::create_dir_all(checkout.join(".git"))?;
+    let temp = checkout.join("tmp");
+    fs::create_dir(&temp)?;
+
+    let fixture = TestDir::try_new_in(&temp)?;
+    assert!(!fixture.path().starts_with(outer.path().canonicalize()?));
+
+    let external_temp = outer.path().join("other");
+    fs::create_dir(&external_temp)?;
+    let fixture = TestDir::try_new_in(&external_temp)?;
+    assert_eq!(fixture.path().parent(), Some(external_temp.canonicalize()?.as_path()));
+    Ok(())
+}
+
 impl TestDir {
     pub(crate) fn new() -> Self {
         Self::try_new().expect("create isolated test directory")
     }
 
     pub(crate) fn try_new() -> io::Result<Self> {
-        let temp = std::env::temp_dir().canonicalize()?;
-        // Walkers and Git commands must see the fixture's own ignore rules.
-        // A checkout under another checkout can have more than one .git ancestor.
-        let root = match temp
-            .ancestors()
-            .filter(|path| path.join(".git").exists())
-            .last()
-        {
-            Some(repo) => repo.parent().ok_or_else(|| {
-                io::Error::other("set TMPDIR to a writable location outside the Git repository")
-            })?,
-            None => &temp,
-        };
+        Self::try_new_in(&std::env::temp_dir())
+    }
+
+    fn try_new_in(temp: &Path) -> io::Result<Self> {
+        let mut root = temp.canonicalize()?;
+        // A fixture must not inherit a checkout's Git or ignore rules.
+        let in_checkout = |path: &Path| path.ancestors().any(|p| p.join(".git").exists());
+        if in_checkout(&root) {
+            #[cfg(windows)]
+            let fallback = std::env::var_os("LOCALAPPDATA")
+                .map(|path| std::path::PathBuf::from(path).join("Temp"))
+                .ok_or_else(|| io::Error::other("cannot locate the Windows temporary directory"))?;
+            #[cfg(not(windows))]
+            let fallback = Path::new("/tmp");
+            root = fallback.canonicalize()?;
+            if in_checkout(&root) {
+                return Err(io::Error::other("set TMPDIR to a directory outside any Git checkout"));
+            }
+        }
         tempfile::Builder::new()
             .prefix("secretaire-test-")
             .tempdir_in(root)
