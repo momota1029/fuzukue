@@ -9,7 +9,7 @@ mod install;
 mod release;
 mod serve_feed;
 
-pub use install::{previous_updater, HandoffInstallation};
+pub use install::{previous_updater, HandoffInstallation, StagedApply};
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::signed_update::*;
@@ -182,6 +182,35 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         }
         #[cfg(target_os = "linux")]
         (Some("handoff-participant"), 1) => handoff::serve_participant(path(0)),
+        #[cfg(target_os = "linux")]
+        (Some("handoff-worker"), 5) => handoff::linux_worker::run(path(0), string(1)?, string(2)?, string(3)?, string(4)?),
+        #[cfg(target_os = "linux")]
+        (Some("handoff-enroll"), 4) => {
+            HandoffInstallation::lock(path(0))?.enroll_linux(string(1)?, string(2)?, string(3)?)
+        }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-stage"), 2 | 4) => {
+            let root = path(0);
+            let installation = HandoffInstallation::lock(root)?;
+            let identity = root.join("handoff-install-id");
+            handoff::store::check_file(&identity)?;
+            ensure!(read_bytes(&identity)? == string(1)?.as_bytes(), "WSL installation identity mismatch");
+            match args.len() {
+                4 => println!("{}", serde_json::to_string(&installation.stage_apply(path(2), string(3)?.parse()?)?)?),
+                _ => println!("{}", serde_json::to_string(&installation.stage_previous()?)?),
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-prune"), 3) => {
+            let root = path(0);
+            let installation = HandoffInstallation::lock(root)?;
+            let identity = root.join("handoff-install-id");
+            handoff::store::check_file(&identity)?;
+            ensure!(read_bytes(&identity)? == string(1)?.as_bytes(), "WSL installation identity mismatch");
+            installation.prune_committed(string(2)?, handoff::Host::Wsl)?;
+            Ok(())
+        }
         #[cfg(target_os = "linux")]
         (Some("supervise"), 1) => install::supervise(path(0)),
         (Some("idle"), 1) => {

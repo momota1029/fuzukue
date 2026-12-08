@@ -3,6 +3,8 @@
 
 pub mod participant;
 #[cfg(target_os = "linux")]
+pub(super) mod linux_worker;
+#[cfg(target_os = "linux")]
 pub(super) use participant::linux::serve as serve_participant;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use participant::linux::session as participant_session;
@@ -17,6 +19,13 @@ pub use probe::{
 #[cfg(windows)]
 pub(super) use probe::NATIVE_OPT_IN;
 pub use store::JournalStore;
+
+impl Phase {
+    /// The coordinator and participant have finished deciding this handoff.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Committed | Self::RolledBack | Self::Aborted)
+    }
+}
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -246,6 +255,11 @@ impl Plan {
 fn identifier(value: &str) -> bool {
     hex(value, 32)
 }
+#[cfg(target_os = "linux")]
+pub(super) fn valid_install_id(value: &str) -> bool {
+    identifier(value)
+}
+
 
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len

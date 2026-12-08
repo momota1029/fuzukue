@@ -124,13 +124,20 @@ pub(super) mod linux {
         send(&mut output, &Reply::Accepted)?;
         let mut trial = None;
         while let Some(request) = receive(&mut input)? {
-            let current = store.read()?;
-            ensure!(
-                current
-                    .as_ref()
-                    .is_none_or(|record| record.plan == hello.plan),
-                "WSL journal belongs to another handoff"
-            );
+            let current = match store.read()? {
+                Some(record) if record.plan != hello.plan => {
+                    ensure!(
+                        record.phase.is_terminal(),
+                        "WSL journal belongs to another incomplete handoff"
+                    );
+                    installation.check_cohort(
+                        &record.plan.wsl,
+                        record.phase == Phase::Committed,
+                    )?;
+                    None
+                }
+                record => record,
+            };
             let reply = match request {
                 Request::ReadJournal => {
                     installation.check(

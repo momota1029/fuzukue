@@ -2,7 +2,7 @@ use super::*;
 
 mod handoff_state;
 mod updater_slot;
-pub use handoff_state::HandoffInstallation;
+pub use handoff_state::{HandoffInstallation, StagedApply};
 pub use updater_slot::previous_updater;
 
 use fuzukue_server_protocol::update::{Component, Phase, Status};
@@ -309,6 +309,11 @@ pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
 fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Result<Channel> {
     let key = read_bytes(&root.join("trusted-public-key"))?;
     let channel = release::read_channel(feed, name, &key)?;
+    check_channel_sequence(state, &channel)?;
+    Ok(channel)
+}
+
+fn check_channel_sequence(state: &State, channel: &Channel) -> Result<()> {
     ensure!(
         channel.sequence >= state.sequence,
         "channel sequence went backwards"
@@ -320,7 +325,7 @@ fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Resul
             "channel changed without advancing its sequence"
         );
     }
-    Ok(channel)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -1332,6 +1337,28 @@ mod tests {
         carrier[80] ^= 1;
         fs::write(previous.join("server").join(CARRIER), carrier)?;
         assert!(previous_updater(&root, Some(&fixture.feed)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_stages_selected_release_without_moving_pointers() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700))?;
+        }
+        let original = fs::read(state_path(&fixture.root))?;
+        let installation = HandoffInstallation::lock(&fixture.root)?;
+        assert!(installation.stage_apply(&fixture.feed, 4).is_err());
+        fixture.offer(HELD, 5, true)?;
+        assert!(installation.stage_apply(&fixture.feed, 4).is_err());
+        let staged = installation.stage_apply(&fixture.feed, 5)?;
+        assert_eq!(staged.slots.before[&Role::Server].revision, PRIOR);
+        assert_eq!(staged.slots.target[&Role::Server].revision, HELD);
+        assert_eq!(staged.slots.accepted.sequence, 4);
+        assert_eq!(fs::read(state_path(&fixture.root))?, original);
+        assert!(installation.journal_store()?.read()?.is_none());
         Ok(())
     }
 
