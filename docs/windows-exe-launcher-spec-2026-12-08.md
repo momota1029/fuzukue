@@ -35,11 +35,11 @@ updater は `toryo-core` の既存 update 機能を共通ライブラリとし�
 
 ## 初回の信頼と freshness
 
-fresh host はオーナーが認証済みの別経路で verifier EXE の SHA-256 と埋め込み release 公開鍵 fingerprint、最小許容 sequence と確認期限を配布する。利用者は Windows の署名検証済み OS 機能でダウンロードした EXE の hash を照合してから実行し、GUI の鍵 fingerprint と独立経路の値を比較する。不一致・期限切れ・時計不確か・比較未完了では導入しない。EXE 自身の表示だけでは EXE の真正性を証明できない。実行後は埋め込み鍵で channel と manifest を検証し、独立経路で与えた最小 sequence 以上かつ署名済み有効期限内のものだけ導入する。TLS や feed 内の鍵のみでは freshness を保証しない。独立した bootstrap record の媒体、形式、期限と確認手順は後述の決定に従い、その整備まで fresh install を完了扱いにしない。ZnO も同じ独立検証を行い、client EXE と公開情報のみ配置する。現行 remote-client archive がこれを満たすとは仮定しない。
+fresh install では installer に Ed25519 公開鍵 fingerprint と channel を表示する。利用者は、HNO3 の settings／CLI など既に信頼している machine に表示された fingerprint と channel を目視で比較する。一致した場合に限りその鍵を trust として pin し、不一致なら停止する。期限や bootstrap record は設けず、fresh install 用の新しい署名 metadata schema も追加しない。EXE 自身の表示だけでは EXE の真正性を証明できない。ZnO も同じ比較を行い、client EXE と公開情報のみ配置する。現行 remote-client archive がこの手順を満たすとは仮定しない。
 
 ## WSL 成果物と Linux 操作
 
-署名済み release manifest に Windows と同一 revision／sequence の Linux x64 Toryo と必要な `toryo-server` を既存 role／platform artifact として含める。Windows server は signed manifest と hash を検証して staging し、検証済み Windows 側パスを `wsl.exe --exec` で distro に渡す。WSL には既存の検証済み Linux Toryo を使い、Linux 側でも同一 manifest・鍵・hash・期待 sequence を検証して Linux filesystem の一時 directory にコピー、fsync／rename で配置する。初回は後述の bootstrap 手順で Linux filesystem の私有 directory にコピーし、信頼済み distro の検証手段で hash を確認してから初めて Linux executable を起動する。実行可能な mount や distro／architecture が前提を満たさなければ明示的に止める。bash、curl、cargo、checkout や未検証のネットワーク取得に依存しない。Windows 側の検証だけで信頼できない共有パスの差し替えを見逃さず、Linux 側で使用直前にも検証する。
+署名済み release manifest に Windows と同一 revision／sequence の Linux x64 Toryo と必要な `toryo-server` を既存 role／platform artifact として含める。Windows server は signed manifest と hash を検証して staging し、検証済み Windows 側パスを `wsl.exe --exec` で distro に渡す。WSL には既存の検証済み Linux Toryo を使い、Linux 側でも同一 manifest・鍵・hash・期待 sequence を検証して Linux filesystem の一時 directory にコピー、fsync／rename で配置する。初回は fresh install の fingerprint／channel 照合後、Linux filesystem の私有 directory にコピーし、信頼済み distro の検証手段で hash を確認してから初めて Linux executable を起動する。実行可能な mount や distro／architecture が前提を満たさなければ明示的に止める。bash、curl、cargo、checkout や未検証のネットワーク取得に依存しない。Windows 側の検証だけで信頼できない共有パスの差し替えを見逃さず、Linux 側で使用直前にも検証する。
 
 [dogfood-wsl.sh](../scripts/dogfood-wsl.sh) の移行先は Linux Toryo の明示的サブコマンド（以下は新設予定）:
 - `dogfood start`: feed 解決、state／workspace と checkout 検査、lock、owner／socket 起動、workspace 登録、project test、routes と run ID 付き ready。
@@ -110,7 +110,7 @@ stage 1 branch `exe-stage1` の `7cd7b7dc1` にある `docs/windows-updater-hand
 
 実行中 EXE は移動・上書きしない。現在の updater が今回の切替と新 server の試行を完了し、`committed` を耐久化してから終了する。候補 updater の選択は次回起動時に client／server が行い、候補の署名と hash、protocol を再検証し、起動後 30 秒以内の transaction ID 付き受理がなければ候補を使用不能と記録して旧 updater を一度だけ試す。候補が受理後に crash した場合も次の client 起動時に旧 updater で journal を復旧する。旧 updater は候補と同じ v1 を理解し、自己更新を伴う transaction の終結と recovery が可能であることを配布前に検証する。どちらも使えなければ自動ループせず、保持された独立検証済み recovery EXE による手動復旧を案内する。
 
-client の version directory は不変で、旧 client の process handle と lease の解放後に shortcut を切り替える。shortcut の置換前に旧 target と内容 hash、作成済み一時 shortcut の hash を journal に保存する。現在の shortcut が記録した旧値または自分が書いた新値と一致しなければ第三者変更として停止する。新 client を起動し、同一 install ID・新 revision の接続確認を transaction に結び付ける。確認後にのみ両 host の確定と shortcut を完了扱いにする。失敗時は所有権と内容を再確認して旧 shortcut に戻し、旧 client と旧 server を起動できるようにする。sharing violation は破壊せず失敗として復旧する。旧 updater、旧 client、旧 shortcut 情報および両 host の旧 slot は、対象 transaction の確定後さらに **二つの成功した更新と 30 日の両方**を満たすまで保持し、未完了 journal、hold、手動復旧中は削除しない。現行の current／previous 以外を削除する pruning は、この retention を理解する版へ移すまで抑止する。
+client の version directory は不変で、旧 client の process handle と lease の解放後に shortcut を切り替える。shortcut の置換前に旧 target と内容 hash、作成済み一時 shortcut の hash を journal に保存する。現在の shortcut が記録した旧値または自分が書いた新値と一致しなければ第三者変更として停止する。新 client を起動し、同一 install ID・新 revision の接続確認を transaction に結び付ける。確認後にのみ両 host の確定と shortcut を完了扱いにする。失敗時は所有権と内容を再確認して旧 shortcut に戻し、旧 client と旧 server を起動できるようにする。sharing violation は破壊せず失敗として復旧する。updater、client、shortcut 情報および Windows／WSL 両 host の slot は、current と previous をそれぞれちょうど一つ保持する。未完了 journal、held revision、手動復旧中は削除しない。pruning はこの保持数と削除禁止条件を守る。
 
 ### 永続化と crash matrix
 
@@ -129,7 +129,7 @@ rollback は停止・lease 解放後に両側の before と互換性・hash を�
 
 ### fresh install と鍵 rotation
 
-fresh host の独立媒体は、オーナーが事前に本人確認済みの対面または本人確認済み連絡経路で送る bootstrap record とする。feed や同一 download page は独立媒体に数えない。record は UTF-8 JSON、schema `1`、product、channel、platform、verifier の SHA-256、Ed25519 公開鍵の raw 32 byte の SHA-256 fingerprint、最低 sequence、発行時刻と失効時刻 UTC を含む。オーナーの認証済み経路そのものを信頼 anchor とし、feed から取得した署名鍵で record の真正性を循環検証しない。record の有効期間は発行から最大 24 時間。利用者は OS 標準の署名検証済み hash utility で EXE と record を照合してから実行し、GUI で fingerprint、channel、下限、期限を照合する。時計を独立に確認できない、期限切れ、record 不一致ならオーナーから新 record を取得する。オンライン最新値の代わりに、この短命 record の最低 sequence と署名済み channel の期限を使い、取得後にさらに新しい release が存在しないことまでは保証しない。現行 schema 1 に expiry はないため、署名 metadata の新 schema と対応 verifier を配備し、旧 parser 向け channel と分離するまで fresh install を提供しない。確立済み install の高水位を初回 record で下げない。
+fresh install では installer に表示された Ed25519 公開鍵 fingerprint と channel を、HNO3 の settings／CLI など既に信頼している machine の表示と目視で比較する。一致すれば鍵の trust を pin し、不一致なら停止する。fresh install に期限や追加の署名 metadata schema は設けない。
 
 rotation record は別の versioned 署名 envelope とし、署名対象は domain separator `fuzukue-key-rotation-v1\n` に続く canonical JSON（RFC 8785 UTF-8）とする。payload に product、channel、旧鍵 fingerprint、新 Ed25519 公開鍵と fingerprint、単調増加する rotation epoch、activation sequence、旧鍵の受理終了 sequence、発行・期限 UTC を含め、旧鍵と新鍵それぞれの Ed25519 署名を必須とする。旧鍵で record を認可し、新鍵署名で所持を確認する。activation 前は旧鍵のみ、activation から終了 sequence までは旧新両鍵を許容し、終了後は新鍵のみ。channel／manifest は同一鍵で検証し、sequence と rotation epoch の高水位を永続化する。旧鍵の受理終了後に rollback しても旧鍵を再び信頼しない。旧 release の実体は既に検証済みの hash を保持してローカル復旧に使い、新規 download は現行鍵で再署名された高い sequence を要する。二重鍵期間は全対象が対応 verifier を導入し、オフライン host の再登録手順を準備するまで終了しない。
 
@@ -137,4 +137,4 @@ rotation record は別の versioned 署名 envelope とし、署名対象は dom
 
 ### 受入れの境界
 
-sequence 6 からの stage 1 は既存署名鍵と旧 schema・role・PowerShell 経路を維持し、旧 updater で apply／revert を実証する。v1 handoff、expiry、rotation、WSL bootstrap は未実装のため stage 1 の既定経路に混ぜない。stage 2 以降に isolated install で server 起動不能、updater の受理前後の crash、client 多重起動、shortcut 外部変更、両 host の全書込み境界、WSL 切断、ready の偽装・timeout、held revision と高 sequence 再公開、鍵期限・侵害・再登録を試験する。旧 parser／feed が新 metadata や任意の追加 artifact を拒否することを前提に、stage 1 overlay の旧 binary による互換性試験と、stage 2 の抽出・署名検証を実証してから段階を進める。
+sequence 6 からの stage 1 は既存署名鍵と旧 schema・role・PowerShell 経路を維持し、旧 updater で apply／revert を実証する。v1 handoff、rotation、WSL bootstrap は未実装のため stage 1 の既定経路に混ぜない。stage 2 以降に isolated install で server 起動不能、updater の受理前後の crash、client 多重起動、shortcut 外部変更、両 host の全書込み境界、WSL 切断、ready の偽装・timeout、held revision と高 sequence 再公開、鍵期限・侵害・再登録を試験する。旧 parser／feed が新 metadata や任意の追加 artifact を拒否することを前提に、stage 1 overlay の旧 binary による互換性試験と、stage 2 の抽出・署名検証を実証してから段階を進める。
