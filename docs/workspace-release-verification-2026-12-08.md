@@ -50,3 +50,15 @@ A further `cargo test --workspace --no-fail-fast` was run from `/home/momota1029
 - **Known i18n baseline:** `catalogs_parse_and_match_code_and_each_other` reported the same 23 unused keys and zero missing keys as the clean-baseline run.
 
 The captured stdout, stderr, and exit-status files for this run were lost when the worker-Kede7E scratch directory was cleaned up. The counts and observations above remain recorded here, but the complete output is no longer available. No further regression was identified in this run.
+
+## Audit of retained job lifecycle evidence
+
+The two retained logs are earlier workspace runs, not the lost capture described above. Both contain passing records for each required case:
+
+| Case | Retained passing test | First log line | Repeat log line | Scope |
+| --- | --- | ---: | ---: | --- |
+| Job failure | `parallel_outputs_and_running_cancellation_are_independent` | 2233 | 2232 | The fixture reports exit 3; the test checks the failed job state and saved output, alongside a separately cancelled job. |
+| Forced termination | `job_process::stopping_attempt_kills_its_shell_child_and_disallows_new_processes` | 1118 | 1118 | On Linux the test stops a tracked shell and checks that its child is gone or no longer running, and that new processes are refused. |
+| Reconnection | `local_calls::reauthentication_reattaches_and_resumes_after_cursor` | 2213 | 2212 | The test reconnects after a job completes without a subscriber and checks resumption after the saved cursor. |
+
+The line numbers refer respectively to `workspace-release-verification.NLwsJpuB` and `workspace-release-repeat.BmdkagOY` in `/home/momota1029/fuzukue-release-records/2026-12-08/`. These are passing test records, not captured production incidents, and they predate the dispatcher ownership follow-up. No case needed a rerun to recover test evidence. The missing later workspace capture still prevents independent inspection of that run's full output; in particular, it cannot establish the identity or cause of the earlier unidentified server failure. The separately reproduced i18n baseline remains 23 unused keys and zero missing keys.
