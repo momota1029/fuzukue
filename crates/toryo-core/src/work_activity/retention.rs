@@ -146,6 +146,8 @@ fn scrub_legacy_log(mut input: impl BufRead, directory: &Path) -> Result<(), Err
         replacement.write_all(&line)?;
         line.clear();
     }
+    // Windows needs the original stdout handle closed before replacing it.
+    drop(input);
     if changed {
         replacement.as_file().sync_all()?;
         replacement
