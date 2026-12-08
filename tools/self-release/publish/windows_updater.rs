@@ -5,7 +5,7 @@ use std::path::PathBuf;
 pub(super) const SOURCE: &str = "crates/toryo-core/src/bin/fuzukue-updater.rs";
 pub(super) const LAUNCHER: &str = updater::CARRIER;
 
-pub(super) fn bundle(bin: &Path, directory: &Path) -> Result<PathBuf> {
+pub(crate) fn bundle(bin: &Path, directory: &Path) -> Result<PathBuf> {
     let mut launcher = fs::File::open(bin.join(LAUNCHER))?;
     updater::check_x64_pe(&mut launcher).context("invalid Windows enrollment launcher")?;
     launcher.rewind()?;

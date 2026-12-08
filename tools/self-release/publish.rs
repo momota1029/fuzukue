@@ -14,6 +14,8 @@ use std::{
 #[cfg(test)]
 mod tests;
 mod windows_updater;
+#[cfg(all(test, windows))]
+pub(crate) use windows_updater::bundle as bundle_windows_updater;
 
 pub(super) fn keygen(private: &Path, public: &Path) -> Result<()> {
     let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())

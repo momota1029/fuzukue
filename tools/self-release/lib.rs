@@ -5,6 +5,8 @@ use super::*;
 mod build;
 mod job;
 mod publish;
+#[cfg(all(test, windows))]
+pub(crate) use publish::bundle_windows_updater;
 #[cfg(windows)]
 mod windows_job;
 

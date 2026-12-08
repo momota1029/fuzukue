@@ -1345,6 +1345,10 @@ mod tests {
         #[cfg(windows)]
         mod windows_tests {
             include!("install/handoff_windows_tests.rs");
+
+            mod packaged {
+                include!("install/handoff_packaged_tests.rs");
+            }
         }
 
         fn host() -> Host {

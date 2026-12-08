@@ -27,7 +27,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 pub(super) struct Profile(PSID);
 
@@ -155,10 +157,36 @@ pub(super) fn current_user_sid() -> io::Result<OsString> {
     sid_string(user_sid(&user))
 }
 
+pub(crate) fn check_process_user(pid: u32) -> io::Result<()> {
+    use windows_sys::Win32::Security::EqualSid;
+
+    // SAFETY: no pointers are passed. On success OpenProcess transfers a handle.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let owner = current_user()?;
+    let caller = process_user(process.as_raw_handle())?;
+    // SAFETY: both SID buffers remain live for the comparison.
+    if unsafe { EqualSid(user_sid(&owner), user_sid(&caller)) } == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "handoff caller belongs to another user",
+        ));
+    }
+    Ok(())
+}
+
 fn current_user() -> io::Result<Vec<usize>> {
+    // SAFETY: GetCurrentProcess returns a borrowed pseudohandle.
+    process_user(unsafe { GetCurrentProcess() })
+}
+
+fn process_user(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<Vec<usize>> {
     let mut token = null_mut();
     // SAFETY: token receives an owned handle on success.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
@@ -211,7 +239,10 @@ unsafe fn read_wide(string: *const u16) -> OsString {
 }
 
 pub(super) fn create_private_directory(directory: &Path, app: Option<PSID>) -> io::Result<()> {
-    create_app_directory(directory, app.map(|sid| (sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)))
+    create_app_directory(
+        directory,
+        app.map(|sid| (sid, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE)),
+    )
 }
 
 pub(super) fn create_private_writable_directory(directory: &Path, app: PSID) -> io::Result<()> {

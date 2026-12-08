@@ -17,12 +17,26 @@ impl HandoffInstallation {
     pub fn lock(root: &Path) -> Result<Self> {
         check_installation_root(root)?;
         check_installation_file(&root.join("installation.lock"))?;
-        let lease = exclusive(root)?;
+        Self::try_lock_checked(root)?
+            .context("installation is busy; close the managed processes before updating")
+    }
+
+    #[cfg(windows)]
+    pub(in crate::update_channel) fn try_lock(root: &Path) -> Result<Option<Self>> {
+        check_installation_root(root)?;
+        check_installation_file(&root.join("installation.lock"))?;
+        Self::try_lock_checked(root)
+    }
+
+    fn try_lock_checked(root: &Path) -> Result<Option<Self>> {
+        let Some(lease) = try_exclusive(root)? else {
+            return Ok(None);
+        };
         check_file(&state_path(root))?;
-        Ok(Self {
+        Ok(Some(Self {
             root: root.to_owned(),
             _lease: lease,
-        })
+        }))
     }
 
     pub fn journal_store(&self) -> Result<JournalStore> {
@@ -30,8 +44,74 @@ impl HandoffInstallation {
     }
 
     #[cfg(windows)]
-    pub(in crate::update_channel) fn previous_updater(&self, feed: Option<&Path>) -> Result<Vec<u8>> {
+    pub(in crate::update_channel) fn previous_updater(
+        &self,
+        feed: Option<&Path>,
+    ) -> Result<Vec<u8>> {
         updater_slot::previous_updater_locked(&self.root, feed)
+    }
+
+    #[cfg(windows)]
+    pub(in crate::update_channel) fn check_updater(
+        &self,
+        version: &crate::update_channel::handoff::Version,
+        digest: &str,
+    ) -> Result<()> {
+        use fuzukue_server_protocol::updater::{verified_payload, CARRIER};
+
+        let release = self.retained_release(version)?;
+        let artifact = release
+            .windows_enrollment
+            .iter()
+            .find(|file| file.platform == WINDOWS_X64 && file.file == CARRIER)
+            .context("handoff slot has no updater carrier")?;
+        let directory = self
+            .root
+            .join("versions")
+            .join(&version.revision)
+            .join("server");
+        check_directory(&directory)?;
+        let path = directory.join(CARRIER);
+        check_file(&path)?;
+        ensure!(
+            hash(&verified_payload(&mut File::open(path)?, artifact)?) == digest,
+            "signed updater payload disagrees with the handoff"
+        );
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(in crate::update_channel) fn wsl_participant_digest(
+        &self,
+        version: &crate::update_channel::handoff::Version,
+    ) -> Result<String> {
+        let release = self.retained_release(version)?;
+        Ok(release
+            .artifacts
+            .iter()
+            .find(|file| {
+                file.platform == LINUX_X64 && file.role == Role::Toryo && file.file == "toryo"
+            })
+            .context("signed release has no WSL participant executable")?
+            .sha256
+            .clone())
+    }
+
+    fn retained_release(
+        &self,
+        version: &crate::update_channel::handoff::Version,
+    ) -> Result<Release> {
+        let directory = self.root.join("versions").join(&version.revision);
+        check_directory(&directory)?;
+        let manifest = directory.join(release::RETAINED_MANIFEST);
+        check_file(&manifest)?;
+        let release =
+            verify_release_identity(&read_bytes(&manifest)?, &version.revision, &version.digest)?;
+        ensure!(
+            release.protocol == version.protocol,
+            "installed protocol disagrees with handoff"
+        );
+        Ok(release)
     }
 
     /// Verify the stage 2 plan against the pinned signed channel and installed
@@ -149,17 +229,7 @@ impl HandoffInstallation {
             let release_dir = self.root.join("versions").join(&version.revision);
             let role_dir = release_dir.join(role.name());
             check_directory(&role_dir)?;
-            let manifest = release_dir.join(release::RETAINED_MANIFEST);
-            check_file(&manifest)?;
-            let release = verify_release_identity(
-                &read_bytes(&manifest)?,
-                &version.revision,
-                &version.digest,
-            )?;
-            ensure!(
-                release.protocol == version.protocol,
-                "installed protocol disagrees with handoff"
-            );
+            let release = self.retained_release(version)?;
             for artifact in release
                 .files()
                 .filter(|artifact| artifact.platform == platform && artifact.role == role)

@@ -19,7 +19,8 @@ use std::{
 };
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const ACK_TIMEOUT: Duration = Duration::from_secs(30);
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Verify a previous-slot updater using an isolated installation prepared for
 /// a v1 recover request. The fixture must have its own Windows and WSL roots
@@ -81,7 +82,7 @@ pub(super) fn run_probe(
         bytes.len() <= MAX_HANDOFF_BYTES,
         "oversized recover probe handoff"
     );
-    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let started = Instant::now();
     let mut child = Command::new(updater)
         .arg("--recover")
         .arg("--install-root")
@@ -108,16 +109,18 @@ pub(super) fn run_probe(
             let _ = send.send(result);
         });
         receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .recv_timeout((started + ACK_TIMEOUT).saturating_duration_since(Instant::now()))
             .context("waiting for v1 recover acknowledgement")??;
 
-        wait_for_success(&mut child, deadline)?;
+        wait_for_success(&mut child, started + RECOVERY_TIMEOUT)?;
         let final_record = store
             .read()?
             .context("updater omitted its durable recover outcome")?;
         ensure!(
-            final_record.plan == prepared.plan && final_record.phase == Phase::Aborted,
-            "updater did not durably abort the unchanged recover probe"
+            final_record.plan == prepared.plan
+                && final_record.phase == Phase::Committed
+                && final_record.ready.is_some(),
+            "updater did not durably restore and boot the previous cohort"
         );
         Ok(())
     })();

@@ -137,7 +137,7 @@ rotation record は別の versioned 署名 envelope とし、署名対象は dom
 
 ### stage 2 のリリース順序
 
-1. **Release A** は stage 1 と同じ schema 1 の PE overlay carrier で handoff v1 の apply／revert／recover に対応する updater を配布する。既存 installer で導入できることを検証する。通常起動と更新の既定は従来の PowerShell 経路とし、server orchestration は無効のままとする。
+1. **Release A** は stage 1 と同じ schema 1 の PE overlay carrier で handoff v1 の apply／revert／recover に対応する updater を配布する。既存 installer で導入できることを検証する。通常起動と更新の既定は従来の PowerShell 経路とし、server orchestration は無効のままとする。[Release A の実行条件と実包検証](windows-updater-handoff-stage2.md) を参照。
 2. **Release B** で server orchestration を opt-in として提供する。opt-in は previous slot の carrier と抽出した updater を検証し、その updater が隔離された v1 recover probe で transaction ID 付きの受理と対応する確定結果を返したときだけ有効にする。version probe の成功だけでは有効にしない。previous slot がない場合や Release A を経由せずに更新した場合は、recover probe に通る previous slot を準備するまで従来経路を使う。
 
 ### 受入れの境界

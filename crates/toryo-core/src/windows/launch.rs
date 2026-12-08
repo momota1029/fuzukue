@@ -275,6 +275,13 @@ impl Job {
         Ok(job)
     }
 
+    pub(crate) fn attach(&self, child: &std::process::Child) -> io::Result<()> {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+        // SAFETY: The job and live child handles remain owned by their wrappers.
+        check(unsafe { AssignProcessToJobObject(self.handle(), child.as_raw_handle()) })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn spawn(
         &self,
