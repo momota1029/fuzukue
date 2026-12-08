@@ -221,6 +221,8 @@ impl ToryoCore {
                 boot_id: None,
                 policy: Some(policy),
                 result: None,
+                work_activity_expires_at: None,
+                work_activity_output_purged: false,
                 worker_reports: Default::default(),
                 progress: Vec::new(),
             },
@@ -540,6 +542,9 @@ impl Inner {
 
     fn sweep_copies(&self) {
         self.build_copies.sweep();
+        if let Err(error) = self.purge_work_activity(now()) {
+            eprintln!("toryo work activity retention: {error}");
+        }
         if self.backend.preserves_interruptions() {
             let entries = self.lock().map(|runtime| interrupted::abandoned(&runtime.state, &self.store));
             if let Ok(entries) = entries {
@@ -1001,6 +1006,7 @@ impl Inner {
             writable: writable && !interrupted_copy,
             artifacts,
             expires_at,
+            work_activity_expires_at: Some(expires(crate::work_activity::RETENTION)),
             quarantine,
             execution_applied: started,
             interrupted_copy,
@@ -1051,6 +1057,8 @@ struct Completion {
     writable: bool,
     artifacts: Vec<ArtifactRef>,
     expires_at: Time,
+    #[serde(default)]
+    work_activity_expires_at: Option<Time>,
     quarantine: bool,
     #[serde(default)]
     execution_applied: bool,
@@ -1104,6 +1112,8 @@ impl Completion {
         };
         let entry = state.jobs.get_mut(&job.id).expect("known job");
         terminal(entry, self.end, output, self.artifacts, self.expires_at);
+        // Recover the original deadline if the completion was sealed before a restart.
+        entry.work_activity_expires_at = Some(self.work_activity_expires_at.unwrap_or(self.expires_at));
         entry.result.as_mut().expect("terminal result").changed = self.changed;
         if self.execution_applied {
             entry.result.as_mut().expect("terminal result").execution =
@@ -1200,6 +1210,7 @@ fn terminal(
         JobEnd::Unknown => JobState::Unknown,
         _ => JobState::Failed,
     };
+    entry.work_activity_expires_at = Some(expires(crate::work_activity::RETENTION));
     entry.result = Some(JobResult {
         job: entry.job.id.clone(),
         end,
@@ -1280,6 +1291,7 @@ pub(crate) fn recover(
             writable: !copy && entry.command.mode == Mode::Writable,
             artifacts: Vec::new(),
             expires_at,
+            work_activity_expires_at: Some(expires(crate::work_activity::RETENTION)),
             quarantine: true,
             execution_applied: false,
             interrupted_copy: copy,

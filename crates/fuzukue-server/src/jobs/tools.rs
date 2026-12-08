@@ -320,7 +320,7 @@ pub(crate) fn definitions() -> Vec<Value> {
     };
     vec![
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
-        tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the user's language, with Japanese as the default.", json!({"job_id":string,"language":string}), &[], true),
+        tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
         tool("push", "Request explicit user approval to push one full commit SHA through Toryo. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),

@@ -189,6 +189,7 @@ pub enum Response {
     AgentStatus(AgentStatus),
     RunningJobs(Vec<JobId>),
     WorkActivityHead(crate::work_activity::Head),
+    WorkActivityExpiry(std::collections::BTreeMap<JobId, crate::Time>),
     WorkActivityPage(crate::work_activity::Page),
     AgentResult(AgentResult),
     PublishedDocuments(fuzukue_server_protocol::PublishedDocuments),

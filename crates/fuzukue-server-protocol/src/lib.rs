@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod negotiation;
 pub mod update;
 pub mod signed_update;
+pub mod server_home;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -231,8 +232,36 @@ impl RunningWorkQuery {
     }
 }
 
+/// The owner's persisted default for running-work summaries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunningWorkLanguage {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "ja")]
+    Japanese,
+}
+
+impl RunningWorkLanguage {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Japanese => "ja",
+        }
+    }
+}
+
+pub fn is_japanese_running_work(language: &str) -> bool {
+    language == "ja"
+        || language.starts_with("ja-")
+        || language == "日本語"
+        || language.eq_ignore_ascii_case("japanese")
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunningWorkReport {
+    #[serde(default)]
+    pub language: String,
     pub jobs: Vec<RunningWorkSummary>,
     pub unavailable: Vec<RunningWorkUnavailable>,
 }

@@ -786,6 +786,8 @@ impl ToryoCore {
                 boot_id: None,
                 policy: None,
                 result: None,
+                work_activity_expires_at: None,
+                work_activity_output_purged: false,
                 worker_reports: Default::default(),
                 progress: Vec::new(),
             },

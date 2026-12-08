@@ -122,6 +122,7 @@ pub enum AgentCall {
     },
     RunningJobs { job: Option<JobId> },
     WorkActivityHead { job: JobId },
+    WorkActivityExpiry { jobs: Vec<JobId> },
     WorkActivityPage {
         job: JobId,
         after: Option<crate::work_activity::Cursor>,
@@ -281,6 +282,9 @@ pub(super) async fn serve(
             .call(move |core, actor| core.running_jobs(actor, job.as_ref())).await.map(Response::RunningJobs),
         AgentCall::WorkActivityHead { job } => session
             .call(move |core, actor| core.work_activity_head(actor, &job)).await.map(Response::WorkActivityHead),
+        AgentCall::WorkActivityExpiry { jobs } => session
+            .call(move |core, actor| core.work_activity_expiry(actor, &jobs))
+            .await.map(Response::WorkActivityExpiry),
         AgentCall::WorkActivityPage { job, after, through } => session
             .call(move |core, actor| core.work_activity_page(actor, &job, after, through))
             .await.map(Response::WorkActivityPage),

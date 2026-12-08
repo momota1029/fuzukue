@@ -555,7 +555,7 @@ async fn running_work_protocol_requires_a_query_bound_owner_proof() -> Result<()
         credential, home.path().join("absent.sock"),
     ))?;
     let server = Arc::new(server);
-    let query = RunningWorkQuery { job_id: None, language: Some("en".into()) };
+    let query = RunningWorkQuery::default();
     let key = hmac::Key::new(hmac::HMAC_SHA256, b"fixture-status-owner-key");
     let mut first = connect(Arc::clone(&server)).await?;
     request(&mut first, json!({"op":"running_work_challenge"})).await?;
@@ -574,9 +574,38 @@ async fn running_work_protocol_requires_a_query_bound_owner_proof() -> Result<()
     let response = reply(&mut second).await?;
     assert_eq!(response["type"], "running_work_status", "{response}");
     assert_eq!(response["report"]["unavailable"][0]["host"], "fixture");
+    assert_eq!(response["report"]["language"], "en");
 
     let mut replay = connect(server).await?;
     request(&mut replay, json!({"op":"running_work_status","proof":sig.as_ref(),"query":query})).await?;
     assert_eq!(reply(&mut replay).await?["code"], "unauthorized");
+    Ok(())
+}
+
+#[tokio::test]
+async fn running_work_language_is_loaded_from_disk_and_can_be_overridden() -> Result<()> {
+    use fuzukue_server_protocol::RunningWorkQuery;
+
+    let home = tempfile::tempdir()?;
+    std::fs::write(home.path().join("config.toml"), format!(r#"
+running_work_language = "ja"
+default_workspace = "fixture"
+[models]
+front = "fixture"
+[toryo]
+host = "fixture"
+project_model = "fixture"
+owner_key_file = "missing-fixture-key"
+[toryo.connection]
+kind = "this_pc"
+endpoint = {:?}
+"#, home.path().join("absent.sock")))?;
+    let mut server = fixture(home.path())?;
+    server.settings = Settings::load_with_routes(home.path(), None)?;
+    assert_eq!(server.running_work_status(None, RunningWorkQuery::default()).await?.language, "ja");
+    assert_eq!(server.running_work_status(None, RunningWorkQuery {
+        language: Some("en".into()),
+        ..RunningWorkQuery::default()
+    }).await?.language, "en");
     Ok(())
 }

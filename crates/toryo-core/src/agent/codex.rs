@@ -795,8 +795,11 @@ async fn follow_turn(
                 | "error"
                 | "model/rerouted"
         ) {
-            serde_json::to_writer(&mut *log, &message).map_err(|e| Failure::Turn(e.to_string()))?;
-            writeln!(log).map_err(|e| Failure::Turn(e.to_string()))?;
+            // Deltas are retained only in the expiring activity journal.
+            if method != "item/commandExecution/outputDelta" {
+                serde_json::to_writer(&mut *log, &message).map_err(|e| Failure::Turn(e.to_string()))?;
+                writeln!(log).map_err(|e| Failure::Turn(e.to_string()))?;
+            }
             run.native(AgentEvent::Native {
                 command,
                 method: method.into(),

@@ -1,6 +1,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use fuzukue_server_protocol::{DevelopmentEnvironment, EnvironmentConnection};
+use fuzukue_server_protocol::{
+    server_home::{default_home, DEFAULT_PORT, USER_HOME_VAR},
+    DevelopmentEnvironment, EnvironmentConnection, RunningWorkLanguage,
+};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs, io,
@@ -12,6 +15,8 @@ use std::{
 pub struct Settings {
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default)]
+    pub running_work_language: RunningWorkLanguage,
     pub(crate) client_update: Option<crate::service::client_updates::Feed>,
     #[serde(default = "default_listen_address", deserialize_with = "deserialize_listen_address")]
     pub listen_address: std::net::Ipv4Addr,
@@ -36,7 +41,7 @@ fn default_active_jobs() -> u32 {
 }
 
 fn default_port() -> u16 {
-    7878
+    DEFAULT_PORT
 }
 
 fn default_listen_address() -> std::net::Ipv4Addr {
@@ -448,30 +453,14 @@ pub fn home_from_args() -> Result<PathBuf> {
     let mut args = env::args_os().skip(2);
     match (args.next(), args.next(), args.next()) {
         (None, None, None) => {
-            let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            let user_home =
-                PathBuf::from(env::var_os(variable).context("Cannot locate the home directory")?);
+            let user_home = PathBuf::from(
+                env::var_os(USER_HOME_VAR).context("Cannot locate the home directory")?,
+            );
             default_home(&user_home)
+                .with_context(|| format!("Locate fuzukue-server home under {}", user_home.display()))
         }
         (Some(flag), Some(path), None) if flag == "--home" => Ok(PathBuf::from(path)),
         _ => bail!("usage: fuzukue-server serve [--home <directory>]"),
-    }
-}
-
-fn default_home(user_home: &Path) -> Result<PathBuf> {
-    let home = user_home.join(".fuzukue-server");
-    match fs::symlink_metadata(&home) {
-        Ok(_) => return Ok(home),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).with_context(|| format!("Inspect {}", home.display())),
-    }
-
-    let legacy_home = user_home.join(".tebunko");
-    match fs::metadata(&legacy_home) {
-        Ok(metadata) if metadata.is_dir() => Ok(legacy_home),
-        Ok(_) => Ok(home),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(home),
-        Err(error) => Err(error).with_context(|| format!("Inspect {}", legacy_home.display())),
     }
 }
 

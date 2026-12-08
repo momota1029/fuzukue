@@ -167,9 +167,10 @@ async fn handle(
                 }
             } else if name == "running_work_status" {
                 match turn.as_ref().filter(|turn| turn.source() == "user") {
-                    Some(_) => match serde_json::from_value(args) {
-                        Ok(query) => server.running_work_status(Some(&thread), query).await
+                    Some(_) => match serde_json::from_value::<fuzukue_server_protocol::RunningWorkQuery>(args) {
+                        Ok(query) if query.language.is_some() => server.running_work_status(Some(&thread), query).await
                             .and_then(|report| Ok(serde_json::to_value(report)?)),
+                        Ok(_) => Err(anyhow::anyhow!("Supply the conversation language")),
                         Err(error) => Err(error.into()),
                     },
                     None => Err(anyhow::anyhow!("Running-work status requires a user turn")),

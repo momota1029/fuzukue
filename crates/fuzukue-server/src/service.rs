@@ -184,6 +184,17 @@ impl Server {
             let server = Arc::clone(&self);
             connections.spawn(async move { server.client_updates.watch_feed(feed).await });
         }
+        let server = Arc::clone(&self);
+        connections.spawn(async move {
+            let mut retention = interval(Duration::from_secs(60));
+            retention.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                retention.tick().await;
+                if let Err(error) = server.maintain_running_work_cursors().await {
+                    eprintln!("fuzukue-server running-work retention: {error:#}");
+                }
+            }
+        });
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();

@@ -1,7 +1,8 @@
 use crate::{service::Server, store::Store};
 use anyhow::{ensure, Result};
 use fuzukue_server_protocol::{
-    ModelRole, RunningWorkQuery, RunningWorkReport, RunningWorkSummary, RunningWorkUnavailable,
+    is_japanese_running_work, ModelRole, RunningWorkQuery, RunningWorkReport, RunningWorkSummary,
+    RunningWorkUnavailable,
 };
 use serde_json::{json, Value};
 use std::{
@@ -13,7 +14,7 @@ use tokio::{
     task::JoinSet,
 };
 use toryo_core::{
-    work_activity::{Cursor, Head, Page},
+    work_activity::{redact_for_summary, Cursor, Head, Page},
     JobId, JobState,
 };
 
@@ -59,16 +60,60 @@ impl Server {
             .map_err(|_| anyhow::anyhow!("Invalid owner proof"))
     }
 
+    pub(crate) async fn maintain_running_work_cursors(&self) -> Result<()> {
+        self.store
+            .expire_running_work_cursors(timestamp_millis()?, &[])?;
+        let mut pending = BTreeMap::<String, Vec<JobId>>::new();
+        for (host, job) in self.store.running_work_cursors_awaiting_expiry()? {
+            pending.entry(host).or_default().push(JobId(job));
+        }
+        let mut checks = JoinSet::new();
+        for (host, jobs) in pending {
+            let Some(route) = self.settings.host(&host) else {
+                continue;
+            };
+            checks.spawn(async move {
+                let mut deadlines = Vec::new();
+                for batch in jobs.chunks(toryo_core::work_activity::EXPIRY_BATCH) {
+                    let result = route
+                        .agent(
+                            json!({"op":"work_activity_expiry", "jobs":batch}),
+                            "work_activity_expiry",
+                        )
+                        .await
+                        .and_then(|value| {
+                            Ok(serde_json::from_value::<BTreeMap<JobId, toryo_core::Time>>(
+                                value,
+                            )?)
+                        });
+                    let Ok(expiries) = result else { break };
+                    deadlines.extend(
+                        expiries
+                            .into_iter()
+                            .map(|(job, time)| (host.clone(), job.0, time)),
+                    );
+                }
+                deadlines
+            });
+        }
+        while let Some(deadlines) = checks.join_next().await {
+            self.store
+                .expire_running_work_cursors(timestamp_millis()?, &deadlines?)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn running_work_status(
         &self,
         thread: Option<&str>,
         query: RunningWorkQuery,
     ) -> Result<RunningWorkReport> {
-        let language = query.language.as_deref().unwrap_or("ja").trim();
-        let japanese = language == "ja"
-            || language.starts_with("ja-")
-            || language == "日本語"
-            || language.eq_ignore_ascii_case("japanese");
+        let language = query
+            .language
+            .as_deref()
+            .unwrap_or(self.settings.running_work_language.code())
+            .trim();
+        let japanese = is_japanese_running_work(language);
         ensure!(
             !language.is_empty() && language.len() <= 80,
             "Invalid status language"
@@ -94,7 +139,10 @@ impl Server {
         let selected_alias = aliases
             .iter()
             .find(|(_, id)| Some(id.as_str()) == query.job_id.as_deref());
-        let mut report = RunningWorkReport::default();
+        let mut report = RunningWorkReport {
+            language: language.to_owned(),
+            ..RunningWorkReport::default()
+        };
         let mut discovery = JoinSet::new();
         for route in self.settings.workspaces() {
             let remote = match selected_alias {
@@ -110,21 +158,6 @@ impl Server {
                 (route, result)
             });
         }
-        if discovery.is_empty() {
-            if let Some(((host, _), id)) = selected_alias {
-                unavailable(
-                    &mut report,
-                    host,
-                    Some(id),
-                    if japanese {
-                        "Toryo ホストが設定されていません。"
-                    } else {
-                        "Toryo host is no longer configured."
-                    },
-                );
-            }
-        }
-
         while let Some(discovered) = discovery.join_next().await {
             let (route, jobs) = discovered?;
             let jobs = match jobs {
@@ -162,6 +195,10 @@ impl Server {
                     if !matches!(head.state, JobState::Running | JobState::Cancelling) {
                         return Ok::<_, anyhow::Error>(None);
                     }
+                    ensure!(
+                        head.secrets_filtered,
+                        "Toryo requires a status activity update"
+                    );
                     let route = &route;
                     let job = &job;
                     let choice = &choice;
@@ -224,6 +261,13 @@ impl Server {
     }
 }
 
+fn timestamp_millis() -> Result<i64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+
 fn unavailable(report: &mut RunningWorkReport, host: &str, job: Option<&str>, reason: &str) {
     report.unavailable.push(RunningWorkUnavailable {
         host: host.to_owned(),
@@ -252,7 +296,7 @@ where
     let mut batch = Vec::new();
     let mut batch_bytes = 0;
     let mut excerpts = false;
-    while after != Some(head.through) {
+    while !after.is_some_and(|cursor| cursor.at(head.through)) {
         let next = page(after, head.through).await?;
         ensure!(
             Some(next.through) != after,
@@ -280,8 +324,8 @@ where
         let input = prompt(language, head, summary.as_deref(), &batch);
         summary = Some(model(input).await.and_then(checked_summary)?);
     }
-    if initial != after {
-        store.save_running_work_cursor(host, job, head.through)?;
+    if let Some(cursor) = after.filter(|_| initial != after) {
+        store.save_running_work_cursor(host, job, cursor)?;
     }
     let mut summary = summary.unwrap_or_else(|| {
         if japanese {
@@ -325,12 +369,13 @@ where
 }
 
 fn prompt(language: &str, head: &Head, previous: Option<&str>, records: &[Value]) -> String {
-    json!({
+    let mut input = json!({
         "language":language, "state":head.state, "current_context":head.context,
         "older_claude_shell_history":head.older_claude_shell_history,
         "previous_batch_summary":previous, "activity":records,
-    })
-    .to_string()
+    });
+    redact_for_summary(&mut input);
+    input.to_string()
 }
 
 fn checked_summary(output: String) -> Result<String> {
@@ -356,7 +401,88 @@ mod tests {
             context: json!({"questions":["Approve the build?"]}),
             open_questions: 1,
             older_claude_shell_history: false,
+            secrets_filtered: true,
         }
+    }
+
+    #[test]
+    fn running_work_cursor_expires_at_the_remote_deadline_after_reopen() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("status.sqlite3");
+        drop(Store::open(&path)?);
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch(
+            r#"DROP TABLE running_work_cursors;
+            CREATE TABLE running_work_cursors (
+                host TEXT NOT NULL, job_id TEXT NOT NULL, cursor TEXT NOT NULL,
+                PRIMARY KEY (host, job_id)
+            );
+            INSERT INTO running_work_cursors VALUES ('first', 'job', '{"kind":"agent","events":4}');
+            INSERT INTO running_work_cursors VALUES ('second', 'job', '{"kind":"agent","events":4}');"#,
+        )?;
+        drop(connection);
+        let store = Store::open(&path)?;
+        assert_eq!(store.running_work_cursors_awaiting_expiry()?.len(), 2);
+        store.expire_running_work_cursors(
+            99,
+            &[("first".into(), "job".into(), toryo_core::Time(100))],
+        )?;
+        assert_eq!(
+            store.running_work_cursor("first", "job")?,
+            Some(Cursor::Agent { events: 4 })
+        );
+        drop(store);
+
+        let store = Store::open(&path)?;
+        store.expire_running_work_cursors(100, &[])?;
+        assert_eq!(store.running_work_cursor("first", "job")?, None);
+        assert_eq!(
+            store.running_work_cursor("second", "job")?,
+            Some(Cursor::Agent { events: 4 })
+        );
+        assert_eq!(
+            store.running_work_cursors_awaiting_expiry()?,
+            [("second".into(), "job".into())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn running_work_redacts_the_payload_before_the_fixture_model() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(&home.path().join("status.sqlite3"))?;
+        let mut head = head(2);
+        head.context = json!({
+            "questions": [{"text":"Retry with Bearer fixture-bearer-value?"}],
+            "argv": ["cargo", "test", "--token", "fixture-arg-value"],
+            "nested": {"apiKey": "fixture-structured-value"},
+        });
+        summarize_job(
+            &store,
+            "host",
+            "job",
+            &head,
+            "en",
+            false,
+            async |_, through| Ok(Page {
+                through,
+                records: vec![json!({
+                    "command":"TEST_PASSWORD='fixture password value' cargo test",
+                    "output":"error: assertion failed\n-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-pem-body\n-----END OPENSSH PRIVATE KEY-----\nghp_examplefixture1234567890",
+                })],
+            }),
+            async |input| {
+                for secret in ["fixture-bearer-value", "fixture-arg-value", "fixture-structured-value",
+                               "fixture password value", "fixture-pem-body", "ghp_examplefixture1234567890"] {
+                    assert!(!input.contains(secret), "{secret} reached the fixture model: {input}");
+                }
+                assert!(input.contains("cargo test"));
+                assert!(input.contains("assertion failed"));
+                assert!(input.contains("[REDACTED]"));
+                Ok("The test failed.".into())
+            },
+        ).await?;
+        Ok(())
     }
 
     #[tokio::test]
