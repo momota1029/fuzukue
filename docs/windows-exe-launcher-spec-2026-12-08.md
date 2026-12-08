@@ -135,6 +135,11 @@ rotation record は別の versioned 署名 envelope とし、署名対象は dom
 
 鍵侵害や期限内に移行できない host は feed の record に従わず更新を停止する。オーナーは別経路の新 bootstrap record と新 verifier hash／鍵 fingerprint、最低 sequence を配布し、利用者が既存データと state を保持したまま再登録する。旧鍵単独の revocation や rotation を信用しない。Windows と WSL の trust epoch・高水位は両側で検証し、片側だけ新鍵に確定しない。rotation、失効、再登録の journal も中断時は旧新鍵の再有効化を起こさず、独立媒体を再確認できなければ停止する。
 
+### stage 2 のリリース順序
+
+1. **Release A** は stage 1 と同じ schema 1 の PE overlay carrier で handoff v1 の apply／revert／recover に対応する updater を配布する。既存 installer で導入できることを検証する。通常起動と更新の既定は従来の PowerShell 経路とし、server orchestration は無効のままとする。
+2. **Release B** で server orchestration を opt-in として提供する。opt-in は previous slot の carrier と抽出した updater を検証し、その updater が隔離された v1 recover probe で transaction ID 付きの受理と対応する確定結果を返したときだけ有効にする。version probe の成功だけでは有効にしない。previous slot がない場合や Release A を経由せずに更新した場合は、recover probe に通る previous slot を準備するまで従来経路を使う。
+
 ### 受入れの境界
 
 sequence 6 からの stage 1 は既存署名鍵と旧 schema・role・PowerShell 経路を維持し、旧 updater で apply／revert を実証する。v1 handoff、rotation、WSL bootstrap は未実装のため stage 1 の既定経路に混ぜない。stage 2 以降に isolated install で server 起動不能、updater の受理前後の crash、client 多重起動、shortcut 外部変更、両 host の全書込み境界、WSL 切断、ready の偽装・timeout、held revision と高 sequence 再公開、鍵期限・侵害・再登録を試験する。旧 parser／feed が新 metadata や任意の追加 artifact を拒否することを前提に、stage 1 overlay の旧 binary による互換性試験と、stage 2 の抽出・署名検証を実証してから段階を進める。
