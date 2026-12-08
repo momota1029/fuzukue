@@ -1,12 +1,19 @@
 use super::*;
 use crate::update_channel::release::{channel_path, read_channel, sync_tree, verify_copy};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair}};
+use ring::{
+    rand::SystemRandom,
+    signature::{Ed25519KeyPair, KeyPair},
+};
 use sha2::{Digest, Sha256};
-use std::{io::{self, Seek, SeekFrom}, process::{Command, Stdio}};
+use std::{
+    io::{self, Seek, SeekFrom},
+    process::{Command, Stdio},
+};
 
 #[cfg(test)]
 mod tests;
+mod windows_updater;
 
 pub(super) fn keygen(private: &Path, public: &Path) -> Result<()> {
     let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
@@ -96,10 +103,19 @@ fn protocol_from_source(source: &str) -> Result<Protocol> {
 }
 
 pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) -> Result<()> {
+    package_for_platform(source, commit, bin, output, Platform::native()?)
+}
+
+fn package_for_platform(
+    source: &Path,
+    commit: &str,
+    bin: &Path,
+    output: &Path,
+    platform: Platform,
+) -> Result<()> {
     revision(commit)?;
     let input = source.join("crates/fuzukue-server-protocol/src/negotiation.rs");
     let protocol = protocol_from_source(std::str::from_utf8(&read_bytes(&input)?)?)?;
-    let platform = Platform::native()?;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -117,7 +133,14 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
             check_binary(&mut binary, platform)
                 .with_context(|| format!("invalid executable {}", input.display()))?;
             binary.rewind()?;
-            artifacts.push(package_file(binary, &input, stage.path(), platform, role, file)?);
+            artifacts.push(package_file(
+                binary,
+                &input,
+                stage.path(),
+                platform,
+                role,
+                file,
+            )?);
         }
     }
     // Older source snapshots predate the managed Windows entry point.
@@ -137,18 +160,38 @@ pub(super) fn package(source: &Path, commit: &str, bin: &Path, output: &Path) ->
         None
     };
     let mut windows_enrollment = Vec::new();
-    if windows_launcher.is_some()
-        && source.join("crates/toryo-core/src/bin/fuzukue-launcher.rs").is_file()
-    {
+    let has_enrollment = windows_launcher.is_some()
+        && source
+            .join("crates/toryo-core/src/bin/fuzukue-launcher.rs")
+            .is_file();
+    let needs_updater = platform == WINDOWS_X64 && source.join(windows_updater::SOURCE).is_file();
+    ensure!(
+        !needs_updater || has_enrollment,
+        "Windows updater requires the enrollment launcher"
+    );
+    if has_enrollment {
+        let bundle_dir = tempfile::tempdir_in(parent)?;
+        let launcher = if needs_updater {
+            let path = windows_updater::bundle(bin, bundle_dir.path())?;
+            windows_updater::verify(&path)?;
+            path
+        } else {
+            bin.join(windows_updater::LAUNCHER)
+        };
         for (input, name) in [
-            (bin.join("fuzukue-launcher.exe"), "fuzukue-launcher.exe"),
+            (launcher, windows_updater::LAUNCHER),
             (
                 source.join("crates/fuzukue/assets/app-icon/windows/fuzukue.ico"),
                 "fuzukue.ico",
             ),
         ] {
             windows_enrollment.push(package_file(
-                fs::File::open(&input)?, &input, stage.path(), platform, Role::Server, name.into(),
+                fs::File::open(&input)?,
+                &input,
+                stage.path(),
+                platform,
+                Role::Server,
+                name.into(),
             )?);
         }
     }
@@ -191,7 +234,7 @@ fn package_file(
     Ok(artifact)
 }
 
-fn check_binary(input: &mut fs::File, platform: Platform) -> Result<()> {
+fn check_binary(input: &mut (impl Read + Seek), platform: Platform) -> Result<()> {
     let mut header = [0; 64];
     input.read_exact(&mut header)?;
     let valid = match platform {
@@ -210,7 +253,6 @@ fn check_binary(input: &mut fs::File, platform: Platform) -> Result<()> {
     Ok(())
 }
 
-
 pub(super) fn publish(
     repo: &Path,
     feed: &Path,
@@ -220,19 +262,49 @@ pub(super) fn publish(
     sequence: u64,
     private: &Path,
 ) -> Result<()> {
-    publish_packages(repo, &[feed], linux, windows, name, Some(sequence), private, None).map(|_| ())
+    publish_packages(
+        repo,
+        &[feed],
+        linux,
+        windows,
+        name,
+        Some(sequence),
+        private,
+        None,
+    )
+    .map(|_| ())
 }
 
 pub(super) fn publish_self(
-    repo: &Path, feeds: [&Path; 2], linux: &Path, windows: &Path,
-    name: &str, commit: &str, private: &Path,
+    repo: &Path,
+    feeds: [&Path; 2],
+    linux: &Path,
+    windows: &Path,
+    name: &str,
+    commit: &str,
+    private: &Path,
 ) -> Result<u64> {
-    publish_packages(repo, &feeds, linux, windows, name, None, private, Some(commit))
+    publish_packages(
+        repo,
+        &feeds,
+        linux,
+        windows,
+        name,
+        None,
+        private,
+        Some(commit),
+    )
 }
 
 fn publish_packages(
-    repo: &Path, feeds: &[&Path], linux: &Path, windows: &Path,
-    name: &str, sequence: Option<u64>, private: &Path, commit: Option<&str>,
+    repo: &Path,
+    feeds: &[&Path],
+    linux: &Path,
+    windows: &Path,
+    name: &str,
+    sequence: Option<u64>,
+    private: &Path,
+    commit: Option<&str>,
 ) -> Result<u64> {
     let mut roots = Vec::new();
     for feed in feeds {
@@ -242,8 +314,14 @@ fn publish_packages(
     }
     roots.sort();
     roots.dedup();
-    ensure!(roots.len() == feeds.len(), "update feeds must use distinct directories");
-    let _locks = roots.iter().map(|feed| super::install::exclusive(feed)).collect::<Result<Vec<_>>>()?;
+    ensure!(
+        roots.len() == feeds.len(),
+        "update feeds must use distinct directories"
+    );
+    let _locks = roots
+        .iter()
+        .map(|feed| super::install::exclusive(feed))
+        .collect::<Result<Vec<_>>>()?;
     let key = parse_private(&read_bytes(private)?)?;
 
     let mut current: Option<Channel> = None;
@@ -255,12 +333,17 @@ fn publish_packages(
         if let Some(head) = &current {
             if head.sequence == channel.sequence {
                 ensure!(
-                    head.revision == channel.revision && head.manifest_sha256 == channel.manifest_sha256,
-                    "signed feeds disagree at sequence {}", head.sequence
+                    head.revision == channel.revision
+                        && head.manifest_sha256 == channel.manifest_sha256,
+                    "signed feeds disagree at sequence {}",
+                    head.sequence
                 );
             }
         }
-        if current.as_ref().is_none_or(|head| channel.sequence > head.sequence) {
+        if current
+            .as_ref()
+            .is_none_or(|head| channel.sequence > head.sequence)
+        {
             current = Some(channel);
         }
     }
@@ -268,8 +351,15 @@ fn publish_packages(
     let sequence = match sequence {
         Some(sequence) if sequence > previous => sequence,
         Some(_) => bail!("channel sequence must advance"),
-        None if current.as_ref().is_some_and(|channel| Some(channel.revision.as_str()) == commit) => previous,
-        None => previous.checked_add(1).context("channel sequence exhausted")?,
+        None if current
+            .as_ref()
+            .is_some_and(|channel| Some(channel.revision.as_str()) == commit) =>
+        {
+            previous
+        }
+        None => previous
+            .checked_add(1)
+            .context("channel sequence exhausted")?,
     };
 
     let mut release: Release = read_json(&linux.join("manifest.json"))?;
@@ -277,29 +367,72 @@ fn publish_packages(
     validate(&release, &[LINUX_X64])?;
     validate(&other, &[WINDOWS_X64])?;
     let expected = if let Some(commit) = commit {
-        ensure!(release.revision == commit, "package is for a different release commit");
+        ensure!(
+            release.revision == commit,
+            "package is for a different release commit"
+        );
         git_protocol(repo, commit)?
     } else {
         promoted_protocol(repo, &release.revision)?
     };
     ensure!(
-        release.revision == other.revision && release.protocol == other.protocol
+        release.revision == other.revision
+            && release.protocol == other.protocol
             && release.protocol == expected,
         "packages must agree on the release commit and protocol window"
     );
 
+    let updater_source = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .stdin(Stdio::null())
+        .args([
+            "ls-tree",
+            "--full-tree",
+            &release.revision,
+            "--",
+            windows_updater::SOURCE,
+        ])
+        .output()?;
+    ensure!(
+        updater_source.status.success(),
+        "cannot check the promoted updater source"
+    );
+    let updater_carrier = if updater_source.stdout.is_empty() {
+        None
+    } else {
+        Some(
+            other
+                .windows_enrollment
+                .iter()
+                .find(|artifact| artifact.file == windows_updater::LAUNCHER)
+                .context("missing Windows updater carrier")?
+                .path(Path::new("")),
+        )
+    };
     release.artifacts.extend(other.artifacts);
     release.windows_launcher = other.windows_launcher;
     release.windows_enrollment = other.windows_enrollment;
     let bytes = serde_json::to_vec(&release)?;
     let manifest_sha256 = hash(&bytes);
     if let Some(head) = current.filter(|head| head.sequence == sequence) {
-        ensure!(head.manifest_sha256 == manifest_sha256, "the signed revision has changed contents");
+        ensure!(
+            head.manifest_sha256 == manifest_sha256,
+            "the signed revision has changed contents"
+        );
     }
 
     // A channel pointer must never refer to a release that is still being copied.
     for feed in &roots {
-        stage_release(feed, linux, windows, &release, &bytes)?;
+        stage_release(
+            feed,
+            linux,
+            windows,
+            &release,
+            &bytes,
+            updater_carrier.as_deref(),
+        )?;
     }
     let payload = serde_json::to_vec(&Channel {
         schema: SCHEMA,
@@ -324,7 +457,14 @@ fn publish_packages(
     Ok(sequence)
 }
 
-fn stage_release(feed: &Path, linux: &Path, windows: &Path, release: &Release, bytes: &[u8]) -> Result<()> {
+fn stage_release(
+    feed: &Path,
+    linux: &Path,
+    windows: &Path,
+    release: &Release,
+    bytes: &[u8],
+    updater_carrier: Option<&Path>,
+) -> Result<()> {
     let releases = feed.join("releases");
     fs::create_dir_all(&releases)?;
     let target = releases.join(&release.revision);
@@ -351,6 +491,12 @@ fn stage_release(feed: &Path, linux: &Path, windows: &Path, release: &Release, b
         } else {
             verify_copy(&artifact.path(&target), None, artifact)?;
         }
+    }
+    if let Some(carrier) = updater_carrier {
+        let root = stage
+            .as_ref()
+            .map_or(target.as_path(), |stage| stage.path());
+        windows_updater::verify(&root.join(carrier))?;
     }
     if let Some(stage) = stage {
         atomic_write(&stage.path().join("manifest.json"), bytes)?;

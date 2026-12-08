@@ -309,12 +309,7 @@ pub(super) fn apply(
     apply_roles(root, feed, name, peer.as_slice(), &ORDER)
 }
 
-pub(super) fn apply_apps(
-    root: &Path,
-    feed: &Path,
-    name: &str,
-    toryos: &[Protocol],
-) -> Result<()> {
+pub(super) fn apply_apps(root: &Path, feed: &Path, name: &str, toryos: &[Protocol]) -> Result<()> {
     let peers: Vec<_> = toryos.iter().map(|&peer| (Role::Server, peer)).collect();
     apply_roles(root, feed, name, &peers, &ORDER[1..])
 }
@@ -333,7 +328,9 @@ fn apply_roles(
     let _lock = exclusive(root)?;
     let mut state = load(root)?;
     let expected = std::env::var("FUZUKUE_UPDATE_EXPECT_SEQUENCE")
-        .ok().map(|value| value.parse()).transpose()?;
+        .ok()
+        .map(|value| value.parse())
+        .transpose()?;
     let result = apply_locked(root, feed, name, peers, roles, &mut state, expected);
     record_failure(root, result)
 }
@@ -351,12 +348,16 @@ fn apply_locked(
         bail!("installation is pinned to the {} channel", state.channel);
     }
     if let Some(transaction) = &state.transaction {
-        ensure!(expected.is_none_or(|sequence| state.sequence == sequence),
-            "the interrupted transaction has a different sequence");
+        ensure!(
+            expected.is_none_or(|sequence| state.sequence == sequence),
+            "the interrupted transaction has a different sequence"
+        );
         match transaction.kind {
             Change::Apply => {
-                ensure!(transaction.order.iter().all(|role| roles.contains(role)),
-                    "resume the pending whole-installation update while its Toryo is stopped");
+                ensure!(
+                    transaction.order.iter().all(|role| roles.contains(role)),
+                    "resume the pending whole-installation update while its Toryo is stopped"
+                );
                 check_peers(&transaction.target, peers)?;
                 return finish(root, state);
             }
@@ -364,8 +365,10 @@ fn apply_locked(
         }
     }
     let channel = checked_channel(root, feed, name, state)?;
-    ensure!(expected.is_none_or(|sequence| channel.sequence == sequence),
-        "the signed channel no longer offers the selected sequence");
+    ensure!(
+        expected.is_none_or(|sequence| channel.sequence == sequence),
+        "the signed channel no longer offers the selected sequence"
+    );
     let held = state.held.as_ref() == Some(&channel.revision);
     if held {
         if expected.is_some() {
@@ -385,7 +388,10 @@ fn apply_locked(
         }
     }
     if channel.sequence == state.sequence
-        && (held || roles.iter().all(|role| state.current[role].revision == channel.revision))
+        && (held
+            || roles
+                .iter()
+                .all(|role| state.current[role].revision == channel.revision))
     {
         check_peers(&state.current, peers)?;
         state.failure = None;
@@ -475,8 +481,10 @@ fn revert_locked(
         .as_ref()
         .filter(|t| matches!(t.kind, Change::Revert))
     {
-        ensure!(transaction.order.iter().all(|role| roles.contains(role)),
-            "resume the pending whole-installation rollback while its Toryo is stopped");
+        ensure!(
+            transaction.order.iter().all(|role| roles.contains(role)),
+            "resume the pending whole-installation rollback while its Toryo is stopped"
+        );
         check_peers(&transaction.target, peers)?;
         return finish(root, state);
     }
@@ -489,11 +497,16 @@ fn revert_locked(
         return write_json(&state_path(root), &state);
     }
     let before = if let Some(transaction) = &state.transaction {
-        ensure!(transaction.order.iter().all(|role| roles.contains(role)),
-            "revert the pending whole-installation update while its Toryo is stopped");
+        ensure!(
+            transaction.order.iter().all(|role| roles.contains(role)),
+            "revert the pending whole-installation update while its Toryo is stopped"
+        );
         &transaction.before
     } else {
-        state.previous.as_ref().context("there is no previous update to revert")?
+        state
+            .previous
+            .as_ref()
+            .context("there is no previous update to revert")?
     };
     let mut target = state.current.clone();
     for &role in roles {
@@ -564,11 +577,15 @@ fn finish(root: &Path, state: &mut State) -> Result<()> {
 }
 
 fn prune_versions(root: &Path, state: &State) {
-    if let Err(error) = fuzukue_server_protocol::update::prune_installed_versions(root, |revision| {
-        state.current.values()
-            .chain(state.previous.iter().flat_map(|versions| versions.values()))
-            .any(|version| version.revision == revision)
-    }) {
+    if let Err(error) =
+        fuzukue_server_protocol::update::prune_installed_versions(root, |revision| {
+            state
+                .current
+                .values()
+                .chain(state.previous.iter().flat_map(|versions| versions.values()))
+                .any(|version| version.revision == revision)
+        })
+    {
         eprintln!("Could not remove obsolete installed versions: {error}");
     }
 }
@@ -602,8 +619,8 @@ pub(super) fn start_windows(
     let updater = std::env::current_exe()?;
     loop {
         let state = load(root)?;
-        let installed = installed(root, Role::Server, &state.current[&Role::Server])
-            .join(WINDOWS_LAUNCHER);
+        let installed =
+            installed(root, Role::Server, &state.current[&Role::Server]).join(WINDOWS_LAUNCHER);
         let script = if installed.is_file() {
             &installed
         } else {
@@ -964,8 +981,239 @@ mod tests {
         fixture.offer(HELD, 5, true)?;
 
         let error = fixture.apply_from_supervisor(5).unwrap_err();
-        assert!(error.to_string().contains("a known revision has changed contents"));
+        assert!(error
+            .to_string()
+            .contains("a known revision has changed contents"));
         fixture.assert_held()
+    }
+
+    #[test]
+    fn synthetic_sequence_six_state_round_trips_as_schema_one() -> Result<()> {
+        let fixture = include_str!("fixtures/state-sequence-6.json");
+        let root = tempfile::tempdir()?;
+        fs::write(state_path(root.path()), fixture)?;
+        let state = load(root.path())?;
+        assert_eq!(state.sequence, 6);
+        assert_eq!(state.channel_revision, HELD);
+        assert!(state
+            .current
+            .values()
+            .all(|version| version.revision == HELD));
+        assert!(state
+            .previous
+            .as_ref()
+            .unwrap()
+            .values()
+            .all(|version| version.revision == PRIOR));
+        assert!(state.held.is_none());
+        assert!(state.transaction.is_none());
+        let original: serde_json::Value = serde_json::from_str(fixture)?;
+        assert_eq!(serde_json::to_value(state)?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn same_sequence_cannot_replace_the_signed_revision() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        fixture.offer(PRIOR, 4, true)?;
+        assert!(check(&fixture.root, &fixture.feed, CHANNEL).is_err());
+        assert!(apply(&fixture.root, &fixture.feed, CHANNEL, None).is_err());
+        fixture.assert_held()
+    }
+
+    #[test]
+    fn journal_interrupt_child() -> Result<()> {
+        let Some(root) = std::env::var_os("FUZUKUE_TEST_JOURNAL_ROOT") else {
+            return Ok(());
+        };
+        let root = Path::new(&root);
+        let cut = std::env::var("FUZUKUE_TEST_JOURNAL_INDEX")?.parse()?;
+        let after_commit = std::env::var("FUZUKUE_TEST_JOURNAL_AFTER")?.parse()?;
+        state_write_interrupt::CUT.set(Some((cut, after_commit)));
+        match std::env::var("FUZUKUE_TEST_JOURNAL_OPERATION")?.as_str() {
+            "apply" => apply(root, &root.with_file_name("feed"), CHANNEL, None),
+            "revert" => revert(root, None),
+            _ => bail!("unknown journal test operation"),
+        }
+    }
+
+    #[test]
+    fn journal_resumes_after_process_exit_at_every_apply_and_revert_write() -> Result<()> {
+        let writes = ORDER.len() + 2;
+        let previous_toryo = std::env::var_os("FUZUKUE_STAGE1_PREVIOUS_TORYO")
+            .filter(|_| std::env::var_os("FUZUKUE_STAGE1_WINDOWS_INTEROP").is_none());
+        for operation in ["apply", "revert"] {
+            for cut in 0..writes {
+                for after_commit in [false, true] {
+                    let fixture = RollbackFixture::new()?;
+                    fixture.offer(HELD, 5, true)?;
+                    let is_apply = operation == "apply";
+                    if !is_apply {
+                        fixture.apply_from_supervisor(5)?;
+                    }
+                    let initial = load(&fixture.root)?;
+                    let output = Command::new(std::env::current_exe()?)
+                        .args([
+                            "--exact",
+                            "update_channel::install::tests::journal_interrupt_child",
+                        ])
+                        .env("FUZUKUE_TEST_JOURNAL_ROOT", &fixture.root)
+                        .env("FUZUKUE_TEST_JOURNAL_OPERATION", operation)
+                        .env("FUZUKUE_TEST_JOURNAL_INDEX", cut.to_string())
+                        .env("FUZUKUE_TEST_JOURNAL_AFTER", after_commit.to_string())
+                        .env("FUZUKUE_UPDATE_EXPECT_SEQUENCE", "5")
+                        .output()?;
+                    assert_eq!(
+                        output.status.code(),
+                        Some(state_write_interrupt::EXIT_CODE),
+                        "{operation} write {cut} after_commit={after_commit}: {} {}",
+                        String::from_utf8_lossy(&output.stdout),
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+
+                    let interrupted = load(&fixture.root)?;
+                    if let Some(previous_toryo) = &previous_toryo {
+                        let status = Command::new(previous_toryo)
+                            .args(["update", "status"])
+                            .arg(&fixture.root)
+                            .output()?;
+                        assert!(
+                            status.status.success(),
+                            "{operation} write {cut} after_commit={after_commit}: {status:?}"
+                        );
+                        let status: Status = serde_json::from_slice(&status.stdout)?;
+                        assert_eq!(status.sequence, interrupted.sequence);
+                    }
+                    let committed = cut + usize::from(after_commit);
+                    if committed == 0 {
+                        assert_eq!(
+                            serde_json::to_value(&interrupted)?,
+                            serde_json::to_value(&initial)?
+                        );
+                    } else if committed < writes {
+                        assert_eq!(interrupted.sequence, 5);
+                        let journal = interrupted.transaction.as_ref().unwrap();
+                        assert_eq!(journal.next, committed - 1);
+                        for (index, role) in journal.order.iter().enumerate() {
+                            let versions = if index < journal.next {
+                                &journal.target
+                            } else {
+                                &journal.before
+                            };
+                            assert_eq!(interrupted.current[role], versions[role]);
+                        }
+                    } else {
+                        assert!(interrupted.transaction.is_none());
+                    }
+
+                    if is_apply {
+                        fixture.apply_from_supervisor(5)?;
+                    } else {
+                        revert(&fixture.root, None)?;
+                    }
+                    let recovered = load(&fixture.root)?;
+                    assert_eq!(recovered.sequence, 5);
+                    assert_eq!(recovered.channel_revision, HELD);
+                    assert!(recovered.transaction.is_none());
+                    assert!(recovered.failure.is_none());
+                    assert_eq!(recovered.held.as_deref(), (!is_apply).then_some(HELD));
+                    assert!(recovered
+                        .current
+                        .values()
+                        .all(|v| v.revision == if is_apply { HELD } else { PRIOR }));
+                    if is_apply {
+                        assert!(recovered
+                            .previous
+                            .unwrap()
+                            .values()
+                            .all(|v| v.revision == PRIOR));
+                    } else {
+                        assert!(recovered.previous.is_none());
+                    }
+                    assert!(fixture.root.join("versions").join(PRIOR).is_dir());
+                    assert!(fixture.root.join("versions").join(HELD).is_dir());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enrollment_files_are_signed_selected_and_survive_apply_and_revert() -> Result<()> {
+        const NEXT: &str = "3333333333333333333333333333333333333333";
+        let fixture = RollbackFixture::new()?;
+        fixture.write_release(NEXT)?;
+        let directory = fixture.feed.join("releases").join(NEXT);
+        let manifest = directory.join("manifest.json");
+        let mut release: Release = read_json(&manifest)?;
+        for (name, bytes) in [
+            ("fuzukue-launcher.exe", b"synthetic launcher".as_slice()),
+            ("fuzukue.ico", b"synthetic icon".as_slice()),
+        ] {
+            let artifact = Artifact {
+                platform: WINDOWS_X64,
+                role: Role::Server,
+                file: name.into(),
+                size: bytes.len() as u64,
+                sha256: hash(bytes),
+            };
+            let path = artifact.path(&directory);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, bytes)?;
+            release.windows_enrollment.push(artifact);
+        }
+        write_json(&manifest, &release)?;
+        fixture.offer(NEXT, 5, true)?;
+        let public = fs::read(fixture._sandbox.path().join("public"))?;
+        let channel = release::read_channel(&fixture.feed, CHANNEL, &public)?;
+        let (verified, source) = release::read_release(&fixture.feed, &channel)?;
+        let windows = fixture._sandbox.path().join("windows");
+        release::install_release(&windows, &verified, &fixture.feed, &source, WINDOWS_X64)?;
+        assert_eq!(
+            fs::read(
+                windows
+                    .join("versions")
+                    .join(NEXT)
+                    .join("server/fuzukue-launcher.exe")
+            )?,
+            b"synthetic launcher"
+        );
+
+        // A selected Windows artifact must be present and match its signed hash.
+        let artifact_path = release.windows_enrollment[0].path(&directory);
+        fs::write(&artifact_path, b"synthetic launcheR")?;
+        let tampered = fixture._sandbox.path().join("tampered");
+        assert!(release::install_release(
+            &tampered,
+            &verified,
+            &fixture.feed,
+            &source,
+            WINDOWS_X64
+        )
+        .is_err());
+        fs::remove_file(&artifact_path)?;
+        let missing = fixture._sandbox.path().join("missing");
+        assert!(
+            release::install_release(&missing, &verified, &fixture.feed, &source, WINDOWS_X64)
+                .is_err()
+        );
+        fs::write(&artifact_path, b"synthetic launcher")?;
+        release.windows_enrollment[0].platform = LINUX_X64;
+        assert!(validate(&release, &[LINUX_X64, WINDOWS_X64]).is_err());
+
+        apply(&fixture.root, &fixture.feed, CHANNEL, None)?;
+        assert!(load(&fixture.root)?
+            .current
+            .values()
+            .all(|v| v.revision == NEXT));
+        revert(&fixture.root, None)?;
+        let state = load(&fixture.root)?;
+        assert_eq!(state.sequence, 5);
+        assert_eq!(state.held.as_deref(), Some(NEXT));
+        assert!(state.current.values().all(|v| v.revision == PRIOR));
+        assert!(fixture.root.join("versions").join(PRIOR).exists());
+        assert!(fixture.root.join("versions").join(NEXT).exists());
+        Ok(())
     }
 
     #[test]

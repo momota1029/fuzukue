@@ -1,21 +1,21 @@
 //! Per-user, native file channel for promoted releases.
 
-mod feed;
-mod install;
-mod release;
 #[cfg(any(test, feature = "developer-release"))]
 #[path = "../../../tools/self-release/lib.rs"]
 pub mod developer;
+mod feed;
+mod install;
+mod release;
 mod serve_feed;
 
 use anyhow::{bail, ensure, Context, Result};
+use fuzukue_server_protocol::signed_update::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     fs,
     io::{Read, Write},
     path::Path,
 };
-use fuzukue_server_protocol::signed_update::*;
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     let file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -42,7 +42,41 @@ fn commit_write(stage: tempfile::NamedTempFile, path: &Path) -> Result<()> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    commit_write(stage_write(path, bytes)?, path)
+    let stage = stage_write(path, bytes)?;
+    #[cfg(test)]
+    state_write_interrupt::at_boundary(path, false);
+    commit_write(stage, path)?;
+    #[cfg(test)]
+    state_write_interrupt::at_boundary(path, true);
+    Ok(())
+}
+
+#[cfg(test)]
+mod state_write_interrupt {
+    use super::*;
+    use std::cell::Cell;
+
+    pub(super) const EXIT_CODE: i32 = 86;
+
+    thread_local! {
+        pub(super) static CUT: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn at_boundary(path: &Path, committed: bool) {
+        if path.file_name().is_none_or(|name| name != "state.json") {
+            return;
+        }
+        CUT.with(|cut| {
+            if let Some((remaining, after_commit)) = cut.get() {
+                if committed == after_commit {
+                    if remaining == 0 {
+                        std::process::exit(EXIT_CODE);
+                    }
+                    cut.set(Some((remaining - 1, after_commit)));
+                }
+            }
+        });
+    }
 }
 
 fn sync_directory(path: &Path) -> Result<()> {
@@ -74,11 +108,15 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         )))
     };
     let toryos = |start| -> Result<Vec<Protocol>> {
-        (start..args.len()).map(|index| Protocol::parse(string(index)?)).collect()
+        (start..args.len())
+            .map(|index| Protocol::parse(string(index)?))
+            .collect()
     };
     match (op.to_str(), args.len()) {
         (Some("init"), 2) => install::init(
-            path(0), Path::new(fuzukue_server_protocol::update::DEFAULT_FEED), path(1),
+            path(0),
+            Path::new(fuzukue_server_protocol::update::DEFAULT_FEED),
+            path(1),
             fuzukue_server_protocol::update::DEFAULT_CHANNEL,
         ),
         (Some("init"), 4) => install::init(path(0), path(1), path(2), string(3)?),
@@ -91,7 +129,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("start-windows"), 2..) => install::start_windows(path(0), path(1), &args[2..]),
         (Some("apply"), 3 | 5) => install::apply(path(0), path(1), string(2)?, peer(3)?),
         (Some("apply-apps"), 4..) => install::apply_apps(path(0), path(1), string(2)?, &toryos(3)?),
-        (Some("apply-client"), 4) => install::apply_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?),
+        (Some("apply-client"), 4) => {
+            install::apply_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?)
+        }
         (Some("revert"), 1 | 3) => install::revert(path(0), peer(1)?),
         (Some("revert-apps"), 2..) => install::revert_apps(path(0), &toryos(1)?),
         (Some("revert-client"), 2) => install::revert_client(path(0), Protocol::parse(string(1)?)?),
@@ -112,7 +152,13 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         }
         (Some("run"), n) if n >= 2 => install::run(path(0), &args[1..]),
         (Some("launch-client"), n) if n >= 1 => install::launch_client(path(0), &args[1..]),
-        (Some("follow-client"), 5..) => install::follow_client(path(0), path(1), string(2)?, Protocol::parse(string(3)?)?, &args[4..]),
+        (Some("follow-client"), 5..) => install::follow_client(
+            path(0),
+            path(1),
+            string(2)?,
+            Protocol::parse(string(3)?)?,
+            &args[4..],
+        ),
         (Some("server-path"), 1) => {
             println!("{}", install::server_path(path(0))?.display());
             Ok(())
@@ -123,17 +169,23 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
 
 /// Serve published update files over a dedicated loopback or Tailscale listener.
 pub async fn serve_feed(args: &[std::ffi::OsString]) -> Result<()> {
-    let [root, address] = args else { bail!("{USAGE}") };
+    let [root, address] = args else {
+        bail!("{USAGE}")
+    };
     let address = address.to_str().context("invalid feed address")?.parse()?;
     serve_feed::serve(Path::new(root), address).await
 }
 
 /// Resolve the installed source, preferring the native Dogfood feed once published.
 pub fn installed_feed(install: &Path, channel: &str) -> std::path::PathBuf {
-    use fuzukue_server_protocol::update::{DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE, LOCAL_FEED_DIR};
+    use fuzukue_server_protocol::update::{
+        DEFAULT_CHANNEL, DEFAULT_FEED, FEED_SOURCE_FILE, LOCAL_FEED_DIR,
+    };
 
     let local = install.with_file_name(LOCAL_FEED_DIR);
-    if channel == "dogfood" && release::channel_path(&local, channel).is_ok_and(|path| path.exists()) {
+    if channel == "dogfood"
+        && release::channel_path(&local, channel).is_ok_and(|path| path.exists())
+    {
         return local;
     }
     if let Ok(source) = fs::read_to_string(install.join(FEED_SOURCE_FILE)) {
@@ -205,19 +257,31 @@ impl ClientRelease {
         self.channel.sequence
     }
 
-    pub fn offer(&self, platform: Platform) -> Option<fuzukue_server_protocol::update::ClientUpdate> {
+    pub fn offer(
+        &self,
+        platform: Platform,
+    ) -> Option<fuzukue_server_protocol::update::ClientUpdate> {
         let artifact = self.release.client_artifact(platform)?;
         Some(fuzukue_server_protocol::update::ClientUpdate {
             platform,
             sequence: self.sequence(),
             revision: self.release.revision.clone(),
-            location: artifact.path(&self.root).to_string_lossy().replace('\\', "/"),
+            location: artifact
+                .path(&self.root)
+                .to_string_lossy()
+                .replace('\\', "/"),
             sha256: artifact.sha256.clone(),
         })
     }
 
     pub fn open_client(&self, platform: Platform) -> Result<(Box<dyn Read>, u64)> {
-        let artifact = self.release.client_artifact(platform).context("No client artifact for this platform")?;
-        Ok((feed::open_published(&self.feed, &artifact.path(&self.root))?, artifact.size))
+        let artifact = self
+            .release
+            .client_artifact(platform)
+            .context("No client artifact for this platform")?;
+        Ok((
+            feed::open_published(&self.feed, &artifact.path(&self.root))?,
+            artifact.size,
+        ))
     }
 }
