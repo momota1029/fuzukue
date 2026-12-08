@@ -115,7 +115,64 @@ fn checked(output: Output) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+fn write_packaged_release(
+    fixture: &RollbackFixture,
+    wsl: &WslFixture<'_>,
+    revision: &str,
+    client: &Path,
+    unbootable: bool,
+) -> Result<()> {
+    let inputs = wsl.inputs;
+    fixture.write_release(revision)?;
+    let directory = fixture.feed.join("releases").join(revision);
+    let manifest_path = directory.join("manifest.json");
+    let mut release: Release = read_json(&manifest_path)?;
+    use fuzukue_server_protocol::negotiation::{CURRENT, LEGACY};
+    release.protocol = Protocol {
+        current: CURRENT,
+        min: LEGACY,
+        max: CURRENT,
+    };
+    for artifact in &mut release.artifacts {
+        let bytes = match (artifact.platform, artifact.file.as_str()) {
+            (WINDOWS_X64, "toryo-server.exe" | "toryo.exe") => {
+                fs::read(inputs.bins.join(&artifact.file))?
+            }
+            (WINDOWS_X64, "fuzukue-server.exe") if unbootable => {
+                b"The intentionally unbootable server in this signed fixture".to_vec()
+            }
+            (WINDOWS_X64, "fuzukue-server.exe") => fs::read(inputs.bins.join(&artifact.file))?,
+            (WINDOWS_X64, "fuzukue-client.exe") => fs::read(client)?,
+            (LINUX_X64, "toryo") => fs::read(wsl.windows_path(&inputs.linux_bin))?,
+            (LINUX_X64, "toryo-server") => fs::read(wsl.windows_path(&inputs.linux_worker))?,
+            _ => continue,
+        };
+        artifact.size = bytes.len() as u64;
+        artifact.sha256 = hash(&bytes);
+        fs::write(artifact.path(&directory), &bytes)?;
+    }
+    let relative = Path::new("artifacts/server/windows-x64");
+    let carrier = bundle_windows_updater(&inputs.bins, &directory.join(relative))?;
+    let bytes = fs::read(carrier)?;
+    release.windows_enrollment.push(Artifact {
+        role: Role::Server,
+        platform: WINDOWS_X64,
+        file: CARRIER.into(),
+        size: bytes.len() as u64,
+        sha256: hash(&bytes),
+    });
+    write_json(&manifest_path, &release)
+}
+
 fn verify_operation(inputs: &Inputs, operation: Operation) -> Result<()> {
+    verify_operation_for_enrollment(inputs, operation, None)
+}
+
+fn verify_operation_for_enrollment(
+    inputs: &Inputs,
+    operation: Operation,
+    enrolling: Option<&Path>,
+) -> Result<()> {
     let sandbox = tempfile::Builder::new()
         .prefix("fuzukue-v1-test-")
         .tempdir()?;
@@ -134,51 +191,18 @@ fn verify_operation(inputs: &Inputs, operation: Operation) -> Result<()> {
     fs::write(&public, fixture.key.public_key().as_ref())?;
 
     for revision in [PRIOR, HELD] {
-        fixture.write_release(revision)?;
-        let directory = fixture.feed.join("releases").join(revision);
-        let manifest_path = directory.join("manifest.json");
-        let mut release: Release = read_json(&manifest_path)?;
-        use fuzukue_server_protocol::negotiation::{CURRENT, LEGACY};
-        release.protocol = Protocol {
-            current: CURRENT,
-            min: LEGACY,
-            max: CURRENT,
+        let client = if revision == PRIOR {
+            &inputs.client
+        } else {
+            &inputs.next_client
         };
-        for artifact in &mut release.artifacts {
-            let bytes = match (artifact.platform, artifact.file.as_str()) {
-                (WINDOWS_X64, "toryo-server.exe" | "toryo.exe") => {
-                    fs::read(inputs.bins.join(&artifact.file))?
-                }
-                (WINDOWS_X64, "fuzukue-server.exe")
-                    if operation == Operation::Recover && revision == HELD =>
-                {
-                    b"The intentionally unbootable server in this signed fixture".to_vec()
-                }
-                (WINDOWS_X64, "fuzukue-server.exe") => fs::read(inputs.bins.join(&artifact.file))?,
-                (WINDOWS_X64, "fuzukue-client.exe") => fs::read(if revision == PRIOR {
-                    &inputs.client
-                } else {
-                    &inputs.next_client
-                })?,
-                (LINUX_X64, "toryo") => fs::read(wsl.windows_path(&inputs.linux_bin))?,
-                (LINUX_X64, "toryo-server") => fs::read(wsl.windows_path(&inputs.linux_worker))?,
-                _ => continue,
-            };
-            artifact.size = bytes.len() as u64;
-            artifact.sha256 = hash(&bytes);
-            fs::write(artifact.path(&directory), &bytes)?;
-        }
-        let relative = Path::new("artifacts/server/windows-x64");
-        let carrier = bundle_windows_updater(&inputs.bins, &directory.join(relative))?;
-        let bytes = fs::read(carrier)?;
-        release.windows_enrollment.push(Artifact {
-            role: Role::Server,
-            platform: WINDOWS_X64,
-            file: CARRIER.into(),
-            size: bytes.len() as u64,
-            sha256: hash(&bytes),
-        });
-        write_json(&manifest_path, &release)?;
+        write_packaged_release(
+            &fixture,
+            &wsl,
+            revision,
+            client,
+            operation == Operation::Recover && revision == HELD,
+        )?;
     }
 
     let linux_feed = wsl.linux_path(&fixture.feed)?;
@@ -301,6 +325,16 @@ fn verify_operation(inputs: &Inputs, operation: Operation) -> Result<()> {
     };
     let store = JournalStore::open(&fixture.root)?;
     store.write(&prepared)?;
+    if let Some(root) = enrolling {
+        crate::update_channel::handoff::enable_native_orchestration(root, None, &fixture.root)?;
+        assert_eq!(
+            store.read()?.context("missing recover probe result")?.phase,
+            Phase::Committed
+        );
+        wsl.close()?;
+        fixture._sandbox.close()?;
+        return Ok(());
+    }
     assert_eq!(
         checked(Command::new(&updater).arg("--handoff-version").output()?)?,
         "1"
@@ -416,4 +450,183 @@ fn start_updater(
         .context("missing request pipe")?
         .write_all(&serde_json::to_vec(request)?)?;
     Ok(child)
+}
+
+#[test]
+#[ignore = "requires Release B Windows binaries, desktop access and a WSL distribution"]
+fn native_client_starts_server_and_server_rolls_back_unbootable_release() -> Result<()> {
+    use crate::update_channel::handoff::{initialize_native, migrate_native};
+    use crate::windows::Job;
+    use fuzukue_server_protocol::update::operator::REQUEST_FILE;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    const BROKEN: &str = "3333333333333333333333333333333333333333";
+    let inputs = Inputs::from_env()?;
+    let sandbox = tempfile::Builder::new()
+        .prefix("fuzukue-native-test-")
+        .tempdir()?;
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+    let fixture = RollbackFixture {
+        root: sandbox.path().join("installation"),
+        feed: sandbox.path().join("feed"),
+        _sandbox: sandbox,
+        key: Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
+    };
+    let wsl = WslFixture::new(&inputs)?;
+    let linux_root = format!("{}/install", wsl.scratch);
+    let public = fixture._sandbox.path().join("public");
+    fs::write(&public, fixture.key.public_key().as_ref())?;
+    write_packaged_release(&fixture, &wsl, PRIOR, &inputs.client, false)?;
+    write_packaged_release(&fixture, &wsl, HELD, &inputs.next_client, false)?;
+    write_packaged_release(&fixture, &wsl, BROKEN, &inputs.next_client, true)?;
+
+    fixture.offer(PRIOR, 6, true)?;
+    initialize_native(
+        &fixture.root,
+        &fixture.feed,
+        &public,
+        CHANNEL,
+        &hash(fixture.key.public_key().as_ref()),
+        &inputs.distro,
+        &linux_root,
+    )?;
+    fixture.offer(HELD, 7, true)?;
+    apply(&fixture.root, &fixture.feed, CHANNEL, None)?;
+    let linux_feed = wsl.linux_path(&fixture.feed)?;
+    wsl.run([
+        &inputs.linux_bin,
+        "update",
+        "apply",
+        &linux_root,
+        &linux_feed,
+        CHANNEL,
+    ])?;
+    migrate_native(&fixture.root, &inputs.distro, &linux_root)?;
+    verify_operation_for_enrollment(&inputs, Operation::Recover, Some(&fixture.root))?;
+
+    let root = &fixture.root;
+    let job = Job::create()?;
+    let client = root
+        .join("versions")
+        .join(HELD)
+        .join("client/fuzukue-client.exe");
+    let log = File::create_new(root.join("native-client.log"))?;
+    let mut child = Command::new(&client)
+        .args([std::ffi::OsStr::new("--local-install"), root.as_os_str()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .env_remove("FUZUKUE_UPDATE_INSTALL")
+        .env("FUZUKUE_CLIENT_STATE_DIR", root.join("client-profile"))
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()?;
+    if let Err(error) = job.attach(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.into());
+    }
+
+    let ready_path = root.join("native-server-ready.json");
+    let wait_for_ready = |departed: Option<u64>| -> Result<serde_json::Value> {
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            if let Ok(ready) = read_json::<serde_json::Value>(&ready_path) {
+                let pid = ready["pid"].as_u64();
+                if pid.is_some() && pid != departed {
+                    return Ok(ready);
+                }
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "native server did not become ready; {}",
+                fs::read_to_string(root.join("native-server.log")).unwrap_or_default()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let first = wait_for_ready(None)?;
+    assert_eq!(first["revision"], HELD);
+    assert!(
+        child.try_wait()?.is_none(),
+        "client exited during native startup"
+    );
+    let endpoint = first["address"]
+        .as_str()
+        .context("missing native listener")?;
+    assert!(std::net::TcpStream::connect(endpoint).is_ok());
+
+    fixture.offer(BROKEN, 8, true)?;
+    atomic_write(&root.join(REQUEST_FILE), b"8")?;
+    let store = JournalStore::open(root)?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let rolled_back = loop {
+        if let Some(journal) = store.read()?.filter(|record| record.phase.is_terminal()) {
+            break journal;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "server-driven handoff did not finish; {}\n{}",
+            fs::read_to_string(root.join("native-server.log")).unwrap_or_default(),
+            fs::read_to_string(root.join("native-updater.log")).unwrap_or_default()
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(rolled_back.phase, Phase::RolledBack);
+    assert_eq!(rolled_back.plan.sequence, 8);
+    assert_eq!(
+        rolled_back.ready.context("no restored readiness")?.windows[&Role::Server].revision,
+        HELD
+    );
+    let windows = load(root)?;
+    let linux = load(&wsl.windows_path(&linux_root))?;
+    assert!(windows == linux);
+    assert_eq!(windows.held.as_deref(), Some(BROKEN));
+    assert_eq!(windows.sequence, 8);
+    assert!(root.join("versions").join(PRIOR).is_dir());
+    let restarted = wait_for_ready(first["pid"].as_u64())?;
+    assert_eq!(restarted["revision"], HELD);
+    ensure!(
+        child.try_wait()?.is_some(),
+        "departing client still owns its process"
+    );
+    atomic_write(&root.join("native-drain"), b"")?;
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while ready_path.exists()
+        || wsl
+            .run([&inputs.linux_bin, "update", "idle", &linux_root])
+            .is_err()
+    {
+        ensure!(
+            Instant::now() < deadline,
+            "native workers did not release the test installations"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    job.stop()?;
+    drop(child);
+    drop(job);
+    wsl.close()?;
+    let removed = fixture._sandbox.path().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match fs::remove_dir_all(&removed) {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error)
+                if Instant::now() < deadline
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.kind() == std::io::ErrorKind::DirectoryNotEmpty
+                        || matches!(error.raw_os_error(), Some(32 | 33))) =>
+            {
+                thread::sleep(Duration::from_millis(150));
+            }
+            Err(error) => return Err(error).context("remove disposable Windows runtime root"),
+        }
+    }
+    assert!(!removed.exists());
+    println!("native client started a console-free server; Windows and WSL rolled back and restarted with high-water 8; both fixture roots removed");
+    Ok(())
 }
