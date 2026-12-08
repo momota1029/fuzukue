@@ -1,7 +1,19 @@
 //! Shipping Windows adapter for the durable handoff coordinator.
 
+mod client;
+mod enrollment;
 mod lifecycle;
+mod runtime;
+mod shortcut;
+mod workers;
 mod wsl;
+
+pub use client::NativeClient;
+pub use enrollment::{enrollment_fingerprint, initialize_native, migrate_native};
+pub(super) use client::initialize_shortcut;
+pub use runtime::NativeRuntime;
+pub use shortcut::install_start_menu;
+pub use workers::NativeWorkers;
 
 use super::{
     execute, Host, Journal, JournalStore, Operation, Plan, Ready, Transaction, WslIdentity,
@@ -16,6 +28,7 @@ use fuzukue_server_protocol::{
 };
 use std::{
     io::{Read, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -31,7 +44,10 @@ pub fn run_windows(
     input: impl Read,
     output: impl Write,
 ) -> Result<Outcome> {
-    check_caller()?;
+    let caller = check_caller()?;
+    let native_restart = operation != Operation::Recover
+        && super::probe::native_orchestration_enabled(root)?;
+    let caller_handle = native_restart.then(|| open_caller(caller)).transpose()?;
     let request = Handoff::read(input)?;
     let store = JournalStore::open(root)?;
     let offered = store.read()?.context("missing Windows handoff journal")?;
@@ -58,6 +74,15 @@ pub fn run_windows(
     // slots under the lease before letting either installation change.
     Acknowledgement::send(&request, output)?;
     let deadline = Instant::now() + LEASE_TIMEOUT;
+    if let Some(caller) = caller_handle {
+        // SAFETY: The authenticated caller's process handle stays alive for the wait.
+        let result = unsafe {
+            windows_sys::Win32::System::Threading::WaitForSingleObject(
+                caller.as_raw_handle(), LEASE_TIMEOUT.as_millis() as u32,
+            )
+        };
+        ensure!(result == windows_sys::Win32::Foundation::WAIT_OBJECT_0, "departing native server is still running");
+    }
     let installation = loop {
         if let Some(installation) = HandoffInstallation::try_lock(root)? {
             break installation;
@@ -96,6 +121,7 @@ pub fn run_windows(
 
     let mut transaction = WindowsTransaction {
         root: root.to_owned(),
+        shortcuts: [Some(root.join(SHORTCUT)), shortcut::installed_start_menu(root)?].into_iter().flatten().collect(),
         peer: wsl::Participant::start(&installation, &journal.plan, signed_channel.as_deref())?,
         installation,
         store,
@@ -103,10 +129,26 @@ pub fn run_windows(
         trial: None,
     };
     let resume = operation == Operation::Recover && journal.plan.operation != Operation::Recover;
-    execute(&mut transaction, &request, resume)
+    let outcome = execute(&mut transaction, &request, resume)?;
+    drop(transaction);
+    if native_restart && outcome != Outcome::RecoveryRequired {
+        runtime::restart_client(root)?;
+    }
+    Ok(outcome)
 }
 
-fn check_caller() -> Result<()> {
+fn open_caller(pid: u32) -> Result<OwnedHandle> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    // SAFETY: Success returns a new owned process handle.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error()).context("hold departing server process handle");
+    }
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn check_caller() -> Result<u32> {
     use windows_sys::Win32::System::{
         Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
         Pipes::GetNamedPipeServerProcessId,
@@ -127,7 +169,8 @@ fn check_caller() -> Result<()> {
         caller != std::process::id() && caller == creator(STD_OUTPUT_HANDLE)?,
         "handoff pipes belong to different callers"
     );
-    crate::windows::check_process_user(caller).context("verify handoff caller")
+    crate::windows::check_process_user(caller).context("verify handoff caller")?;
+    Ok(caller)
 }
 
 fn check_identity(root: &Path, plan: &Plan) -> Result<()> {
@@ -151,15 +194,15 @@ struct WindowsTransaction<'a> {
     peer: wsl::Participant,
     installation: HandoffInstallation,
     root: PathBuf,
+    shortcuts: Vec<PathBuf>,
     store: JournalStore,
     envelope: Option<&'a [u8]>,
 }
 
 impl WindowsTransaction<'_> {
-    fn shortcut(&self) -> Result<String> {
-        let path = self.root.join(SHORTCUT);
-        check_file(&path)?;
-        Ok(hash(&read_bytes(&path)?))
+    fn shortcut(path: &Path) -> Result<String> {
+        check_file(path)?;
+        Ok(hash(&read_bytes(path)?))
     }
 }
 
@@ -184,12 +227,14 @@ impl Transaction for WindowsTransaction<'_> {
     fn verify(&mut self, journal: &Journal, _: Option<&Journal>) -> Result<()> {
         self.installation
             .check(journal, Host::Windows, self.envelope)?;
-        let actual = self.shortcut()?;
-        ensure!(
-            actual == journal.plan.shortcut.before_sha256
-                || actual == journal.plan.shortcut.target_sha256,
-            "shortcut changed outside the handoff"
-        );
+        for path in &self.shortcuts {
+            let actual = Self::shortcut(path)?;
+            ensure!(
+                actual == journal.plan.shortcut.before_sha256
+                    || actual == journal.plan.shortcut.target_sha256,
+                "shortcut changed outside the handoff"
+            );
+        }
         Ok(())
     }
 
@@ -201,10 +246,9 @@ impl Transaction for WindowsTransaction<'_> {
         } else {
             &plan.shortcut.before_sha256
         };
-        ensure!(
-            self.shortcut()? == *expected,
-            "shortcut does not select the complete cohort"
-        );
+        for path in &self.shortcuts {
+            ensure!(Self::shortcut(path)? == *expected, "shortcut does not select the complete cohort");
+        }
         Ok(())
     }
 
@@ -233,14 +277,6 @@ impl Transaction for WindowsTransaction<'_> {
         } else {
             ("handoff-shortcut.before.lnk", &plan.shortcut.before_sha256)
         };
-        let actual = self.shortcut()?;
-        if actual == *expected {
-            return Ok(());
-        }
-        ensure!(
-            actual == plan.shortcut.before_sha256 || actual == plan.shortcut.target_sha256,
-            "shortcut changed outside the handoff"
-        );
         let source = self.root.join(source);
         check_file(&source)?;
         let replacement = read_bytes(&source)?;
@@ -248,7 +284,17 @@ impl Transaction for WindowsTransaction<'_> {
             hash(&replacement) == *expected,
             "staged shortcut digest changed"
         );
-        atomic_write(&self.root.join(SHORTCUT), &replacement)
+        for path in &self.shortcuts {
+            let actual = Self::shortcut(path)?;
+            if actual != *expected {
+                ensure!(
+                    actual == plan.shortcut.before_sha256 || actual == plan.shortcut.target_sha256,
+                    "shortcut changed outside the handoff"
+                );
+                atomic_write(path, &replacement)?;
+            }
+        }
+        Ok(())
     }
 
     fn ready(&mut self, plan: &Plan, target: bool) -> Result<Ready> {

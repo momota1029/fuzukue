@@ -167,10 +167,11 @@ pub(super) struct Launcher {
 }
 
 impl Launcher {
-    pub(super) fn new(
+    pub(super) fn with_startup_error(
         path: PathBuf,
         address: Option<SocketAddr>,
         document: Option<PathBuf>,
+        failure: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -187,7 +188,9 @@ impl Launcher {
             client: None,
         };
         launcher.reload();
-        if let Some(address) = address.or(launcher.saved.default) {
+        if let Some(error) = failure {
+            launcher.error = Some(error);
+        } else if let Some(address) = address.or(launcher.saved.default) {
             launcher.connect(address, None, window, cx);
         }
         launcher
@@ -440,7 +443,7 @@ pub(super) async fn verify_startup(
      -> Result<(AnyWindowHandle, Entity<Launcher>)> {
         Ok(cx.update(|cx| {
             gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
-                cx.new(|cx| Launcher::new(path, None, None, window, cx))
+                cx.new(|cx| Launcher::with_startup_error(path, None, None, None, window, cx))
             })
         })?)
     };

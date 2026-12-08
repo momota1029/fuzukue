@@ -76,6 +76,7 @@ pub fn enable_native_orchestration(
             !native_orchestration_enabled(root)?,
             "native orchestration is already enabled"
         );
+        super::windows::initialize_shortcut(root)?;
         write_json(&root.join(NATIVE_OPT_IN), &NativeOptIn {
             install_id: install_id(root)?,
             recovery_updater_sha256: digest.to_owned(),

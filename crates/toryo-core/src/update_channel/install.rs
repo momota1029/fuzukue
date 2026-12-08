@@ -1497,6 +1497,45 @@ mod tests {
         }
 
         #[test]
+        fn handoff_retention_keeps_two_slots_and_protects_pending_or_held_versions() -> Result<()> {
+            const OBSOLETE: &str = "3333333333333333333333333333333333333333";
+            let (fixture, mut journal, envelope) = setup(Operation::Apply)?;
+            let installation = HandoffInstallation::lock(&fixture.root)?;
+            let store = installation.journal_store()?;
+            let obsolete = fixture.root.join("versions").join(OBSOLETE);
+            fs::create_dir(&obsolete)?;
+            let transaction = journal.plan.handoff.transaction_id.clone();
+            store.write(&journal)?;
+            assert!(installation.prune_committed(&transaction, host()).is_err());
+            assert!(obsolete.is_dir());
+
+            journal.phase = Phase::Switching;
+            store.write(&journal)?;
+            installation.switch(&journal, host(), envelope.as_deref(), true)?;
+            journal.phase = Phase::Committed;
+            journal.ready = Some(handoff::Ready {
+                handoff: journal.plan.handoff.clone(),
+                install_id: journal.plan.install_id.clone(),
+                windows: journal.plan.windows.target.clone(),
+                wsl: journal.plan.wsl.target.clone(),
+            });
+            store.write(&journal)?;
+            let mut current = load(&fixture.root)?;
+            current.held = Some(OBSOLETE.into());
+            write_json(&state_path(&fixture.root), &current)?;
+            assert!(!installation.prune_committed(&transaction, host())?);
+            assert!(obsolete.is_dir());
+
+            current.held = None;
+            write_json(&state_path(&fixture.root), &current)?;
+            assert!(installation.prune_committed(&transaction, host())?);
+            assert!(!obsolete.exists());
+            assert!(fixture.root.join("versions").join(PRIOR).is_dir());
+            assert!(fixture.root.join("versions").join(HELD).is_dir());
+            Ok(())
+        }
+
+        #[test]
         fn handoff_fences_the_legacy_launcher_and_legacy_switches() -> Result<()> {
             let (fixture, mut journal, _) = setup(Operation::Recover)?;
             let before = fs::read(state_path(&fixture.root))?;

@@ -34,6 +34,8 @@ use tokio::{
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
+#[cfg(windows)]
+mod native;
 mod tab_inactivity;
 mod document_renames;
 
@@ -94,6 +96,19 @@ pub fn run() -> Result<()> {
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let home = std::path::absolute(settings::home_from_args()?)?;
     let settings = Settings::load(&home)?;
+    run_service(home, settings, None)
+}
+
+#[cfg(windows)]
+pub use native::{enroll, request_stop, run as run_native};
+
+struct NativeService<'a> {
+    root: &'a Path,
+    publish_ready: &'a (dyn Fn(SocketAddr) -> Result<()> + Sync),
+    check_workers: &'a (dyn Fn() -> Result<()> + Sync),
+}
+
+fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<'_>>) -> Result<()> {
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     let (changed, _) = watch::channel(());
     tokio::runtime::Builder::new_multi_thread()
@@ -115,7 +130,7 @@ pub fn run() -> Result<()> {
                 running_work_locks: Default::default(),
             });
             let result = tokio::select! {
-                result = Arc::clone(&server).serve() => result,
+                result = Arc::clone(&server).serve(native) => result,
                 result = memory::serve(listener, Arc::clone(&server)) => result,
             };
             server.desk.shutdown().await;
@@ -156,13 +171,19 @@ async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -
 }
 
 impl Server {
-    async fn serve(self: Arc<Self>) -> Result<()> {
+    async fn serve(self: Arc<Self>, native: Option<&NativeService<'_>>) -> Result<()> {
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
-        let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
+        let idle_file = match native {
+            Some(native) => Some(native.root.join("native-drain")),
+            None => std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from),
+        };
         let requests = Arc::new(RwLock::new(false));
-        let operator = operator::Operator::configured()?;
+        let operator = match native {
+            Some(native) => Some(operator::Operator::local(native.root.to_owned())),
+            None => operator::Operator::configured()?,
+        };
         let operator_requests = Arc::clone(&requests);
         let serve_operator = async {
             if let Some(operator) = operator.clone() {
@@ -173,7 +194,9 @@ impl Server {
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
         let (tailnet_clients, mut tailnet) = mpsc::channel(1);
-        if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
+        if let Some(native) = native {
+            (native.publish_ready)(listener.local_addr()?)?;
+        } else if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
             anyhow::ensure!(self.settings.listen_address.is_loopback(), "Expected a loopback primary listener");
             connections.spawn(accept_tailnet(
                 managed_tailnet_address(&address, self.settings.port)?,
@@ -199,7 +222,7 @@ impl Server {
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
         let (pause_workers, _) = watch::channel(false);
-        let keep_toryo = operator.is_some()
+        let keep_toryo = native.is_none() && operator.is_some()
             && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").as_deref() == Some(std::ffi::OsStr::new("1"));
         let mut running_workers = HashSet::new();
         let mut inactivity = interval(tab_inactivity::INTERVAL);
@@ -252,6 +275,12 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
+                    if let Some(native) = native {
+                        if native.root.join("native-force-stop").is_file() {
+                            return Ok(());
+                        }
+                        (native.check_workers)()?;
+                    }
                     let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
                     if update_pending && keep_toryo {
                         pause_workers.send_if_modified(|paused| !std::mem::replace(paused, true));

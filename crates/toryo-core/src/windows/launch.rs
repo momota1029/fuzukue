@@ -340,7 +340,7 @@ impl Job {
         self.0.as_raw_handle()
     }
 
-    fn active(&self) -> io::Result<u32> {
+    pub(crate) fn active(&self) -> io::Result<u32> {
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: accounting is writable and has the layout required by this class.
         check(unsafe {

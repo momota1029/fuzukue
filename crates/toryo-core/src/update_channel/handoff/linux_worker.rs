@@ -23,7 +23,14 @@ struct Ready<'a> {
 }
 
 /// Start a verified local worker and drain it when the control pipe closes.
-pub(crate) fn run(root: &Path, id: &str, run: &str, host: &str, expected: &str) -> Result<()> {
+pub(crate) fn run(
+    root: &Path,
+    id: &str,
+    run: &str,
+    host: &str,
+    expected: &str,
+    expected_journal: &str,
+) -> Result<()> {
     ensure!(
         super::identifier(id) && super::identifier(run),
         "invalid Linux worker identity"
@@ -40,6 +47,16 @@ pub(crate) fn run(root: &Path, id: &str, run: &str, host: &str, expected: &str) 
         "WSL installation identity mismatch"
     );
     let revision = installation.worker_revision()?;
+    let actual = installation
+        .journal_store()?
+        .read()?
+        .map(|journal| (journal.plan.handoff, journal.phase));
+    let expected_decision: Option<(fuzukue_server_protocol::updater::Handoff, super::Phase)> =
+        serde_json::from_str(expected_journal)?;
+    ensure!(
+        actual == expected_decision,
+        "WSL journal disagrees with the Windows boot decision"
+    );
     ensure!(
         revision == expected,
         "WSL worker does not select the expected signed release"
@@ -51,7 +68,19 @@ pub(crate) fn run(root: &Path, id: &str, run: &str, host: &str, expected: &str) 
     let work = tempfile::Builder::new()
         .prefix("native-worker-")
         .tempdir_in(root)?;
-    let management = root.join("native-worker");
+    let legacy = root.parent().map(|parent| parent.join("toryo"));
+    let management = match legacy {
+        Some(path)
+            if root
+                .file_name()
+                .is_some_and(|name| name == "update-install")
+                && path.exists() =>
+        {
+            super::store::check_installation_root(&path)?;
+            path
+        }
+        _ => root.join("native-worker"),
+    };
     if !management.exists() {
         fs::create_dir(&management)?;
     }

@@ -122,7 +122,7 @@ impl HandoffInstallation {
             "installation has no matching committed handoff"
         );
         let state = load(&self.root)?;
-        if state.held.is_some() || state.previous.is_none() {
+        if state.held.is_some() || state.failure.is_some() || state.previous.is_none() {
             return Ok(false);
         }
         let slots = match host {
@@ -131,8 +131,11 @@ impl HandoffInstallation {
         };
         self.check_cohort(slots, true)?;
         ensure!(
-            state.previous.as_ref() == Some(&versions(&slots.before)),
-            "retained previous slot disagrees with the completed update"
+            state.previous.as_ref() == Some(&versions(&slots.before))
+                && state.sequence == journal.plan.sequence
+                && state.channel == journal.plan.channel
+                && state.channel_digest == journal.plan.manifest_sha256,
+            "retained schema 1 state disagrees with the completed update"
         );
         self.verify_artifacts(&slots.before)?;
         check_directory(&self.root.join("versions"))?;

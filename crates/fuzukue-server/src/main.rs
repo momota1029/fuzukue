@@ -701,6 +701,34 @@ fn main() -> anyhow::Result<()> {
         }
         Some("serve") => return fuzukue_server::service::run(),
         #[cfg(windows)]
+        Some("native-serve") => {
+            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let [root] = args.as_slice() else {
+                anyhow::bail!("Usage: fuzukue-server native-serve INSTALL_ROOT");
+            };
+            return fuzukue_server::service::run_native(std::path::Path::new(root));
+        }
+        #[cfg(windows)]
+        Some(operation @ ("native-drain" | "native-force-stop" | "native-revert")) => {
+            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let [root] = args.as_slice() else {
+                anyhow::bail!("Expected the opted-in installation root");
+            };
+            return fuzukue_server::service::request_stop(std::path::Path::new(root), operation);
+        }
+        #[cfg(windows)]
+        Some("native-fingerprint" | "native-init" | "native-migrate") => {
+            return fuzukue_server::service::enroll(std::env::args_os().skip(1).collect());
+        }
+        #[cfg(windows)]
+        Some("native-start-menu") => {
+            let args: Vec<_> = std::env::args_os().skip(2).collect();
+            let [root] = args.as_slice() else {
+                anyhow::bail!("Usage: fuzukue-server native-start-menu INSTALL_ROOT");
+            };
+            return toryo_core::update_channel::handoff::install_start_menu(std::path::Path::new(root));
+        }
+        #[cfg(windows)]
         Some("native-opt-in") => {
             use std::path::Path;
             use toryo_core::update_channel::handoff::enable_native_orchestration;

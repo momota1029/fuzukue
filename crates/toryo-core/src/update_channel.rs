@@ -183,7 +183,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         #[cfg(target_os = "linux")]
         (Some("handoff-participant"), 1) => handoff::serve_participant(path(0)),
         #[cfg(target_os = "linux")]
-        (Some("handoff-worker"), 5) => handoff::linux_worker::run(path(0), string(1)?, string(2)?, string(3)?, string(4)?),
+        (Some("handoff-worker"), 6) => handoff::linux_worker::run(path(0), string(1)?, string(2)?, string(3)?, string(4)?, string(5)?),
         #[cfg(target_os = "linux")]
         (Some("handoff-enroll"), 4) => {
             HandoffInstallation::lock(path(0))?.enroll_linux(string(1)?, string(2)?, string(3)?)

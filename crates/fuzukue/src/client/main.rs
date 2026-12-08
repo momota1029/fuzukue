@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[path = "../chat_ui.rs"]
 mod chat_ui;
@@ -46,6 +46,8 @@ use right_area::RightArea;
 use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::{bail, Context as _, Result};
+#[cfg(windows)]
+use anyhow::ensure;
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
@@ -1476,15 +1478,57 @@ fn main() -> Result<()> {
         return shot::run(output, address.context("Expected fixture address")?, attachments, editor, rename, document);
     }
 
+    #[cfg(windows)]
+    if args.next_if(|arg| arg == "--recover-local").is_some() {
+        let root = args.next().context("Expected the local installation root")?;
+        ensure!(args.next().is_none(), "Usage: fuzukue-client --recover-local INSTALL_ROOT");
+        return toryo_core::update_channel::handoff::NativeClient::recover_previous(std::path::Path::new(&root));
+    }
+    #[cfg(windows)]
+    let native_root = if args.next_if(|arg| arg == "--local-install").is_some() {
+        Some(PathBuf::from(args.next().context("Expected the local installation root")?))
+    } else {
+        None
+    };
     let (address, document) = launch_args(args)?;
+    #[cfg(windows)]
+    let (address, local, failure) = if let Some(root) = native_root {
+        ensure!(address.is_none(), "Choose either a local installation or a remote address");
+        match toryo_core::update_channel::handoff::NativeClient::start(&root) {
+            Ok(local) => {
+                if client_profile().is_none() {
+                    std::env::set_var("FUZUKUE_CLIENT_STATE_DIR", root.join("client-profile"));
+                }
+                (Some(local.address()), Some(local), None)
+            }
+            Err(error) => (None, None, Some(format!("{error:#}"))),
+        }
+    } else {
+        (address, None, None)
+    };
+    #[cfg(not(windows))]
+    let failure = None;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+            #[cfg(windows)]
+            if let Some(local) = local {
+                let executor = cx.background_executor().clone();
+                cx.spawn(async move |cx| {
+                    loop {
+                        executor.timer(std::time::Duration::from_millis(200)).await;
+                        if local.shutdown_requested().unwrap_or(false) {
+                            let _ = cx.update(|cx| cx.quit());
+                            break;
+                        }
+                    }
+                }).detach();
+            }
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
-                cx.new(|cx| connections::Launcher::new(
-                    client_state_dir().join(connections::FILE_NAME), address, document, window, cx,
+                cx.new(|cx| connections::Launcher::with_startup_error(
+                    client_state_dir().join(connections::FILE_NAME), address, document, failure, window, cx,
                 ))
             })
             .expect("open fuzukue-client window");

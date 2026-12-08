@@ -29,7 +29,10 @@ impl Phase {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::run_windows;
+pub use windows::{
+    enrollment_fingerprint, initialize_native, install_start_menu, migrate_native, run_windows,
+    NativeClient, NativeRuntime, NativeWorkers,
+};
 
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{
@@ -252,14 +255,14 @@ impl Plan {
     }
 }
 
-fn identifier(value: &str) -> bool {
-    hex(value, 32)
-}
 #[cfg(target_os = "linux")]
 pub(super) fn valid_install_id(value: &str) -> bool {
     identifier(value)
 }
 
+fn identifier(value: &str) -> bool {
+    hex(value, 32)
+}
 
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len

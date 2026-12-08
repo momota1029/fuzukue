@@ -200,13 +200,46 @@ fn accepted(reply: Reply) -> Result<()> {
     Ok(())
 }
 
-struct WslCommand<'a> {
+pub(super) struct WslCommand<'a> {
     executable: PathBuf,
     distribution: &'a str,
 }
 
 impl WslCommand<'_> {
-    fn command(&self) -> Command {
+    pub(super) fn output(&self, args: &[&str], deadline: Instant) -> Result<String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let mut command = tokio::process::Command::from(self.command());
+        command.args(args).kill_on_drop(true);
+        let output = runtime.block_on(async {
+            tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                command.output(),
+            ).await
+        }).context("waiting for WSL command")??;
+        ensure!(
+            output.status.success(),
+            "WSL command failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    }
+
+    pub(super) fn linux_path(&self, path: &std::path::Path, deadline: Instant) -> Result<String> {
+        let path = path.to_str().context("shared Windows path must be Unicode")?;
+        let output = self.output(&["/usr/bin/wslpath", "-a", "-u", path], deadline)?;
+        Ok(output.trim_end_matches(['\r', '\n']).to_owned())
+    }
+
+    pub(super) fn feed_path(&self, feed: &std::path::Path, deadline: Instant) -> Result<String> {
+        let source = feed.to_str().context("update feed must be Unicode")?;
+        if source.starts_with("https://") || source.starts_with("http://") || source.starts_with("github:") {
+            Ok(source.to_owned())
+        } else {
+            self.linux_path(feed, deadline)
+        }
+    }
+
+    pub(super) fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
         command
             .args(["--distribution", self.distribution, "--exec"])
@@ -215,7 +248,7 @@ impl WslCommand<'_> {
     }
 }
 
-fn system_wsl(identity: &WslIdentity) -> Result<WslCommand<'_>> {
+pub(super) fn system_wsl(identity: &WslIdentity) -> Result<WslCommand<'_>> {
     let mut path = [0; 32768];
     // SAFETY: path is a writable UTF-16 buffer.
     let length = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
@@ -229,40 +262,18 @@ fn system_wsl(identity: &WslIdentity) -> Result<WslCommand<'_>> {
     })
 }
 
-fn verify_program(
+pub(super) fn verify_program(
     wsl: &WslCommand<'_>,
     program: &str,
     digest: &str,
     uid: u32,
     deadline: Instant,
 ) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let run = |args: &[&str]| -> Result<String> {
-        let mut command = tokio::process::Command::from(wsl.command());
-        command.args(args).kill_on_drop(true);
-        let output = runtime
-            .block_on(async {
-                tokio::time::timeout(
-                    deadline.saturating_duration_since(Instant::now()),
-                    command.output(),
-                )
-                .await
-            })
-            .context("waiting for WSL preflight")??;
-        ensure!(
-            output.status.success(),
-            "WSL preflight failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(String::from_utf8(output.stdout)?)
-    };
     ensure!(
-        run(&["/usr/bin/id", "-u"])?.trim().parse::<u32>()? == uid,
+        wsl.output(&["/usr/bin/id", "-u"], deadline)?.trim().parse::<u32>()? == uid,
         "WSL user disagrees with enrollment"
     );
-    let result = run(&["/usr/bin/sha256sum", "--", program])?;
+    let result = wsl.output(&["/usr/bin/sha256sum", "--", program], deadline)?;
     ensure!(
         result.split_ascii_whitespace().next() == Some(digest),
         "WSL participant hash disagrees with the signed release"
