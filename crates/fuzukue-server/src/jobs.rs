@@ -865,6 +865,7 @@ fn prepare(
         "{WORKER}\n\nSelected skill snapshots (relative paths and contents):\n{}",
         serde_json::to_string(&snapshots)?
     );
+    developer.push_str("\nWhen reporting saved changes with report_outcome, supply commit_subject as a concise English Git commit subject in the imperative, up to 72 characters.");
     if route.test.is_some() {
         developer.push_str("\nRun the configured test with the Toryo run_tests tool after editing. Report its actual result.");
     }

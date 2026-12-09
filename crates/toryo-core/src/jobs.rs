@@ -989,7 +989,8 @@ impl Inner {
         if end == JobEnd::Exit(0) && output_saved && entry.agent.is_some()
             && !runtime.state.workspaces[&entry.job.ws].identity.plain_directory
         {
-            match git_result::publish(&runtime.state.workspaces[&entry.job.ws], &entry, &directory)
+            let current = &runtime.state.jobs[&entry.job.id];
+            match git_result::publish(&runtime.state.workspaces[&entry.job.ws], current, &directory)
             {
                 Ok((result, has_changes)) => {
                     git = Some(result);

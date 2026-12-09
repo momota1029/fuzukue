@@ -40,6 +40,8 @@ pub struct WorkerOutcome {
     pub evidence: Vec<OutcomeEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_subject: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,10 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
+    pub(crate) fn commit_subject(&self) -> Option<&str> {
+        self.reports.outcome.as_ref()?.commit_subject.as_deref()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.reports.is_empty()
     }
@@ -157,6 +163,7 @@ fn fallback(end: JobEnd, state: JobState) -> WorkerOutcome {
         summary: summary.into(),
         evidence: Vec::new(),
         reason: None,
+        commit_subject: None,
     }
 }
 
@@ -168,6 +175,7 @@ struct OutcomeArguments {
     summary: String,
     evidence: Vec<OutcomeEvidence>,
     reason: Option<String>,
+    commit_subject: Option<String>,
 }
 
 enum Report {
@@ -186,6 +194,7 @@ impl Report {
                     summary,
                     evidence,
                     reason,
+                    commit_subject,
                 } = OutcomeArguments::deserialize(arguments)?;
                 Self::Outcome(
                     request_id,
@@ -194,6 +203,7 @@ impl Report {
                         summary,
                         evidence,
                         reason,
+                        commit_subject,
                     },
                 )
             }

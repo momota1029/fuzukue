@@ -52,7 +52,14 @@ pub(crate) fn publish(
     }
     let commit = oid(commit
         .arg("-m")
-        .arg(format!("Toryo result for {}", entry.job.id.0)))?;
+        .arg(commit_message(
+            &entry.job.id.0,
+            entry.worker_reports.commit_subject(),
+            entry
+                .agent
+                .as_ref()
+                .map_or("", |agent| agent.request.instruction.as_str()),
+        )))?;
     let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
     checked(git().args(["update-ref", &reference, &commit, ""]))?;
     let changed_paths = if changed {
@@ -70,6 +77,29 @@ pub(crate) fn publish(
         Vec::new()
     };
     Ok((GitResult { commit: CommitId(commit), reference, changed_paths }, changed))
+}
+
+fn commit_message(job_id: &str, worker_subject: Option<&str>, instruction: &str) -> String {
+    // The fuzukue server wraps delegated instructions with their reference context.
+    let envelope = serde_json::from_str::<serde_json::Value>(instruction).ok();
+    let instruction = envelope
+        .as_ref()
+        .and_then(|value| value.get("command"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(instruction);
+
+    let subject = [worker_subject.unwrap_or_default(), instruction]
+        .into_iter()
+        .filter_map(|text| text.trim_start().lines().next())
+        .map(|line| {
+            line.chars()
+                .filter(|ch| !ch.is_control())
+                .take(72)
+                .collect::<String>()
+        })
+        .find(|line| !line.trim().is_empty() && line.trim() != job_id);
+    let subject = subject.as_deref().map_or("Save project changes", str::trim);
+    format!("{subject}\n\nToryo-Job: {job_id}")
 }
 
 fn tree(
@@ -124,4 +154,46 @@ fn tree(
         )?;
     }
     oid(git().arg("write-tree"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::commit_message;
+
+    #[test]
+    fn prefers_worker_subject_and_puts_job_id_in_trailer() {
+        assert_eq!(
+            commit_message("job-123", Some("  Fix checkout\nExtra details"), "Update Git"),
+            "Fix checkout\n\nToryo-Job: job-123"
+        );
+    }
+
+    #[test]
+    fn falls_back_to_first_line_of_delegated_instruction() {
+        let instruction = serde_json::json!({
+            "command": "\n  Improve result commits  \nDetails",
+            "memory_reference": ["Context"]
+        });
+        assert_eq!(
+            commit_message("job-123", Some("  "), &instruction.to_string()),
+            "Improve result commits\n\nToryo-Job: job-123"
+        );
+    }
+
+    #[test]
+    fn limits_plain_instruction_subject_by_character_count() {
+        let instruction = format!("{}\nDetails", "作".repeat(80));
+        assert_eq!(
+            commit_message("job-123", None, &instruction),
+            format!("{}\n\nToryo-Job: job-123", "作".repeat(72))
+        );
+    }
+
+    #[test]
+    fn uses_generic_subject_when_only_job_id_is_available() {
+        assert_eq!(
+            commit_message("job-123", Some("job-123"), "job-123"),
+            "Save project changes\n\nToryo-Job: job-123"
+        );
+    }
 }
