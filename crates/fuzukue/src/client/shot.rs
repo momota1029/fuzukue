@@ -853,30 +853,29 @@ impl Runner {
         self.key(cx, "escape")?;
 
         self.click(cx, "chat-settings")?;
-        self.wait_visible(cx, "chat-model-front-override").await?;
-        self.assert_visible(cx, "chat-model-front-model", false)?;
-        self.click(cx, "chat-model-front-override")?;
         self.wait_visible(cx, "chat-model-front-model").await?;
-        self.choose_model_option(cx, "chat-model-front-model", 1).await?;
+        self.assert_visible(cx, "chat-model-front-effort", false)?;
+        self.click(cx, "chat-model-front-model")?;
+        self.wait_visible(cx, "chat-model-front-model-option-0").await?;
+        self.capture(cx, "chat-model-inherit-menu.png")?;
+        self.click(cx, "chat-model-front-model-option-2")?;
         self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", None).await?;
         self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
         self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", Some("high")).await?;
         for role in ["light", "heavy", "consult", "bulk"] {
-            self.assert_visible(cx, &format!("chat-model-{role}-model"), false)?;
-            self.click(cx, &format!("chat-model-{role}-override"))?;
-            self.wait_visible(cx, &format!("chat-model-{role}-model")).await?;
-            self.assert_visible(cx, &format!("chat-model-{role}-effort"), true)?;
+            self.assert_visible(cx, &format!("chat-model-{role}-model"), true)?;
+            self.assert_visible(cx, &format!("chat-model-{role}-effort"), false)?;
         }
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
         self.capture(cx, "dogfood-chat-model.png")?;
         ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,
             Response::ConversationModel { model: None, .. }));
-        self.click(cx, "chat-model-front-inherit")?;
+        self.choose_model_option(cx, "chat-model-front-model", 0).await?;
         let until = Instant::now() + Duration::from_secs(12);
         loop {
             let visible = cx.update_window(self.handle, |_, window, cx| {
                 window.draw(cx).clear(cx);
-                window.shot_element_bounds("chat-model-front-model").is_some()
+                window.shot_element_bounds("chat-model-front-effort").is_some()
             })?;
             if !visible { break; }
             ensure!(Instant::now() < until, "The inherited role still shows override controls");
@@ -1126,10 +1125,8 @@ impl Runner {
     async fn verify_chat_model_flow(&self, thread: &str, other: &str, cx: &mut AsyncApp) -> Result<()> {
         use fuzukue_server_protocol::{ConversationBackend, ModelRole};
         self.click(cx, "chat-settings")?;
-        self.wait_visible(cx, "chat-model-front-override").await?;
-        self.click(cx, "chat-model-front-override")?;
         self.wait_visible(cx, "chat-model-front-model").await?;
-        self.choose_model_option(cx, "chat-model-front-model", 2).await?;
+        self.choose_model_option(cx, "chat-model-front-model", 3).await?;
         self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("low")).await?;
         self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
         self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("high")).await?;
@@ -1173,8 +1170,8 @@ impl Runner {
         self.capture(cx, "chat-model-used.png")?;
 
         self.click(cx, "chat-settings")?;
-        self.wait_visible(cx, "chat-model-front-inherit").await?;
-        self.click(cx, "chat-model-front-inherit")?;
+        self.wait_visible(cx, "chat-model-front-model").await?;
+        self.choose_model_option(cx, "chat-model-front-model", 0).await?;
         self.wait(cx, "the inherited Codex model restores the image limit", |view| {
             view.chat_image_limit.is_none() && view.chat_image_limit_task.is_none()
         }).await?;

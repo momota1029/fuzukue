@@ -9,10 +9,10 @@ use fuzukue_server_protocol::{
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, WeakEntity, Window,
     assets::IconName,
-    base::{Disableable as _, Selectable as _, StyledExt as _},
+    base::{Disableable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Sizable as _,
-        button::{Button, ButtonVariants as _},
+        button::Button,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
@@ -177,58 +177,18 @@ impl RoleModels {
         });
         let default = &settings.defaults[&role];
         let selection = settings.overrides.get(&role);
-        let mut heading = h_flex()
-            .justify_between()
-            .gap_2()
-            .child(div().font_semibold().child(label));
-        if self.thread.is_some() {
-            let choice = default.clone();
-            heading =
-                heading.child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new(format!("{id}-inherit"))
-                                .small()
-                                .ghost()
-                                .label(locale.text("fuzukue-client-model-inherit"))
-                                .selected(selection.is_none())
-                                .disabled(self.pending)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.settings.as_ref().is_some_and(|settings| {
-                                        settings.overrides.contains_key(&role)
-                                    }) {
-                                        this.save(role, None, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new(format!("{id}-override"))
-                                .small()
-                                .ghost()
-                                .label(locale.text("fuzukue-client-model-override"))
-                                .selected(selection.is_some())
-                                .disabled(self.pending)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.settings.as_ref().is_some_and(|settings| {
-                                        !settings.overrides.contains_key(&role)
-                                    }) {
-                                        this.save(role, Some(choice.clone()), cx);
-                                    }
-                                })),
-                        ),
-                );
-        }
-
-        let editable = if self.thread.is_some() {
-            selection
-        } else {
-            Some(default)
-        };
+        let editable = self.thread.is_none() || selection.is_some();
         v_flex()
             .gap_1()
-            .child(heading)
-            .children(editable.map(|choice| self.model_fields(&id, role, choice, settings, cx)))
+            .child(div().font_semibold().child(label))
+            .child(self.model_fields(
+                &id,
+                role,
+                selection.unwrap_or(default),
+                editable,
+                settings,
+                cx,
+            ))
     }
 
     fn model_fields(
@@ -236,6 +196,7 @@ impl RoleModels {
         id: &str,
         role: ModelRole,
         choice: &ConversationModelSelection,
+        editable: bool,
         settings: &ModelSettings,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -243,27 +204,35 @@ impl RoleModels {
             .catalog
             .iter()
             .find(|option| Some(option.backend) == choice.backend && option.model == choice.model);
-        let model_options = settings
-            .catalog
-            .iter()
-            .map(|option| {
-                let selected =
-                    Some(option.backend) == choice.backend && option.model == choice.model;
-                let selection = ConversationModelSelection {
-                    backend: Some(option.backend),
-                    model: option.model.clone(),
-                    effort: choice
-                        .effort
-                        .clone()
-                        .filter(|effort| option.efforts.contains(effort)),
-                };
-                (
-                    model_label(selection.backend, &option.label),
-                    selected,
-                    selection,
-                )
-            })
-            .collect();
+        let inherit = self.locale.text("fuzukue-client-model-inherit");
+        let mut model_options = Vec::new();
+        if self.thread.is_some() {
+            model_options.push((inherit.to_string(), !editable, None));
+        }
+        model_options.extend(settings.catalog.iter().map(|option| {
+            let selected =
+                editable && Some(option.backend) == choice.backend && option.model == choice.model;
+            let selection = ConversationModelSelection {
+                backend: Some(option.backend),
+                model: option.model.clone(),
+                effort: choice
+                    .effort
+                    .clone()
+                    .filter(|effort| option.efforts.contains(effort)),
+            };
+            (
+                model_label(selection.backend, &option.label),
+                selected,
+                Some(selection),
+            )
+        }));
+        if self.thread.is_some() && !editable && model.is_none() && choice.backend.is_some() {
+            model_options.push((
+                model_label(choice.backend, &choice.model),
+                false,
+                Some(choice.clone()),
+            ));
+        }
         let effort_options = std::iter::once(None)
             .chain(
                 model
@@ -274,19 +243,23 @@ impl RoleModels {
                 (
                     effort_label(&self.locale, effort.as_deref()),
                     choice.effort == effort,
-                    ConversationModelSelection {
+                    Some(ConversationModelSelection {
                         effort,
                         ..choice.clone()
-                    },
+                    }),
                 )
             })
             .collect();
         let model_field = self.locale.text("fuzukue-client-model-field");
         let effort_field = self.locale.text("fuzukue-client-model-effort");
-        let current = model_label(
-            choice.backend,
-            model.map_or(choice.model.as_str(), |option| &option.label),
-        );
+        let current = if editable {
+            model_label(
+                choice.backend,
+                model.map_or(choice.model.as_str(), |option| &option.label),
+            )
+        } else {
+            inherit.to_string()
+        };
 
         h_flex()
             .items_end()
@@ -306,7 +279,7 @@ impl RoleModels {
                         cx,
                     )),
             )
-            .child(
+            .children(editable.then(|| {
                 v_flex()
                     .gap_1()
                     .child(div().text_xs().child(effort_field))
@@ -317,8 +290,8 @@ impl RoleModels {
                         role,
                         effort_options,
                         cx,
-                    )),
-            )
+                    ))
+            }))
     }
 
     fn dropdown(
@@ -327,7 +300,7 @@ impl RoleModels {
         field: &str,
         current: String,
         role: ModelRole,
-        options: Vec<(String, bool, ConversationModelSelection)>,
+        options: Vec<(String, bool, Option<ConversationModelSelection>)>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = cx.weak_entity();
@@ -355,9 +328,8 @@ impl RoleModels {
                         .checked(checked)
                         .on_click(move |_, _, cx| {
                             if !checked {
-                                let _ = view.update(cx, |this, cx| {
-                                    this.save(role, Some(selection.clone()), cx)
-                                });
+                                let _ = view
+                                    .update(cx, |this, cx| this.save(role, selection.clone(), cx));
                             }
                         }),
                     );

@@ -11,6 +11,8 @@ use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
+use std::{future::Future, time::Duration};
+use tokio::{sync::Mutex, time::Instant};
 use fuzukue_server_protocol::{
     ConversationBackend, ConversationModelOption, Event, EventBody,
     ModelRole, PermissionMode,
@@ -19,6 +21,45 @@ use fuzukue_server_protocol::{
 #[derive(Default)]
 pub struct Desk {
     codex: CodexDesk,
+    codex_models: ModelCache,
+    claude_models: ModelCache,
+}
+
+type ModelList = Vec<ConversationModelOption>;
+
+struct CachedModels {
+    expires: Instant,
+    result: std::result::Result<ModelList, String>,
+}
+
+#[derive(Default)]
+struct ModelCache(Mutex<Option<CachedModels>>);
+
+impl ModelCache {
+    async fn get(&self, discover: impl Future<Output = Result<ModelList>>) -> Result<ModelList> {
+        // Share an in-flight discovery with other requests for this provider only.
+        let mut cache = self.0.lock().await;
+        if let Some(entry) = cache.as_ref().filter(|entry| Instant::now() < entry.expires) {
+            return entry.result.clone().map_err(anyhow::Error::msg);
+        }
+        let result = discover_models(discover).await;
+        // Retry sooner after errors or sign-out so providers can recover independently.
+        let ttl = if result.as_ref().is_ok_and(|models| !models.is_empty()) {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(5)
+        };
+        *cache = Some(CachedModels {
+            expires: Instant::now() + ttl,
+            result: result.as_ref().cloned().map_err(|error| format!("{error:#}")),
+        });
+        result
+    }
+}
+
+async fn discover_models(discover: impl Future<Output = Result<ModelList>>) -> Result<ModelList> {
+    tokio::time::timeout(Duration::from_secs(8), discover)
+        .await.context("Model discovery timed out")?
 }
 
 pub struct Request<'a> {
@@ -31,25 +72,32 @@ impl Desk {
         crate::model_roles::backend(adapter).as_str()
     }
 
-    pub(crate) async fn catalog(&self, server: &Server) -> Vec<ConversationModelOption> {
+    pub(crate) async fn catalog(&self, server: &Server, cached: bool) -> Vec<ConversationModelOption> {
         let (codex, claude) = tokio::join!(
-            self.models(server, ConversationBackend::Codex),
-            self.models(server, ConversationBackend::Claude),
+            self.models(server, ConversationBackend::Codex, cached),
+            self.models(server, ConversationBackend::Claude, cached),
         );
         codex.unwrap_or_default().into_iter().chain(claude.unwrap_or_default()).collect()
     }
 
     pub(crate) async fn models(
-        &self, server: &Server, backend: ConversationBackend,
-    ) -> Result<Vec<ConversationModelOption>> {
-        let list = async {
+        &self, server: &Server, backend: ConversationBackend, cached: bool,
+    ) -> Result<ModelList> {
+        let cache = match backend {
+            ConversationBackend::Codex => &self.codex_models,
+            ConversationBackend::Claude => &self.claude_models,
+        };
+        let discover = async {
             match backend {
                 ConversationBackend::Codex => codex::models(&server.home).await,
                 ConversationBackend::Claude => claude::models(&server.home).await,
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(8), list)
-            .await.context("Model discovery timed out")?
+        if cached {
+            cache.get(discover).await
+        } else {
+            discover_models(discover).await
+        }
     }
 
     pub async fn reply(
@@ -294,4 +342,33 @@ pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
         }
     }
     Ok(history.split_off(history.len().saturating_sub(24)))
+}
+
+#[cfg(test)]
+mod model_cache_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_requests_reuse_discovery_until_expiry() -> Result<()> {
+        let cache = ModelCache::default();
+        let discover = async {
+            tokio::task::yield_now().await;
+            Ok(vec![ConversationModelOption {
+                backend: ConversationBackend::Codex,
+                model: "fixture-model".into(),
+                label: "Fixture model".into(),
+                efforts: vec!["low".into()],
+            }])
+        };
+        let unexpected_discovery = async { panic!("provider was queried again") };
+        let (cold, concurrent) = tokio::join!(cache.get(discover), cache.get(unexpected_discovery));
+        assert_eq!(cold?[0].model, "fixture-model");
+        assert_eq!(concurrent?[0].model, "fixture-model");
+        let warm = cache.get(async { panic!("provider was queried while cached") }).await?;
+        assert_eq!(warm[0].efforts, ["low"]);
+
+        cache.0.lock().await.as_mut().unwrap().expires = Instant::now();
+        assert!(cache.get(async { Ok(Vec::new()) }).await?.is_empty());
+        Ok(())
+    }
 }

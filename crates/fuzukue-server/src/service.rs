@@ -685,7 +685,7 @@ impl Server {
                     };
                     let result = match request {
                         Request::GetRoleModelSettings { thread_id, discover } => {
-                            let catalog = if discover { Some(self.desk.catalog(self).await) } else { None };
+                            let catalog = if discover { Some(self.desk.catalog(self, true).await) } else { None };
                             self.role_model_settings(thread_id.as_deref(), catalog)
                         }
                         Request::SetRoleModel { thread_id, role, selection } => {
@@ -693,7 +693,7 @@ impl Server {
                         }
                         Request::GetConversationModelSettings { thread_id, discover } => {
                             let catalog = if discover && self.store.conversation_model_setting(&thread_id)?.is_some() {
-                                Some(self.desk.catalog(self).await)
+                                Some(self.desk.catalog(self, false).await)
                             } else {
                                 None
                             };
@@ -779,7 +779,7 @@ impl Server {
             };
             let configured = choice.backend == current.backend && choice.model == current.model
                 && (choice.effort.is_none() || choice.effort == current.effort);
-            if !configured && !self.desk.models(self, backend).await.unwrap_or_default().iter().any(|model| {
+            if !configured && !self.desk.models(self, backend, true).await.unwrap_or_default().iter().any(|model| {
                 model.model == choice.model && choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort))
             }) {
                 return Ok(error("conversation_model", "The selected model or effort is unavailable"));
@@ -816,7 +816,7 @@ impl Server {
             let Some(backend) = choice.backend else {
                 return Ok(error("conversation_model", "Choose a backend for the model"));
             };
-            let available = self.desk.models(self, backend).await.unwrap_or_default();
+            let available = self.desk.models(self, backend, false).await.unwrap_or_default();
             if !available.iter().any(|model| model.model == choice.model &&
                 choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort)))
             {
