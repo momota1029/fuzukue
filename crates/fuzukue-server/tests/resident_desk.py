@@ -436,6 +436,9 @@ def claude_fixture(args):
             continue
         received = json.loads(content)
         assert effort == "high"
+        instructions = Path(args[args.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
+        assert 'follow the user\'s own prose in original_request' in instructions
+        assert "including TODO and job acknowledgements and summaries of worker reports" in instructions
         session = "513af9b4-08ec-4a78-8be1-2c5b844e0458"
         if "--resume" in args:
             assert args[args.index("--resume") + 1] == session
@@ -456,7 +459,10 @@ def claude_fixture(args):
             wait_for_stream_release("claude")
             emit(type="result", subtype="success", is_error=False, result="Hello from Claude")
             continue
-        emit(type="result", subtype="success", is_error=False, result="Claude native reply")
+        reply = ("TODO #42 に追加して、ジョブ job-2b4e1181 に渡したよ〜"
+                 if received["original_request"] == "この作業を TODO に追加して進めてねぇ"
+                 else "Claude native reply")
+        emit(type="result", subtype="success", is_error=False, result=reply)
 
 
 def exercise(server_binary, shots=None):
@@ -765,6 +771,8 @@ project_model = "fixture-worker"
             assert settings()["last_used"] == {**chosen, "model": "fixture-sonnet-actual"}
             finish(switch, post(switch, "Resume Claude turn"), reply="Claude native reply")
             check_stream(switch, "Claude")
+            finish(switch, post(switch, "この作業を TODO に追加して進めてねぇ"),
+                   reply="TODO #42 に追加して、ジョブ job-2b4e1181 に渡したよ〜")
             codex = dict(backend="codex", model="fixture-consult", effort="low")
             assert choose(codex)["last_used"]["model"] == "fixture-sonnet-actual"
             finish(switch, post(switch, "Return from Claude"), reply="Return from Claude")
