@@ -323,16 +323,16 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
         tool("push", "Request explicit user approval to push one full commit SHA through Toryo. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
-        tool("todo_add", "Add actionable work from the conversation without asking first. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":string}), &["text"], false),
-        tool("todo_edit", "Edit a TODO in this thread.", json!({"id":{"type":"integer"},"text":string}), &["id","text"], false),
+        tool("todo_add", "Add actionable work from the conversation without asking first. Text is a short title; put details in the spec using todo_set_spec. Normally delegate actionable TODO work directly with its ID in closes. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["text"], false),
+        tool("todo_edit", "Edit a TODO title in this thread. Text is a short title; put details in the spec using todo_set_spec.", json!({"id":{"type":"integer"},"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["id","text"], false),
         tool("todo_set_state", "Set a TODO to todo, doing, or done. Move an automatically completed TODO back to todo or doing if the result is insufficient. When setting done manually, verify the result and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","doing","done"]},"evidence":string}), &["id","state"], false),
         tool("todo_set_spec", "Store the short agreed specification and whether the item awaits the user's answer.", json!({"id":{"type":"integer"},"spec":string,"waiting":{"type":"boolean"}}), &["id","spec","waiting"], false),
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. Both mark the items doing when the job is queued. Only closes can complete an item, after every closing job ends with status completed. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
-                 "instruction":string,"workspace":string,"skills":{"type":"array","items":string},
+                 "instruction":{"type":"string","description":"Worker instructions in English"},"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},
                  "test":{"type":"object","description":"Build or test command for this job's isolated working folder","properties":{
                      "argv":{"type":"array","items":string,"minItems":1}, "timeout":{"type":"integer","minimum":1}
@@ -366,8 +366,8 @@ pub(crate) fn definitions() -> Vec<Value> {
         ),
         tool(
             "message_worker",
-            "Send a follow-up instruction to a running or queued job. Toryo can process it after the current worker turn.",
-            json!({"job_id":string,"text":string}),
+            "Send a follow-up instruction in English to a running or queued job. Reply to the user in the user's language. Toryo can process the instruction after the current worker turn.",
+            json!({"job_id":string,"text":{"type":"string","description":"Worker follow-up instruction in English"}}),
             &["job_id", "text"],
             false,
         ),

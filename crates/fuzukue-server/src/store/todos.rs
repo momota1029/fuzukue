@@ -134,7 +134,12 @@ fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Re
 impl Store {
     pub(crate) fn open_work(&self, thread: &str) -> Result<serde_json::Value> {
         let conn = self.0.lock().unwrap();
-        let mut todos = conn.prepare("SELECT id,text,state FROM thread_todos WHERE thread_id=?1 AND state != 'done' ORDER BY id")?;
+        let mut todos = conn.prepare("SELECT todo.id,todo.text,todo.state FROM thread_todos todo
+            WHERE todo.thread_id=?1 AND todo.state != 'done'
+            ORDER BY (todo.state = 'doing' AND EXISTS (
+                SELECT 1 FROM todo_worker_jobs link JOIN worker_jobs job ON job.id = link.job_id
+                WHERE link.todo_id = todo.id AND link.eligible AND job.outcome IS NULL
+            )) DESC, todo.id")?;
         let todo_rows = todos.query_map([thread], |r| Ok(serde_json::json!({
             "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -246,6 +251,24 @@ fn set_state(tx: &Transaction<'_>, thread: &str, id: i64, state: &str, evidence:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_work_prioritizes_doing_todos_with_active_jobs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Work")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        let first = db.todo_add(&thread, "Not started")?;
+        let manual = db.todo_add(&thread, "Manual work")?;
+        db.todo_state(&thread, manual, "doing", None)?;
+        let linked = db.todo_add(&thread, "Delegated")?;
+        let related = db.todo_add(&thread, "Related")?;
+        db.delegate(&thread, "project", &serde_json::json!({"instruction":"Work", "closes":[linked], "refs":[related]}), 2)?;
+        let ids = db.open_work(&thread)?["todos"].as_array().unwrap().iter()
+            .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids, [linked, related, first, manual]);
+        Ok(())
+    }
 
     #[test]
     fn version_ten_upgrade_preserves_todos() -> Result<()> {
