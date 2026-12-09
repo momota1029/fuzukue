@@ -269,8 +269,6 @@ impl RoleModels {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
-                    .child(div().text_xs().child(model_field))
                     .child(self.dropdown(
                         format!("{id}-model"),
                         model_field,

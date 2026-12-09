@@ -54,7 +54,7 @@ use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
     list, FollowMode, ListAlignment, ListState,
-    base::{input::Enter, Disableable as _},
+    base::{input::Enter, Disableable as _, StyledExt as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -153,7 +153,6 @@ struct Client {
     seen_notices: [Option<String>; 5],
     work_selection: Option<work_pane::WorkSelection>,
     work_items_page: usize,
-    work_details_page: usize,
     work_overview: gpui_kit::ListState,
     chat_role_models: Option<Entity<chat_settings::RoleModels>>,
     chat_image_limit: Option<u64>,
@@ -234,7 +233,6 @@ impl Client {
             seen_notices: Default::default(),
             work_selection: None,
             work_items_page: 0,
-            work_details_page: 0,
             work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
             chat_role_models: None,
             chat_image_limit: None,
@@ -326,7 +324,6 @@ impl Client {
         }
         self.work_selection = None;
         self.work_items_page = 0;
-        self.work_details_page = 0;
         self.work_overview.reset(0);
         self.selected = None;
         self.chat_role_models = None;
@@ -334,7 +331,6 @@ impl Client {
         self.chat_image_limit = None;
         self.scroll.reset(0);
         self.selected_opening = None;
-        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
     }
@@ -364,7 +360,6 @@ impl Client {
         self.reset_history_pages();
         self.selected_opening = Some(opening.clone());
         self.selected = Some(id.clone());
-        self.history.reset_edits();
         self.transcript = None;
         self.stream_error = None;
         self.scroll.reset(0);
@@ -379,7 +374,6 @@ impl Client {
         }
         self.work_selection = None;
         self.work_items_page = 0;
-        self.work_details_page = 0;
         self.work_overview.reset(0);
         self.chat_image_limit = None;
         self.load_chat_image_limit(cx);
@@ -989,8 +983,11 @@ impl Client {
         let view = cx.weak_entity();
         Some(Button::new("permission-mode")
             .label(permission_label(&locale, current))
-            .ghost()
+            .outline()
             .small()
+            .w_full()
+            .justify_start()
+            .icon(IconName::ChevronDown)
             .disabled(disabled)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
                 for mode in PermissionMode::LEVELS {

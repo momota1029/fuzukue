@@ -18,7 +18,6 @@ pub(crate) enum Role {
 pub(crate) enum WorkKind {
     Activity,
     Approval,
-    AutoApproval,
     Error,
 }
 
@@ -37,7 +36,6 @@ pub(crate) struct WorkerPrompt {
 
 #[derive(Default)]
 pub(crate) struct Transcript {
-    pub(crate) file_edits: Vec<(String, String)>,
     pub(super) job_progress: HashMap<String, JobProgress>,
     pub(super) desk_progress: JobProgress,
     pub(super) detail_jobs: HashMap<usize, String>,
@@ -174,10 +172,7 @@ impl Transcript {
                 }
             }
             EventBody::PermissionModeChanged { mode } => self.permission_mode = mode,
-            EventBody::AutoApproved { text, .. } => {
-                if !text.starts_with("Worker · ") {
-                    self.desk_progress.commands.push(text.clone());
-                }
+            EventBody::AutoApproved { .. } => {
                 let (row, count) = self.automatic_summary.unwrap_or_else(|| {
                     let row = self.lines.len();
                     self.push(Role::Status, String::new());
@@ -189,8 +184,6 @@ impl Transcript {
                 args.set("count", count);
                 self.lines[row].text = self.locale().format("fuzukue-client-auto-approvals", &args);
                 self.changed_row = Some(row);
-                self.work_links.insert(row, self.work_details.len());
-                self.push_detail(WorkKind::AutoApproval, text);
             }
             EventBody::WorkerStatus { job_id, workspace, status } => {
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
@@ -312,10 +305,6 @@ impl Transcript {
                         self.push(Role::Status, line.clone());
                         line
                     }
-                    Some(WorkerReport::FileEdits { job_id, paths }) => {
-                        self.file_edits.extend(paths.into_iter().map(|path| (job_id.clone(), path)));
-                        return;
-                    }
                     Some(WorkerReport::Activity { job_id, tool, tool_id, completed, total_steps, completed_steps }) => {
                         let job = self.job_progress.entry(job_id).or_default();
                         if total_steps.is_some() {
@@ -327,10 +316,7 @@ impl Transcript {
                         }
                         return;
                     }
-                    Some(WorkerReport::AllowedCommand { job_id, command }) => {
-                        self.job_progress.entry(job_id).or_default().commands.push(command);
-                        return;
-                    }
+                    Some(WorkerReport::FileEdits { .. } | WorkerReport::AllowedCommand { .. }) => return,
                     Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
                         self.desk_progress.activity = Some(text.clone());
                         self.progress = Some(text.clone());
@@ -367,12 +353,9 @@ impl Transcript {
         let progress = self.worker_approvals.remove(prompt)
             .and_then(|job| self.job_progress.get_mut(&job))
             .unwrap_or(&mut self.desk_progress);
-        if let Some(pending) = progress.pending.remove(prompt) {
-            match decision {
-                Some(true) => progress.commands.push(pending.text),
-                Some(false) => progress.denied.push(pending.text),
-                None => {}
-            }
+        let pending = progress.pending.remove(prompt);
+        if let (Some(false), Some(pending)) = (decision, pending) {
+            progress.denied.push(pending.text);
         }
     }
 
@@ -555,7 +538,7 @@ fn progress_replaces_previous_status_and_failure_remains_in_history() {
 
 #[cfg(test)]
 #[test]
-fn automatic_commands_are_counted_in_chat_and_readable_in_work() {
+fn automatic_commands_are_counted_in_chat() {
     let mut transcript = Transcript::default();
     for (cursor, text) in [(1, "cargo test --locked"), (2, "git status --short")] {
         transcript.apply(Event {
@@ -565,8 +548,8 @@ fn automatic_commands_are_counted_in_chat_and_readable_in_work() {
     }
     assert_eq!(transcript.lines.len(), 1);
     assert_eq!(transcript.lines[0].text, "Auto-approved (2)");
-    assert_eq!(transcript.work_details[0].1, "cargo test --locked");
-    assert_eq!(transcript.work_details[1].1, "git status --short");
+    assert!(transcript.work_details.is_empty());
+    assert!(transcript.work_links.is_empty());
 }
 
 #[cfg(test)]

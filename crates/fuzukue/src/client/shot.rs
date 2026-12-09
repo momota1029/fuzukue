@@ -366,7 +366,6 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.update(cx, |view, _, cx| { view.open_work = saved_work; view.work_items_page = 0; cx.notify(); })?;
-        self.history_detail_paging(cx)?;
         let wide = self.update(cx, |_, window, _| window.viewport_size())?;
         self.update(cx, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(690.))))?;
         let resize_started = Instant::now();
@@ -1217,53 +1216,6 @@ impl Runner {
         }
     }
 
-    fn history_detail_paging(&self, cx: &mut AsyncApp) -> Result<()> {
-        use super::transcript::WorkKind;
-
-        let saved_details = self.update(cx, |view, _, cx| {
-            let details = &mut view.transcript.as_mut().unwrap().work_details;
-            let synthetic = (0..5_003)
-                .map(|index| (WorkKind::Activity, format!("Synthetic detail {index}")))
-                .collect();
-            let saved = std::mem::replace(details, synthetic);
-            cx.notify();
-            saved
-        })?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            ensure!(window.shot_element_bounds("work-detail-5002").is_some());
-            ensure!(window.shot_element_bounds("work-detail-0").is_none());
-            let position = window.shot_element_bounds("work-scroll").unwrap().center();
-            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
-                position,
-                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-10000.))),
-                ..Default::default()
-            }), cx);
-            window.draw(cx).clear(cx);
-            Ok::<_, anyhow::Error>(())
-        })??;
-        self.click(cx, "work-details-older")?;
-        ensure!(self.update(cx, |view, _, _| view.work_details_page)? == 1);
-        self.click(cx, "work-details-newer")?;
-        ensure!(self.update(cx, |view, _, _| view.work_details_page)? == 0);
-        self.update(cx, |view, _, cx| {
-            view.work_details_page = 100;
-            cx.notify();
-        })?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            ensure!(window.shot_element_bounds("work-detail-0").is_some());
-            ensure!(window.shot_element_bounds("work-detail-5002").is_none());
-            Ok::<_, anyhow::Error>(())
-        })??;
-        self.update(cx, |view, _, cx| {
-            view.transcript.as_mut().unwrap().work_details = saved_details;
-            view.work_details_page = 0;
-            cx.notify();
-        })?;
-        Ok(())
-    }
-
     async fn conversation_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
         use fuzukue_server_protocol::{Event, EventBody};
 
@@ -1399,65 +1351,9 @@ impl Runner {
     }
 
     async fn history_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
-        use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
-        const JOBS: usize = 5_000;
-        const EDITS: usize = JOBS * 3;
-        let add_edits = |view: &mut Client, range: std::ops::Range<usize>| {
-            let transcript = view.transcript.as_mut().expect("fixture transcript");
-            for job in range {
-                transcript.apply(Event {
-                    cursor: transcript.cursor + 1,
-                    body: EventBody::Progress {
-                        text: String::new(),
-                        worker_report: Some(WorkerReport::FileEdits {
-                            job_id: format!("job-{job:05}"),
-                            paths: (0..3).map(|edit| format!("src/job-{job:05}/edit-{edit}.rs")).collect(),
-                        }),
-                    },
-                });
-            }
-        };
-        let cursor = self.update(cx, |view, _, _| {
-            let cursor = view.transcript.as_ref().unwrap().cursor;
-            add_edits(view, 0..JOBS);
-            cursor
-        })?;
         self.click(cx, "history-toggle")?;
         self.wait(cx, "Git history response", |view| view.history.git.item_count() == 128).await?;
-        cx.update_window(self.handle, |_, window, cx| {
-            let start = Instant::now();
-            window.draw(cx).clear(cx);
-            eprintln!("history 5000 jobs / {EDITS} edits initial draw: {:?}", start.elapsed());
-            ensure!(window.shot_element_bounds("file-edit-row-14999").is_some());
-            ensure!(window.shot_element_bounds("file-edit-row-0").is_none());
-            let rendered = (0..EDITS).filter(|index| window.shot_element_bounds(&format!("file-edit-row-{index}")).is_some()).count();
-            eprintln!("history visible edit rows: {rendered}");
-            ensure!(rendered <= 32);
-            Ok::<_, anyhow::Error>(())
-        })??;
         self.capture(cx, "dogfood-history-latest.png")?;
-        self.update(cx, |view, _, cx| {
-            view.history.edits.scroll_to(gpui_kit::ListOffset { item_ix: 0, offset_in_item: gpui_kit::px(0.) });
-            cx.notify();
-        })?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            ensure!(window.shot_element_bounds("file-edit-row-0").is_some());
-            Ok::<_, anyhow::Error>(())
-        })??;
-        let start = Instant::now();
-        self.update(cx, |view, _, cx| {
-            add_edits(view, JOBS..JOBS + 500);
-            cx.notify();
-        })?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            eprintln!("history 1500-edit burst, projection plus draw: {:?}", start.elapsed());
-            ensure!(window.shot_element_bounds("file-edit-row-0").is_some());
-            ensure!(window.shot_element_bounds("file-edit-row-16499").is_none());
-            Ok::<_, anyhow::Error>(())
-        })??;
-        self.capture(cx, "dogfood-history-older-during-burst.png")?;
         cx.update_window(self.handle, |_, window, cx| {
             let position = window.shot_element_bounds("git-history-list").unwrap().center();
             window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
@@ -1468,14 +1364,6 @@ impl Runner {
         })?;
         self.wait(cx, "next Git history page", |view| view.history.git.item_count() == 256).await?;
         self.click(cx, "history-toggle")?;
-        self.update(cx, |view, _, cx| {
-            view.history.reset_edits();
-            if let Some(transcript) = view.transcript.as_mut() {
-                transcript.file_edits.clear();
-                transcript.cursor = cursor;
-            }
-            cx.notify();
-        })?;
         Ok(())
     }
 

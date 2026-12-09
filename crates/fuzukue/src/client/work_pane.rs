@@ -30,6 +30,13 @@ fn page_range(len: usize, page: usize) -> (std::ops::Range<usize>, usize) {
     (end.saturating_sub(WORK_PAGE_SIZE)..end, page)
 }
 
+fn is_active_job(job: &serde_json::Value) -> bool {
+    job["open"] != false && !matches!(
+        job["state"].as_str(),
+        Some("draft" | "completed" | "failed" | "cancelled")
+    )
+}
+
 fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<Vec<usize>>, Vec<usize>) {
     let by_id: std::collections::HashMap<_, _> = todos.iter().enumerate()
         .filter_map(|(index, todo)| Some((todo["id"].as_i64()?, index)))
@@ -37,6 +44,9 @@ fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<V
     let mut linked = vec![Vec::new(); todos.len()];
     let mut standalone = Vec::new();
     for (index, job) in jobs.iter().enumerate() {
+        if !is_active_job(job) {
+            continue;
+        }
         let mut has_parent = false;
         for todo_id in job["todo_ids"].as_array().into_iter().flatten().filter_map(|id| id.as_i64()) {
             if let Some(&parent) = by_id.get(&todo_id) {
@@ -46,7 +56,7 @@ fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<V
                 has_parent = true;
             }
         }
-        if !has_parent && job["open"] != false {
+        if !has_parent {
             standalone.push(index);
         }
     }
@@ -70,12 +80,6 @@ impl Client {
                     .map_or(WorkSelection::Detail(index), |transcript| {
                         if let Some(job) = transcript.detail_jobs.get(&index) {
                             WorkSelection::Job(job.clone())
-                        } else if transcript
-                            .work_details
-                            .get(index)
-                            .is_some_and(|(kind, _)| matches!(kind, WorkKind::AutoApproval))
-                        {
-                            WorkSelection::Desk
                         } else {
                             WorkSelection::Detail(index)
                         }
@@ -88,7 +92,7 @@ impl Client {
 
     pub(super) fn work_overall_estimate(&self, jobs: &[serde_json::Value]) -> Option<(u128, u128)> {
         let transcript = self.transcript.as_ref()?;
-        overall_estimate(jobs.iter().filter(|job| job["open"] != false).map(|job| {
+        overall_estimate(jobs.iter().filter(|job| is_active_job(job)).map(|job| {
             let id = job["id"].as_str()?;
             transcript.job_progress.get(id)?.estimate
         }))
@@ -150,11 +154,11 @@ impl Client {
                                 Some(progress),
                                 cx,
                             ))
-                            .child(self.job_detail(progress, cx))
+                            .child(self.job_detail(progress))
                     }),
             ),
             Some(WorkSelection::Desk) => {
-                body.children(transcript.map(|t| self.job_detail(&t.desk_progress, cx)))
+                body.children(transcript.map(|t| self.job_detail(&t.desk_progress)))
             }
             Some(WorkSelection::Detail(index)) => body.children(
                 transcript
@@ -262,7 +266,7 @@ impl Client {
         let transcript = self.transcript.as_ref();
         let jobs = self.work_jobs();
         let body = v_flex().w_full().px_3().pt_3().gap_2();
-        body.when(!jobs.is_empty(), |body| {
+        body.when(jobs.iter().any(is_active_job), |body| {
             let (id, label) = match self.work_overall_estimate(jobs) {
                 Some((done, total)) => (
                     "work-overall-estimate",
@@ -291,7 +295,6 @@ impl Client {
                 .filter(|t| {
                     t.active
                         || !t.desk_progress.pending.is_empty()
-                        || !t.desk_progress.denied.is_empty()
                 })
                 .map(|t| {
                     self.progress_card(
@@ -314,21 +317,16 @@ impl Client {
         let progress = self.transcript.as_ref().and_then(|t| t.job_progress.get(id));
         let empty = JobProgress::default();
         let key = match state {
-            Some("draft") => "fuzukue-client-job-draft",
             Some("queued") => "fuzukue-client-job-queued",
             Some("cancelling") => "fuzukue-client-job-cancelling",
             Some("approval") => "fuzukue-client-approval-needed",
-            Some("completed") => "fuzukue-client-job-completed",
-            Some("failed") => "fuzukue-client-work-failed",
-            Some("cancelled") => "fuzukue-client-job-cancelled",
             _ => "fuzukue-client-job-running",
         };
-        let show_activity = state != Some("draft") && job["open"] != false;
         let card = self.progress_card(
-            (state != Some("draft")).then(|| WorkSelection::Job(id.to_owned())),
+            Some(WorkSelection::Job(id.to_owned())),
             title,
             key,
-            progress.or_else(|| show_activity.then_some(&empty)),
+            Some(progress.unwrap_or(&empty)),
             cx,
         );
         card.children(job["workspace"].as_str().map(|workspace| {
@@ -343,8 +341,6 @@ impl Client {
         page: usize,
         cx: &Context<Self>,
     ) -> Div {
-        let jobs = self.work_jobs();
-        let transcript = self.transcript.as_ref();
         v_flex()
             .w_full()
             .px_3()
@@ -378,78 +374,6 @@ impl Client {
                         }),
                 )
             })
-            .children(
-                transcript
-                    .into_iter()
-                    .flat_map(|t| t.job_progress.iter())
-                    .filter(|(id, progress)| {
-                        (!progress.denied.is_empty() || !progress.pending.is_empty())
-                            && !jobs.iter().any(|job| job["id"].as_str() == Some(id))
-                    })
-                    .map(|(id, progress)| {
-                        let title = jobs
-                            .iter()
-                            .find(|job| job["id"].as_str() == Some(id))
-                            .and_then(|job| job["text"].as_str())
-                            .unwrap_or(id);
-                        self.progress_card(
-                            Some(WorkSelection::Job(id.clone())),
-                            title,
-                            "fuzukue-client-job-history",
-                            Some(progress),
-                            cx,
-                        )
-                    }),
-            )
-            .children(
-                transcript
-                    .filter(|t| !t.work_details.is_empty())
-                    .map(|_| self.work_detail_history(cx)),
-            )
-    }
-
-    fn work_detail_history(&self, cx: &Context<Self>) -> Div {
-        let details = self
-            .transcript
-            .as_ref()
-            .map_or(&[][..], |t| t.work_details.as_slice());
-        let (range, page) = page_range(details.len(), self.work_details_page);
-        let has_older = range.start > 0;
-        v_flex()
-            .gap_2()
-            .children(range.rev().map(|index| {
-                let (kind, detail) = &details[index];
-                self.work_detail(kind, detail)
-                    .id(format!("work-detail-{index}"))
-            }))
-            .when(page > 0 || has_older, |list| {
-                list.child(
-                    h_flex()
-                        .gap_2()
-                        .when(page > 0, |row| {
-                            row.child(
-                                Button::new("work-details-newer")
-                                    .small()
-                                    .label(self.locale.text("fuzukue-client-newer"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.work_details_page = page - 1;
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(has_older, |row| {
-                            row.child(
-                                Button::new("work-details-older")
-                                    .small()
-                                    .label(self.locale.text("fuzukue-client-older"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.work_details_page = page + 1;
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                )
-            })
     }
 
     fn work_detail(&self, kind: &WorkKind, detail: &str) -> Div {
@@ -459,7 +383,6 @@ impl Client {
             .child(self.locale.text(match kind {
                 WorkKind::Activity => "fuzukue-client-work-details",
                 WorkKind::Approval => "fuzukue-client-approval-needed",
-                WorkKind::AutoApproval => "fuzukue-client-auto-approval",
                 WorkKind::Error => "fuzukue-client-work-failed",
             }))
             .child(detail.to_owned())
@@ -576,8 +499,7 @@ impl Client {
         }))
     }
 
-    fn job_detail(&self, progress: &JobProgress, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
+    fn job_detail(&self, progress: &JobProgress) -> Stateful<Div> {
         v_flex()
             .id("job-progress-detail")
             .gap_2()
@@ -594,16 +516,6 @@ impl Client {
                     .rev()
                     .map(|tool| div().child(tool.clone())),
             )
-            .child(
-                div()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(self.locale.text("fuzukue-client-allowed-commands")),
-            )
-            .children(progress.commands.iter().rev().map(|command| {
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .child(command.clone())
-            }))
     }
 }
 
@@ -620,8 +532,10 @@ mod tests {
             json!({"todo_ids": [2], "open": false}),
             json!({}),
             json!({"todo_ids": [3], "open": false}),
+            json!({"todo_ids": [2], "state": "completed"}),
+            json!({"state": "draft"}),
         ];
-        assert_eq!(group_jobs(&todos, &jobs), (vec![vec![0], vec![0, 1]], vec![2]));
+        assert_eq!(group_jobs(&todos, &jobs), (vec![vec![0], vec![0]], vec![2]));
     }
 
     #[test]
@@ -632,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn running_jobs_and_history_details_are_bounded_and_reachable() {
+    fn running_jobs_are_bounded_and_reachable() {
         let len = 5_003;
         let mut seen = Vec::new();
         for page in 0..=100 {

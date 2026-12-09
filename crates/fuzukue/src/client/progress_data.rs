@@ -7,7 +7,6 @@ pub(super) struct JobProgress {
     pub(super) activity: Option<String>,
     pub(super) tools: Vec<String>,
     active_tools: Vec<(Option<String>, String)>,
-    pub(super) commands: Vec<String>,
     pub(super) denied: Vec<String>,
     pub(super) pending: HashMap<String, PendingApproval>,
 }
