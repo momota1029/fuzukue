@@ -1277,6 +1277,7 @@ async fn editor_tab_inactivity_checks_drafts_across_clients_and_revalidates_memo
             "new-parent",
             &fuzukue_server_protocol::DocumentParentExpectation::Thread { thread_id: thread.clone() },
             Some(&destination),
+            server.settings.chat_defaults().default_permission_mode,
         )?;
         assert!(matches!(reparent, DocumentOutcome::Accepted(parent) if parent == destination));
         reply_to_check(&mut second, &tabs).await?;

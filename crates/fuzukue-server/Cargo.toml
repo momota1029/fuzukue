@@ -13,6 +13,7 @@ rand = "0.8"
 tempfile = "3"
 tokio.workspace = true
 toml = "0.8"
+toml_edit = "0.22"
 rusqlite = { version = "0.38", features = ["bundled"] }
 fuzukue-server-protocol = { path = "../fuzukue-server-protocol" }
 serde.workspace = true

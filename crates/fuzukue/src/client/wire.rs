@@ -70,6 +70,7 @@ impl Connection {
             negotiation::CONVERSATION_MODEL_CHOICES,
             negotiation::CONVERSATION_MODEL_SETTINGS,
             negotiation::ROLE_MODEL_SETTINGS,
+            negotiation::CHAT_DEFAULTS,
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,
             negotiation::CHAT_TITLE_UPDATES,

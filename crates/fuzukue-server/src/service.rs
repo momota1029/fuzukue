@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     ConversationModelSelection, DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab,
-    EventBody, ModelRole, Request, Response,
+    EventBody, ModelRole, PermissionMode, Request, Response,
 };
 use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
@@ -572,6 +572,7 @@ impl Server {
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::CONVERSATION_MODEL_SETTINGS,
                         negotiation::ROLE_MODEL_SETTINGS,
+                        negotiation::CHAT_DEFAULTS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
@@ -876,7 +877,10 @@ impl Server {
             return Ok(error("invalid_document_edit", "Invalid base revision, text, or selection"));
         }
         Ok(document_response(
-            self.store.post_document_instruction(document_id, client_request_id, route, text, edit)?,
+            self.store.post_document_instruction(
+                document_id, client_request_id, route, text, edit,
+                self.settings.chat_defaults().default_permission_mode,
+            )?,
             |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
         ))
     }
@@ -988,8 +992,25 @@ impl Server {
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
+            Request::GetChatDefaults => Response::ChatDefaults {
+                settings: self.settings.chat_defaults(),
+            },
+            Request::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread } => {
+                if max_active_jobs_per_thread.is_some_and(|limit| {
+                    !fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit)
+                }) {
+                    return Ok(error("invalid_request", "The active job limit must be between 1 and 16"));
+                }
+                Response::ChatDefaults {
+                    settings: self.settings.save_chat_defaults(
+                        &self.home, default_permission_mode, max_active_jobs_per_thread,
+                    )?,
+                }
+            }
             Request::CreateThread { title } => Response::Thread {
-                thread: self.store.create(&title)?,
+                thread: self.store.create_with_permission(
+                    &title, self.settings.chat_defaults().default_permission_mode,
+                )?,
             },
             Request::GetThread { thread_id } => {
                 self.store.get(&thread_id)?.map_or_else(missing, |mut thread| {
@@ -1115,6 +1136,7 @@ impl Server {
                 document_response(
                     self.store.change_document_parent(
                         &document_id, &client_request_id, &expected_parent, Some(&thread_id),
+                        self.settings.chat_defaults().default_permission_mode,
                     )?,
                     |thread_id| Response::DocumentParentChanged { document_id, thread_id },
                 )
@@ -1126,6 +1148,7 @@ impl Server {
                 document_response(
                     self.store.change_document_parent(
                         &document_id, &client_request_id, &expected_parent, None,
+                        self.settings.chat_defaults().default_permission_mode,
                     )?,
                     |thread_id| Response::DocumentParentChanged { document_id, thread_id },
                 )
@@ -1563,7 +1586,11 @@ impl FixtureEditorTabs {
         })
     }
 
-    pub fn post_edit(&self, request: &Request) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+    pub fn post_edit(
+        &self,
+        request: &Request,
+        default_permission: PermissionMode,
+    ) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
         use fuzukue_server_protocol::{valid_document_text, DocumentEditProposal, DocumentEditReference};
 
         let Request::PostDocumentEdit { document_id, client_request_id, route, text, edit } = request else {
@@ -1575,7 +1602,9 @@ impl FixtureEditorTabs {
         {
             return Ok((error("invalid_document_edit", "Invalid fixture document edit"), None));
         }
-        let result = self.store.post_document_instruction(document_id, client_request_id, route, text, Some(edit))?;
+        let result = self.store.post_document_instruction(
+            document_id, client_request_id, route, text, Some(edit), default_permission,
+        )?;
         let DocumentOutcome::Accepted((thread_id, cursor)) = result else {
             return Ok((document_response(result, |_| unreachable!()), None));
         };

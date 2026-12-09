@@ -2,7 +2,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use fuzukue_server_protocol::{
     server_home::{default_home, DEFAULT_PORT, USER_HOME_VAR},
-    DevelopmentEnvironment, EnvironmentConnection, RunningWorkLanguage,
+    ChatDefaults, DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD, DevelopmentEnvironment,
+    EnvironmentConnection, PermissionMode, RunningWorkLanguage,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -33,11 +34,15 @@ pub struct Settings {
     #[serde(default)]
     pub recurring: Vec<Recurring>,
     #[serde(default = "default_active_jobs")]
-    pub max_active_jobs_per_thread: u32,
+    max_active_jobs_per_thread: u32,
+    #[serde(default)]
+    default_permission_mode: PermissionMode,
+    #[serde(skip)]
+    chat_defaults_override: std::sync::RwLock<Option<ChatDefaults>>,
 }
 
 fn default_active_jobs() -> u32 {
-    4
+    DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD
 }
 
 fn default_port() -> u16 {
@@ -240,6 +245,63 @@ impl Settings {
             );
         }
         Ok(settings)
+    }
+
+    fn configured_chat_defaults(&self) -> ChatDefaults {
+        ChatDefaults {
+            default_permission_mode: self.default_permission_mode,
+            max_active_jobs_per_thread: self.max_active_jobs_per_thread,
+        }
+    }
+
+    pub(crate) fn chat_defaults(&self) -> ChatDefaults {
+        self.chat_defaults_override
+            .read()
+            .unwrap()
+            .unwrap_or_else(|| self.configured_chat_defaults())
+    }
+
+    pub(crate) fn save_chat_defaults(
+        &self,
+        home: &Path,
+        permission: Option<PermissionMode>,
+        job_limit: Option<u32>,
+    ) -> Result<ChatDefaults> {
+        use io::Write as _;
+        use toml_edit::{DocumentMut, value};
+
+        let mut current = self.chat_defaults_override.write().unwrap();
+        let mut next = current.unwrap_or_else(|| self.configured_chat_defaults());
+        if permission.is_none() && job_limit.is_none() {
+            return Ok(next);
+        }
+        let path = home.join("config.toml");
+        let mut document: DocumentMut = fs::read_to_string(&path)?.parse()?;
+        if let Some(mode) = permission {
+            let serialized = toml::Value::try_from(mode)?;
+            let name = serialized
+                .as_str()
+                .context("Permission mode must serialize as a string")?;
+            document["default_permission_mode"] = value(name);
+            next.default_permission_mode = mode;
+        }
+        if let Some(limit) = job_limit {
+            ensure!(
+                fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit),
+                "The active job limit must be between 1 and 16"
+            );
+            document["max_active_jobs_per_thread"] = value(i64::from(limit));
+            next.max_active_jobs_per_thread = limit;
+        }
+
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        file.as_file()
+            .set_permissions(fs::metadata(&path)?.permissions())?;
+        file.write_all(document.to_string().as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        *current = Some(next);
+        Ok(next)
     }
 
     pub fn consult_model(&self) -> &str {

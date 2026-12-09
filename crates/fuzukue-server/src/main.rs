@@ -23,6 +23,8 @@ enum CaptureRequest {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
     next_id: u64,
+    #[serde(default)]
+    chat_defaults: fuzukue_server_protocol::ChatDefaults,
     threads: Vec<Thread>,
     #[serde(default)]
     models: std::collections::HashMap<String, String>,
@@ -74,6 +76,19 @@ fn fixture_role_models(s: &State, thread: Option<&str>, discover: bool) -> R {
 
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetChatDefaults => R::ChatDefaults { settings: s.chat_defaults },
+        Q::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread } => {
+            if let Some(limit) = max_active_jobs_per_thread {
+                if !fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit) {
+                    return error("invalid_request", "The active job limit must be between 1 and 16");
+                }
+                s.chat_defaults.max_active_jobs_per_thread = limit;
+            }
+            if let Some(mode) = default_permission_mode {
+                s.chat_defaults.default_permission_mode = mode;
+            }
+            R::ChatDefaults { settings: s.chat_defaults }
+        }
         Q::GetRoleModelSettings { thread_id, discover } => fixture_role_models(s, thread_id.as_deref(), discover),
         Q::SetRoleModel { thread_id, role, selection } => {
             if let Some(thread) = thread_id.as_ref().filter(|_| role == ModelRole::Front) {
@@ -188,7 +203,7 @@ fn handle(s: &mut State, q: Q) -> R {
                 title,
                 active: false,
                 pending: None,
-                permission_mode: Default::default(),
+                permission_mode: s.chat_defaults.default_permission_mode,
                 events: vec![],
             };
             s.threads.push(t.clone());
@@ -219,7 +234,7 @@ fn handle(s: &mut State, q: Q) -> R {
             None => error("not_found", "thread not found"),
         },
         Q::Hello { offer } => {
-            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS]);
+            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::CHAT_DEFAULTS]);
             match local.negotiate(&offer) {
                 Some(ack) => R::HelloAck { ack },
                 None => error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED),
@@ -660,7 +675,8 @@ fn client(
             for thread in &next.threads {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
-            let (response, thread) = tabs.post_edit(&q).map_err(io::Error::other)?;
+            let (response, thread) = tabs.post_edit(&q, next.chat_defaults.default_permission_mode)
+                .map_err(io::Error::other)?;
             if let Some(thread) = thread {
                 if let Some(existing) = next.threads.iter_mut().find(|existing| existing.id == thread.id) {
                     *existing = thread;

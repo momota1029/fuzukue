@@ -229,7 +229,7 @@ pub(crate) fn call(
                 thread,
                 route.name(),
                 &serde_json::to_value(&spec)?,
-                server.settings.max_active_jobs_per_thread,
+                server.settings.chat_defaults().max_active_jobs_per_thread,
                 start,
                 Some(model),
             )?;

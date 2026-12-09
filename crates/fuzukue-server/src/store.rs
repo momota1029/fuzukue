@@ -580,13 +580,22 @@ impl Store {
         Ok(value)
     }
 
+    #[cfg(test)]
     pub fn create(&self, title: &str) -> Result<Thread> {
+        self.create_with_permission(title, PermissionMode::default())
+    }
+
+    pub(crate) fn create_with_permission(
+        &self,
+        title: &str,
+        permission_mode: PermissionMode,
+    ) -> Result<Thread> {
         // The existing clients send the localized placeholder in CreateThread.
         let origin = match title {
             "New chat" | "新しいチャット" => "initial",
             _ => "manual",
         };
-        self.write(|tx| create(tx, title, origin))
+        self.write(|tx| create(tx, title, origin, permission_mode))
     }
 
     pub(crate) fn rename(&self, id: &str, title: &str) -> Result<bool> {
@@ -844,7 +853,7 @@ impl Store {
             let (id, due) = match schedule {
                 Some(schedule) => schedule,
                 None => {
-                    let thread = create(tx, name, "manual")?;
+                    let thread = create(tx, name, "manual", PermissionMode::default())?;
                     tx.execute(
                         "INSERT INTO schedules VALUES (?1, ?2, ?3)",
                         params![name, thread.id, now],
@@ -1059,8 +1068,12 @@ fn decode_turn(row: TurnRow) -> Result<Turn> {
     })
 }
 
-fn create(tx: &Transaction<'_>, title: &str, origin: &str) -> Result<Thread> {
-    let permission_mode = PermissionMode::default();
+fn create(
+    tx: &Transaction<'_>,
+    title: &str,
+    origin: &str,
+    permission_mode: PermissionMode,
+) -> Result<Thread> {
     let id = tx.query_row(
         "INSERT INTO threads(id, title, permission_mode, title_origin)
          VALUES ('thread-' || lower(hex(randomblob(16))), ?1, ?2, ?3) RETURNING id",

@@ -244,6 +244,7 @@ impl Client {
         let locale = self.locale;
         let sounds = self.sound_setting.clone();
         let models = super::chat_settings::RoleModels::open(self, None, cx);
+        let defaults = super::chat_settings::ChatDefaultsPanel::open(self, cx);
         let roots: Entity<Vec<String>> = cx.new(|_| Vec::new());
         let list = roots.clone();
         cx.spawn(async move |_, cx| {
@@ -274,6 +275,7 @@ impl Client {
                         .overflow_y_scroll()
                         .gap_3()
                         .pr_1()
+                        .child(defaults.clone())
                         .child(div().font_semibold().child(locale.text("fuzukue-client-model-defaults")))
                         .child(models.clone())
                         .child(div().child(format!(

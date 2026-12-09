@@ -2,7 +2,7 @@ use super::{active, create, create_turn, document_renames, last_cursor, title, A
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
-    DocumentParentExpectation, DocumentRoute, DocumentSummary,
+    DocumentParentExpectation, DocumentRoute, DocumentSummary, PermissionMode,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -285,6 +285,7 @@ impl Store {
         route: &DocumentRoute,
         text: &str,
         edit: Option<&DocumentEditContext>,
+        default_permission: PermissionMode,
     ) -> Result<DocumentOutcome<(String, u64)>> {
         self.write(|tx| {
             let mut operation = json!({ "instruction": route });
@@ -331,7 +332,7 @@ impl Store {
                     }
                     thread_id.to_owned()
                 }
-                None => new_parent(tx, id, &document.display_name)?,
+                None => new_parent(tx, id, &document.display_name, default_permission)?,
             };
             // The internal namespace keeps legacy and document turns distinct even
             // when their client-generated request IDs happen to match.
@@ -352,6 +353,7 @@ impl Store {
         request: &str,
         expected: &DocumentParentExpectation,
         destination: Option<&str>,
+        default_permission: PermissionMode,
     ) -> Result<DocumentOutcome<String>> {
         self.write(|tx| {
             let operation = serde_json::to_string(&json!({
@@ -379,7 +381,7 @@ impl Store {
                     set_parent(tx, id, thread_id)?;
                     thread_id.to_owned()
                 }
-                None => new_parent(tx, id, &document.display_name)?,
+                None => new_parent(tx, id, &document.display_name, default_permission)?,
             };
             record_receipt(tx, id, request, &operation, &thread_id, None)?;
             Ok(DocumentOutcome::Accepted(thread_id))
@@ -465,8 +467,13 @@ fn set_parent(tx: &Transaction<'_>, document: &str, thread: &str) -> Result<()> 
     Ok(())
 }
 
-fn new_parent(tx: &Transaction<'_>, document: &str, display_name: &str) -> Result<String> {
-    let thread = create(tx, display_name, "manual")?;
+fn new_parent(
+    tx: &Transaction<'_>,
+    document: &str,
+    display_name: &str,
+    permission_mode: PermissionMode,
+) -> Result<String> {
+    let thread = create(tx, display_name, "manual", permission_mode)?;
     set_parent(tx, document, &thread.id)?;
     Ok(thread.id)
 }

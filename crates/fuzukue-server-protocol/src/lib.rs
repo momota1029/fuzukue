@@ -54,6 +54,24 @@ impl PermissionMode {
     pub const LEVELS: [Self; 5] = [Self::Confirm, Self::AcceptEdits, Self::Plan, Self::Auto, Self::AllowAll];
 }
 
+pub const DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD: u32 = 4;
+pub const ACTIVE_JOB_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatDefaults {
+    pub default_permission_mode: PermissionMode,
+    pub max_active_jobs_per_thread: u32,
+}
+
+impl Default for ChatDefaults {
+    fn default() -> Self {
+        Self {
+            default_permission_mode: PermissionMode::default(),
+            max_active_jobs_per_thread: DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD,
+        }
+    }
+}
+
 /// Identifies a path on the Toryo host independently of a registered project.
 pub const ENVIRONMENT_DOCUMENT_ROOT: &str = "environment";
 
@@ -298,6 +316,11 @@ pub struct RunningWorkUnavailable {
 pub enum Request {
     RunningWorkChallenge,
     RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
+    GetChatDefaults,
+    SetChatDefaults {
+        default_permission_mode: Option<PermissionMode>,
+        max_active_jobs_per_thread: Option<u32>,
+    },
     GetRoleModelSettings { thread_id: Option<String>, #[serde(default)] discover: bool },
     SetRoleModel { thread_id: Option<String>, role: ModelRole, selection: Option<ConversationModelSelection> },
     /// Read the thread's model settings and optionally discover models through the CLIs.
@@ -872,6 +895,7 @@ pub enum Response {
     ClientUpdateChunk { data: String },
     ClientUpdateComplete,
     ConversationAlert,
+    ChatDefaults { settings: ChatDefaults },
     RoleModelSettings {
         defaults: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
         overrides: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,

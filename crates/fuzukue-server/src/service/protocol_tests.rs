@@ -2,6 +2,112 @@ use super::{document_tests::fixture, *};
 use serde_json::json;
 use tokio::{net::TcpStream, time::timeout};
 
+#[tokio::test]
+async fn chat_defaults_apply_to_new_chats_and_round_trip_through_config() -> Result<()> {
+    use fuzukue_server_protocol::{ChatDefaults, PermissionMode};
+
+    let home = tempfile::tempdir()?;
+    let config_path = home.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        r#"# Keep the owner settings.
+[models]
+front = "fixture"
+[toryo]
+host = "fixture"
+project_model = "worker"
+distro = "Ubuntu"
+user = "worker"
+bridge = "/toryo-server"
+socket = "/toryo.sock"
+owner_key_file = "owner-key"
+"#,
+    )?;
+    let server = Arc::new(fixture(home.path())?);
+    let (client_stream, server_stream) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(server_stream);
+    let serving = server.clone();
+    let task = tokio::spawn(async move { serving.client(input, output).await });
+    let mut io = BufReader::new(client_stream);
+    request(&mut io, json!({"op":"get_chat_defaults"})).await?;
+    assert_eq!(
+        reply(&mut io).await?["settings"],
+        json!(ChatDefaults::default())
+    );
+
+    request(&mut io, json!({"op":"create_thread", "title":"Existing"})).await?;
+    let existing = reply(&mut io).await?;
+    assert_eq!(existing["thread"]["permission_mode"], "accept_edits");
+
+    request(
+        &mut io,
+        json!({"op":"set_chat_defaults", "default_permission_mode":"plan"}),
+    )
+    .await?;
+    assert_eq!(
+        reply(&mut io).await?["settings"]["default_permission_mode"],
+        "plan"
+    );
+    request(
+        &mut io,
+        json!({"op":"set_chat_defaults", "max_active_jobs_per_thread":8}),
+    )
+    .await?;
+    let updated = ChatDefaults {
+        default_permission_mode: PermissionMode::Plan,
+        max_active_jobs_per_thread: 8,
+    };
+    assert_eq!(reply(&mut io).await?["settings"], json!(updated));
+    assert_eq!(server.settings.chat_defaults(), updated);
+    assert_eq!(
+        Settings::load_with_routes(home.path(), None)?.chat_defaults(),
+        updated
+    );
+    let saved_config = std::fs::read_to_string(&config_path)?;
+    assert!(saved_config.contains("# Keep the owner settings."));
+
+    request(
+        &mut io,
+        json!({"op":"set_chat_defaults", "max_active_jobs_per_thread":17}),
+    )
+    .await?;
+    assert_eq!(reply(&mut io).await?["code"], "invalid_request");
+    assert_eq!(std::fs::read_to_string(&config_path)?, saved_config);
+    assert_eq!(server.settings.chat_defaults(), updated);
+
+    request(&mut io, json!({"op":"create_thread", "title":"New"})).await?;
+    let new = reply(&mut io).await?;
+    assert_eq!(new["thread"]["permission_mode"], "plan");
+    let id = new["thread"]["id"]
+        .as_str()
+        .context("missing new thread id")?;
+    assert_eq!(
+        server.store.get(id)?.unwrap().permission_mode,
+        PermissionMode::Plan
+    );
+    request(
+        &mut io,
+        json!({"op":"set_permission_mode", "thread_id":id, "mode":"confirm"}),
+    )
+    .await?;
+    assert_eq!(reply(&mut io).await?["type"], "accepted");
+    assert_eq!(
+        server.store.get(id)?.unwrap().permission_mode,
+        PermissionMode::Confirm
+    );
+
+    let id = existing["thread"]["id"]
+        .as_str()
+        .context("missing existing thread id")?;
+    assert_eq!(
+        server.store.get(id)?.unwrap().permission_mode,
+        PermissionMode::AcceptEdits
+    );
+    drop(io);
+    task.await??;
+    Ok(())
+}
+
 #[test]
 fn managed_tailnet_listener_excludes_non_tailnet_interfaces() {
     let address = managed_tailnet_address("100.94.101.24", 49964).unwrap();

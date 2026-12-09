@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
     CLAUDE_IMAGE_LIMIT, ConversationBackend, ConversationModelOption, ConversationModelSelection,
-    ModelRole, Request, Response, negotiation,
+    ACTIVE_JOB_LIMIT_RANGE, ChatDefaults, ModelRole, PermissionMode, Request, Response, negotiation,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, WeakEntity, Window,
@@ -15,6 +15,7 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _,
         button::Button,
         h_flex,
+        input::{InputState, NumberInput},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -22,7 +23,182 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{Client, RightArea, unexpected, wire::Connection};
+use super::{Client, RightArea, permission_label, unexpected, wire::Connection};
+
+pub(super) struct ChatDefaultsPanel {
+    locale: Locale,
+    address: SocketAddr,
+    settings: Option<ChatDefaults>,
+    limit_input: Option<Entity<InputState>>,
+    pending: bool,
+    error: Option<&'static str>,
+}
+
+impl ChatDefaultsPanel {
+    pub(super) fn open(client: &Client, cx: &mut Context<Client>) -> Entity<Self> {
+        cx.new(|cx| {
+            let mut panel = Self {
+                locale: client.locale,
+                address: client.address,
+                settings: None,
+                limit_input: None,
+                pending: false,
+                error: None,
+            };
+            panel.request(Request::GetChatDefaults, cx);
+            panel
+        })
+    }
+
+    fn request(&mut self, request: Request, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.error = None;
+        let address = self.address;
+        cx.spawn(async move |view, cx| {
+            let result = async {
+                let mut connection = Connection::connect(address).await?;
+                if connection.supports(negotiation::CHAT_DEFAULTS) != Some(true) {
+                    bail!("The server does not support chat defaults");
+                }
+                connection.exchange(&request).await
+            }
+            .await;
+            let _ = view.update(cx, |panel, cx| {
+                panel.pending = false;
+                if let Ok(Response::ChatDefaults { settings }) = result {
+                    panel.settings = Some(settings);
+                } else {
+                    panel.error = Some(if panel.settings.is_some() {
+                        "fuzukue-client-chat-defaults-save-failed"
+                    } else {
+                        "fuzukue-client-chat-defaults-unavailable"
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn permission_dropdown(&self, current: PermissionMode, cx: &Context<Self>) -> AnyElement {
+        let locale = self.locale;
+        let view = cx.weak_entity();
+        Button::new("default-permission-mode")
+            .outline()
+            .small()
+            .label(permission_label(&locale, current))
+            .icon(IconName::ChevronDown)
+            .accessibility_label(locale.text("fuzukue-client-default-permission-mode"))
+            .disabled(self.pending)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                for (index, mode) in PermissionMode::LEVELS.into_iter().enumerate() {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .id(format!("default-permission-mode-{index}"))
+                                .child(permission_label(&locale, mode))
+                        })
+                        .checked(mode == current)
+                        .on_click(move |_, _, cx| {
+                            if mode != current {
+                                let _ = view.update(cx, |panel, cx| {
+                                    panel.request(
+                                        Request::SetChatDefaults {
+                                            default_permission_mode: Some(mode),
+                                            max_active_jobs_per_thread: None,
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for ChatDefaultsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.locale;
+        let mut panel = v_flex().gap_2().text_sm();
+        if let Some(settings) = self.settings {
+            let input = self
+                .limit_input
+                .get_or_insert_with(|| {
+                    cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .default_value(settings.max_active_jobs_per_thread.to_string())
+                            .step(1.)
+                            .min(f64::from(*ACTIVE_JOB_LIMIT_RANGE.start()))
+                            .max(f64::from(*ACTIVE_JOB_LIMIT_RANGE.end()))
+                    })
+                })
+                .clone();
+            let label = locale.text("fuzukue-client-active-job-limit");
+            panel = panel
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(locale.text("fuzukue-client-default-permission-mode"))
+                        .child(self.permission_dropdown(settings.default_permission_mode, cx)),
+                )
+                .child(
+                    v_flex().gap_1().child(label).child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div().id("active-job-limit").w_32().child(
+                                    NumberInput::new(&input)
+                                        .accessibility_label(label)
+                                        .small()
+                                        .disabled(self.pending),
+                                ),
+                            )
+                            .child(
+                                Button::new("save-active-job-limit")
+                                    .outline()
+                                    .small()
+                                    .label(locale.text("fuzukue-client-connection-save"))
+                                    .disabled(self.pending)
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        let value = input.read(cx).value();
+                                        match value.trim().parse::<u32>() {
+                                            Ok(limit)
+                                                if ACTIVE_JOB_LIMIT_RANGE.contains(&limit) =>
+                                            {
+                                                panel.request(
+                                                    Request::SetChatDefaults {
+                                                        default_permission_mode: None,
+                                                        max_active_jobs_per_thread: Some(limit),
+                                                    },
+                                                    cx,
+                                                );
+                                            }
+                                            _ => {
+                                                panel.error =
+                                                    Some("fuzukue-client-active-job-limit-invalid");
+                                                cx.notify();
+                                            }
+                                        }
+                                    })),
+                            ),
+                    ),
+                );
+        }
+        panel.children(
+            self.error
+                .map(|key| div().text_color(cx.theme().danger).child(locale.text(key))),
+        )
+    }
+}
 
 pub(super) struct RoleModels {
     locale: Locale,

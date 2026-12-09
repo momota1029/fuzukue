@@ -228,6 +228,10 @@ impl Runner {
         self.capture(cx, "dogfood-environment-file-browser.png")?;
         self.key(cx, "escape")?;
         self.click(cx, "title-settings")?;
+        self.wait_visible(cx, "default-permission-mode").await?;
+        self.wait_visible(cx, "active-job-limit").await?;
+        self.wait_visible(cx, "global-model-front-model").await?;
+        self.capture(cx, "dogfood-chat-defaults.png")?;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? != sounds_enabled);
