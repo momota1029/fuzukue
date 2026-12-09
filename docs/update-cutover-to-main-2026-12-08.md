@@ -1,5 +1,7 @@
 # Dogfood self-update cutover to main (2026-12-08)
 
+Historical runbook for the December 8 cutover. For the current Windows root and migration command, see [self-update re-enrollment](self-update-reenrollment.md).
+
 This procedure changes the live WSL and Windows launch routes from the v11 integration checkout to the main checkouts. It is an owner-run maintenance operation. Run it only after the feed-source fix from `cutover-feed-source` is present in the main checkout.
 
 The earlier 2026-12-08 inventory recorded both native installs at sequence 5, revision `091c9d1d5c3227951d7034c5fcb9ef10d0a2e8d5`, previous revision `f43b85fa`, with no hold. A later read of both `update-install/state.json` files found sequence 6, current `e260c3b4a20de5ef7080d0aec1a93fae59006520`, sole previous revision `091c9d1d5c3227951d7034c5fcb9ef10d0a2e8d5` for each component, and no hold or transaction. This is an observation, not a pin for a future window. Re-read the owner-visible status immediately before starting; stop if either host has advanced from the agreed window baseline, is held, or differs from the other.

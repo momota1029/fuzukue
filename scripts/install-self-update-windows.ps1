@@ -7,12 +7,13 @@ param(
     [string]$WslUser = 'momota1029',
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
     [string]$WslState = "/home/$WslUser/.local/state/fuzukue-self-update",
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-SelfUpdate'),
+    [string]$Root,
     [string]$LegacyRoot = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs'),
     [ValidateRange(1024, 65535)][int]$Port = 49964,
     [switch]$LoopbackOnly,
     [switch]$NoLaunch,
+    [switch]$MigrateRootOnly,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$RequireCommit,
     [string]$WindowsRepository = (Join-Path $env:USERPROFILE 'fuzukue')
@@ -20,27 +21,22 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $encoding = [Text.UTF8Encoding]::new($false)
-$root = [IO.Path]::GetFullPath($Root)
+$defaultRoot = Join-Path $env:LOCALAPPDATA 'fuzukue'
+if (!$Root) { $Root = $defaultRoot }
+$root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+. (Join-Path $PSScriptRoot 'migrate-self-update-windows.ps1')
 $legacy = [IO.Path]::GetFullPath($LegacyRoot)
 $defaultLegacy = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
-$production = Join-Path $env:LOCALAPPDATA 'Fuzukue'
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Use a normal, non-administrator PowerShell window.'
 }
-if ($root.TrimEnd('\') -in $legacy.TrimEnd('\'), $production, $defaultLegacy -or
+if ($root -in $legacy.TrimEnd('\'), $defaultLegacy, (Get-SelfUpdateSourceRoot $defaultRoot) -or
     $root -notmatch '^[A-Za-z]:\\' -or $root.Contains('%') -or
     $WslState -in "/home/$WslUser/.local/state/fuzukue-dogfood", "/home/$WslUser/.local/state/fuzukue") {
     throw 'Choose dedicated Windows and WSL self-update directories.'
 }
 
-$null = Get-Command cargo.exe, codex.exe -CommandType Application
-$windowsRepo = [IO.Path]::GetFullPath($WindowsRepository)
-if ($windowsRepo -notmatch '^[A-Za-z]:\\' -or $windowsRepo.Contains('%')) {
-    throw 'Use a Windows-local Git checkout for the build source.'
-}
-& git.exe -C $windowsRepo show-ref --verify --quiet refs/heads/main
-if ($LASTEXITCODE -ne 0) { throw "Local main is missing from $windowsRepo." }
 $git = Get-Command git.exe -CommandType Application | Select-Object -First 1
 $gitBash = Join-Path (Split-Path -Parent (Split-Path -Parent $git.Source)) 'bin\bash.exe'
 if (!(Test-Path -LiteralPath $gitBash -PathType Leaf)) { throw 'Git for Windows Bash was not found next to git.exe.' }
@@ -66,7 +62,7 @@ function Write-SetupFile([string]$Path, [string]$Content) {
     }
 }
 
-function Write-SelfUpdateSkills {
+function Write-SelfUpdateSkills([string]$MigrationJournal) {
     # v2 catalogs server\skills. The Codex desk also reads the native skill
     # directory under its working directory, which is this same server home.
     $skill = @'
@@ -77,15 +73,15 @@ description: Run this user's enrolled fuzukue self-update when they explicitly s
 
 This personal skill applies to this user's enrolled fuzukue installation. For an explicit __TRIGGER__ in the fuzukue conversation, run this exact command from the front desk's Windows PowerShell:
 
-    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh --require-commit FULL_SHA"
+    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh --require-commit FULL_SHA --wait"
 
-Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
+Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. Run from a process that stays alive until --wait returns, such as a persistent terminal or a Windows scheduled task that waits for its child. If the launching process exits early, the Windows submitter receives stdin EOF and cancels its job. The desktop installation root is %LOCALAPPDATA%\fuzukue.
 
 The command submits paired release jobs to the native Windows and WSL Toryos. Each job builds a pinned Git snapshot of the requested commit from its enrolled checkout (__WINDOWS_REPOSITORY__ or __REPOSITORY__).
 
 When the user asks to update or build fuzukue, select the worker environment by the command and toolchain it needs. Open the relevant folder in that environment. Use `list_jobs` and `job_status` to follow related jobs. Complete the requested integration before selecting its release SHA.
 
-Use the explicitly agreed full SHA of WSL origin main as FULL_SHA. Verify it against origin main before launching the build. Ask for the SHA if the release request does not identify it. A checkout missing the object can retrieve it without changing branches or working files.
+FULL_SHA must equal the current tip returned by git ls-remote origin refs/heads/main in the WSL checkout. An earlier commit on main is rejected. Ask for the SHA if the release request does not identify it. A checkout missing the object can retrieve it without changing branches or working files.
 
 For separate command jobs, use the same verified full SHA and an isolated source snapshot of that commit on each platform. Dispatch these commands in their respective environments with absolute paths and distinct writable build roots; use the platform's release tool and keep Cargo concurrency appropriate to the host:
 
@@ -94,7 +90,7 @@ For separate command jobs, use the same verified full SHA and an isolated source
 
 Replace SOURCE, BUILD_ROOT and RELEASE_TOOL with absolute paths in that job's environment, and FULL_SHA with the verified commit ID. Source mode accepts a full SHA for an already verified snapshot. Repository mode requires the revision on local main's first-parent history. These commands produce local packages for inspection. Use the paired release command for publication.
 
-Reply after the launch command returns. Report the run ID and both Toryo job IDs. Say when the command returned an existing run. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
+Report the run ID, both Toryo job IDs, and the outcome. If started from a scheduled task, use --status to follow the run while the task keeps the launch process alive.
 
 When the user asks how the update went, look up the run ID from this conversation and replace RUN_ID in this command:
 
@@ -114,6 +110,14 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
         $skillPath = Join-Path $location 'SKILL.md'
         if (![IO.File]::Exists($skillPath) -or
             [IO.File]::ReadAllText($skillPath) -match '\A---\r?\nname: fuzukue-local-self-update\r?\n') {
+            if ($MigrationJournal) {
+                $backupPath = Join-Path (Join-Path $MigrationJournal 'files\server') "$directory\SKILL.md"
+                $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $backupPath))
+                if ([IO.File]::Exists($skillPath) -and ![IO.File]::Exists($backupPath) -and
+                    [IO.File]::ReadAllText($skillPath) -cne $skill) {
+                    [IO.File]::Copy($skillPath, $backupPath)
+                }
+            }
             Write-SetupFile $skillPath $skill
         } else {
             Write-Warning "Existing personal skill preserved: $skillPath"
@@ -121,6 +125,33 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
     }
 }
 
+if ($MigrateRootOnly -and $root -ne $defaultRoot) {
+    throw '-MigrateRootOnly requires the default Windows install root.'
+}
+if ($root -eq $defaultRoot) {
+    try {
+        $migrationLock = [IO.File]::Open("$defaultRoot.root-migration.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch [IO.IOException] {
+        throw 'Another installer is using the Windows root migration lock. Close it before retrying.'
+    }
+    try {
+        $migrationFound = Invoke-SelfUpdateRootMigration $defaultRoot $ProgramsDirectory
+        if ($MigrateRootOnly) {
+            if (!$migrationFound) { throw 'No self-update root migration was found.' }
+            return
+        }
+    } finally {
+        $migrationLock.Dispose()
+    }
+}
+
+$null = Get-Command cargo.exe, codex.exe -CommandType Application
+$windowsRepo = [IO.Path]::GetFullPath($WindowsRepository)
+if ($windowsRepo -notmatch '^[A-Za-z]:\\' -or $windowsRepo.Contains('%')) {
+    throw 'Use a Windows-local Git checkout for the build source.'
+}
+& git.exe -C $windowsRepo show-ref --verify --quiet refs/heads/main
+if ($LASTEXITCODE -ne 0) { throw "Local main is missing from $windowsRepo." }
 $null = New-Item -ItemType Directory -Force -Path $root
 $setupLock = [IO.File]::Open((Join-Path $root 'self-update-setup.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 $running = $null

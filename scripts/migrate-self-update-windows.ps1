@@ -1,0 +1,256 @@
+# Dot-sourced by install-self-update-windows.ps1.
+function Get-SelfUpdateSourceRoot([string]$Destination) {
+    Join-Path (Split-Path -Parent $Destination) 'Fuzukue-SelfUpdate'
+}
+
+function Get-RootPattern([string]$Path) {
+    # Match native, forward-slash, and JSON/TOML-escaped Windows paths.
+    [regex]::Escape($Path) -replace '\\\\', '[\\/]+'
+}
+
+function Convert-InstallRoot([string]$Value, [string]$OldRoot, [string]$NewRoot) {
+    if (!$Value) { return $Value }
+    $pattern = (Get-RootPattern $OldRoot) + '(?=$|[\\/\s"'';,])'
+    [regex]::Replace($Value, $pattern, {
+        param($match)
+        if ($match.Value.Contains('\\')) { return $NewRoot.Replace('\', '\\') }
+        if ($match.Value.Contains('/')) { return $NewRoot.Replace('\', '/') }
+        return $NewRoot
+    }, 'IgnoreCase')
+}
+
+function Test-InstallReference([string[]]$Values, [string[]]$Roots) {
+    foreach ($path in $Roots) {
+        $pattern = (Get-RootPattern $path) + '(?=$|[\\/\s"'';,])'
+        foreach ($value in $Values) {
+            if ($value -match $pattern) { return $true }
+        }
+    }
+    return $false
+}
+
+function Assert-SelfUpdateClosed([string[]]$Roots) {
+    foreach ($process in (Get-CimInstance Win32_Process)) {
+        if ($process.Name -match '^fuzukue(?:-[^.]+)?\.exe$' -or
+            ($process.Name -match '^(toryo(?:-server)?|powershell|pwsh|wscript|cscript)\.exe$' -and
+                $process.ProcessId -ne $PID -and
+                (Test-InstallReference @($process.ExecutablePath, $process.CommandLine) $Roots))) {
+            throw "Close Fuzukue and wait for its workers to stop before migrating (PID $($process.ProcessId))."
+        }
+    }
+    foreach ($path in $Roots) {
+        foreach ($name in 'self-update-session.lock', 'self-update-setup.lock', 'session.lock', 'remote-child.lock', 'worker-owner.lock') {
+            $lock = Join-Path $path $name
+            if ([IO.File]::Exists($lock)) {
+                try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Dispose() }
+                catch [IO.IOException] { throw "Close Fuzukue and wait for its workers to stop before migrating ($lock)." }
+            }
+        }
+    }
+}
+
+function Update-RootFiles([string]$Root, [string]$OldRoot, [string]$Journal) {
+    foreach ($relative in 'self-update.json', 'server\config.toml', 'windows\toryo\state.json',
+            'worker-routes.toml', 'update-startup.json', 'update-install\state.json',
+            'update-install\update-feed-source', 'toryo-install\state.json', 'toryo-install\update-feed-source') {
+        $path = Join-Path $Root $relative
+        if (![IO.File]::Exists($path)) { continue }
+        $original = [IO.File]::ReadAllText($path)
+        $updated = Convert-InstallRoot $original $OldRoot $Root
+        if ($updated -ceq $original) { continue }
+        $backup = Join-Path (Join-Path $Journal 'files') $relative
+        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $backup))
+        if (![IO.File]::Exists($backup)) { [IO.File]::Copy($path, $backup) }
+        Write-SetupFile $path $updated
+    }
+}
+
+function Get-RootRegistrationPlan([string]$OldRoot, [string[]]$RetiredRoots, [string]$Journal, [string]$Programs) {
+    $shell = New-Object -ComObject WScript.Shell
+    $directories = @($Programs, [Environment]::GetFolderPath('DesktopDirectory'),
+        [Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonPrograms'),
+        [Environment]::GetFolderPath('CommonStartup'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+    $seen = @{}
+    foreach ($directory in $directories) {
+        if (!$directory -or !(Test-Path -LiteralPath $directory)) { continue }
+        foreach ($file in (Get-ChildItem -LiteralPath $directory -Filter '*.lnk' -File -Recurse -Force)) {
+            if ($seen.ContainsKey($file.FullName)) { continue }
+            $seen[$file.FullName] = $true
+            $link = $shell.CreateShortcut($file.FullName)
+            $values = @($link.TargetPath, $link.Arguments, $link.WorkingDirectory, $link.IconLocation)
+            $move = Test-InstallReference $values @($OldRoot, $oldVariableRoot)
+            if ($move -or (Test-InstallReference $values $RetiredRoots)) {
+                $backup = Join-Path $Journal ([guid]::NewGuid().ToString('N') + '.lnk')
+                [IO.File]::Copy($file.FullName, $backup)
+                @{ kind = 'shortcut'; path = $file.FullName; backup = $backup; relocate = $move }
+            }
+        }
+    }
+    foreach ($task in (Get-ScheduledTask)) {
+        $values = @($task.Actions | ForEach-Object { $_.Execute; $_.Arguments; $_.WorkingDirectory })
+        $move = Test-InstallReference $values @($OldRoot, $oldVariableRoot)
+        if ($move -or (Test-InstallReference $values $RetiredRoots)) {
+            if ($task.State -eq 'Running') { throw "Stop scheduled task $($task.TaskPath)$($task.TaskName) before migrating." }
+            $backup = Join-Path $Journal ([guid]::NewGuid().ToString('N') + '.xml')
+            Write-SetupFile $backup (Export-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName).Replace('encoding="UTF-16"', 'encoding="UTF-8"')
+            @{ kind = 'task'; path = $task.TaskPath; name = $task.TaskName; backup = $backup; relocate = $move; enabled = $task.Settings.Enabled }
+        }
+    }
+    foreach ($hive in 'HKCU', 'HKLM') {
+        foreach ($base in 'Software', 'Software\WOW6432Node') {
+            foreach ($keyName in 'Run', 'RunOnce') {
+                $path = "${hive}:\$base\Microsoft\Windows\CurrentVersion\$keyName"
+                if (!(Test-Path -LiteralPath $path)) { continue }
+                $key = Get-Item -LiteralPath $path
+                foreach ($name in $key.GetValueNames()) {
+                    $value = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                    if ($value -isnot [string]) { continue }
+                    $move = Test-InstallReference @($value) @($OldRoot, $oldVariableRoot)
+                    if ($move -or (Test-InstallReference @($value) $RetiredRoots)) {
+                        @{ kind = 'run'; path = $path; name = $name; value = $value; valueKind = [string]$key.GetValueKind($name); relocate = $move }
+                    }
+                }
+            }
+        }
+    }
+}
+
+function Update-RootRegistrations($Entries, [string]$OldRoot, [string]$Root) {
+    $shell = New-Object -ComObject WScript.Shell
+    $newVariableRoot = '%LOCALAPPDATA%\' + (Split-Path -Leaf $Root)
+    foreach ($entry in $Entries) {
+        switch ($entry.kind) {
+            'shortcut' {
+                if ($entry.relocate) {
+                    $link = $shell.CreateShortcut($entry.path)
+                    foreach ($property in 'TargetPath', 'Arguments', 'WorkingDirectory', 'IconLocation') {
+                        $previousValue = $link.$property
+                        $value = Convert-InstallRoot (Convert-InstallRoot $previousValue $OldRoot $Root) $oldVariableRoot $newVariableRoot
+                        if ($value -cne $previousValue) { $link.$property = $value }
+                    }
+                    $link.Save()
+                } elseif ([IO.File]::Exists($entry.path)) {
+                    [IO.File]::Delete($entry.path)
+                }
+            }
+            'task' {
+                $task = Get-ScheduledTask -TaskPath $entry.path -TaskName $entry.name
+                if ($task.State -eq 'Running') { throw "Stop scheduled task $($entry.path)$($entry.name) before migrating." }
+                if ($entry.relocate) {
+                    $changed = $false
+                    foreach ($action in $task.Actions) {
+                        foreach ($property in 'Execute', 'Arguments', 'WorkingDirectory') {
+                            if (!$action.PSObject.Properties[$property] -or !$action.$property) { continue }
+                            $value = Convert-InstallRoot (Convert-InstallRoot $action.$property $OldRoot $Root) $oldVariableRoot $newVariableRoot
+                            if ($value -cne $action.$property) {
+                                $action.$property = $value
+                                $changed = $true
+                            }
+                        }
+                    }
+                    if ($changed) { $null = Set-ScheduledTask -TaskName $entry.name -TaskPath $entry.path -Action $task.Actions }
+                } elseif ($task.Settings.Enabled) {
+                    $null = $task | Disable-ScheduledTask
+                }
+            }
+            'run' {
+                if ($entry.relocate) {
+                    $value = Convert-InstallRoot $entry.value $OldRoot $Root
+                    $value = Convert-InstallRoot $value $oldVariableRoot $newVariableRoot
+                    $null = New-ItemProperty -LiteralPath $entry.path -Name $entry.name -Value $value -PropertyType $entry.valueKind -Force
+                } elseif ((Get-Item -LiteralPath $entry.path).GetValueNames() -contains $entry.name) {
+                    Remove-ItemProperty -LiteralPath $entry.path -Name $entry.name
+                }
+            }
+        }
+    }
+}
+
+function Move-SelfUpdateRoot([string]$OldRoot, [string]$Root, [string]$Retired) {
+    if (![IO.Directory]::Exists($OldRoot)) { return }
+    if ([IO.Directory]::Exists($Root)) {
+        if ([IO.Directory]::Exists($Retired)) { throw "Both $Root and $Retired exist. Resolve the collision before retrying." }
+        [IO.Directory]::Move($Root, $Retired)
+    }
+    [IO.Directory]::Move($OldRoot, $Root)
+}
+
+function Invoke-SelfUpdateRootMigration([string]$Root, [string]$Programs) {
+    $old = Get-SelfUpdateSourceRoot $Root
+    $journal = "$Root.root-migration"
+    $planPath = Join-Path $journal 'plan.json'
+    $done = Join-Path $journal 'complete'
+    if ([IO.File]::Exists($done)) {
+        if ([IO.Directory]::Exists($old) -or ![IO.File]::Exists((Join-Path $Root 'self-update.json'))) {
+            throw "The migrated roots no longer match $journal. Review the migration record before continuing."
+        }
+        Write-Host "Root migration already completed. Migration record: $journal"
+        return $true
+    }
+
+    $source = if ([IO.Directory]::Exists($old)) { $old } else { $Root }
+    $profilePath = Join-Path $source 'self-update.json'
+    if ($source -eq $Root -and ![IO.File]::Exists($planPath)) {
+        if ((Test-Path -LiteralPath $Root) -and ![IO.File]::Exists($profilePath) -and
+            (Get-ChildItem -LiteralPath $Root -Force | Select-Object -First 1)) {
+            throw "$Root already contains another installation and the previous self-update root is missing."
+        }
+        return $false
+    }
+    if (![IO.File]::Exists($profilePath) -or
+        ![IO.File]::Exists((Join-Path $source 'update-install\state.json'))) {
+        throw "Expected a managed self-update installation at $source."
+    }
+    foreach ($path in $old, $Root) {
+        if ((Test-Path -LiteralPath $path) -and
+            ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Cannot migrate a redirected install root: $path"
+        }
+    }
+    if ($source -eq $old -and [IO.File]::Exists((Join-Path $Root 'self-update.json'))) {
+        throw 'Both roots contain self-update installations. Resolve the collision before retrying.'
+    }
+
+    $oldVariableRoot = '%LOCALAPPDATA%\' + (Split-Path -Leaf $old)
+    $retiredRoots = @($Root, (Join-Path $env:LOCALAPPDATA 'fuzukue-client'), (Join-Path $env:APPDATA 'fuzukue'),
+        '%LOCALAPPDATA%\fuzukue', '%LOCALAPPDATA%\fuzukue-client', '%APPDATA%\fuzukue')
+    Assert-SelfUpdateClosed (@($old) + $retiredRoots)
+    $installedProfile = [IO.File]::ReadAllText($profilePath) | ConvertFrom-Json
+    if ($installedProfile.distro -notmatch '^[A-Za-z0-9._-]+$' -or $installedProfile.user -notmatch '^[A-Za-z0-9._-]+$' -or
+        $installedProfile.state -notmatch '^/[A-Za-z0-9/._-]+$' -or $installedProfile.repository -notmatch '^/[A-Za-z0-9/._-]+$') {
+        throw "Invalid WSL routing in $profilePath."
+    }
+    $wslMigration = @('--distribution', $installedProfile.distro, '--user', $installedProfile.user, '--exec', '/usr/bin/bash',
+        "$Repository/scripts/migrate-self-update-wsl.sh", $installedProfile.repository, $installedProfile.state,
+        $old.Replace('\', '/'), $Root.Replace('\', '/'))
+    & wsl.exe @wslMigration check
+    if ($LASTEXITCODE -ne 0) { throw 'WSL migration preflight failed. Close Fuzukue and wait for any self-update jobs to finish.' }
+
+    if ([IO.File]::Exists($planPath)) {
+        $plan = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json
+    } else {
+        $null = [IO.Directory]::CreateDirectory($journal)
+        $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')
+        $plan = @{
+            source = $old; destination = $Root; retired = "$Root.retired-$stamp"; stamp = $stamp
+            registrations = @(Get-RootRegistrationPlan $old $retiredRoots $journal $Programs)
+        }
+        Write-SetupFile $planPath (ConvertTo-Json -InputObject $plan -Depth 8)
+    }
+
+    Move-SelfUpdateRoot $old $Root $plan.retired
+    Update-RootFiles $Root $old $journal
+    & wsl.exe @wslMigration apply $plan.stamp
+    if ($LASTEXITCODE -ne 0) { throw "WSL path migration failed. Rerun the installer to resume using $journal." }
+    Update-RootRegistrations $plan.registrations $old $Root
+    $Repository = $installedProfile.repository
+    $Distro = $installedProfile.distro
+    $WslUser = $installedProfile.user
+    $windowsRepo = $installedProfile.windows_repository
+    if (!$windowsRepo) { $windowsRepo = $WindowsRepository }
+    Write-SelfUpdateSkills $journal
+    Write-SetupFile $done $plan.stamp
+    Write-Host "Fuzukue moved to $Root. Migration record: $journal"
+    if ([IO.Directory]::Exists($plan.retired)) { Write-Host "Retired installation: $($plan.retired)" }
+    return $true
+}
