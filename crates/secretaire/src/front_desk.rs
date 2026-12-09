@@ -71,6 +71,13 @@ impl TurnKind {
         matches!(self, Self::WorkerDigest | Self::WatchWake(_))
     }
 
+    pub(crate) fn relay_reply(self) -> Option<RelayReply> {
+        self.buffers_reply().then(|| RelayReply {
+            live: matches!(self, Self::WorkerDigest),
+            ..RelayReply::default()
+        })
+    }
+
     pub(crate) fn user_conversation(self) -> bool {
         matches!(self, Self::UserConversation | Self::Escalated)
     }
@@ -279,19 +286,51 @@ pub(crate) fn suppress_relay_reply(text: &str) -> bool {
     phrases.peek().is_some() && phrases.all(|phrase| FILLER.is_match(phrase) || blank_reply(phrase))
 }
 
-/// Hold relay prose until the turn ends. Publishing even one fragment would
-/// create a message in both the live stream and the persisted transcript.
+/// Keep the opening of a worker digest until it can be distinguished from silence.
 #[derive(Default)]
 pub(crate) struct RelayReply {
     items: Vec<(String, String)>,
+    live: bool,
+    streaming: bool,
 }
 
 impl RelayReply {
-    pub(crate) fn push(&mut self, item: String, delta: String) {
+    fn push(&mut self, item: String, delta: String) {
         if let Some((_, text)) = self.items.iter_mut().find(|(id, _)| *id == item) {
             text.push_str(&delta);
         } else {
             self.items.push((item, delta));
+        }
+    }
+
+    pub(crate) fn observe(&mut self, hub: &Hub, session: &str, actor: Actor, item: String, delta: String) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.streaming {
+            hub.publish(ServerEvent::TextDelta { session: session.into(), item, actor, text: delta });
+            return;
+        }
+        self.push(item, delta);
+        if !self.live {
+            return;
+        }
+        let reply = self.text();
+        let plain = reply.trim_start_matches(|c: char| c.is_whitespace() || "*_>#+-".contains(c));
+        // A complete substantive sentence or a sufficiently long plain-text
+        // opening cannot become a short stock status by appending more text.
+        let substantive = plain.starts_with(char::is_alphanumeric) && !plain.contains('<')
+            && (plain.chars().filter(|c| !c.is_whitespace()).take(41).count() > 40
+                || plain.split_inclusive(['。', '！', '!', '.', '\n']).any(|sentence| {
+                    sentence.ends_with(['。', '！', '!', '.', '\n']) && !suppress_relay_reply(sentence)
+                }));
+        if substantive {
+            self.streaming = true;
+            for (item, text) in self.items.drain(..) {
+                if !blank_reply(&text) {
+                    hub.publish(ServerEvent::TextDelta { session: session.into(), item, actor: actor.clone(), text });
+                }
+            }
         }
     }
 
@@ -506,21 +545,22 @@ mod tests {
     }
 
     #[test]
-    fn relay_reply_buffers_fragments_until_publish() {
+    fn worker_digest_holds_possible_silence_and_streams_substantive_prose() {
         let hub = Hub::new();
-        let mut reply = RelayReply::default();
-        reply.push("silent".into(), "<si".into());
-        reply.push("silent".into(), "lent/>".into());
+        let mut reply = TurnKind::WorkerDigest.relay_reply().unwrap();
+        reply.observe(&hub, "thread", Actor::Claude, "silent".into(), "<si".into());
+        reply.observe(&hub, "thread", Actor::Claude, "silent".into(), "lent/>".into());
         assert!(hub.subscribe(0).0.is_empty());
         reply.publish(&hub, "thread", Actor::Claude);
         assert!(hub.subscribe(0).0.is_empty());
 
-        let mut reply = RelayReply::default();
-        reply.push("update".into(), "No update".into());
-        reply.push("update".into(), " was written to disk.".into());
+        let mut reply = TurnKind::WorkerDigest.relay_reply().unwrap();
+        reply.observe(&hub, "thread", Actor::Claude, "update".into(), "No update".into());
         assert!(hub.subscribe(0).0.is_empty());
-        reply.publish(&hub, "thread", Actor::Claude);
+        reply.observe(&hub, "thread", Actor::Claude, "update".into(), " was written to disk.".into());
         let (events, _) = hub.subscribe(0);
+        reply.publish(&hub, "thread", Actor::Claude);
+        assert_eq!(hub.subscribe(0).0.len(), events.len());
         assert!(matches!(&events[..], [fuzukue_proto::Envelope { event: ServerEvent::TextDelta { item, text, .. }, .. }]
             if item == "update" && text == "No update was written to disk."));
     }

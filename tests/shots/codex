@@ -387,6 +387,19 @@ for line in sys.stdin:
                 del questions[ask_id]
                 notify("serverRequest/resolved", thread_id, requestId=ask_id)
                 finish(thread_id, turn_id, "Question fixture cancelled.")
+        elif "front-desk-test:stream" in prompt:
+            tool = {"type": "commandExecution", "id": f"{turn_id}-stream-tool", "command": "fixture read"}
+            notify("item/started", thread_id, item=tool)
+            first = "Two references matched the source."
+            notify("item/agentMessage/delta", thread_id, itemId=f"{turn_id}-answer", delta=first)
+            deadline = time.monotonic() + 10
+            while not Path("release-desk-stream").is_file() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if "front-desk-test:stream-interrupted" in prompt:
+                notify("turn/completed", thread_id, turn={"id": turn_id, "status": "interrupted"})
+            else:
+                notify("item/completed", thread_id, item={**tool, "exitCode": 0})
+                finish(thread_id, turn_id, first + " The other reference needs a page number.", deltas=())
         elif "front-desk-test:silent" in prompt:
             notify("item/reasoning/summaryTextDelta", thread_id, itemId=f"{turn_id}-reasoning",
                    delta="Checking whether there is an update.")

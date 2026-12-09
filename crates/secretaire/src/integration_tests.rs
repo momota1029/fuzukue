@@ -6258,6 +6258,108 @@ async fn silent_worker_digest_ends_without_live_or_saved_messages() -> Result<()
 
 #[cfg(unix)]
 #[tokio::test]
+async fn worker_digest_streams_on_the_wire_while_a_tool_is_running() -> Result<()> {
+    use axum::{extract::ConnectInfo, Extension};
+    use futures_util::{SinkExt, StreamExt};
+    use fuzukue_proto::{AgentBackend, ChatSettings, PROTOCOL_VERSION};
+    use tokio::{io::duplex, sync::mpsc, time::timeout};
+    use tokio_tungstenite::{client_async, tungstenite::Message};
+
+    let first = "Two references matched the source.";
+    for (backend, interrupted) in AgentBackend::ALL.into_iter().flat_map(|backend| [(backend, false), (backend, true)]) {
+        let (prompt, expected) = if interrupted {
+            ("front-desk-test:stream-interrupted", first)
+        } else {
+            ("front-desk-test:stream", "Two references matched the source. The other reference needs a page number.")
+        };
+        let project = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        let open = || {
+            let mut app = Workspace::new(
+                project.path().into(), "127.0.0.1:0".into(), state.path().into(),
+                Arc::new(Hub::with_timeline(state.path())),
+            );
+            app.claude_program = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shots/claude"));
+            Arc::new(app)
+        };
+        let app = open();
+        let id = app.hub.edit_threads(|store| {
+            let id = store.create_titled(None, Some("Streaming fixture".into()))?;
+            if backend == AgentBackend::Codex {
+                store.set_roles(&id, Some(ChatSettings { model: Some("gpt-6.2-sol".into()), ..Default::default() }), None)?;
+            }
+            Ok(id)
+        })?;
+        if backend == AgentBackend::Codex {
+            stub_codex(&app, &state.path().join("codex.jsonl"), None).await?;
+        }
+
+        let (incoming, connections) = mpsc::channel(1);
+        let access = crate::remote::Access::new(project.path(), Default::default())?;
+        let peer = "127.0.0.1:1234".parse::<std::net::SocketAddr>()?;
+        let router = crate::router(crate::App::fixture(app.clone()), Arc::new(access)).layer(Extension(ConnectInfo(peer)));
+        let server = tokio::spawn(async move { axum::serve(MemoryListener(connections), router).await });
+        let result = timeout(std::time::Duration::from_secs(5), async {
+            let (client, stream) = duplex(128 * 1024);
+            incoming.send(stream).await?;
+            let (mut socket, _) = client_async("ws://localhost/ws", client).await?;
+            let hello = ClientMsg::Hello {
+                protocol: PROTOCOL_VERSION, locale: None, resume_from: None, workspace: None,
+                platform: None, build_id: None, thread_history: false, selection_scoped_transcripts: false,
+                epoch: None, markdown_components: Vec::new(), cached_sessions: Vec::new(),
+            };
+            socket.send(Message::Text(serde_json::to_string(&hello)?.into())).await?;
+            while let Some(frame) = socket.next().await {
+                let event = serde_json::from_str::<Envelope>(frame?.to_text()?)?.event;
+                if matches!(event, ServerEvent::Threads { .. }) {
+                    break;
+                }
+            }
+            assert!(crate::delegate_worker_digest(&app, &id, prompt.into(), Default::default()).await?);
+
+            let mut item = None;
+            let mut tool_started = false;
+            let mut reply = String::new();
+            while let Some(frame) = socket.next().await {
+                let event = serde_json::from_str::<Envelope>(frame?.to_text()?)?.event;
+                match event {
+                    ServerEvent::ToolCall { session, item, .. } if session == id && item.contains("stream-tool") => {
+                        tool_started = true;
+                    }
+                    ServerEvent::TextDelta { session, item: next_item, actor, text }
+                        if session == id && crate::routing::is_partner(&actor) && !text.is_empty() =>
+                    {
+                        if let Some(item) = &item {
+                            assert_eq!(item, &next_item);
+                        } else {
+                            assert!(tool_started);
+                            assert_eq!(text, first);
+                            assert!(app.hub.thread_running(&id));
+                            item = Some(next_item);
+                            fs::write(project.path().join("release-desk-stream"), "")?;
+                        }
+                        reply.push_str(&text);
+                    }
+                    ServerEvent::TurnEnded { session, .. } if session == id => {
+                        assert_eq!(reply, expected);
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    _ => {}
+                }
+            }
+            anyhow::bail!("WebSocket closed before the reply ended")
+        }).await;
+        server.abort();
+        result??;
+        let reopened = open();
+        let (_, saved) = reopened.hub.history_messages(&id, 0);
+        assert_eq!(saved.as_deref(), Some(expected));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn claude_gets_a_new_paper_attachment_on_the_next_turn_without_restarting() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 

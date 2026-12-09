@@ -935,7 +935,12 @@ impl ClaudeSession {
             todo_notices,
             preference_candidate: preferences.filter(|text| !text.is_empty()),
         });
-        self.stream.lock().unwrap().relay_reply = kind.buffers_reply().then(RelayReply::default);
+        {
+            let mut stream = self.stream.lock().unwrap();
+            stream.current.clear();
+            stream.streamed.clear();
+            stream.relay_reply = kind.relay_reply();
+        }
         self.hub.set_github_auth_request(&self.id, prompt.github_auth);
         let written = Self::write_to_process(&mut process, msg).await;
         drop(process);
@@ -2723,9 +2728,9 @@ fn resume_missing(message: &Value) -> bool {
 #[derive(Default)]
 struct StreamState {
     /// 今流れているメッセージの ID
-    current: String,
+    current: std::collections::HashMap<String, String>,
     /// 部分出力で流し終えた項目（あとで来るまとまった assistant で二重に出さない）
-    streamed: std::collections::HashSet<String>,
+    streamed: std::collections::HashMap<String, String>,
     relay_reply: Option<RelayReply>,
     hidden_tools: std::collections::HashSet<String>,
     screenshot_tools: std::collections::HashSet<String>,
@@ -2976,21 +2981,26 @@ impl ClaudeStats {
 
 impl StreamState {
     fn text(&mut self, hub: &Hub, session: String, item: String, actor: Actor, text: String) {
+        if text.is_empty() {
+            return;
+        }
         if let Some(reply) = &mut self.relay_reply {
-            reply.push(item, text);
+            reply.observe(hub, &session, actor, item, text);
         } else {
             hub.publish(ServerEvent::TextDelta { session, item, actor, text });
         }
     }
 
-    /// 同じメッセージの本文を流してあれば、その印を 1 つ消して true を返す。
-    fn take_streamed(&mut self, msg_id: &str, index: usize) -> bool {
-        if self.streamed.remove(&format!("{msg_id}:{index}")) {
-            return true;
+    fn take_streamed(&mut self, msg_id: &str, index: usize) -> Option<(String, String)> {
+        let item = format!("{msg_id}:{index}");
+        if let Some(text) = self.streamed.remove(&item) {
+            return Some((item, text));
         }
         let prefix = format!("{msg_id}:");
-        let found = self.streamed.iter().filter(|item| item.starts_with(&prefix)).min().cloned();
-        found.is_some_and(|item| self.streamed.remove(&item))
+        let item = self.streamed.keys().filter(|item| item.starts_with(&prefix))
+            .min_by_key(|item| item[prefix.len()..].parse::<usize>().unwrap_or(usize::MAX))?
+            .clone();
+        self.streamed.remove(&item).map(|text| (item, text))
     }
 
     fn finish_tool(&mut self, session: &str, item: &str, hub: &Hub) {
@@ -3030,16 +3040,30 @@ impl StreamState {
         match v["type"].as_str() {
             Some("stream_event") => {
                 let e = &v["event"];
-                match e["type"].as_str() {
+                let lane = v["parent_tool_use_id"].as_str().unwrap_or_default();
+                let text = match e["type"].as_str() {
                     Some("message_start") => {
-                        self.current = e["message"]["id"].as_str().unwrap_or("").to_string();
+                        if let Some(id) = e["message"]["id"].as_str() {
+                            self.current.insert(lane.into(), id.into());
+                        } else {
+                            self.current.remove(lane);
+                        }
+                        return;
                     }
-                    Some("content_block_delta") if e["delta"]["type"] == "text_delta" => {
-                        let item = format!("{}:{}", self.current, e["index"].as_u64().unwrap_or(0));
-                        self.streamed.insert(item.clone());
-                        self.text(hub, s, item_id(&item), actor, e["delta"]["text"].as_str().unwrap_or("").into());
+                    Some("message_stop") => {
+                        self.current.remove(lane);
+                        return;
                     }
-                    _ => {}
+                    Some("content_block_start") if e["content_block"]["type"] == "text" =>
+                        e["content_block"]["text"].as_str(),
+                    Some("content_block_delta") if e["delta"]["type"] == "text_delta" =>
+                        e["delta"]["text"].as_str(),
+                    _ => None,
+                };
+                if let (Some(id), Some(text)) = (self.current.get(lane), text.filter(|text| !text.is_empty())) {
+                    let item = format!("{id}:{}", e["index"].as_u64().unwrap_or(0));
+                    self.streamed.entry(item.clone()).or_default().push_str(text);
+                    self.text(hub, s, item_id(&item), actor, text.into());
                 }
             }
             Some("assistant") => {
@@ -3054,9 +3078,14 @@ impl StreamState {
                         // Claude Code はまとめの本文を 1 ブロックずつ別のメッセージで送るので、ブロックの番号は
                         // 流したときの番号と合わない（思考のブロックがあると流したほうは 1、まとめは 0）。
                         // 同じメッセージで流した本文が残っていれば、それをこのブロックと見なす。
-                        Some("text") if self.take_streamed(&msg_id, i) => {}
-                        Some("text") => self.text(hub, s.clone(), item_id(&format!("{msg_id}:{i}")), actor.clone(),
-                            block["text"].as_str().unwrap_or("").into()),
+                        Some("text") => {
+                            let text = block["text"].as_str().unwrap_or_default();
+                            let (item, suffix) = match self.take_streamed(&msg_id, i) {
+                                Some((item, sent)) => (item, text.strip_prefix(&sent).unwrap_or_default()),
+                                None => (format!("{msg_id}:{i}"), text),
+                            };
+                            self.text(hub, s.clone(), item_id(&item), actor.clone(), suffix.into());
+                        }
                         Some("tool_use") if job.is_none() && block["name"] == crate::mcp::Tool::CodexRun.claude_name() => {
                             let tool_id = block["id"].as_str().unwrap_or("").to_string();
                             self.tool_queue.lock().unwrap().entry(s.clone()).or_default().push_back(tool_id.clone());
@@ -3135,6 +3164,7 @@ impl StreamState {
                 }
             }
             Some("result") => {
+                self.current.clear();
                 self.streamed.clear();
                 self.hidden_tools.clear();
                 self.screenshot_tools.clear();
@@ -3916,10 +3946,7 @@ esac
     fn streamed_text_is_not_repeated_when_the_final_block_index_differs() {
         let hub = Hub::new();
         let (_, mut events) = hub.subscribe(0);
-        let mut state = StreamState {
-            current: String::new(),
-            ..StreamState::default()
-        };
+        let mut state = StreamState::default();
         let lines = [
             r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"hello"}}}"#,

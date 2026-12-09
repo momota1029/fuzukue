@@ -208,6 +208,26 @@ while line := (queued or sys.stdin.readline()):
             "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input,
         })
         continue
+    if "front-desk-test:stream" in prompt:
+        tool_id = f"stream-tool-{number}"
+        emit("assistant", message={"id": f"tool-{number}", "content": [
+            {"type": "tool_use", "id": tool_id, "name": "Read", "input": {"file_path": "README.md"}},
+        ]})
+        message_id = f"stream-{number}"
+        first = "Two references matched the source."
+        emit("stream_event", event={"type": "message_start", "message": {"id": message_id}})
+        emit("stream_event", event={"type": "content_block_delta", "index": 0,
+                                   "delta": {"type": "text_delta", "text": first}})
+        deadline = time.monotonic() + 10
+        while not Path("release-desk-stream").is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if "front-desk-test:stream-interrupted" in prompt:
+            sys.exit(0)
+        answer = first + " The other reference needs a page number."
+        emit("assistant", message={"id": message_id, "content": [{"type": "text", "text": answer}]})
+        emit("user", message={"content": [{"type": "tool_result", "tool_use_id": tool_id, "content": "Done"}]})
+        emit("result", is_error=False, result=answer, session_id=session)
+        continue
     if "front-desk-test:silent" in prompt:
         message_id = f"silent-{number}"
         emit("stream_event", event={"type": "message_start", "message": {"id": message_id}})

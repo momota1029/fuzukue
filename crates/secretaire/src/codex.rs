@@ -57,7 +57,7 @@ struct ThreadInfo {
     compaction: Option<Compaction>,
     stats: Option<ThreadStats>,
     observed: RunMetadata,
-    streamed: std::collections::HashSet<String>,
+    streamed: std::collections::HashMap<String, String>,
     relay_reply: Option<RelayReply>,
     durable_reply: bool,
     partner: Option<PartnerOptions>,
@@ -1263,7 +1263,7 @@ impl Codex {
             t.last_answer.clear();
             t.acted_or_asked = false;
             t.streamed.clear();
-            t.relay_reply = kind.buffers_reply().then(RelayReply::default);
+            t.relay_reply = kind.relay_reply();
             t.durable_reply = matches!(kind, TurnKind::WatchWake(_));
             let overrides = t.partner.as_ref().map(|options| {
                 if let Some(stats) = &mut t.stats {
@@ -2120,17 +2120,19 @@ impl Codex {
                 } else {
                     item.into()
                 };
-                let delta = p["delta"].as_str().unwrap_or("");
+                let Some(delta) = p["delta"].as_str().filter(|text| !text.is_empty()) else { return };
                 let first = {
                     let mut threads = self.threads.lock().unwrap();
                     let Some(t) = threads.get_mut(thread_id) else { return };
                     if t.bounded_edit && method == "item/agentMessage/delta" {
                         return;
                     }
-                    let first = t.streamed.insert(item.clone());
+                    let streamed = t.streamed.entry(item.clone()).or_default();
+                    let first = streamed.is_empty();
+                    streamed.push_str(delta);
                     if let Some(reply) = &mut t.relay_reply {
                         if !summary {
-                            reply.push(item, delta.into());
+                            reply.observe(&self.hub, &session, actor, item, delta.into());
                         }
                         return;
                     }
@@ -2161,7 +2163,7 @@ impl Codex {
             },
             "item/completed" if item["type"] == "agentMessage" => {
                 let text = item["text"].as_str().unwrap_or("");
-                let streamed = {
+                let suffix = {
                     let mut threads = self.threads.lock().unwrap();
                     let Some(t) = threads.get_mut(thread_id) else { return };
                     if t.partner.is_some() {
@@ -2173,18 +2175,19 @@ impl Codex {
                             return;
                         }
                     }
-                    let streamed = t.streamed.contains(&item_id);
+                    let suffix = match t.streamed.get(&item_id) {
+                        Some(sent) => text.strip_prefix(sent.as_str()).unwrap_or_default(),
+                        None => text,
+                    };
                     if let Some(reply) = &mut t.relay_reply {
-                        if !streamed {
-                            reply.push(item_id, text.into());
-                        }
+                        reply.observe(&self.hub, &session, actor, item_id, suffix.into());
                         return;
                     }
-                    streamed
+                    suffix
                 };
-                if !read_only && !streamed && !text.is_empty() {
+                if !read_only && !suffix.is_empty() {
                     self.hub.publish(ServerEvent::TextDelta {
-                        session, item: item_id, actor, text: text.into(),
+                        session, item: item_id, actor, text: suffix.into(),
                     });
                 }
             }
@@ -2198,10 +2201,10 @@ impl Codex {
                         if plan && t.last_answer.is_empty() {
                             t.last_answer = text.into();
                         }
-                        let streamed = t.streamed.contains(&item_id);
+                        let streamed = t.streamed.contains_key(&item_id);
                         if let Some(reply) = &mut t.relay_reply {
                             if !streamed {
-                                reply.push(item_id, text.into());
+                                reply.observe(&self.hub, &session, actor, item_id, text.into());
                             }
                             return;
                         }
@@ -2219,7 +2222,7 @@ impl Codex {
                         let Some(text) = text.as_str() else { continue };
                         let item = format!("{item_id}:summary:{index}");
                         let streamed = self.threads.lock().unwrap().get(thread_id)
-                            .is_some_and(|t| t.streamed.contains(&item));
+                            .is_some_and(|t| t.streamed.contains_key(&item));
                         if !streamed {
                             self.hub.publish(ServerEvent::TextDelta {
                                 session: session.clone(), item, actor: actor.clone(), text: format!("考え方の要約\n\n{text}"),
