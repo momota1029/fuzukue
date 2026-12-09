@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct JobProgress {
+    pub(super) title: Option<String>,
+    pub(super) model: Option<String>,
     pub(super) estimate: Option<(u64, u64)>,
     pub(super) milestone: Option<String>,
     pub(super) activity: Option<String>,

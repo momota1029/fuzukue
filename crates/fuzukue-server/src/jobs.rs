@@ -206,13 +206,13 @@ pub(crate) async fn run_worker(server: &Server, job: &WorkerJob, pause: watch::R
 
 async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver<bool>) -> Result<()> {
     let turn = server.store.worker_origin(job)?;
+    let spec: Delegate = serde_json::from_str(&job.spec)?;
     let mut remote: Remote = if let Some(remote) = &job.remote {
         serde_json::from_str(remote)?
     } else {
         if server.store.worker_cancelled(&job.id)? {
             return complete(server, job, "cancelled", "", None, None, None);
         }
-        let spec: Delegate = serde_json::from_str(&job.spec)?;
         let mut route = match server.settings.workspace(Some(&job.workspace)) {
             Ok(route) => route,
             Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
@@ -262,11 +262,12 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 job_id: job.id.clone(),
                 workspace: job.workspace.clone(),
                 status: "running".into(),
+                title: crate::store::worker_title(&spec.instruction),
+                model: remote.input["model"].as_str().map(str::to_owned),
             }],
         )?;
     }
     let remote_id = remote.job.clone().context("Missing Toryo job")?;
-    let spec: Delegate = serde_json::from_str(&job.spec)?;
     let result_link = Some((&route.host[..], &remote_id[..]));
     if remote.integration.is_some() {
         return integrate(server, job, &mut remote, &route, &remote_id).await;

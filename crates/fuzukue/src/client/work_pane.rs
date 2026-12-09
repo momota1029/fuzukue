@@ -9,7 +9,7 @@ use gpui_kit::{
     px, Context, Div, Stateful,
 };
 
-use super::{progress_data::JobProgress, transcript::WorkKind, Client, RightArea};
+use super::{progress_data::JobProgress, Client, RightArea};
 
 const WORK_PAGE_SIZE: usize = 50;
 
@@ -65,28 +65,14 @@ fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<V
 
 #[derive(Clone)]
 pub(super) enum WorkSelection {
-    Detail(usize),
-    Job(String),
+    Jobs(Vec<String>),
     Desk,
     Result(String),
 }
 
 impl Client {
     pub(super) fn show_work(&mut self, selection: Option<WorkSelection>, cx: &mut Context<Self>) {
-        self.work_selection = selection.map(|selection| match selection {
-            WorkSelection::Detail(index) => {
-                self.transcript
-                    .as_ref()
-                    .map_or(WorkSelection::Detail(index), |transcript| {
-                        if let Some(job) = transcript.detail_jobs.get(&index) {
-                            WorkSelection::Job(job.clone())
-                        } else {
-                            WorkSelection::Detail(index)
-                        }
-                    })
-            }
-            selection => selection,
-        });
+        self.work_selection = selection;
         self.select_right_area(Some(RightArea::Progress), cx);
     }
 
@@ -141,30 +127,22 @@ impl Client {
             .overflow_y_scrollbar().id("work-scroll");
         let transcript = self.transcript.as_ref();
         let body = match &self.work_selection {
-            Some(WorkSelection::Job(id)) => body.children(
-                transcript
-                    .and_then(|t| t.job_progress.get(id))
-                    .map(|progress| {
-                        v_flex()
-                            .gap_2()
-                            .child(self.progress_card(
-                                None,
-                                self.job_title(id),
-                                "fuzukue-client-job",
-                                Some(progress),
-                                cx,
-                            ))
-                            .child(self.job_detail(progress))
-                    }),
-            ),
+            Some(WorkSelection::Jobs(ids)) => body.children(ids.iter().map(|id| {
+                let progress = self.job_progress(id);
+                v_flex()
+                    .gap_2()
+                    .child(self.progress_card(
+                        None,
+                        self.job_instruction(id),
+                        "fuzukue-client-job",
+                        progress,
+                        cx,
+                    ))
+                    .children(progress.map(|progress| self.job_detail(progress)))
+            })),
             Some(WorkSelection::Desk) => {
                 body.children(transcript.map(|t| self.job_detail(&t.desk_progress)))
             }
-            Some(WorkSelection::Detail(index)) => body.children(
-                transcript
-                    .and_then(|t| t.work_details.get(*index))
-                    .map(|(kind, detail)| self.work_detail(kind, detail)),
-            ),
             Some(WorkSelection::Result(id)) => body.children(
                 self.selected
                     .as_ref()
@@ -214,7 +192,7 @@ impl Client {
             px(if row == 0 || row == count - 1 {
                 48.
             } else {
-                112.
+                54.
             })
         })
         .size_full();
@@ -241,24 +219,11 @@ impl Client {
         } else {
             "fuzukue-client-todo"
         };
-        let pending = linked.iter().any(|&index| {
-            let job = &self.work_jobs()[index];
-            job["state"] == "approval" || job["id"].as_str().is_some_and(|id| {
-                self.transcript.as_ref().and_then(|t| t.job_progress.get(id))
-                    .is_some_and(|progress| !progress.pending.is_empty())
-            })
-        });
         v_flex()
             .id(format!("todo-card-{index}"))
             .px_3()
             .pt_2()
-            .gap_1()
-            .child(self.progress_card(None, todo["text"].as_str().unwrap_or(""), label, None, cx)
-                .when(pending, |card| card.border_color(cx.theme().danger).child(
-                    div().text_xs().text_color(cx.theme().danger)
-                        .child(self.locale.text("fuzukue-client-approval-needed")),
-                )))
-            .children(linked.iter().map(|&index| div().pl_3().child(self.work_job_card(index, cx))))
+            .child(self.work_item(todo["text"].as_str().unwrap_or(""), label, linked, format!("todo-detail-{index}"), cx))
     }
 
     fn work_overview_header(&self, cx: &Context<Self>) -> Div {
@@ -309,30 +274,67 @@ impl Client {
     }
 
     fn work_job_card(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
-        let jobs = self.work_jobs();
-        let job = &jobs[index];
-        let title = job["text"].as_str().unwrap_or("");
-        let state = job["state"].as_str();
-        let id = job["id"].as_str().unwrap_or("");
-        let progress = self.transcript.as_ref().and_then(|t| t.job_progress.get(id));
-        let empty = JobProgress::default();
-        let key = match state {
-            Some("queued") => "fuzukue-client-job-queued",
+        let job = &self.work_jobs()[index];
+        let title = job["text"].as_str().unwrap_or("").trim().lines().next().unwrap_or("");
+        let label = match job["state"].as_str() {
+            Some("queued") => "fuzukue-client-delegation-queued",
             Some("cancelling") => "fuzukue-client-job-cancelling",
-            Some("approval") => "fuzukue-client-approval-needed",
-            _ => "fuzukue-client-job-running",
+            _ => "fuzukue-client-doing",
         };
-        let card = self.progress_card(
-            Some(WorkSelection::Job(id.to_owned())),
-            title,
-            key,
-            Some(progress.unwrap_or(&empty)),
-            cx,
-        );
-        card.children(job["workspace"].as_str().map(|workspace| {
-            div().text_xs().text_color(cx.theme().muted_foreground).child(workspace.to_owned())
-        }))
-        .id(format!("work-item-{index}"))
+        self.work_item(title, label, &[index], format!("job-detail-{index}"), cx).id(format!("work-item-{index}"))
+    }
+
+    fn work_item(&self, title: &str, label: &str, jobs: &[usize], button: String, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let mut ids = Vec::new();
+        let mut models = Vec::new();
+        let mut pending = false;
+        for &index in jobs {
+            let job = &self.work_jobs()[index];
+            let id = job["id"].as_str();
+            let progress = id.and_then(|id| self.job_progress(id));
+            pending |= job["state"] == "approval" || progress.is_some_and(|p| !p.pending.is_empty());
+            if let Some(id) = id {
+                ids.push(id.to_owned());
+            }
+            if let Some(model) = job["model"].as_str().or_else(|| progress.and_then(|p| p.model.as_deref())) {
+                if !models.contains(&model) {
+                    models.push(model);
+                }
+            }
+        }
+        let label = if pending { "fuzukue-client-approval-needed" } else { label };
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(if pending { theme.danger } else { theme.border })
+            .child(
+                div().flex_none().rounded_full().bg(theme.secondary).px_2().py_0p5()
+                    .text_xs().text_color(if pending { theme.danger } else { theme.muted_foreground })
+                    .child(self.locale.text(label)),
+            )
+            .child(
+                v_flex().flex_1().min_w_0()
+                    .child(div().truncate().text_sm().child(title.to_owned()))
+                    .when(!models.is_empty(), |text| {
+                        text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
+                            .child(models.join(" · ")))
+                    }),
+            )
+            .when(!ids.is_empty(), |row| row.child(
+                Button::new(button)
+                    .ghost().xsmall().flex_none()
+                    .label(self.locale.text("fuzukue-client-details"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.work_selection = Some(WorkSelection::Jobs(ids.clone()));
+                        cx.notify();
+                    })),
+            ))
     }
 
     fn work_overview_footer(
@@ -376,19 +378,11 @@ impl Client {
             })
     }
 
-    fn work_detail(&self, kind: &WorkKind, detail: &str) -> Div {
-        v_flex()
-            .gap_2()
-            .text_sm()
-            .child(self.locale.text(match kind {
-                WorkKind::Activity => "fuzukue-client-work-details",
-                WorkKind::Approval => "fuzukue-client-approval-needed",
-                WorkKind::Error => "fuzukue-client-work-failed",
-            }))
-            .child(detail.to_owned())
+    fn job_progress(&self, id: &str) -> Option<&JobProgress> {
+        self.transcript.as_ref()?.job_progress.get(id)
     }
 
-    fn job_title<'a>(&'a self, id: &'a str) -> &'a str {
+    fn job_instruction<'a>(&'a self, id: &'a str) -> &'a str {
         self.open_work["jobs"]
             .as_array()
             .into_iter()
@@ -484,11 +478,7 @@ impl Client {
                     }))
             }));
         card.children(selection.map(|selection| {
-            let id = match &selection {
-                WorkSelection::Job(id) => format!("job-detail-{id}"),
-                _ => "desk-detail".into(),
-            };
-            Button::new(id)
+            Button::new("desk-detail")
                 .ghost()
                 .xsmall()
                 .label(self.locale.text("fuzukue-client-work-details"))

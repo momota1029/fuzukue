@@ -177,7 +177,18 @@ impl Store {
                         SELECT value FROM json_each(job.spec, '$.refs')
                         WHERE draft.job_id IS NOT NULL AND draft.start_origin IS NULL AND type = 'integer'
                     )),
-                    job.outcome IS NULL
+                    job.outcome IS NULL,
+                    coalesce(json_extract(job.remote, '$.input.model'), (
+                        SELECT json_extract(event.body, '$.model')
+                        FROM events event
+                        WHERE job.outcome IS NULL
+                          AND event.thread_id = job.thread_id AND event.cursor >= job.origin
+                          AND json_extract(event.body, '$.type') = 'worker_status'
+                          AND json_extract(event.body, '$.job_id') = job.id
+                          AND json_extract(event.body, '$.status') IN ('draft', 'queued')
+                          AND json_extract(event.body, '$.model') IS NOT NULL
+                        ORDER BY event.cursor LIMIT 1
+                    ), json_extract(job.spec, '$.model'))
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              ORDER BY job.rowid",
@@ -185,11 +196,15 @@ impl Store {
         let job_rows = jobs.query_map([thread], |r| {
             let todo_ids: Vec<i64> = serde_json::from_str(&r.get::<_, String>(4)?)
                 .map_err(|err| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err)))?;
-            Ok(serde_json::json!({
+            let mut job = serde_json::json!({
                 "id": r.get::<_, String>(0)?, "text": r.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 "state": r.get::<_, String>(2)?, "workspace": r.get::<_, String>(3)?,
                 "todo_ids": todo_ids, "open": r.get::<_, bool>(5)?
-            }))
+            });
+            if let Some(model) = r.get::<_, Option<String>>(6)? {
+                job["model"] = model.into();
+            }
+            Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows}))
     }
@@ -298,11 +313,23 @@ mod tests {
         assert!(db.todo_state(&thread, manual, "doing", None).is_err());
         let linked = db.todo_add(&thread, "Delegated")?;
         let related = db.todo_add(&thread, "Related")?;
-        db.delegate(&thread, "project", &serde_json::json!({"instruction":"Work", "closes":[linked], "refs":[related]}), 2)?;
+        let (job_id, _) = db.delegate_with_start(
+            &thread, "project",
+            &serde_json::json!({"instruction":"Review notes\nCheck references", "closes":[linked], "refs":[related]}),
+            2, true, Some("queued-model".into()),
+        )?;
+        assert!(db.get(&thread)?.unwrap().events.iter().any(|event| matches!(
+            &event.body, fuzukue_server_protocol::EventBody::WorkerStatus { title, model, status, .. }
+                if title.as_deref() == Some("Review notes") && model.as_deref() == Some("queued-model") && status == "queued"
+        )));
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["model"], "queued-model");
+        let job = db.active_workers()?.into_iter().find(|job| job.id == job_id).unwrap();
+        db.checkpoint_worker(&job, Some(r#"{"input":{"model":"actual-model"}}"#), &[])?;
         let work = db.open_work(&thread)?;
         assert_eq!(work["jobs"][0]["todo_ids"], serde_json::json!([linked, related]));
         assert_eq!(work["jobs"][0]["workspace"], "project");
         assert_eq!(work["jobs"][0]["state"], "queued");
+        assert_eq!(work["jobs"][0]["model"], "actual-model");
         let ids = work["todos"].as_array().unwrap().iter()
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids, [linked, related, first, manual]);

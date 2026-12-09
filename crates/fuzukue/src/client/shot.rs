@@ -703,13 +703,6 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "fuzukue-client-approval.png")?;
-        let approval_row = self.update(cx, |view, _, _| {
-            view.transcript.as_ref().and_then(|t| t.work_links.keys().copied().max())
-        })?.context("Approval details were not linked from the conversation")?;
-        self.click(cx, &format!("work-detail-{approval_row}"))?;
-        self.wait(cx, "approval details in Work", |view| view.right_area == Some(super::RightArea::Progress)).await?;
-        smol::Timer::after(Duration::from_millis(100)).await;
-        self.capture(cx, "fuzukue-client-approval-details.png")?;
         self.click(cx, "decline")?;
         self.wait(cx, "declined approval", |view| {
             view.transcript
@@ -749,8 +742,8 @@ impl Runner {
         self.wait(cx, "idle desk with a running job", |view| {
             view.selected.as_deref() == Some(&delegated)
                 && view.transcript.as_ref().is_some_and(|t| {
-                    !t.active && t.lines.iter().any(|line| line.text.ends_with(" · Running"))
-                        && t.work_details.iter().any(|(_, text)| text == "Checking the example (2/3)")
+                    !t.active && t.lines.iter().any(|line| line.text.ends_with(view.locale.text("fuzukue-client-delegation-running")) && line.text.contains("fixture-model"))
+                        && t.job_progress.get("job-a7b1c83d").is_some_and(|job| job.estimate == Some((2, 3)))
                 })
         }).await?;
         self.capture(cx, "fuzukue-client-job-running.png")?;
@@ -758,7 +751,7 @@ impl Runner {
             use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
             view.open_work = serde_json::json!({
                 "todos": [{"id":1,"text":"Review notes","state":"doing"}],
-                "jobs": [{"id":"job-a7b1c83d","text":"Review the example","state":"running","workspace":"fixture","todo_ids":[1]}]
+                "jobs": [{"id":"job-a7b1c83d","text":"Review the example\nCheck the references.","state":"running","workspace":"fixture","model":"fixture-model","todo_ids":[1]}]
             });
             let transcript = view.transcript.as_mut().unwrap();
             let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),
@@ -777,6 +770,10 @@ impl Runner {
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("work-overall-estimate").is_some());
+            ensure!(window.shot_element_bounds("todo-card-0").is_some());
+            ensure!(window.shot_element_bounds("todo-detail-0").is_some());
+            ensure!(window.shot_element_bounds("work-item-0").is_none());
+            ensure!(window.shot_element_bounds("job-progress-detail").is_none());
             ensure!(window.shot_element_bounds("work-overall-unknown").is_none());
             Ok::<_, anyhow::Error>(())
         })??;
@@ -807,7 +804,7 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "dogfood-progress-denied.png")?;
-        self.click(cx, "job-detail-job-a7b1c83d")?;
+        self.click(cx, "todo-detail-0")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("job-progress-detail").is_some());
@@ -825,9 +822,9 @@ impl Runner {
         self.wait(cx, "worker completion as a separate desk reply", |view| {
             view.transcript.as_ref().is_some_and(|t| {
                 !t.active
-                    && t.lines.iter().any(|line| line.text.ends_with(" · Completed"))
+                    && t.lines.iter().any(|line| line.text.ends_with(view.locale.text("fuzukue-client-delegation-completed")))
                     && t.lines.last().is_some_and(|line| line.text == "The review has no reported outcome.")
-                    && t.work_details.iter().any(|(_, text)| text.as_str() == view.locale.text("fuzukue-client-outcome-unreported"))
+                    && t.lines.iter().any(|line| line.text == view.locale.text("fuzukue-client-outcome-unreported"))
             })
         }).await?;
         self.capture(cx, "fuzukue-client-worker-outcome.png")?;

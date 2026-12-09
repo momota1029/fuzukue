@@ -11,13 +11,7 @@ pub(crate) enum Role {
     User,
     Reply,
     Status,
-    Error,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum WorkKind {
-    Activity,
-    Approval,
+    Delegation,
     Error,
 }
 
@@ -38,7 +32,6 @@ pub(crate) struct WorkerPrompt {
 pub(crate) struct Transcript {
     pub(super) job_progress: HashMap<String, JobProgress>,
     pub(super) desk_progress: JobProgress,
-    pub(super) detail_jobs: HashMap<usize, String>,
     worker_approvals: HashMap<String, String>,
     pub(crate) lines: Vec<Line>,
     pub(super) changed_row: Option<usize>,
@@ -61,10 +54,6 @@ pub(crate) struct Transcript {
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
     creation_ids: HashSet<String>,
     generated_document_ids: HashSet<String>,
-    pub(crate) work_details: Vec<(WorkKind, String)>,
-    pub(super) work_detail_cursors: Vec<u64>,
-    pub(crate) work_links: HashMap<usize, usize>,
-    automatic_summary: Option<(usize, u64)>,
 }
 
 impl Transcript {
@@ -94,7 +83,6 @@ impl Transcript {
                 self.replacing_reply = regenerates.and(previous_reply);
                 self.reply = None;
                 self.progress = None;
-                self.automatic_summary = None;
                 self.desk_progress.pending.clear();
                 if regenerates.is_none() {
                     self.lines.push(Line { cursor: self.cursor, role: Role::User, text, attachments, result_id: None });
@@ -145,7 +133,7 @@ impl Transcript {
                     id: prompt_id,
                     kind: PromptKind::Approval,
                 });
-                self.work_row(Role::Status, WorkKind::Approval, "fuzukue-client-approval-needed", text);
+                self.diagnostic(Role::Status, "fuzukue-client-approval-needed", text);
             }
             EventBody::Answered { prompt_id, text } => {
                 let worker = self.remove_worker_prompt(&prompt_id);
@@ -190,37 +178,40 @@ impl Transcript {
                 }
             }
             EventBody::PermissionModeChanged { mode } => self.permission_mode = mode,
-            EventBody::AutoApproved { .. } => {
-                let (row, count) = self.automatic_summary.unwrap_or_else(|| {
-                    let row = self.lines.len();
-                    self.push(Role::Status, String::new());
-                    (row, 0)
-                });
-                let count = count + 1;
-                self.automatic_summary = Some((row, count));
-                let mut args = FluentArgs::new();
-                args.set("count", count);
-                self.lines[row].text = self.locale().format("fuzukue-client-auto-approvals", &args);
-                self.changed_row = Some(row);
-            }
-            EventBody::WorkerStatus { job_id, workspace, status } => {
+            EventBody::AutoApproved { .. } => {}
+            EventBody::WorkerStatus { job_id, status, title, model, .. } => {
+                let locale = self.locale();
+                let job = self.job_progress.entry(job_id.clone()).or_default();
+                if title.is_some() {
+                    job.title = title;
+                }
+                if model.is_some() {
+                    job.model = model;
+                }
                 let short_id: String = job_id.trim_start_matches("job-").chars().take(8).collect();
+                let title = job.title.as_deref().unwrap_or(&short_id);
                 let label = match status.as_str() {
-                    "draft" => "Draft",
-                    "queued" => "Queued",
-                    "running" => "Running",
-                    "completed" => "Completed",
-                    "cancelled" => "Cancelled",
-                    "failed" => "Failed",
+                    "draft" => locale.text("fuzukue-client-delegation-draft"),
+                    "queued" => locale.text("fuzukue-client-delegation-queued"),
+                    "running" => locale.text("fuzukue-client-delegation-running"),
+                    "completed" => locale.text("fuzukue-client-delegation-completed"),
+                    "cancelled" => locale.text("fuzukue-client-delegation-cancelled"),
+                    "failed" => locale.text("fuzukue-client-delegation-failed"),
                     _ => &status,
                 };
-                let text = format!("Job {short_id} · {workspace} · {label}");
+                let mut args = FluentArgs::new();
+                args.set("title", title);
+                let heading = locale.format("fuzukue-client-delegation", &args);
+                let text = match &job.model {
+                    Some(model) => format!("{heading} · {model} · {label}"),
+                    None => format!("{heading} · {label}"),
+                };
                 if let Some(&index) = self.worker_jobs.get(&job_id) {
                     self.lines[index].text = text;
                     self.changed_row = Some(index);
                 } else {
                     self.worker_jobs.insert(job_id, self.lines.len());
-                    self.push(Role::Status, text);
+                    self.push(Role::Delegation, text);
                 }
             }
             EventBody::WorkerPrompt { job_id, prompt_id, kind, text, approval_choices } => {
@@ -229,11 +220,10 @@ impl Transcript {
                 let row = self.lines.len();
                 if pending.kind == PromptKind::Approval {
                     self.worker_approvals.insert(pending.id.clone(), job_id.clone());
-                    self.job_progress.entry(job_id.clone()).or_default().pending.insert(
+                    self.job_progress.entry(job_id).or_default().pending.insert(
                         pending.id.clone(), PendingApproval { row, text: text.clone() },
                     );
-                    self.detail_jobs.insert(self.work_details.len(), job_id);
-                    self.work_row(Role::Status, WorkKind::Approval, "fuzukue-client-approval-needed", text);
+                    self.diagnostic(Role::Status, "fuzukue-client-approval-needed", text);
                 } else {
                     self.push(Role::Status, format!("Worker question: {text}"));
                 }
@@ -250,9 +240,8 @@ impl Transcript {
                 self.regenerate_current_turn = false;
                 self.reply = None;
                 self.progress = None;
-                self.automatic_summary = None;
                 if status == "failed" {
-                    self.work_row(Role::Error, WorkKind::Error, "fuzukue-client-work-failed", text);
+                    self.diagnostic(Role::Error, "fuzukue-client-work-failed", text);
                 }
             }
             EventBody::TurnFinished { outcome } => {
@@ -276,7 +265,7 @@ impl Transcript {
                     let role = if outcome == "failed" { Role::Error } else { Role::Status };
                     let text = match (outcome.as_str(), progress) {
                         ("failed", Some(detail)) => {
-                            self.work_row(Role::Error, WorkKind::Error, "fuzukue-client-work-failed", detail);
+                            self.diagnostic(Role::Error, "fuzukue-client-work-failed", detail);
                             return;
                         }
                         ("failed", None) => self.locale().text("fuzukue-client-work-failed").into(),
@@ -300,13 +289,9 @@ impl Transcript {
                 }
             }
             EventBody::Progress { text, worker_report } => {
-                let text = match worker_report {
+                match worker_report {
                     Some(WorkerReport::Milestone { job_id, message, step, total, .. }) => {
-                        self.job_progress.entry(job_id).or_default().milestone(Some(message.clone()), step, total);
-                        match (step, total) {
-                            (Some(step), Some(total)) => format!("{message} ({step}/{total})"),
-                            _ => message,
-                        }
+                        self.job_progress.entry(job_id).or_default().milestone(Some(message), step, total);
                     }
                     Some(WorkerReport::Outcome { outcome, summary, .. }) => {
                         let key = match outcome.as_str() {
@@ -324,8 +309,7 @@ impl Transcript {
                         } else {
                             format!("{label} · {summary}")
                         };
-                        self.push(Role::Status, line.clone());
-                        line
+                        self.push(Role::Status, line);
                     }
                     Some(WorkerReport::Activity { job_id, tool, tool_id, completed, total_steps, completed_steps }) => {
                         let job = self.job_progress.entry(job_id).or_default();
@@ -336,16 +320,13 @@ impl Transcript {
                         } else if let Some(tool) = tool {
                             job.tool(tool_id, tool);
                         }
-                        return;
                     }
-                    Some(WorkerReport::FileEdits { .. } | WorkerReport::AllowedCommand { .. }) => return,
+                    Some(WorkerReport::FileEdits { .. } | WorkerReport::AllowedCommand { .. }) => {}
                     Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
                         self.desk_progress.activity = Some(text.clone());
-                        self.progress = Some(text.clone());
-                        text
+                        self.progress = Some(text);
                     }
-                };
-                self.push_detail(WorkKind::Activity, text);
+                }
             }
             EventBody::JobLinked {
                 toryo_host,
@@ -385,10 +366,10 @@ impl Transcript {
         self.locale.unwrap_or_else(|| Locale::supported("en").expect("English locale"))
     }
 
-    fn work_row(&mut self, role: Role, kind: WorkKind, label: &str, detail: String) {
-        self.work_links.insert(self.lines.len(), self.work_details.len());
-        self.push_detail(kind, detail);
-        self.push(role, self.locale().text(label).into());
+    fn diagnostic(&mut self, role: Role, label: &str, detail: String) {
+        let label = self.locale().text(label);
+        let text = if detail.is_empty() { label.to_owned() } else { format!("{label} · {detail}") };
+        self.push(role, text);
     }
 
     fn remove_worker_prompt(&mut self, id: &str) -> bool {
@@ -399,11 +380,6 @@ impl Transcript {
             self.changed_row = Some(row);
         }
         row.is_some()
-    }
-
-    fn push_detail(&mut self, kind: WorkKind, text: String) {
-        self.work_details.push((kind, text));
-        self.work_detail_cursors.push(self.cursor);
     }
 
     fn push(&mut self, role: Role, text: String) {
@@ -584,14 +560,13 @@ fn progress_replaces_previous_status_and_failure_remains_in_history() {
     });
     assert!(transcript.progress.is_none());
     assert_eq!(transcript.lines.len(), 1);
-    assert_eq!(transcript.lines[0].text, "Failed");
+    assert_eq!(transcript.lines[0].text, "Failed · Workspace closed");
     assert_eq!(transcript.lines[0].role, Role::Error);
-    assert_eq!(transcript.work_details[transcript.work_links[&0]].1, "Workspace closed");
 }
 
 #[cfg(test)]
 #[test]
-fn automatic_commands_are_counted_in_chat() {
+fn automatic_approvals_are_hidden_in_chat() {
     let mut transcript = Transcript::default();
     for (cursor, text) in [(1, "cargo test --locked"), (2, "git status --short")] {
         transcript.apply(Event {
@@ -599,17 +574,41 @@ fn automatic_commands_are_counted_in_chat() {
             body: EventBody::AutoApproved { text: text.into(), prompt_id: None },
         });
     }
-    assert_eq!(transcript.lines.len(), 1);
-    assert_eq!(transcript.lines[0].text, "Auto-approved (2)");
-    assert!(transcript.work_details.is_empty());
-    assert!(transcript.work_links.is_empty());
+    assert!(transcript.lines.is_empty());
 }
 
 #[cfg(test)]
 #[test]
-fn worker_milestones_render_progress_with_both_counts_when_available() {
+fn delegation_updates_one_row_and_keeps_job_metadata() {
+    let mut transcript = Transcript { locale: Some(Locale::JAPANESE), ..Transcript::default() };
+    for (cursor, status, title, model, label) in [
+        (1, "queued", Some("Review notes"), Some("queued-model"), "待機中"),
+        (2, "running", None, Some("actual-model"), "実行中"),
+        (3, "completed", None, None, "完了"),
+    ] {
+        transcript.apply(Event {
+            cursor,
+            body: EventBody::WorkerStatus {
+                job_id: "job-a7b1c83d".into(),
+                workspace: "sample".into(),
+                status: status.into(),
+                title: title.map(str::to_owned),
+                model: model.map(str::to_owned),
+            },
+        });
+        let expected_model = if cursor == 1 { "queued-model" } else { "actual-model" };
+        assert_eq!(transcript.lines.len(), 1);
+        assert!(transcript.lines[0].text.starts_with("委託: "));
+        assert!(transcript.lines[0].text.contains("Review notes"));
+        assert!(transcript.lines[0].text.ends_with(&format!(" · {expected_model} · {label}")));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_milestones_update_job_progress() {
     let mut transcript = Transcript::default();
-    for (cursor, total, expected) in [(1, None, "Checking"), (2, Some(3), "Checking (2/3)")] {
+    for (cursor, total, expected) in [(1, None, None), (2, Some(3), Some((2, 3)))] {
         transcript.apply(Event {
             cursor,
             body: EventBody::Progress {
@@ -624,7 +623,10 @@ fn worker_milestones_render_progress_with_both_counts_when_available() {
             },
         });
         assert!(transcript.progress.is_none());
-        assert_eq!(transcript.work_details.last().unwrap().1, expected);
+        let job = &transcript.job_progress["job"];
+        assert_eq!(job.milestone.as_deref(), Some("Checking"));
+        assert_eq!(job.estimate, expected);
+        assert!(transcript.lines.is_empty());
     }
 }
 
@@ -668,10 +670,6 @@ fn worker_outcomes_render_localized_status_and_dedupe_replay() {
             };
             assert_eq!(transcript.lines.len(), 1);
             assert_eq!(transcript.lines[0].text, expected);
-            assert!(matches!(
-                transcript.work_details.as_slice(),
-                [(WorkKind::Activity, detail)] if detail == &expected
-            ));
         }
     }
 }

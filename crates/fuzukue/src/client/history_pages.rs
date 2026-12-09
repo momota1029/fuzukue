@@ -14,7 +14,7 @@ use gpui_kit::{
     px, AnyElement, Context, FollowMode, Window,
 };
 
-use super::{wire, work_pane::WorkSelection, Client, RightArea, Transcript};
+use super::{wire, Client, RightArea, Transcript};
 
 pub(super) struct PagedHistory {
     thread: Thread,
@@ -252,16 +252,6 @@ impl Client {
         }
 
         let previous = self.transcript.as_ref().expect("loaded transcript");
-        if let Some(WorkSelection::Detail(index)) = self.work_selection {
-            let cursor = previous.work_detail_cursors.get(index);
-            self.work_selection = cursor.and_then(|cursor| {
-                transcript
-                    .work_detail_cursors
-                    .binary_search(cursor)
-                    .ok()
-                    .map(WorkSelection::Detail)
-            });
-        }
         let added = transcript
             .lines
             .len()
@@ -299,7 +289,6 @@ impl Client {
             }
         }
         self.transcript = Some(transcript);
-        self.history.reset_edits();
         self.load_transcript_images(0, cx);
     }
 

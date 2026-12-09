@@ -814,6 +814,10 @@ pub enum EventBody {
         job_id: String,
         workspace: String,
         status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     WorkerPrompt {
         job_id: String,

@@ -399,6 +399,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
     if starting {
         emit(thread, E::WorkerStatus {
             job_id: JOB.into(), workspace: "sample".into(), status: "running".into(),
+            title: Some("Review the example".into()), model: Some("fixture-model".into()),
         });
     }
     let reply = if starting { "I queued the review." } else { "The review is running." };
@@ -428,6 +429,7 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
         });
         emit(thread, E::WorkerStatus {
             job_id: JOB.into(), workspace: "sample".into(), status: "completed".into(),
+            title: None, model: None,
         });
         emit(thread, E::ResultLinked {
             toryo_host: "fixture".into(), job_id: JOB.into(), result_id: "fixture-result".into(),

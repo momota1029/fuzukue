@@ -1072,6 +1072,12 @@ impl Client {
                             }))
                         .children(self.regenerate_button(index, cx)))
             }
+            Role::Delegation => div()
+                .w_full()
+                .truncate()
+                .text_sm()
+                .text_color(muted)
+                .child(text),
             Role::Status | Role::Error => {
                 if let Some(creation) = self.transcript.as_ref()
                     .and_then(|transcript| transcript.document_candidates.get(&index))
@@ -1092,15 +1098,7 @@ impl Client {
                     )
                 } else {
                     let color = if line.role == Role::Error { danger } else { muted };
-                    let detail = self.transcript.as_ref().and_then(|transcript| transcript.work_links.get(&index)).copied();
                     let mut row = div().text_sm().text_color(color).child(text)
-                        .children(detail.map(|detail| {
-                            Button::new(format!("work-detail-{index}")).ghost().xsmall()
-                                .label(self.locale.text("fuzukue-client-work-details"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.show_work(Some(work_pane::WorkSelection::Detail(detail)), cx);
-                                }))
-                        }))
                         .children(self.worker_controls(index, cx));
                     if let (Some(thread_id), Some(result_id)) =
                         (self.selected.clone(), line.result_id.clone())

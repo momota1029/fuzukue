@@ -129,6 +129,10 @@ pub(super) fn migrate_drafts(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn worker_title(instruction: &str) -> Option<String> {
+    instruction.trim().lines().next().map(|line| line.trim().to_owned())
+}
+
 impl Store {
     #[cfg(test)]
     pub(crate) fn delegate(
@@ -138,7 +142,7 @@ impl Store {
         spec: &Value,
         limit: u32,
     ) -> Result<(String, bool)> {
-        self.delegate_with_start(thread, workspace, spec, limit, true)
+        self.delegate_with_start(thread, workspace, spec, limit, true, None)
     }
 
     pub(crate) fn delegate_with_start(
@@ -148,6 +152,7 @@ impl Store {
         spec: &Value,
         limit: u32,
         start: bool,
+        model: Option<String>,
     ) -> Result<(String, bool)> {
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
@@ -176,6 +181,8 @@ impl Store {
             }
             append(tx, thread, &EventBody::WorkerStatus {
                 job_id: id.clone(), workspace: workspace.to_owned(), status: if start { "queued" } else { "draft" }.into(),
+                title: spec["instruction"].as_str().and_then(worker_title),
+                model,
             })?;
             Ok((id, true))
         })
@@ -256,8 +263,13 @@ impl Store {
                 params![thread, id], |row| Ok((row.get(0)?, row.get(1)?)),
             ).context("No active draft with that ID in this thread")?;
             ensure!(tx.execute("UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL", params![origin, id])? == 1, "Job is not a draft");
-            todos::link_worker(tx, thread, id, &serde_json::from_str(&spec)?)?;
-            append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "queued".into() })?;
+            let spec: Value = serde_json::from_str(&spec)?;
+            todos::link_worker(tx, thread, id, &spec)?;
+            append(tx, thread, &EventBody::WorkerStatus {
+                job_id: id.to_owned(), workspace, status: "queued".into(),
+                title: spec["instruction"].as_str().and_then(worker_title),
+                model: None,
+            })?;
             Ok(())
         })
     }
@@ -268,7 +280,7 @@ impl Store {
             let draft = tx.execute("UPDATE worker_jobs SET cancelled = 1, outcome = 'cancelled' WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL)", params![thread, id])?;
             if draft != 0 {
                 let workspace: String = tx.query_row("SELECT workspace FROM worker_jobs WHERE id = ?1", [id], |row| row.get(0))?;
-                append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into() })?;
+                append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into(), title: None, model: None })?;
                 return Ok(());
             }
             let changed = tx.execute(
@@ -458,8 +470,11 @@ impl Store {
             if let Some(publication) = publication {
                 record_document_creation(tx, job, publication)?;
             }
+            let spec: Value = serde_json::from_str(&job.spec)?;
             append(tx, &job.thread_id, &EventBody::WorkerStatus {
                 job_id: job.id.clone(), workspace: job.workspace.clone(), status: status.to_owned(),
+                title: spec["instruction"].as_str().and_then(worker_title),
+                model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
             })?;
             let unsent: i64 = tx.query_row(
                 "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
@@ -656,13 +671,13 @@ mod tests {
         let turn = db.active_turn(&thread)?.unwrap();
         let todo = db.todo_add(&thread, "Work")?;
         let spec = json!({"instruction": "work", "closes": [todo]});
-        let (id, created) = db.delegate_with_start(&thread, "project", &spec, 4, false)?;
+        let (id, created) = db.delegate_with_start(&thread, "project", &spec, 4, false, None)?;
         assert!(created);
         assert_eq!(
-            db.delegate_with_start(&thread, "project", &spec, 4, false)?,
+            db.delegate_with_start(&thread, "project", &spec, 4, false, None)?,
             (id.clone(), false),
         );
-        assert!(db.delegate_with_start(&thread, "project", &spec, 4, true).is_err());
+        assert!(db.delegate_with_start(&thread, "project", &spec, 4, true, None).is_err());
         assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "draft");
         assert!(db.active_workers()?.is_empty());
         let open_work = db.open_work(&thread)?;
@@ -721,7 +736,7 @@ mod tests {
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Draft")?.id;
         db.admit(&thread, "save", "Save")?;
-        let (id, _) = db.delegate_with_start(&thread, "project", &json!({"instruction":"work"}), 4, false)?;
+        let (id, _) = db.delegate_with_start(&thread, "project", &json!({"instruction":"work"}), 4, false, None)?;
         db.cancel_worker(&thread, &id)?;
         assert!(db.active_workers()?.is_empty());
         assert!(db.open_work(&thread)?["jobs"].as_array().unwrap().is_empty());

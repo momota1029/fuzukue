@@ -224,12 +224,14 @@ pub(crate) fn call(
                     "Unknown project skill {skill}"
                 );
             }
+            let model = server.resolve_role_model(thread, spec.role.unwrap_or_default().into())?.model;
             let (id, created) = store.delegate_with_start(
                 thread,
                 route.name(),
                 &serde_json::to_value(&spec)?,
                 server.settings.max_active_jobs_per_thread,
                 start,
+                Some(model),
             )?;
             if created {
                 server.announce_changes();
