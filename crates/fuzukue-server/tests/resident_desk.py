@@ -26,6 +26,7 @@ def codex_fixture():
     state_file = Path("mock-codex.json")
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     held = {}
+    pending_title = None
     approvals = {}
     mcp_threads = set()
     memory_threads = {}
@@ -82,6 +83,16 @@ def codex_fixture():
         elif method == "config/read":
             Path("app-server.pid").write_text(str(os.getpid()))
             result = {"config": {"mcp_servers": {"registered": {}}}}
+        elif method == "thread/start" and params["model"] == "fixture-chat-title":
+            assert params["ephemeral"] and params["approvalPolicy"] == "never"
+            assert params["config"]["mcp_servers"] == {"registered": {"enabled": False}}
+            thread = f"{os.getpid()}-{len(state)}"
+            state[thread] = [params["model"], None]
+            result = {
+                "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
+                "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
+                "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False},
+            }
         elif method in {"thread/start", "thread/resume"}:
             configured = params["config"]["mcp_servers"].copy()
             approval_server = configured.pop("approval_fixture", None)
@@ -145,6 +156,18 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if state[thread][0] == "fixture-chat-title":
+                assert received == {"user": "Explain the Moon", "assistant": "Explain the Moon"}, received
+                with Path("title-requests.jsonl").open("a") as log:
+                    print(json.dumps(received), file=log)
+                pending_title = thread, turn
+                continue
+            if original == "Explain the tides":
+                assert pending_title is not None
+                answer(thread, turn, original)
+                answer(*pending_title, "The Moon")
+                pending_title = None
+                continue
             if event := received.get("worker_event"):
                 assert received["request_source"] == "worker_event"
                 assert "original_request" not in received
@@ -421,6 +444,7 @@ def exercise(server_binary, shots=None):
 [models]
 front = "fixture-front"
 consult = "fixture-consult"
+chat_title = "fixture-chat-title"
 front_effort = "low"
 command = "fixture-command"
 [toryo]
@@ -511,6 +535,25 @@ project_model = "fixture-worker"
                 )
                 return
             check_attachments(address, create, finish, stop, start)
+            titled = create("New chat")
+            finish(titled, post(titled, "Explain the Moon"), reply="Explain the Moon")
+            title_requests = home / "title-requests.jsonl"
+            for _ in range(200):
+                if title_requests.exists():
+                    break
+                time.sleep(0.025)
+            else:
+                raise AssertionError("The configured title model did not receive a request")
+            assert request(address, op="get_thread", thread_id=titled)["thread"]["title"] == "New chat"
+            finish(titled, post(titled, "Explain the tides"), reply="Explain the tides")
+            for _ in range(200):
+                if request(address, op="get_thread", thread_id=titled)["thread"]["title"] == "The Moon":
+                    break
+                time.sleep(0.025)
+            else:
+                raise AssertionError("The configured title model did not rename the chat")
+            assert len(title_requests.read_text().splitlines()) == 1
+
             a, b = create("First"), create("Second")
             finish(a, post(a, "Fixture running work in Japanese"), reply="Status fixture used Japanese")
             events = finish(a, post(a, "hello"), reply="hello")
@@ -749,7 +792,7 @@ project_model = "fixture-worker"
         finally:
             stop()
 
-    print("Resident desk: model discovery, backend switching, history handoff, attachments, "
+    print("Resident desk: background chat titles, model discovery, backend switching, history handoff, attachments, "
           "concurrent replies, cancel, crash, restart, MCP memory and approvals, and shutdown passed")
 
 

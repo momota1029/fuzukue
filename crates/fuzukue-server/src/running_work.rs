@@ -216,11 +216,12 @@ impl Server {
                             Ok(serde_json::from_value(page)?)
                         },
                         move |input| {
-                            self.desk.summarize_running_work(
+                            self.desk.isolated_summary(
                                 self,
                                 choice,
                                 input,
                                 MODEL_INSTRUCTIONS,
+                                std::time::Duration::from_secs(300),
                             )
                         },
                     )

@@ -910,6 +910,7 @@ pub enum Response {
     Thread { thread: Thread },
     ThreadPage { #[serde(flatten)] page: ThreadPage },
     ThreadRenamed { thread_id: String, title: String },
+    ThreadTitles { titles: std::collections::BTreeMap<String, String> },
     Document { document: Document },
     Documents { documents: Vec<DocumentSummary> },
     DocumentRenamed {

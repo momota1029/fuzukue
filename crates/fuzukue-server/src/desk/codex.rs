@@ -358,18 +358,21 @@ impl Connection {
         let _ = self.commands.send(Command::Disconnect(id)).await;
     }
 
-    pub async fn summarize(&self, conversation: &Conversation, input: String) -> Result<String> {
+    pub async fn summarize(
+        &self, conversation: &Conversation, input: String, deadline: TokioInstant,
+    ) -> Result<String> {
         let (tx, mut events) = mpsc::channel(256);
         let thread = &conversation.id;
-        let started = self.call("turn/start", json!({
+        let started = tokio::time::timeout_at(deadline, self.call("turn/start", json!({
             "threadId":thread,
             "input":[{"type":"text","text":input,"text_elements":[]}],
             "effort":conversation.effort,
             "approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
-        }), Some(tx)).await?;
+        }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
-        let result = follow(&mut events, turn, &|| Ok(false), None, TURN_TIMEOUT).await;
+        let remaining = deadline.saturating_duration_since(TokioInstant::now());
+        let result = follow(&mut events, turn, &|| Ok(false), None, remaining).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }

@@ -42,6 +42,7 @@ impl Connection {
             negotiation::ROLE_MODEL_SETTINGS,
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,
+            negotiation::CHAT_TITLE_UPDATES,
             negotiation::THREAD_HISTORY_PAGES,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,

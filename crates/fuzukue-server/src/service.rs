@@ -31,6 +31,7 @@ use tokio::{
     time::{interval, sleep, MissedTickBehavior},
 };
 
+mod chat_titles;
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
@@ -382,6 +383,7 @@ impl Server {
         let operator = operator::Operator::configured()?;
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
+        let mut chat_title_updates = false;
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -452,6 +454,7 @@ impl Server {
                         negotiation::ROLE_MODEL_SETTINGS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
+                        negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
                     ];
                     if operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
@@ -466,6 +469,7 @@ impl Server {
                     managed_update = client_push && ack.supports(negotiation::MANAGED_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
+                    chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
                 Ok(Request::Hello { .. }) => {
@@ -533,7 +537,7 @@ impl Server {
                     send(&mut output, Response::EditorTabDraftSessionClosed).await?;
                 }
                 Ok(Request::WatchConversationAlerts) => {
-                    return self.watch_conversation_alerts(&mut input, &mut output).await;
+                    return self.watch_conversation_alerts(&mut input, &mut output, chat_title_updates).await;
                 }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
@@ -1065,7 +1069,7 @@ impl Server {
         };
         if matches!(
             response,
-            Response::Accepted { .. } | Response::DocumentParentChanged { .. }
+            Response::Accepted { .. } | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
         ) {
             self.announce_changes();
         }
@@ -1180,8 +1184,10 @@ impl Server {
         &self,
         input: &mut BufReader<impl AsyncRead + Unpin>,
         output: &mut (impl AsyncWrite + Unpin),
+        chat_title_updates: bool,
     ) -> Result<()> {
         let mut changed = self.subscribe_changes();
+        let mut titles = None;
         let mut previous = self.store.conversation_event_tail()?;
         send(output, Response::ConversationAlertsReady).await?;
         loop {
@@ -1191,6 +1197,13 @@ impl Server {
                 send(output, Response::ConversationAlert).await?;
             }
             previous = current;
+            if chat_title_updates {
+                let current = self.store.thread_titles()?;
+                if titles.as_ref() != Some(&current) {
+                    send(output, Response::ThreadTitles { titles: current.clone() }).await?;
+                    titles = Some(current);
+                }
+            }
             tokio::select! {
                 result = changed.changed() => result?,
                 _ = input.fill_buf() => return Ok(()),

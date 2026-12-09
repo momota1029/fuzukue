@@ -73,6 +73,7 @@ pub struct Models {
     pub front: String,
     pub front_effort: Option<String>,
     pub consult: Option<String>,
+    pub chat_title: Option<String>,
     #[serde(rename = "command")]
     _legacy_command: Option<String>,
 }
@@ -245,6 +246,22 @@ impl Settings {
         self.models.consult.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(
             if self.desk.adapter == Some(toryo_core::AgentAdapter::Claude) { "opus" } else { "gpt-6.2-astra" }
         )
+    }
+
+    pub(crate) fn chat_title_model(&self) -> fuzukue_server_protocol::ConversationModelSelection {
+        use fuzukue_server_protocol::{ConversationBackend, ConversationModelSelection};
+
+        let backend = crate::model_roles::backend(self.desk.adapter);
+        let default = match backend {
+            ConversationBackend::Claude => "haiku",
+            ConversationBackend::Codex => "gpt-6-luna",
+        };
+        ConversationModelSelection {
+            backend: Some(backend),
+            model: self.models.chat_title.as_deref().map(str::trim)
+                .filter(|name| !name.is_empty()).unwrap_or(default).to_owned(),
+            effort: None,
+        }
     }
 
     pub fn workspaces(&self) -> Vec<Toryo> {

@@ -127,6 +127,8 @@ max_active_jobs_per_thread = 4
 [models]
 front = "FRONT_MODEL_ID"
 
+# chat_title = "gpt-6-luna"
+
 [toryo]
 host = "wsl-local"
 distro = "Ubuntu-26.04"
@@ -144,6 +146,12 @@ name = "Check project"
 text = "Summarize the current state of the project."
 interval_seconds = 3600
 ```
+
+Set `models.chat_title` in the server's `config.toml` to choose the independent
+chat title model. The server uses the configured desk adapter with `gpt-6-luna`
+for Codex or `haiku` for Claude Code by default. After the first completed chat
+exchange, the server makes one background attempt using the two messages.
+Existing chat titles and manually assigned titles are preserved.
 
 Use a distinct `toryo.host` value for each Toryo management store. Pending
 jobs keep the host and the exact request they were prepared with. The optional

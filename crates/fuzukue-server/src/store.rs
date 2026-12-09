@@ -22,7 +22,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 
 pub struct Store(Mutex<Connection>);
 
@@ -306,6 +306,18 @@ impl Store {
                      ALTER TABLE desk_conversations ADD COLUMN resumable INTEGER NOT NULL DEFAULT 1;",
                 )?;
             }
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name = 'title_origin')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
+                // Older databases did not distinguish renamed titles from placeholders.
+                tx.execute_batch(
+                    "ALTER TABLE threads ADD COLUMN title_origin TEXT NOT NULL DEFAULT 'manual'
+                         CHECK (title_origin IN ('initial', 'automatic', 'manual'));
+                     ALTER TABLE threads ADD COLUMN title_attempted INTEGER NOT NULL DEFAULT 0;",
+                )?;
+            }
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;
@@ -562,12 +574,38 @@ impl Store {
     }
 
     pub fn create(&self, title: &str) -> Result<Thread> {
-        self.write(|tx| create(tx, title))
+        // The existing clients send the localized placeholder in CreateThread.
+        let origin = match title {
+            "New chat" | "新しいチャット" => "initial",
+            _ => "manual",
+        };
+        self.write(|tx| create(tx, title, origin))
     }
 
     pub(crate) fn rename(&self, id: &str, title: &str) -> Result<bool> {
         self.write(|tx| {
-            Ok(tx.execute("UPDATE threads SET title = ?2 WHERE id = ?1", [id, title])? != 0)
+            Ok(tx.execute(
+                "UPDATE threads SET title = ?2, title_origin = 'manual' WHERE id = ?1",
+                [id, title],
+            )? != 0)
+        })
+    }
+
+    pub(crate) fn save_generated_title(&self, id: &str, title: &str) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE threads SET title = ?2, title_origin = 'automatic'
+                 WHERE id = ?1 AND title_origin = 'initial' AND title_attempted = 1",
+                [id, title],
+            )? == 1)
+        })
+    }
+
+    pub(crate) fn thread_titles(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare("SELECT id, title FROM threads")?;
+            let titles = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(titles.collect::<rusqlite::Result<_>>()?)
         })
     }
 
@@ -799,7 +837,7 @@ impl Store {
             let (id, due) = match schedule {
                 Some(schedule) => schedule,
                 None => {
-                    let thread = create(tx, name)?;
+                    let thread = create(tx, name, "manual")?;
                     tx.execute(
                         "INSERT INTO schedules VALUES (?1, ?2, ?3)",
                         params![name, thread.id, now],
@@ -846,6 +884,18 @@ impl Store {
         pending: Option<&str>,
         events: &[EventBody],
     ) -> Result<()> {
+        self.checkpoint_with_title_claim(turn, work, pending, events, false)?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_with_title_claim(
+        &self,
+        turn: &Turn,
+        work: Option<&Value>,
+        pending: Option<&str>,
+        events: &[EventBody],
+        claim_title: bool,
+    ) -> Result<bool> {
         self.write(|tx| {
             let finished = events
                 .iter()
@@ -869,7 +919,11 @@ impl Store {
             for event in events {
                 append(tx, &turn.thread_id, event)?;
             }
-            Ok(())
+            Ok(claim_title && tx.execute(
+                "UPDATE threads SET title_attempted = 1
+                 WHERE id = ?1 AND title_origin = 'initial' AND title_attempted = 0",
+                [&turn.thread_id],
+            )? == 1)
         })
     }
 
@@ -998,12 +1052,12 @@ fn decode_turn(row: TurnRow) -> Result<Turn> {
     })
 }
 
-fn create(tx: &Transaction<'_>, title: &str) -> Result<Thread> {
+fn create(tx: &Transaction<'_>, title: &str, origin: &str) -> Result<Thread> {
     let permission_mode = PermissionMode::default();
     let id = tx.query_row(
-        "INSERT INTO threads(id, title, permission_mode)
-         VALUES ('thread-' || lower(hex(randomblob(16))), ?1, ?2) RETURNING id",
-        params![title, serde_json::to_string(&permission_mode)?],
+        "INSERT INTO threads(id, title, permission_mode, title_origin)
+         VALUES ('thread-' || lower(hex(randomblob(16))), ?1, ?2, ?3) RETURNING id",
+        params![title, serde_json::to_string(&permission_mode)?, origin],
         |row| row.get(0),
     )?;
     Ok(Thread {
@@ -1183,6 +1237,69 @@ fn decode_event(row: rusqlite::Result<(i64, String)>) -> Result<Event> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn title_claim_survives_restart_and_manual_rename_wins() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("New chat")?.id;
+        let automatic = db.create("新しいチャット")?.id;
+        let named = db.create("Named at creation")?.id;
+        let completion = [
+            EventBody::ReplyDelta { text: "First answer".into(), document_edit: None },
+            EventBody::TurnFinished { outcome: "completed".into() },
+        ];
+        for (thread, expected) in [(&id, true), (&automatic, true), (&named, false)] {
+            db.admit(thread, "first", "First question")?;
+            let turn = db.active_turns()?.pop().unwrap();
+            assert_eq!(db.checkpoint_with_title_claim(&turn, None, None, &completion, true)?, expected);
+        }
+        assert_eq!(db.get(&id)?.unwrap().title, "New chat");
+        assert!(db.rename(&id, "New chat")?);
+        assert!(!db.save_generated_title(&id, "Late title")?);
+        assert!(db.save_generated_title(&automatic, "Automatic title")?);
+        assert!(!db.save_generated_title(&automatic, "Second title")?);
+
+        let failed = db.create("New chat")?.id;
+        db.admit(&failed, "first", "First question")?;
+        let turn = db.active_turns()?.pop().unwrap();
+        assert!(db.checkpoint_with_title_claim(&turn, None, None, &completion, true)?);
+        drop(db);
+        let db = Store::open(&path)?;
+        db.admit(&failed, "second", "Second question")?;
+        let turn = db.active_turns()?.pop().unwrap();
+        assert!(!db.checkpoint_with_title_claim(&turn, None, None, &completion, true)?);
+        assert_eq!(db.get(&failed)?.unwrap().title, "New chat");
+        assert_eq!(db.get(&automatic)?.unwrap().title, "Automatic title");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_placeholder_title_is_preserved() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("conversations.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create("New chat")?.id;
+        drop(db);
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "ALTER TABLE threads DROP COLUMN title_attempted;
+             ALTER TABLE threads DROP COLUMN title_origin;
+             PRAGMA user_version = 18;",
+        )?;
+        drop(conn);
+
+        let db = Store::open(&path)?;
+        db.admit(&id, "first", "First question")?;
+        let turn = db.active_turns()?.pop().unwrap();
+        assert!(!db.checkpoint_with_title_claim(&turn, None, None, &[
+            EventBody::ReplyDelta { text: "First answer".into(), document_edit: None },
+            EventBody::TurnFinished { outcome: "completed".into() },
+        ], true)?);
+        assert_eq!(db.get(&id)?.unwrap().title, "New chat");
+        Ok(())
+    }
 
     #[test]
     fn restart_retains_admission_checkpoint_and_replay() -> Result<()> {

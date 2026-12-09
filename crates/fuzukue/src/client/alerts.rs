@@ -146,18 +146,28 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
                     setting.watch_status = WatchStatus::Ready;
                     cx.notify();
                 }))?;
-                while let Response::ConversationAlert = stream.receive().await? {
-                    view.update_in(cx, |client, window, cx| {
-                        client.sound_setting.update(cx, |setting, cx| {
-                            setting.event_count += 1;
-                            if setting.enabled {
-                                setting.play(window, cx);
+                loop {
+                    match stream.receive().await? {
+                        Response::ConversationAlert => view.update_in(cx, |client, window, cx| {
+                            client.sound_setting.update(cx, |setting, cx| {
+                                setting.event_count += 1;
+                                if setting.enabled {
+                                    setting.play(window, cx);
+                                }
+                                cx.notify();
+                            });
+                        })?,
+                        Response::ThreadTitles { titles } => view.update(cx, |client, cx| {
+                            for thread in &mut client.threads {
+                                if let Some(title) = titles.get(&thread.id) {
+                                    thread.title.clone_from(title);
+                                }
                             }
                             cx.notify();
-                        });
-                    })?;
+                        })?,
+                        _ => anyhow::bail!("Unexpected response from the conversation alert stream"),
+                    }
                 }
-                anyhow::bail!("Unexpected response from the conversation alert stream");
             }.await;
             if result.is_ok() {
                 break;

@@ -466,7 +466,7 @@ fn set_parent(tx: &Transaction<'_>, document: &str, thread: &str) -> Result<()> 
 }
 
 fn new_parent(tx: &Transaction<'_>, document: &str, display_name: &str) -> Result<String> {
-    let thread = create(tx, display_name)?;
+    let thread = create(tx, display_name, "manual")?;
     set_parent(tx, document, &thread.id)?;
     Ok(thread.id)
 }

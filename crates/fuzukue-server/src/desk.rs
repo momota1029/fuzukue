@@ -206,15 +206,20 @@ impl Desk {
         result
     }
 
-    pub(crate) async fn summarize_running_work(
+    pub(crate) async fn isolated_summary(
         &self, server: &Server, choice: &fuzukue_server_protocol::ConversationModelSelection,
-        input: String, instruction: &str,
+        input: String, instruction: &str, budget: std::time::Duration,
     ) -> Result<String> {
+        use tokio::time::{Instant, timeout_at};
+
+        let deadline = Instant::now() + budget;
         if choice.backend == Some(ConversationBackend::Claude) {
-            return claude::consult(server, &input, instruction, choice).await;
+            return timeout_at(deadline, claude::consult(server, &input, instruction, choice))
+                .await.context("Model summary timed out")?;
         }
-        let connection = self.codex.connection(&server.home).await?;
-        let opened = connection.open(ThreadSettings {
+        let connection = timeout_at(deadline, self.codex.connection(&server.home))
+            .await.context("Model summary connection timed out")??;
+        let opened = timeout_at(deadline, connection.open(ThreadSettings {
             cwd: &server.home,
             developer: instruction,
             model: &choice.model,
@@ -223,8 +228,8 @@ impl Desk {
             summary_only: true,
             mode: PermissionMode::Plan,
             mcp_servers: None,
-        }, None).await?;
-        let result = connection.summarize(&opened.conversation, input).await;
+        }, None)).await.context("Model summary setup timed out")??;
+        let result = connection.summarize(&opened.conversation, input, deadline).await;
         connection.disconnect(opened.conversation.id).await;
         result
     }

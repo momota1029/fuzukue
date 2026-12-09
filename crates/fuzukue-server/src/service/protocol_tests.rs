@@ -322,6 +322,31 @@ async fn conversation_alerts_follow_live_completion_and_approvals_across_threads
 }
 
 #[tokio::test]
+async fn title_updates_are_delivered_without_a_conversation_alert() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("New chat")?;
+    server.store.admit(&thread.id, "first", "First question")?;
+    let turn = server.store.active_turn(&thread.id)?.unwrap();
+    assert!(server.store.checkpoint_with_title_claim(&turn, None, None, &[
+        EventBody::ReplyDelta { text: "First answer".into(), document_edit: None },
+        EventBody::TurnFinished { outcome: "completed".into() },
+    ], true)?);
+    let mut io = connect(Arc::clone(&server)).await?;
+    hello(&mut io, Hello::local(&[negotiation::CONVERSATION_ALERTS, negotiation::CHAT_TITLE_UPDATES])).await?;
+    request(&mut io, json!({"op":"watch_conversation_alerts"})).await?;
+    assert_eq!(reply(&mut io).await?["type"], "conversation_alerts_ready");
+    assert_eq!(reply(&mut io).await?["titles"][thread.id.as_str()], "New chat");
+
+    assert!(server.store.save_generated_title(&thread.id, "Generated title")?);
+    server.announce_changes();
+    let update = reply(&mut io).await?;
+    assert_eq!(update["type"], "thread_titles");
+    assert_eq!(update["titles"][thread.id.as_str()], "Generated title");
+    Ok(())
+}
+
+#[tokio::test]
 async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use fuzukue_server_protocol::{

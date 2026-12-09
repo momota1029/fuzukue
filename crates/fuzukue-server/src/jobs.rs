@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -61,7 +62,7 @@ pub(crate) struct Delegate {
     generation: Option<fuzukue_server_protocol::DocumentGeneration>,
 }
 
-pub async fn run_desk(server: &Server, turn: Turn) -> Result<()> {
+pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
     if turn.had_desk_approval() {
         return finish_desk(server, &turn, "failed", vec![Event::Progress {
             text: "Server restarted during a desk tool approval. Check the tool's outcome before retrying.".into(),
@@ -79,7 +80,9 @@ pub async fn run_desk(server: &Server, turn: Turn) -> Result<()> {
         return finish_desk(server, &turn, "cancelled", Vec::new());
     }
     let (status, event) = match result {
-        Ok(Some(text)) if !text.trim().is_empty() => ("completed", Event::ReplyDelta { text, document_edit: None }),
+        Ok(Some(text)) if !text.trim().is_empty() => {
+            return server.finish_chat_reply(turn, text);
+        }
         Ok(None) => return finish_desk(server, &turn, "cancelled", Vec::new()),
         Ok(Some(_)) => (
             "failed",
