@@ -56,7 +56,7 @@ use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
     list, FollowMode, ListAlignment, ListState,
-    base::{input::Enter, Disableable as _, StyledExt as _},
+    base::{input::Enter, Disableable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
@@ -76,6 +76,8 @@ use crate::{
     tabs::{CloseRequest, Tab},
     transcript::{Role, Transcript},
 };
+
+const CHAT_COLUMN_WIDTH: f32 = 900.;
 
 async fn read_thread(
     stream: &mut wire::Connection, id: &str, document_events: &mut bool,
@@ -1104,7 +1106,7 @@ impl Client {
             }
         };
         div().id(format!("conversation-row-{index}")).w_full().min_w_0()
-            .child(v_flex().w_full().min_w_0().max_w(px(700.)).mx_auto().px_6()
+            .child(v_flex().w_full().min_w_0().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6()
                 .when(index == 0, |item| item.pt_5())
                 .pb_5().child(row))
             .into_any_element()
@@ -1159,7 +1161,7 @@ impl Client {
             .children(self.older_history_control(cx))
             .child(transcript)
             .children(status.map(|text| {
-                div().id("chat-status").w_full().max_w(px(700.)).mx_auto().px_6().pb_2()
+                div().id("chat-status").w_full().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6().pb_2()
                     .flex_none().text_sm().text_color(muted).child(text)
             }))
             .children(self.selected.as_ref().and_then(|id| {
@@ -1170,7 +1172,7 @@ impl Client {
                     .pending
                     .as_ref()
                     .is_some_and(|p| p.kind == PromptKind::Approval);
-                (approval || transcript.active).then(|| {
+                approval.then(|| {
                     h_flex()
                         .gap_2()
                         .px_6()
@@ -1195,17 +1197,6 @@ impl Client {
                                     })),
                             )
                         })
-                        .when(transcript.active, |row| {
-                            row.child(
-                                Button::new("cancel")
-                                    .label(self.locale.text("chat-stop-reply"))
-                                    .small()
-                                    .disabled(!enabled)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.cancel(window, cx)),
-                                    ),
-                            )
-                        })
                 })
             }))
             .children(self.selected.as_ref().map(|id| {
@@ -1222,7 +1213,10 @@ impl Client {
                     ready && (has_text || !files.is_empty())
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let label = if sending {
+                let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
+                let label = if stopping {
+                    self.locale.text("chat-stop-reply")
+                } else if sending {
                     self.locale.text("chat-sending")
                 } else if answering
                 {
@@ -1232,7 +1226,7 @@ impl Client {
                 };
                 v_flex()
                     .w_full()
-                    .max_w(px(700.))
+                    .max_w(px(CHAT_COLUMN_WIDTH))
                     .mx_auto()
                     .gap_2()
                     .px_6()
@@ -1291,7 +1285,7 @@ impl Client {
                                             }
                                         },
                                     ))
-                                    .child(composer_textarea(&draft.input, self.locale.text("chat-write-a-message").to_string()).on_paste({
+                                    .child(composer_textarea(&draft.input, self.locale.text("chat-write-a-message").to_string()).text_base().line_height(relative(1.5)).on_paste({
                                         let client = cx.weak_entity();
                                         move |item, _, cx| client.update(cx, |this, cx| {
                                             this.paste_files(item, cx)
@@ -1300,14 +1294,17 @@ impl Client {
                             )
                             .child(
                                 Button::new("send")
-                                    .icon(IconName::ArrowUp)
+                                    .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
                                     .tooltip(label)
                                     .accessibility_label(label)
                                     .primary()
-                                    .small()
-                                    .disabled(!enabled)
+                                    .w(px(44.))
+                                    .h(px(44.))
+                                    .disabled(if stopping { self.stream_error.is_some() || draft.action_pending } else { !enabled })
                                     .on_click(
-                                        cx.listener(|this, _, window, cx| this.send(window, cx)),
+                                        cx.listener(move |this, _, window, cx| {
+                                            if stopping { this.cancel(window, cx) } else { this.send(window, cx) }
+                                        }),
                                     ),
                             ),
                     )
