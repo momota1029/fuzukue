@@ -1,9 +1,10 @@
+use crate::sizes::touch_button;
+
 use fuzukue_rich_document::chat::{reply_parts, ReplyPart};
 use gpui_kit::{
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         text::TextView,
-        Sizable as _,
     },
     prelude::*,
     AnyElement, App, ClipboardItem, Window,
@@ -35,10 +36,9 @@ pub(super) fn render(
                         .min_w_0()
                         .code_block_actions(move |block, _, _| {
                             let code = block.code();
-                            Button::new("copy-code")
+                            touch_button("copy-code")
                                 .label(copy_code)
                                 .ghost()
-                                .xsmall()
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         fuzukue_view::markdown_code::normalize_code_text(&code)

@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::{unexpected, wire, Client};
 use anyhow::{ensure, Context as _, Result};
@@ -7,10 +9,11 @@ use fuzukue_server_protocol::{
     MAX_MESSAGE_ATTACHMENTS,
 };
 use gpui_kit::{
+    assets::IconName,
     base::Disableable as _,
     component::{
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+        button::ButtonVariants as _,
+        h_flex, v_flex, ActiveTheme as _,
     },
     div, img,
     prelude::*,
@@ -425,7 +428,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = self.locale.text("fuzukue-client-open-attachment");
-        v_flex().w_full().min_w_0().gap_1().children(files.iter().map(|file| {
+        v_flex().w_full().min_w_0().gap(crate::sizes::TARGET_GAP).children(files.iter().map(|file| {
             let id = format!("message-attachment-{}", file.id);
             let image = self
                 .attachment_images
@@ -434,6 +437,8 @@ impl Client {
             let item = file.clone();
             div()
                 .id(id)
+                .flex().flex_col().justify_center()
+                .min_h(crate::sizes::ROW_HEIGHT)
                 .w_full()
                 .min_w_0()
                 .cursor_pointer()
@@ -482,7 +487,7 @@ impl Client {
                     claude_attachment_warning(stored, claude_limit, &self.locale)
                 });
                 h_flex()
-                    .gap_1()
+                    .gap(crate::sizes::TARGET_GAP)
                     .px_2()
                     .py_1()
                     .rounded_md()
@@ -507,30 +512,27 @@ impl Client {
                     }))
                     .children(warning.map(|warning| div().max_w(px(300.)).text_xs().child(warning)))
                     .when(file.error.is_some() && file.stored.is_none(), |row| row.child(
-                        Button::new(format!("retry-attachment-{token}"))
+                        touch_button(format!("retry-attachment-{token}"))
                             .label(retry)
                             .ghost()
-                            .xsmall()
                             .disabled(locked)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.retry_file(retry_thread.clone(), token, false, cx);
                             })),
                     ))
                     .when(file.can_reduce(), |row| row.child(
-                        Button::new(format!("reduce-attachment-{token}"))
+                        touch_button(format!("reduce-attachment-{token}"))
                             .label(reduce)
                             .ghost()
-                            .xsmall()
                             .disabled(locked)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.retry_file(reduce_thread.clone(), token, true, cx);
                             })),
                     ))
                     .child(
-                        Button::new(format!("detach-{token}"))
-                            .label("×")
+                        touch_button(format!("detach-{token}"))
+                            .icon(IconName::Close)
                             .ghost()
-                            .xsmall()
                             .accessibility_label(remove)
                             .tooltip(remove)
                             .disabled(locked)
@@ -560,7 +562,7 @@ impl Client {
                 .overflow_y_scrollbar().id("attachment-inbox")
                 .px_3()
                 .py_2()
-                .gap_1()
+                .gap(crate::sizes::TARGET_GAP)
                 .when(draft.attachments.inbox.is_empty() && generated.is_empty(), |panel| {
                     panel.child(
                         div()
@@ -571,7 +573,7 @@ impl Client {
                 })
                 .children(generated.iter().map(|document| {
                     let id = document.id.clone();
-                    Button::new(format!("inbox-generated-{id}")).ghost().small()
+                    touch_button(format!("inbox-generated-{id}")).ghost()
                         .label(document.display_name.clone())
                         .tooltip(document.locator.relative_path.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -591,10 +593,9 @@ impl Client {
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new(format!("open-{}", file.id))
+                            touch_button(format!("open-{}", file.id))
                                 .label(file.name.clone())
                                 .ghost()
-                                .small()
                                 .accessibility_label(format!("{open} {}", file.name))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_attachment(to_open.clone(), cx)
@@ -614,10 +615,9 @@ impl Client {
                                 )),
                         )
                         .child(
-                            Button::new(format!("remove-{}", file.id))
-                                .label("×")
+                            touch_button(format!("remove-{}", file.id))
+                                .icon(IconName::Close)
                                 .ghost()
-                                .xsmall()
                                 .accessibility_label(format!("{remove} {}", file.name))
                                 .tooltip(remove)
                                 .disabled(draft.post.as_ref().is_some_and(|post| post.sending))

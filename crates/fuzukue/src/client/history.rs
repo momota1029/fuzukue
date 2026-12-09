@@ -1,8 +1,10 @@
+use crate::sizes::touch_button;
+
 use fuzukue_server_protocol::{HistoryCommit, Request, Response};
 use gpui_kit::{
     component::{
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+        button::ButtonVariants as _,
+        h_flex, v_flex, ActiveTheme as _,
     },
     div, list,
     prelude::*,
@@ -12,7 +14,6 @@ use gpui_kit::{
 use super::{wire, Client};
 
 const GIT_PAGE: usize = 128;
-const ROW_HEIGHT: f32 = 28.;
 
 pub(super) struct History {
     pub(super) git: ListState,
@@ -77,7 +78,7 @@ impl Client {
                                 let at_top = history.git.logical_scroll_top().item_ix == 0;
                                 history.git.splice_with_height_estimates(
                                     0..0,
-                                    std::iter::repeat_n(px(ROW_HEIGHT), added),
+                                    std::iter::repeat_n(crate::sizes::ROW_HEIGHT, added),
                                 );
                                 history
                                     .commits
@@ -92,14 +93,14 @@ impl Client {
                                 history.more_commits = commits.len() == GIT_PAGE;
                                 history
                                     .git
-                                    .reset_with_uniform_height(commits.len(), px(ROW_HEIGHT));
+                                    .reset_with_uniform_height(commits.len(), crate::sizes::ROW_HEIGHT);
                                 history.commits = commits;
                             }
                         } else {
                             history.more_commits = commits.len() == GIT_PAGE;
                             history.git.splice_with_height_estimates(
                                 skip..skip,
-                                std::iter::repeat_n(px(ROW_HEIGHT), commits.len()),
+                                std::iter::repeat_n(crate::sizes::ROW_HEIGHT, commits.len()),
                             );
                             history.commits.extend(commits);
                         }
@@ -135,7 +136,7 @@ impl Client {
                 .id(format!("git-history-row-{index}"))
                 .flex()
                 .items_center()
-                .h(px(ROW_HEIGHT))
+                .h(crate::sizes::ROW_HEIGHT)
                 .min_w_0()
                 .px_2()
                 .gap_2()
@@ -165,13 +166,13 @@ impl Client {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        h_flex().justify_between().gap_1().px_2().py_1().text_sm()
+                        h_flex().justify_between().gap(crate::sizes::TARGET_GAP).px_2().py_1().text_sm()
                             .child(self.locale.text("fuzukue-client-git-history"))
                             .children(self.history.github.as_ref()
                                 .filter(|url| url.starts_with("https://github.com/"))
                                 .map(|url| {
                                     let url = url.clone();
-                                    Button::new("github-open-repository").ghost().xsmall()
+                                    touch_button("github-open-repository").ghost()
                                         .label(self.locale.text("workbench-open-on-github"))
                                         .on_click(move |_, _, cx| cx.open_url(&url))
                                 })),

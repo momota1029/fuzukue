@@ -1,3 +1,5 @@
+use crate::sizes::{touch_button, touch_textarea};
+
 use std::net::SocketAddr;
 
 use anyhow::{ensure, Result};
@@ -10,10 +12,10 @@ use fuzukue_server_protocol::{
 use gpui_kit::{
     base::{input::Enter, Disableable as _, StyledExt as _},
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::TextareaState,
-        v_flex, ActiveTheme as _, Sizable as _,
+        v_flex, ActiveTheme as _,
     },
     div,
     prelude::*,
@@ -21,7 +23,7 @@ use gpui_kit::{
 };
 
 use super::{
-    composer_textarea, composing,
+    composing,
     document_content::{recovery_notice, write_document},
     rich_document::Viewer,
     unexpected, wire, Client,
@@ -140,13 +142,12 @@ impl Client {
                                 .child(destination),
                         )
                         .children(thread.cloned().map(|thread| {
-                            Button::new("document-command-conversation")
+                            touch_button("document-command-conversation")
                                 .label(
                                     self.locale
                                         .text("fuzukue-client-document-command-conversation"),
                                 )
                                 .ghost()
-                                .small()
                                 .disabled(self.tab_busy || self.close_request.is_some())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_conversation(thread.clone(), window, cx);
@@ -182,17 +183,16 @@ impl Client {
                                         }
                                     },
                                 ))
-                                .child(composer_textarea(&draft.input, label)),
+                                .child(touch_textarea(&draft.input, label)),
                         )
                         .child(
-                            Button::new("document-command-send")
+                            touch_button("document-command-send")
                                 .label(self.locale.text(if draft.sending {
                                     "fuzukue-client-document-command-sending"
                                 } else {
                                     "fuzukue-client-document-command-send"
                                 }))
                                 .primary()
-                                .small()
                                 .disabled(!enabled)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.send_document_command(window, cx)
@@ -397,7 +397,7 @@ impl Client {
                                 args.set("start", conflict.base_range.start as i64);
                                 args.set("end", conflict.base_range.end as i64);
                                 v_flex()
-                                    .gap_1()
+                                    .gap(crate::sizes::TARGET_GAP)
                                     .text_sm()
                                     .child(
                                         self.locale
@@ -422,14 +422,13 @@ impl Client {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new(format!("apply-document-edit-{index}"))
+                                touch_button(format!("apply-document-edit-{index}"))
                                     .label(self.locale.text(if preview.conflicts.is_empty() {
                                         "fuzukue-client-edit-apply"
                                     } else {
                                         "fuzukue-client-edit-apply-partial"
                                     }))
                                     .primary()
-                                    .small()
                                     .disabled(busy || blocked || unchanged)
                                     .on_click(cx.listener({
                                         let reference = reference.clone();
@@ -439,10 +438,9 @@ impl Client {
                                     })),
                             )
                             .child(
-                                Button::new(format!("close-document-edit-{index}"))
+                                touch_button(format!("close-document-edit-{index}"))
                                     .label(self.locale.text("fuzukue-client-edit-close"))
                                     .ghost()
-                                    .small()
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.edit_reviews.remove(&reference);
@@ -453,13 +451,12 @@ impl Client {
             );
         } else {
             controls = controls.child(
-                Button::new(format!("review-document-edit-{index}"))
+                touch_button(format!("review-document-edit-{index}"))
                     .label(self.locale.text(if busy {
                         "fuzukue-client-edit-loading"
                     } else {
                         "fuzukue-client-edit-review"
                     }))
-                    .small()
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.preview_document_edit(reference.clone(), window, cx)

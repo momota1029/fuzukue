@@ -1,9 +1,11 @@
+use crate::sizes::touch_button;
+
 use fuzukue_rich_document::{Document, Element};
 use gpui_kit::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, Role, ScrollHandle, Window,
     base::{ElementExt as _, Selectable as _, StyledExt as _, TextSelection},
     component::{
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _,
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
     },
@@ -185,7 +187,7 @@ impl Viewer {
             .collect();
         let close = keys.iter().any(|key| self.opened_details.contains(key));
         let mut controls = vec![
-            Button::new("reader-font-size")
+            touch_button("reader-font-size")
                 .label(match self.reader_settings.size {
                     1 => "A＋",
                     2 => "A＋＋",
@@ -193,45 +195,41 @@ impl Viewer {
                 })
                 .accessibility_label(locale.text("editor-reader-text-size"))
                 .outline()
-                .small()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reader_settings.size = (this.reader_settings.size + 1) % 3;
                     cx.notify();
                 })),
-            Button::new("reader-width")
+            touch_button("reader-width")
                 .label(locale.text(if wide {
                     "editor-reader-narrow"
                 } else {
                     "editor-reader-wide"
                 }))
                 .outline()
-                .small()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reader_settings.wide = !this.reader_settings.wide;
                     cx.notify();
                 })),
-            Button::new("reader-paper")
+            touch_button("reader-paper")
                 .label(locale.text(if dark {
                     "editor-reader-light"
                 } else {
                     "editor-reader-dark"
                 }))
                 .outline()
-                .small()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reader_settings.alternate_paper = !this.reader_settings.alternate_paper;
                     cx.notify();
                 })),
         ];
         if !keys.is_empty() {
-            controls.push(Button::new("reader-fold-all")
+            controls.push(touch_button("reader-fold-all")
                 .label(locale.text(if close {
                     "editor-reader-close-all"
                 } else {
                     "editor-reader-open-all"
                 }))
                 .outline()
-                .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if close {
                         this.opened_details.clear();
@@ -250,7 +248,7 @@ impl Viewer {
 
     fn reader_review_controls(&self, cx: &Context<Self>) -> Vec<Button> {
         let dark = cx.theme().mode.is_dark() ^ self.reader_settings.alternate_paper;
-        let button = |id, label: String| Button::new(id).label(label).outline().small();
+        let button = |id, label: String| touch_button(id).label(label).outline();
         let mut buttons = Vec::new();
         for (delta, suffix) in [(-1, "−"), (1, "＋")] {
             let (id, name) = if delta < 0 {
@@ -352,7 +350,7 @@ impl Viewer {
         if !comments.open {
             return None;
         }
-        let button = |id, label| Button::new(id).label(label).outline().small();
+        let button = |id, label| touch_button(id).label(label).outline();
         let mut panel = column()
             .id("reader-comment-panel")
             .max_h(px(240.))
@@ -365,7 +363,7 @@ impl Viewer {
         if let Some((quote, input)) = &comments.draft {
             panel = panel
                 .child(quote.clone())
-                .child(Input::new(input))
+                .child(Input::new(input).h(crate::sizes::CONTROL_HEIGHT))
                 .child(div().flex().flex_wrap().gap_2()
                     .child(button("reader-save-comment", self.locale().text("editor-reader-save-comment"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -382,11 +380,11 @@ impl Viewer {
                         }))));
         }
         panel = panel.children(comments.entries.iter().enumerate().map(|(index, comment)| {
-            column().gap_1()
+            column().gap(crate::sizes::TARGET_GAP)
                 .child(comment.quote.clone())
                 .child(comment.text.clone())
-                .child(Button::new(format!("reader-delete-comment-{index}"))
-                    .label(self.locale().text("editor-reader-delete-comment")).outline().small()
+                .child(touch_button(format!("reader-delete-comment-{index}"))
+                    .label(self.locale().text("editor-reader-delete-comment")).outline()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.reader_comments.entries.remove(index);
                         cx.notify();
@@ -417,10 +415,9 @@ impl Viewer {
         if self.reader_comments.selection.is_none() || self.reader_comments.draft.is_some() {
             return None;
         }
-        Some(Button::new("reader-add-comment")
+        Some(touch_button("reader-add-comment")
             .label(self.locale().text("editor-reader-add-comment"))
             .outline()
-            .small()
             .on_click(cx.listener(|this, _, window, cx| {
                 if let Some(quote) = this.reader_comments.selection.take() {
                     let input = cx.new(|cx| InputState::new(window, cx));
@@ -536,12 +533,11 @@ impl Viewer {
         });
         let title = attr(element, "title").unwrap_or_default();
         let id = format!("reader-details-{key}");
-        let button = Button::new(id.clone())
+        let button = touch_button(id.clone())
             .label(action)
             .accessibility_label(format!("{action} · {title}"))
             .selected(open)
             .outline()
-            .small()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.opened_details.remove(&key) {
                     this.opened_details.insert(key);
@@ -641,9 +637,8 @@ impl Viewer {
                             } else {
                                 format!("reader-view-{}", view.range.start)
                             };
-                            let button = Button::new(id.clone())
+                            let button = touch_button(id.clone())
                                 .label(title)
-                                .small()
                                 .selected(active);
                             if active && !self.reader_review_toolbar() {
                                 return Some(button.primary().into_any_element());
@@ -719,9 +714,8 @@ impl Viewer {
                         label.clone()
                     };
                     let id = format!("reader-filter-{}", child.range.start);
-                    let button = Button::new(id.clone())
+                    let button = touch_button(id.clone())
                         .accessibility_label(label)
-                        .small()
                         .outline()
                         .h_auto()
                         .min_h(px(24.))
@@ -745,9 +739,8 @@ impl Viewer {
                 }),
         );
         let clear_id = format!("reader-filter-clear-{key}");
-        let clear = Button::new(clear_id.clone())
+        let clear = touch_button(clear_id.clone())
             .label(locale.text("editor-reader-clear-filters"))
-            .small()
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.comparison
@@ -765,13 +758,12 @@ impl Viewer {
             .collect();
         let edit_id = format!("reader-comparison-edit-{key}");
         let edit_focus = self.reader_control_focus(&edit_id, cx);
-        let edit = Button::new(edit_id.clone())
+        let edit = touch_button(edit_id.clone())
             .label(if draft.is_some() {
                 locale.text("editor-reader-save-comparison")
             } else {
                 locale.text("editor-reader-edit-comparison")
             })
-            .small()
             .outline()
             .on_click(cx.listener(|this, _, _, cx| {
                 if this.comparison.draft.is_some() {
@@ -790,9 +782,8 @@ impl Viewer {
             .when(draft.is_some(), |actions| {
                 actions
                     .child(
-                        Button::new(format!("reader-comparison-all-{key}"))
+                        touch_button(format!("reader-comparison-all-{key}"))
                             .label(locale.text("editor-reader-select-all"))
-                            .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(draft) = &mut this.comparison.draft {
@@ -802,9 +793,8 @@ impl Viewer {
                             })),
                     )
                     .child(
-                        Button::new(format!("reader-comparison-cancel-{key}"))
+                        touch_button(format!("reader-comparison-cancel-{key}"))
                             .label(locale.text("editor-reader-cancel-comment"))
-                            .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.comparison.draft = None;
@@ -818,13 +808,12 @@ impl Viewer {
                 |actions| {
                     let enabled = self.comparison.enabled;
                     actions.child(
-                        Button::new(format!("reader-comparison-show-{key}"))
+                        touch_button(format!("reader-comparison-show-{key}"))
                             .label(if enabled {
                                 format!("✓ {}", locale.text("editor-reader-show-comparison"))
                             } else {
                                 locale.text("editor-reader-show-comparison").to_owned()
                             })
-                            .small()
                             .outline()
                             .selected(enabled)
                             .toggled(enabled)
@@ -905,11 +894,10 @@ impl Viewer {
     }
 
     pub(super) fn reader_outline_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("rich-reader-outline-toggle")
+        touch_button("rich-reader-outline-toggle")
             .track_focus(self.outline_focus.as_ref().expect("compact reader outline focus"))
             .label(self.locale().text("editor-reader-contents"))
             .outline()
-            .small()
             .selected(self.outline_open)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.outline_open = !this.outline_open;
@@ -962,7 +950,7 @@ impl Viewer {
             .flex_col()
             .flex_none()
             .min_h_0()
-            .gap_1()
+            .gap(crate::sizes::TARGET_GAP)
             .p_3()
             .overflow_y_scroll()
             .track_scroll(&self.outline_scroll)
@@ -984,10 +972,9 @@ impl Viewer {
             .children(self.reader_outline().into_iter().map(|(id, title, depth)| {
                 let id = id.to_owned();
                 let control_id = format!("reader-outline-{id}");
-                let button = Button::new(control_id.clone())
+                let button = touch_button(control_id.clone())
                         .label(title.to_owned())
                         .ghost()
-                        .small()
                         .selected(self.selected.as_deref() == Some(id.as_str()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if this.outline_open {

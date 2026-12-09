@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -11,8 +13,8 @@ use fuzukue_server_protocol::{
 };
 use gpui_kit::{
     component::{
-        button::{Button, ButtonVariants as _},
-        h_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
+        button::ButtonVariants as _,
+        h_flex, ActiveTheme as _, WindowExt as _,
     },
     div,
     prelude::*,
@@ -721,9 +723,8 @@ impl Client {
                 .gap_2()
                 .child(div().flex_1().min_w_0().child(message))
                 .child(
-                    Button::new("keep-editing")
+                    touch_button("keep-editing")
                         .label(self.locale.text("editor-keep-editing"))
-                        .small()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_request = None;
                             this.open_queued_documents(window, cx);
@@ -732,10 +733,9 @@ impl Client {
                         })),
                 )
                 .child(
-                    Button::new("discard-and-close")
+                    touch_button("discard-and-close")
                         .label(self.locale.text("editor-discard-changes-and-close"))
                         .danger()
-                        .small()
                         .on_click(
                             cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
                         ),

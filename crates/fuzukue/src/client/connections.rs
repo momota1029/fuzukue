@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{
     fs::{self, File},
@@ -12,10 +14,10 @@ use fuzukue_server_protocol::{Request, Response};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputState},
-        v_flex, ActiveTheme as _, Sizable as _, TitleBar,
+        v_flex, ActiveTheme as _,
     },
     div,
     prelude::*,
@@ -151,7 +153,7 @@ fn connection_field(
     v_flex()
         .gap_1()
         .child(div().text_sm().child(label))
-        .child(div().id(id).child(Input::new(input)))
+        .child(div().id(id).child(Input::new(input).h(crate::sizes::CONTROL_HEIGHT)))
 }
 
 pub(super) struct Launcher {
@@ -356,15 +358,21 @@ impl Launcher {
 }
 
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(client) = &self.client {
             return client.clone().into_any_element();
         }
+        let title = super::title_bar::touch_title_bar(
+            super::title_bar::title_drag_region(window, cx),
+            window,
+            cx,
+            |window, _| window.remove_window(),
+        );
         let locale = self.locale;
         let theme = cx.theme();
         let connecting = self.pending.is_some();
         let update_popup = self.update_error.clone().map(|error| {
-            let dismiss = Button::new("client-update-dismiss").small()
+            let dismiss = touch_button("client-update-dismiss")
                 .label(locale.text("fuzukue-client-update-dismiss"))
                 .on_click(cx.listener(|launcher, _, _, cx| {
                     launcher.update_error = None;
@@ -377,12 +385,7 @@ impl Render for Launcher {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(
-                TitleBar::new()
-                    .h(px(44.))
-                    .bg(theme.sidebar)
-                    .border_color(theme.border),
-            )
+            .child(title)
             .child(
                 v_flex()
                     .id("client-connection-screen")
@@ -414,7 +417,7 @@ impl Render for Launcher {
                             .children(self.saved.connections.iter().enumerate().map(
                                 |(index, destination)| {
                                     let destination = destination.clone();
-                                    Button::new(("saved-connection", index))
+                                    touch_button(("saved-connection", index))
                                         .outline()
                                         .label(format!(
                                             "{} · {}",
@@ -435,7 +438,7 @@ impl Render for Launcher {
                             .child(self.form.address_field(locale))
                             .child(
                                 h_flex().justify_end().child(
-                                    Button::new("connect-client")
+                                    touch_button("connect-client")
                                         .primary()
                                         .label(locale.text(if self.retrying {
                                             "sidebar-reconnecting"

@@ -1,9 +1,11 @@
+use crate::sizes::touch_button;
+
 use std::path::PathBuf;
 
 use gpui_kit::{
     base::Disableable as _,
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputState},
         v_flex, ActiveTheme as _, WindowExt as _,
@@ -47,15 +49,17 @@ impl Client {
             let input = input.clone();
             let status = status.clone();
             let install = install.clone();
-            dialog.title(locale.text("fuzukue-client-send-key"))
+            dialog.close_button(false).title(crate::sizes::dialog_title(
+                    locale.text("fuzukue-client-send-key"), locale.text("fuzukue-client-close"),
+                ))
                 .on_ok(|_, _, _| false)
                 .child(v_flex().gap_2()
                     .child(div().text_sm().child(install.display().to_string()))
-                    .child(Input::new(&input))
+                    .child(Input::new(&input).h(crate::sizes::CONTROL_HEIGHT))
                     .children(text.map(|text| {
                         div().text_sm().when(failed, |row| row.text_color(cx.theme().danger)).child(text)
                     }))
-                    .child(h_flex().justify_end().child(Button::new("deliver-client-key")
+                    .child(h_flex().justify_end().child(touch_button("deliver-client-key")
                         .primary()
                         .label(locale.text("fuzukue-client-send-key"))
                         .disabled(sending)

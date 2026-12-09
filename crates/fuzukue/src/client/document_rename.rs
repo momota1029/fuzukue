@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use std::{fs, io::ErrorKind, net::SocketAddr, path::PathBuf};
 
 use anyhow::Result;
@@ -5,13 +7,13 @@ use fuzukue_server_protocol::{Document, DocumentLocator, EditorTabTarget, Reques
 use gpui_kit::{
     base::Disableable as _,
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
         input::{Input, InputEvent, InputState},
         WindowExt as _,
     },
     prelude::*,
-    px, Context, Entity, Focusable as _, Window,
+    Context, Entity, Focusable as _, Window,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -21,7 +23,6 @@ use super::{composing, wire, Client};
 const FAILURE: &str = "fuzukue-client-document-rename-failure";
 const PENDING: &str = "fuzukue-client-document-rename-pending";
 const UNCONFIRMED: &str = "fuzukue-client-document-rename-unconfirmed";
-const TOUCH_SIZE: f32 = 44.;
 
 // Store the exact wire arguments before sending. A lost response can leave the
 // file moved and ReadDocument blocked until the original request is replayed.
@@ -216,9 +217,9 @@ impl Client {
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .child(
-                    Input::new(&input)
+                    Input::new(&input).h(crate::sizes::CONTROL_HEIGHT)
                         .id("tab-rename-name")
-                        .h(px(TOUCH_SIZE))
+                        .h(crate::sizes::CONTROL_HEIGHT)
                         .aria_label(locale.text("fuzukue-client-tab-name"))
                         .disabled(retry),
                 )
@@ -227,15 +228,15 @@ impl Client {
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("tab-rename-cancel")
+                            touch_button("tab-rename-cancel")
                                 .ghost()
-                                .h(px(TOUCH_SIZE))
+                                .h(crate::sizes::CONTROL_HEIGHT)
                                 .label(locale.text("fuzukue-client-cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("tab-rename-submit")
-                                .h(px(TOUCH_SIZE))
+                            touch_button("tab-rename-submit")
+                                .h(crate::sizes::CONTROL_HEIGHT)
                                 .label(locale.text(if retry {
                                     "fuzukue-client-document-rename-retry"
                                 } else {

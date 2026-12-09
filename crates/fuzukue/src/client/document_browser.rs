@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use std::net::SocketAddr;
 
 use anyhow::Result;
@@ -6,9 +8,9 @@ use fuzukue_server_protocol::{is_environment_path, DocumentLocator, DocumentRoot
 use gpui_kit::{
     base::StyledExt as _,
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         input::{Input, InputState},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
+        h_flex, v_flex, ActiveTheme as _, WindowExt as _,
     },
     div,
     prelude::*,
@@ -120,7 +122,9 @@ impl DocumentBrowser {
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(locale.text(title))
+                .close_button(false).title(crate::sizes::dialog_title(
+                    locale.text(title), locale.text("fuzukue-client-close"),
+                ))
                 .w(px(460.))
                 .on_ok(|_, _, _| false)
                 .child(browser.clone())
@@ -138,7 +142,9 @@ impl DocumentBrowser {
         });
         browser.update(cx, |browser, cx| browser.load_document_folder(None, window, cx));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(locale.text("fuzukue-client-add-folder")).w(px(460.)).child(browser.clone())
+            dialog.close_button(false).title(crate::sizes::dialog_title(
+                    locale.text("fuzukue-client-add-folder"), locale.text("fuzukue-client-close"),
+                )).w(px(460.)).child(browser.clone())
         });
     }
 
@@ -172,7 +178,9 @@ impl DocumentBrowser {
             });
         }).detach();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(locale.text("fuzukue-client-open-file")).w(px(460.)).child(browser.clone())
+            dialog.close_button(false).title(crate::sizes::dialog_title(
+                    locale.text("fuzukue-client-open-file"), locale.text("fuzukue-client-close"),
+                )).w(px(460.)).child(browser.clone())
         });
     }
 
@@ -251,6 +259,7 @@ impl gpui_kit::Render for DocumentBrowser {
         let folder = self.folder.clone();
         let listing = v_flex()
             .id("document-folder-list")
+            .gap(crate::sizes::TARGET_GAP)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
@@ -265,9 +274,8 @@ impl gpui_kit::Render for DocumentBrowser {
             } else {
                 Some((*index, String::new()))
             };
-            let parent_button = Button::new("document-folder-up")
+            let parent_button = touch_button("document-folder-up")
                 .ghost()
-                .small()
                 .label(self.locale.text("fuzukue-client-folder-back"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if parent.is_some() {
@@ -308,7 +316,7 @@ impl gpui_kit::Render for DocumentBrowser {
                 } else {
                     entry.name.clone()
                 };
-                Button::new(format!("document-entry:{path}"))
+                touch_button(format!("document-entry:{path}"))
                     .ghost()
                     .w_full()
                     .child(div().w_full().truncate().text_left().child(name))
@@ -327,7 +335,7 @@ impl gpui_kit::Render for DocumentBrowser {
                 .font_semibold()
                 .child(self.locale.text("fuzukue-client-choose-toryo"));
             let listing = listing.children(self.roots.iter().enumerate().map(|(index, root)| {
-                Button::new(format!("document-toryo:{}", root.toryo_id))
+                touch_button(format!("document-toryo:{}", root.toryo_id))
                     .ghost()
                     .w_full()
                     .child(
@@ -358,8 +366,8 @@ impl gpui_kit::Render for DocumentBrowser {
             let index = *index;
             (self.roots[index].root_id == ENVIRONMENT_DOCUMENT_ROOT).then(|| {
                 h_flex().gap_2()
-                    .child(div().flex_1().child(Input::new(&self.path_input).id("environment-path")))
-                    .child(Button::new("open-environment-path").small()
+                    .child(div().flex_1().child(Input::new(&self.path_input).h(crate::sizes::CONTROL_HEIGHT).id("environment-path")))
+                    .child(touch_button("open-environment-path")
                         .label(self.locale.text("fuzukue-client-open-path"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let path = this.path_input.read(cx).value().to_string();
@@ -386,8 +394,7 @@ impl gpui_kit::Render for DocumentBrowser {
                     .gap_2()
                     .when(self.error.is_some() || (folder.is_none() && self.roots.is_empty() && self.pending.is_none()), |row| {
                         row.child(
-                            Button::new("document-browser-retry")
-                                .small()
+                            touch_button("document-browser-retry")
                                 .label(self.locale.text("fuzukue-client-refresh"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.load_document_folder(folder.clone(), window, cx);
@@ -399,7 +406,7 @@ impl gpui_kit::Render for DocumentBrowser {
                         && self.folder.as_ref().is_some_and(|(index, path)| {
                             self.roots[*index].root_id != ENVIRONMENT_DOCUMENT_ROOT || is_environment_path(path)
                         }), |row| row.child(
-                        Button::new("confirm-reference-folder").primary().small()
+                        touch_button("confirm-reference-folder").primary()
                             .label(self.locale.text("fuzukue-client-add-folder"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let (Some((index, path)), Some(select)) = (this.folder.clone(), this.select_folder.take()) {
@@ -411,9 +418,8 @@ impl gpui_kit::Render for DocumentBrowser {
                                 }
                             }))))
                     .child(
-                        Button::new("document-browser-cancel")
+                        touch_button("document-browser-cancel")
                             .ghost()
-                            .small()
                             .label(self.locale.text("fuzukue-client-folder-cancel"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.select = None;

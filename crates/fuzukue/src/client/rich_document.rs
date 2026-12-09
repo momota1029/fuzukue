@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 pub(super) mod diagram;
 mod figures;
 mod reader;
@@ -19,9 +21,9 @@ use fuzukue_rich_document::{Document, Element, Part};
 use gpui_kit::{
     base::{text::TextView, Disableable as _, Selectable as _, StyledExt as _},
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         input::{InputEvent, Textarea, TextareaState},
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _,
     },
     div,
     prelude::*,
@@ -645,10 +647,9 @@ impl Viewer {
                     body =
                         body.child(
                             div().flex().child(
-                                Button::new(format!("origin-{key}"))
+                                touch_button(format!("origin-{key}"))
                                     .label(format!("{} · {origin}", self.locale().text("editor-original")))
                                     .outline()
-                                    .small()
                                     .compact()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_origin(&origin, window, cx)
@@ -659,10 +660,9 @@ impl Viewer {
                 if let Some(id) = id.filter(|_| !self.reading_only()) {
                     body = body.child(
                         div().flex().justify_end().child(
-                            Button::new(format!("edit-{id}"))
+                            touch_button(format!("edit-{id}"))
                                 .label(self.locale().text("editor-edit-block"))
                                 .ghost()
-                                .small()
                                 .compact()
                                 .text_color(theme.muted_foreground)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -681,13 +681,12 @@ impl Viewer {
                         .get(&tabs_id)
                         .and_then(|id| tabs.iter().find(|tab| tab.id() == Some(id)))
                         .unwrap_or(&tabs[0]);
-                    let mut buttons = div().flex().flex_wrap().gap_1();
+                    let mut buttons = div().flex().flex_wrap().gap(crate::sizes::TARGET_GAP);
                     for tab in tabs {
                         let tab_id = tab.id().unwrap().to_owned();
                         let container_id = tabs_id.clone();
-                        let button = Button::new(format!("tab-{tab_id}"))
+                        let button = touch_button(format!("tab-{tab_id}"))
                             .label(attr(tab, "label").unwrap().to_owned())
-                            .small()
                             .selected(tab.id() == active.id())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tabs.insert(container_id.clone(), tab_id.clone());
@@ -822,12 +821,11 @@ impl Viewer {
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .gap(crate::sizes::TARGET_GAP)
                     .child(
-                        Button::new("materials-toggle")
+                        touch_button("materials-toggle")
                             .label(if collapsed { self.locale().text("editor-expand") } else { self.locale().text("editor-collapse") })
                             .ghost()
-                            .small()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.collapsed = !this.collapsed;
                                 cx.notify();
@@ -835,10 +833,9 @@ impl Viewer {
                     )
                     .when(wide, |row| {
                         row.child(
-                            Button::new("materials-swap")
+                            touch_button("materials-swap")
                                 .label(self.locale().text("editor-swap-sides"))
                                 .outline()
-                                .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.swapped = !this.swapped;
                                     cx.notify();
@@ -1020,10 +1017,9 @@ impl Render for Viewer {
                         self.return_point.is_some() && self.origin.is_none(),
                         |row| {
                             row.child(
-                                Button::new("rich-back")
+                                touch_button("rich-back")
                                     .label(self.locale().text("editor-back-to-reference"))
                                     .outline()
-                                    .small()
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.back(window, cx)),
                                     ),
@@ -1032,14 +1028,13 @@ impl Render for Viewer {
                     )
                     .when(self.origin.is_some() || self.origin_task.is_some(), |row| {
                         row.child(
-                            Button::new("close-original")
+                            touch_button("close-original")
                                 .label(self.locale().text(if reader.is_some() {
                                     "editor-back-to-reference"
                                 } else {
                                     "editor-close-original"
                                 }))
                                 .outline()
-                                .small()
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.close_origin(window, cx)
@@ -1169,7 +1164,7 @@ impl Render for Viewer {
                             .flex()
                             .gap_2()
                             .child(
-                                Button::new("save-rich-block")
+                                touch_button("save-rich-block")
                                     .label(self.locale().text(if self.saving() {
                                         "fuzukue-client-document-saving"
                                     } else {
@@ -1180,7 +1175,7 @@ impl Render for Viewer {
                                     .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
                             )
                             .child(
-                                Button::new("cancel-rich-edit")
+                                touch_button("cancel-rich-edit")
                                     .label(self.locale().text("fuzukue-client-folder-cancel"))
                                     .disabled(self.saving())
                                     .ghost()

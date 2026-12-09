@@ -1,10 +1,12 @@
+use crate::sizes::touch_button;
+
 use fuzukue_i18n::{FluentArgs, Locale};
 use fuzukue_server_protocol::WorkActivity;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     component::{
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+        button::ButtonVariants as _,
+        h_flex, v_flex, ActiveTheme as _,
     },
     div, list,
     prelude::*,
@@ -91,7 +93,7 @@ fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<V
 
 #[derive(Clone)]
 pub(super) enum WorkSelection {
-    Jobs(Vec<String>),
+    Jobs { ids: Vec<String>, todo_spec: Option<String> },
     Desk,
     Result(String),
 }
@@ -119,9 +121,8 @@ impl Client {
             .border_color(theme.border)
             .when(self.work_selection.is_some(), |header| {
                 header.child(
-                    Button::new("work-back")
+                    touch_button("work-back")
                         .ghost()
-                        .small()
                         .icon(gpui_kit::component::IconName::ArrowLeft)
                         .tooltip(self.locale.text("fuzukue-client-progress"))
                         .accessibility_label(self.locale.text("fuzukue-client-progress"))
@@ -137,10 +138,9 @@ impl Client {
                     .child(self.locale.text("fuzukue-client-progress")),
             )
             .child(
-                Button::new("work-close")
+                touch_button("work-close")
                     .ghost()
-                    .small()
-                    .label("×")
+                    .icon(gpui_kit::component::IconName::Close)
                     .accessibility_label(self.locale.text("fuzukue-client-close"))
                     .on_click(cx.listener(|this, _, _, cx| this.select_right_area(None, cx))),
             );
@@ -153,19 +153,33 @@ impl Client {
             .overflow_y_scrollbar().id("work-scroll");
         let transcript = self.transcript.as_ref();
         let body = match &self.work_selection {
-            Some(WorkSelection::Jobs(ids)) => body.children(ids.iter().map(|id| {
-                let progress = self.job_progress(id);
-                v_flex()
-                    .gap_2()
-                    .child(self.progress_card(
-                        None,
-                        self.job_instruction(id),
-                        "fuzukue-client-job",
-                        progress,
-                        cx,
-                    ))
-                    .children(progress.map(|progress| self.job_detail(progress)))
-            })),
+            Some(WorkSelection::Jobs { ids, todo_spec }) => body
+                .children(todo_spec.as_ref().map(|spec| {
+                    div()
+                        .id("work-todo-spec")
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_sm()
+                        .line_height(relative(1.5))
+                        .child(spec.clone())
+                }))
+                .children(ids.iter().map(|id| {
+                    let progress = self.job_progress(id);
+                    let model = self.work_jobs().iter()
+                        .find(|job| job["id"].as_str() == Some(id.as_str()))
+                        .and_then(|job| job["model"].as_str())
+                        .or_else(|| progress.and_then(|p| p.model.as_deref()));
+                    v_flex()
+                        .gap_2()
+                        .child(self.progress_card(
+                            None,
+                            model.unwrap_or(id),
+                            "fuzukue-client-job",
+                            progress,
+                            cx,
+                        ))
+                        .children(progress.map(|progress| self.job_detail(progress)))
+                })),
             Some(WorkSelection::Desk) => {
                 body.children(transcript.map(|t| self.job_detail(&t.desk_progress)))
             }
@@ -245,11 +259,13 @@ impl Client {
         } else {
             "fuzukue-client-todo"
         };
+        let title = todo["text"].as_str().unwrap_or("");
+        let spec = todo["spec"].as_str().filter(|spec| !spec.trim().is_empty()).unwrap_or(title);
         v_flex()
             .id(format!("todo-card-{index}"))
             .px_3()
             .pt_2()
-            .child(self.work_item(todo["text"].as_str().unwrap_or(""), label, linked, format!("todo-detail-{index}"), cx))
+            .child(self.work_item(title, Some(spec), label, linked, format!("todo-detail-{index}"), cx))
     }
 
     fn work_overview_header(&self, cx: &Context<Self>) -> Div {
@@ -307,10 +323,18 @@ impl Client {
             Some("cancelling") => "fuzukue-client-job-cancelling",
             _ => "fuzukue-client-doing",
         };
-        self.work_item(title, label, &[index], format!("job-detail-{index}"), cx).id(format!("work-item-{index}"))
+        self.work_item(title, None, label, &[index], format!("job-detail-{index}"), cx).id(format!("work-item-{index}"))
     }
 
-    fn work_item(&self, title: &str, label: &str, jobs: &[usize], button: String, cx: &Context<Self>) -> Div {
+    fn work_item(
+        &self,
+        title: &str,
+        todo_spec: Option<&str>,
+        label: &str,
+        jobs: &[usize],
+        button: String,
+        cx: &Context<Self>,
+    ) -> Div {
         let theme = cx.theme();
         let mut ids = Vec::new();
         let mut models = Vec::new();
@@ -340,7 +364,10 @@ impl Client {
             }
         }
         let label = if pending { "fuzukue-client-approval-needed" } else { label };
+        let has_jobs = !ids.is_empty();
+        let selection = WorkSelection::Jobs { ids, todo_spec: todo_spec.map(str::to_owned) };
         h_flex()
+            .items_start()
             .w_full()
             .min_w_0()
             .gap_2()
@@ -356,7 +383,7 @@ impl Client {
             )
             .child(
                 v_flex().flex_1().min_w_0()
-                    .child(div().truncate().text_sm().child(title.to_owned()))
+                    .child(div().whitespace_normal().text_sm().line_height(relative(1.5)).child(title.to_owned()))
                     .when(!models.is_empty(), |text| {
                         text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
                             .child(models.join(" · ")))
@@ -381,12 +408,12 @@ impl Client {
                             .child(label))
                     }),
             )
-            .when(!ids.is_empty(), |row| row.child(
-                Button::new(button)
-                    .ghost().xsmall().flex_none()
+            .when(has_jobs, |row| row.child(
+                touch_button(button)
+                    .ghost().flex_none()
                     .label(self.locale.text("fuzukue-client-details"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.work_selection = Some(WorkSelection::Jobs(ids.clone()));
+                        this.work_selection = Some(selection.clone());
                         cx.notify();
                     })),
             ))
@@ -409,8 +436,7 @@ impl Client {
                         .gap_2()
                         .when(page > 0, |row| {
                             row.child(
-                                Button::new("work-items-newer")
-                                    .small()
+                                touch_button("work-items-newer")
                                     .label(self.locale.text("fuzukue-client-newer"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.work_items_page = page - 1;
@@ -420,8 +446,7 @@ impl Client {
                         })
                         .when(range.start > 0, |row| {
                             row.child(
-                                Button::new("work-items-older")
-                                    .small()
+                                touch_button("work-items-older")
                                     .label(self.locale.text("fuzukue-client-older"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.work_items_page = page + 1;
@@ -435,16 +460,6 @@ impl Client {
 
     fn job_progress(&self, id: &str) -> Option<&JobProgress> {
         self.transcript.as_ref()?.job_progress.get(id)
-    }
-
-    fn job_instruction<'a>(&'a self, id: &'a str) -> &'a str {
-        self.open_work["jobs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|job| job["id"].as_str() == Some(id))
-            .and_then(|job| job["text"].as_str())
-            .unwrap_or(id)
     }
 
     fn progress_card(
@@ -533,9 +548,8 @@ impl Client {
                     }))
             }));
         card.children(selection.map(|selection| {
-            Button::new("desk-detail")
+            touch_button("desk-detail")
                 .ghost()
-                .xsmall()
                 .label(self.locale.text("fuzukue-client-work-details"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.work_selection = Some(selection.clone());

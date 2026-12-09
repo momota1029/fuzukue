@@ -1,12 +1,14 @@
+use crate::sizes::touch_button;
+
 use super::{accent, attr, column, raw, Region, Viewer};
 use fuzukue_rich_document::{chat::Diagram, Element, Part};
 use gpui_kit::{
     base::{Selectable as _, StyledExt as _},
     canvas,
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         scroll::ScrollableElement as _,
-        ActiveTheme as _, Sizable as _,
+        ActiveTheme as _,
     },
     div, point,
     prelude::*,
@@ -177,10 +179,9 @@ impl Viewer {
                 if self.reading_only() {
                     if let Some(id) = id {
                         return marker.child(
-                            Button::new(format!("diagram-highlight-{id}"))
+                            touch_button(format!("diagram-highlight-{id}"))
                                 .accessibility_label(label.clone())
                                 .label(if active { format!("✓ {label}") } else { label })
-                                .small()
                                 .ghost()
                                 .size_full()
                                 .selected(active)
@@ -259,7 +260,7 @@ impl Viewer {
                 .flex_wrap()
                 .justify_between()
                 .items_center()
-                .gap_1()
+                .gap(crate::sizes::TARGET_GAP)
                 .px_2()
                 .py_1()
                 .rounded_md()
@@ -275,10 +276,9 @@ impl Viewer {
             if let Some(source) = attr(edge, "source") {
                 let source = source.to_owned();
                 row.child(
-                    Button::new(format!("edge-{id}"))
+                    touch_button(format!("edge-{id}"))
                         .label(self.locale().text("editor-source"))
                         .ghost()
-                        .small()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.jump(&source, Some(key), window, cx)
                         })),

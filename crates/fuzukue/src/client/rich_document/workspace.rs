@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use std::{
     ffi::OsString,
     fs,
@@ -13,7 +15,6 @@ use gpui_kit::{
     component::{
         h_flex,
         input::{Editor, EditorState, InputEvent},
-        Sizable as _,
     },
     relative, Task,
 };
@@ -461,7 +462,7 @@ impl Viewer {
         };
         h_flex()
             .id("document-toolbar")
-            .h(px(44.))
+            .h(crate::sizes::CONTROL_HEIGHT)
             .flex_none()
             .justify_end()
             .gap_2()
@@ -471,12 +472,12 @@ impl Viewer {
             .child(
                 h_flex()
                     .flex_none()
-                    .gap_1()
+                    .gap(crate::sizes::TARGET_GAP)
                     .when(
                         self.edit.is_none() && (self.source_is_dirty(cx) || self.saving()),
                         |row| {
                             row.child(
-                                Button::new("save-document-source")
+                                touch_button("save-document-source")
                                     .label(workspace.locale.text(if self.saving() {
                                         "fuzukue-client-document-saving"
                                     } else {
@@ -484,7 +485,6 @@ impl Viewer {
                                     }))
                                     .disabled(self.saving() || self.rename_pending)
                                     .primary()
-                                    .small()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_source(window, cx)
                                     })),
@@ -495,10 +495,9 @@ impl Viewer {
                         (workspace.format != Format::Source || !source) && self.is_editable_text(),
                         |row| {
                             row.child(
-                                Button::new("toggle-document-source")
+                                touch_button("toggle-document-source")
                                     .label("⟨/⟩")
                                     .ghost()
-                                    .small()
                                     .selected(source)
                                     .disabled(self.saving())
                                     .tooltip(source_label)
@@ -510,10 +509,9 @@ impl Viewer {
                         },
                     )
                     .child(
-                        Button::new("toggle-document-reference")
+                        touch_button("toggle-document-reference")
                             .label(workspace.locale.text("fuzukue-client-show-reference"))
                             .ghost()
-                            .small()
                             .selected(workspace.settings.reference_open)
                             .on_click(
                                 cx.listener(|this, _, window, cx| {
@@ -617,7 +615,7 @@ impl Viewer {
                 .bg(theme.muted)
                 .child(
                     h_flex()
-                        .h(px(44.))
+                        .h(crate::sizes::CONTROL_HEIGHT)
                         .flex_none()
                         .justify_between()
                         .gap_2()
@@ -627,10 +625,9 @@ impl Viewer {
                         .border_color(theme.border)
                         .child(div().min_w_0().truncate().font_semibold().child(name))
                         .child(
-                            Button::new("pick-document-reference")
+                            touch_button("pick-document-reference")
                                 .label(workspace.locale.text("fuzukue-client-pick-reference"))
                                 .ghost()
-                                .small()
                                 .flex_none()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.pick_reference(window, cx)

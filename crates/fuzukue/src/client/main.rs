@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use crate::sizes::touch_button;
+
 #[path = "../chat_ui.rs"]
 mod chat_ui;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -32,6 +34,7 @@ mod memo;
 mod replay;
 mod rich_document;
 mod sidebar;
+mod sizes;
 mod tabs;
 mod tab_inactivity;
 mod transcript;
@@ -62,7 +65,7 @@ use gpui_kit::{
         h_flex,
         input::TextareaState,
         menu::{DropdownMenu as _, PopupMenuItem},
-        v_flex, ActiveTheme as _, IconName, Sizable as _,
+        v_flex, ActiveTheme as _, IconName,
     },
     div,
     prelude::*,
@@ -71,7 +74,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    chat_ui::{composer_textarea, composing, style_user_bubble},
+    chat_ui::{composing, style_user_bubble},
     document_paths::DocumentPaths,
     tabs::{CloseRequest, Tab},
     transcript::{Role, Transcript},
@@ -818,10 +821,9 @@ impl Client {
         match prompt.pending.kind {
             PromptKind::Question => {
                 let prompt_id = prompt.pending.id.clone();
-                vec![Button::new(format!("worker-answer-{index}"))
+                vec![touch_button(format!("worker-answer-{index}"))
                     .label(self.locale.text("chat-answer"))
                     .ghost()
-                    .xsmall()
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let Some(thread) = this.selected.as_ref() else { return };
@@ -838,10 +840,9 @@ impl Client {
                 .map(|(label, approved)| {
                     let thread = thread.clone();
                     let prompt_id = prompt.pending.id.clone();
-                    Button::new(format!("worker-{label}-{index}"))
+                    touch_button(format!("worker-{label}-{index}"))
                         .label(self.locale.text(if approved { "chat-approve" } else { "chat-decline" }))
                         .ghost()
-                        .xsmall()
                         .disabled(disabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.approve_prompt(thread.clone(), prompt_id.clone(), approved, window, cx)
@@ -980,10 +981,9 @@ impl Client {
         let locale = self.locale.clone();
         let id = id.to_owned();
         let view = cx.weak_entity();
-        Some(Button::new("permission-mode")
+        Some(touch_button("permission-mode")
             .label(permission_label(&locale, current))
             .outline()
-            .small()
             .w_full()
             .justify_start()
             .icon(IconName::ChevronDown)
@@ -992,7 +992,9 @@ impl Client {
                 for mode in PermissionMode::LEVELS {
                     let view = view.clone();
                     let id = id.clone();
-                    menu = menu.item(PopupMenuItem::new(permission_label(&locale, mode))
+                    menu = menu.item(PopupMenuItem::element(move |_, _| {
+                        h_flex().min_h(sizes::ROW_HEIGHT).child(permission_label(&locale, mode))
+                    })
                         .checked(mode == current)
                         .on_click(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
@@ -1043,12 +1045,11 @@ impl Client {
                         .and_then(|transcript| transcript.document_edits.get(&index))
                         .map(|reference| self.proposal_controls(index, reference, cx)))
                     .child(h_flex().gap_2()
-                        .child(Button::new(format!("copy-reply-{index}"))
+                        .child(touch_button(format!("copy-reply-{index}"))
                             .icon(gpui_kit::component::Icon::default().data(include_bytes!("../../assets/icons/copy.svg")))
                             .tooltip(self.locale.text("chat-copy-message"))
                             .accessibility_label(self.locale.text("chat-copy-message"))
                             .ghost()
-                            .xsmall()
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
                             })))
@@ -1064,13 +1065,13 @@ impl Client {
                     .and_then(|transcript| transcript.document_candidates.get(&index))
                 {
                     div().text_sm().text_color(muted).child(
-                        v_flex().items_start().gap_1()
+                        v_flex().items_start().gap(crate::sizes::TARGET_GAP)
                             .child(self.locale.text("fuzukue-client-created-documents"))
                             .children(creation.documents.iter().map(|document| {
                                 let id = document.id.clone();
-                                Button::new(format!("created-document-{index}-{id}"))
+                                touch_button(format!("created-document-{index}-{id}"))
                                     .label(document.locator.relative_path.clone())
-                                    .ghost().small()
+                                    .ghost()
                                     .disabled(self.tab_busy)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_document_id(id.clone(), window, cx);
@@ -1085,10 +1086,9 @@ impl Client {
                         (self.selected.clone(), line.result_id.clone())
                     {
                         row = row.child(
-                            Button::new(format!("result-{index}"))
+                            touch_button(format!("result-{index}"))
                                 .label(self.locale.text("chat-get-result"))
                                 .ghost()
-                                .xsmall()
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.get_result(
@@ -1114,6 +1114,7 @@ impl Client {
 
     fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let send_tint = theme.button_primary.opacity(0.22);
         let background = theme.background;
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -1179,18 +1180,16 @@ impl Client {
                         .pb_2()
                         .when(approval, |row| {
                             row.child(
-                                Button::new("approve")
+                                touch_button("approve")
                                     .label(self.locale.text("chat-approve"))
-                                    .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.decide(true, window, cx)
                                     })),
                             )
                             .child(
-                                Button::new("decline")
+                                touch_button("decline")
                                     .label(self.locale.text("chat-decline"))
-                                    .small()
                                     .disabled(!enabled)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.decide(false, window, cx)
@@ -1214,6 +1213,11 @@ impl Client {
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
                 let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
+                let send_disabled = if stopping {
+                    self.stream_error.is_some() || draft.action_pending
+                } else {
+                    !enabled
+                };
                 let label = if stopping {
                     self.locale.text("chat-stop-reply")
                 } else if sending {
@@ -1239,10 +1243,9 @@ impl Client {
                                 .text_color(muted)
                                 .child(self.locale.text("chat-answering-worker"))
                                 .child(
-                                    Button::new("leave-worker-answer")
+                                    touch_button("leave-worker-answer")
                                         .label(self.locale.text("chat-back-to-chat"))
                                         .ghost()
-                                        .xsmall()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(thread) = &this.selected {
                                                 this.drafts
@@ -1259,20 +1262,21 @@ impl Client {
                     .child(
                         h_flex()
                             .items_end()
-                            .gap_3()
+                            .gap(sizes::TARGET_GAP)
                             .rounded_lg()
                             .border_1()
                             .border_color(border)
-                            .p_2()
-                            .pl_3()
-                            .child(Button::new("attach")
-                                .icon(IconName::Plus).ghost().small()
+                            .p(sizes::TARGET_GAP)
+                            .child(touch_button("attach")
+                                .icon(IconName::Plus).outline()
                                 .tooltip(self.locale.text("fuzukue-client-attach"))
                                 .accessibility_label(self.locale.text("fuzukue-client-attach"))
                                 .disabled(sending || files.len() >= fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS)
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))))
                             .child(
-                                div()
+                                v_flex()
+                                    .min_h(sizes::CONTROL_HEIGHT)
+                                    .justify_center()
                                     .flex_1()
                                     .min_w_0()
                                     .capture_action(cx.listener(
@@ -1285,22 +1289,26 @@ impl Client {
                                             }
                                         },
                                     ))
-                                    .child(composer_textarea(&draft.input, self.locale.text("chat-write-a-message").to_string()).text_base().line_height(relative(1.5)).on_paste({
-                                        let client = cx.weak_entity();
-                                        move |item, _, cx| client.update(cx, |this, cx| {
-                                            this.paste_files(item, cx)
-                                        }).unwrap_or(false)
-                                    })),
+                                    .child(
+                                        sizes::touch_textarea(
+                                            &draft.input, self.locale.text("chat-write-a-message"),
+                                        )
+                                            .on_paste({
+                                                let client = cx.weak_entity();
+                                                move |item, _, cx| client.update(cx, |this, cx| {
+                                                    this.paste_files(item, cx)
+                                                }).unwrap_or(false)
+                                            }),
+                                    ),
                             )
                             .child(
-                                Button::new("send")
+                                touch_button("send")
                                     .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
                                     .tooltip(label)
                                     .accessibility_label(label)
                                     .primary()
-                                    .w(px(44.))
-                                    .h(px(44.))
-                                    .disabled(if stopping { self.stream_error.is_some() || draft.action_pending } else { !enabled })
+                                    .disabled(send_disabled)
+                                    .when(send_disabled, |button| button.bg(send_tint))
                                     .on_click(
                                         cx.listener(move |this, _, window, cx| {
                                             if stopping { this.cancel(window, cx) } else { this.send(window, cx) }
@@ -1336,7 +1344,7 @@ impl Render for Client {
                     this.queue_paths(thread, paths.paths().to_vec(), cx);
                 }
             }))
-            .child(self.title_bar(cx))
+            .child(self.title_bar(window, cx))
             .children(self.main_menu_bar(cx))
             .child(h_flex().flex_1().min_h_0().w_full()
             .child(self.sidebar(cx))

@@ -146,11 +146,12 @@ impl Store {
         )";
         let mut todos = conn.prepare(&format!("{visible_todos}
             SELECT todo.id,todo.text,
-                CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state
+                CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state, todo.spec
             FROM visible_todos visible JOIN thread_todos todo ON todo.id = visible.id
             ORDER BY (display_state = 'doing') DESC, todo.id"))?;
         let todo_rows = todos.query_map([thread], |r| Ok(serde_json::json!({
-            "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
+            "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?,
+            "spec":r.get::<_,String>(3)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut jobs = conn.prepare(&format!(
             "{visible_todos}, visible_jobs AS (
@@ -325,6 +326,7 @@ mod tests {
         let manual = db.todo_add(&thread, "Manual work")?;
         assert!(db.todo_state(&thread, manual, "doing", None).is_err());
         let linked = db.todo_add(&thread, "Delegated")?;
+        db.todo_spec(&thread, linked, "参考資料と照合する。", false)?;
         let related = db.todo_add(&thread, "Related")?;
         let (job_id, _) = db.delegate_with_start(
             &thread, "project",
@@ -348,6 +350,7 @@ mod tests {
         let ids = work["todos"].as_array().unwrap().iter()
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids, [linked, related, first, manual]);
+        assert_eq!(work["todos"][0]["spec"], "参考資料と照合する。");
         Ok(())
     }
 

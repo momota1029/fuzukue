@@ -1,10 +1,12 @@
+use crate::sizes::touch_button;
+
 use std::sync::Arc;
 
 use fuzukue_rich_document::Element;
 use gpui_kit::{
     Context, Div, ObjectFit, RenderImage, Role, Task, Window,
     base::{Selectable as _, StyledExt as _},
-    component::{ActiveTheme as _, Sizable as _, button::Button},
+    component::{ActiveTheme as _},
     div, img,
     prelude::*,
     px,
@@ -86,13 +88,12 @@ impl Viewer {
                     image.w_full().h(px(f32::from(height)))
                 };
                 figure = figure.child(frame.child(image)).child(
-                    Button::new(("reader-figure-zoom", key))
+                    touch_button(("reader-figure-zoom", key))
                         .label(self.locale().text(if zoomed {
                             "editor-reader-figure-fit"
                         } else {
                             "editor-reader-figure-expand"
                         }))
-                        .small()
                         .outline()
                         .selected(zoomed)
                         .on_click(cx.listener(move |this, _, _, cx| {

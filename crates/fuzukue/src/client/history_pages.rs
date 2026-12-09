@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
@@ -7,8 +9,7 @@ use fuzukue_server_protocol::{
 use gpui_kit::{
     base::Disableable as _,
     component::{
-        button::{Button, ButtonVariants as _},
-        Sizable as _,
+        button::ButtonVariants as _,
     },
     prelude::*,
     px, AnyElement, Context, FollowMode, Window,
@@ -302,9 +303,8 @@ impl Client {
         } else {
             "fuzukue-client-load-older-history"
         };
-        let mut button = Button::new("load-older-history")
+        let mut button = touch_button("load-older-history")
             .ghost()
-            .xsmall()
             .label(self.locale.text(key))
             .disabled(loading)
             .on_click(cx.listener(|this, _, _, cx| this.load_older_history(false, cx)));

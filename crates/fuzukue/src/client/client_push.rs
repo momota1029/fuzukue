@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_server_protocol::{
@@ -8,8 +10,8 @@ use fuzukue_server_protocol::{
 use gpui_kit::{
     base::StyledExt as _,
     component::{
-        button::{Button, ButtonVariants as _},
-        h_flex, v_flex, ActiveTheme as _, Sizable as _,
+        button::ButtonVariants as _,
+        h_flex, v_flex, ActiveTheme as _,
     },
     div,
     prelude::*,
@@ -222,8 +224,7 @@ impl Client {
             .gap_2()
             .when(!panel.busy, |row| {
                 row.child(
-                    Button::new("client-update-dismiss")
-                        .small()
+                    touch_button("client-update-dismiss")
                         .label(self.locale.text("fuzukue-client-update-dismiss"))
                         .on_click(cx.listener(|client, _, _, cx| {
                             client.client_update.dismiss();
@@ -233,8 +234,7 @@ impl Client {
             })
             .when(apply, |row| {
                 row.child(
-                    Button::new("client-update-apply")
-                        .small()
+                    touch_button("client-update-apply")
                         .primary()
                         .label(self.locale.text("fuzukue-client-update-apply"))
                         .on_click(cx.listener(|client, _, window, cx| {

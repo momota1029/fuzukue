@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use gpui_kit::component::scroll::ScrollableElement as _;
 use std::time::{Duration, Instant};
 
@@ -8,9 +10,9 @@ use gpui_kit::{
     assets::IconName,
     base::{Button as BaseButton, Disableable as _, Selectable as _, StyledExt as _},
     component::{
-        button::{Button, ButtonVariants as _},
+        button::ButtonVariants as _,
         h_flex,
-        v_flex, ActiveTheme as _, Sizable as _,
+        v_flex, ActiveTheme as _,
     },
     div,
     prelude::*,
@@ -38,7 +40,7 @@ impl Client {
             .border_l_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .gap_1()
+            .gap(crate::sizes::TARGET_GAP)
             .p_1()
             .children(
                 [
@@ -81,9 +83,8 @@ impl Client {
                 .into_iter()
                 .map(|(area, id, icon, svg, key)| {
                     let label = self.locale.text(key);
-                    Button::new(id)
+                    touch_button(id)
                         .ghost()
-                        .small()
                         .icon(gpui_kit::component::Icon::new(icon).data(svg))
                         .selected(self.right_area == Some(area))
                         .tooltip(label)
@@ -203,10 +204,10 @@ impl Client {
             .gap_2()
             .p_3()
             .child(div().font_semibold().child(locale.text("fuzukue-client-references")))
-            .child(h_flex().justify_between().gap_1()
+            .child(h_flex().justify_between().gap(crate::sizes::TARGET_GAP)
                 .child(div().text_xs().text_color(muted).child(locale.text("fuzukue-client-reference-folders")))
-                .child(Button::new("reference-add-folder")
-                    .ghost().small()
+                .child(touch_button("reference-add-folder")
+                    .ghost()
                     .label(locale.text("fuzukue-client-add-folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_reference_folder(window, cx)))))
             .children(
@@ -220,9 +221,8 @@ impl Client {
                         } else {
                             format!("{} / {}", folder.toryo_id, folder.path)
                         };
-                        Button::new(format!("reference-folder-{index}"))
+                        touch_button(format!("reference-folder-{index}"))
                             .ghost()
-                            .small()
                             .justify_start()
                             .label(name)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -247,12 +247,13 @@ impl Client {
             .children(groups.into_iter().map(|(root, documents)| {
                 let location = format!("{} · {}", root.name, root.toryo_id);
                 v_flex()
-                    .gap_1()
+                    .gap(crate::sizes::TARGET_GAP)
                     .child(div().min_w_0().truncate().text_sm().child(location.clone()))
                     .children(documents.into_iter().map(|document| {
                         let id = document.id.clone();
                         let path = document.locator.relative_path.clone();
                         BaseButton::new(format!("reference-{id}"))
+                            .min_h(crate::sizes::ROW_HEIGHT)
                             .w_full()
                             .px_2()
                             .py_1()

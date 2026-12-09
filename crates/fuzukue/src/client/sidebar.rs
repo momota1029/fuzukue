@@ -1,3 +1,5 @@
+use crate::sizes::touch_button;
+
 use gpui_kit::component::scroll::ScrollableElement as _;
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{DocumentSummary, EditorTab, EditorTabTarget, Memo, Request, Response};
@@ -12,7 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
+    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
 };
 
 use super::{
@@ -27,7 +29,6 @@ const FILE: &[u8] = include_bytes!("../../assets/icons/file-pen-line.svg");
 const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
 const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
-const TOUCH_SIZE: f32 = 44.;
 
 pub(super) struct Search {
     pub(super) visible: bool,
@@ -95,7 +96,7 @@ fn icon_button(
     ring: gpui_kit::Hsla,
 ) -> BaseButton {
     BaseButton::new(id)
-        .size(px(TOUCH_SIZE))
+        .size(crate::sizes::TOUCH_TARGET)
         .flex_none()
         .text_color(foreground.opacity(0.8))
         .hover(move |style| style.text_color(foreground))
@@ -103,14 +104,14 @@ fn icon_button(
         .border_1()
         .border_color(gpui_kit::transparent_black())
         .focus_visible(move |style| style.opacity(1.).text_color(foreground).border_color(ring))
-        .child(icon(data).with_size(px(20.)))
+        .child(icon(data).with_size(crate::sizes::ICON_SIZE))
         .accessibility_label(name.to_owned())
 }
 
 fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
-    Button::new(id)
+    touch_button(id)
         .ghost()
-        .h(px(TOUCH_SIZE))
+        .h(crate::sizes::CONTROL_HEIGHT)
         .w_full()
         .justify_start()
         .label(label)
@@ -247,12 +248,11 @@ impl Client {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&search.input).aria_label(name)),
+                                .child(Input::new(&search.input).h(crate::sizes::CONTROL_HEIGHT).aria_label(name)),
                         )
                         .child(
-                            Button::new("open-document")
+                            touch_button("open-document")
                                 .label(self.locale.text("fuzukue-client-open-file"))
-                                .small()
                                 .disabled(!self.tabs_available())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.pick_document(window, cx)
@@ -268,7 +268,7 @@ impl Client {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scrollbar().id("sidebar-search-results")
-                        .gap_1()
+                        .gap(crate::sizes::TARGET_GAP)
                         .children(results.into_iter().map(|result| {
                             let target = result.target;
                             let id = match &target {
@@ -286,7 +286,7 @@ impl Client {
                                 || result.title.clone(),
                                 |path| format!("{}, {path}", result.title),
                             );
-                            Button::new(id)
+                            touch_button(id)
                                 .ghost()
                                 .w_full()
                                 .flex_none()
@@ -327,9 +327,11 @@ impl Client {
             .child(
                 v_flex()
                     .id("open-tabs")
+                    .gap(crate::sizes::TARGET_GAP)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar().id("open-tabs")
+                    .gap(crate::sizes::TARGET_GAP)
                     .children(
                         [true, false].into_iter().flat_map(|pinned| {
                             self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
@@ -373,9 +375,6 @@ impl Client {
                 }))
         } else {
             icon_button(format!("close-tab-{index}"), &close_name, CLOSE, foreground, ring)
-                .when(!active, |button| {
-                    button.opacity(0.).group_hover("sidebar-tab", |style| style.opacity(1.))
-                })
                 .disabled(!can_close)
                 .on_click(cx.listener({
                     let opening = opening.clone();
@@ -402,6 +401,7 @@ impl Client {
                 let close_view = view.clone();
                 v_flex()
                     .min_w(px(168.))
+                    .gap(crate::sizes::TARGET_GAP)
                     .child(
                         tab_menu_item("tab-menu-rename", locale.text("fuzukue-client-rename"), &rename_name)
                             .disabled(!available)
@@ -439,20 +439,19 @@ impl Client {
             });
         let transparent = gpui_kit::transparent_black();
         h_flex()
-            .group("sidebar-tab")
+            .gap(crate::sizes::TARGET_GAP)
             .w_full()
             .flex_none()
             .when(active, |row| row.bg(selected))
             .when(!active, |row| row.hover(move |style| style.bg(hover)))
             .child(
-                Button::new(format!("tab-{index}"))
+                touch_button(format!("tab-{index}"))
                     .custom(ButtonCustomVariant::new(cx)
                         .color(transparent)
                         .foreground(foreground)
                         .hover(transparent)
                         .active(transparent))
-                    .small()
-                    .h(px(TOUCH_SIZE))
+                    .h(crate::sizes::ROW_HEIGHT)
                     .min_w_0()
                     .flex_1()
                     .accessibility_label(label.clone())
@@ -464,12 +463,15 @@ impl Client {
                             .gap_2()
                             .child(
                                 icon(icon_for(&target))
-                                    .with_size(px(20.))
+                                    .with_size(crate::sizes::ICON_SIZE)
                                     .flex_none()
                                     .text_color(foreground.opacity(0.7)),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(relative(1.5))
                                     .truncate()
                                     .text_left()
                                     .child(label),
@@ -536,20 +538,20 @@ impl Client {
                 .close_button(false)
                 .on_ok(|_, _, _| false)
                 .child(
-                    Input::new(&input)
+                    Input::new(&input).h(crate::sizes::CONTROL_HEIGHT)
                         .id("tab-rename-name")
-                        .h(px(TOUCH_SIZE))
+                        .h(crate::sizes::CONTROL_HEIGHT)
                         .aria_label(locale.text("fuzukue-client-tab-name")),
                 )
                 .footer(
                     h_flex().justify_end().gap_2()
                         .child(
-                            Button::new("tab-rename-cancel").ghost().h(px(TOUCH_SIZE))
+                            touch_button("tab-rename-cancel").ghost().h(crate::sizes::CONTROL_HEIGHT)
                                 .label(locale.text("fuzukue-client-cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("tab-rename-submit").h(px(TOUCH_SIZE))
+                            touch_button("tab-rename-submit").h(crate::sizes::CONTROL_HEIGHT)
                                 .label(locale.text("fuzukue-client-rename-confirm"))
                                 .disabled(input.read(cx).value().trim().is_empty())
                                 .on_click(move |_, window, cx| {

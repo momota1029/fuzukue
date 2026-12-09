@@ -1,3 +1,5 @@
+use crate::sizes::{CONTROL_HEIGHT, ICON_SIZE, TARGET_GAP, TOUCH_TARGET, touch_button};
+
 use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
@@ -10,12 +12,11 @@ use fuzukue_server_protocol::{
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, WeakEntity, Window,
     assets::IconName,
-    base::{Disableable as _, StyledExt as _},
+    base::{Button as BaseButton, Disableable as _, NumberInput, StyledExt as _},
     component::{
-        ActiveTheme as _, Sizable as _,
-        button::Button,
+        ActiveTheme as _, Icon, Sizable as _,
         h_flex,
-        input::{InputState, NumberInput},
+        input::{Input, InputState},
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
@@ -87,9 +88,8 @@ impl ChatDefaultsPanel {
     fn permission_dropdown(&self, current: PermissionMode, cx: &Context<Self>) -> AnyElement {
         let locale = self.locale;
         let view = cx.weak_entity();
-        Button::new("default-permission-mode")
+        touch_button("default-permission-mode")
             .outline()
-            .small()
             .label(permission_label(&locale, current))
             .icon(IconName::ChevronDown)
             .accessibility_label(locale.text("fuzukue-client-default-permission-mode"))
@@ -101,6 +101,7 @@ impl ChatDefaultsPanel {
                         PopupMenuItem::element(move |_, _| {
                             div()
                                 .id(format!("default-permission-mode-{index}"))
+                                .min_h(crate::sizes::ROW_HEIGHT).flex().items_center()
                                 .child(permission_label(&locale, mode))
                         })
                         .checked(mode == current)
@@ -143,6 +144,9 @@ impl Render for ChatDefaultsPanel {
                 })
                 .clone();
             let label = locale.text("fuzukue-client-active-job-limit");
+            let decrease = locale.text("fuzukue-client-decrease-active-job-limit");
+            let increase = locale.text("fuzukue-client-increase-active-job-limit");
+            let hover = cx.theme().secondary_hover;
             panel = panel
                 .child(
                     v_flex()
@@ -153,19 +157,30 @@ impl Render for ChatDefaultsPanel {
                 .child(
                     v_flex().gap_1().child(label).child(
                         h_flex()
-                            .gap_2()
+                            .flex_wrap()
+                            .gap(TARGET_GAP)
                             .child(
-                                div().id("active-job-limit").w_32().child(
-                                    NumberInput::new(&input)
-                                        .accessibility_label(label)
-                                        .small()
-                                        .disabled(self.pending),
-                                ),
+                                div().id("active-job-limit")
+                                    .w(TOUCH_TARGET * 3. + TARGET_GAP * 2.)
+                                    .child(
+                                        NumberInput::new(&input)
+                                            .h(CONTROL_HEIGHT)
+                                            .accessibility_label(label)
+                                            .disabled(self.pending)
+                                            .decrement_button(move |button| {
+                                                job_limit_stepper(button, IconName::Minus, decrease, hover)
+                                                    .mr(TARGET_GAP)
+                                            })
+                                            .increment_button(move |button| {
+                                                job_limit_stepper(button, IconName::Plus, increase, hover)
+                                                    .ml(TARGET_GAP)
+                                            })
+                                            .input(Input::new(&input).h_full().disabled(self.pending)),
+                                    ),
                             )
                             .child(
-                                Button::new("save-active-job-limit")
+                                touch_button("save-active-job-limit")
                                     .outline()
-                                    .small()
                                     .label(locale.text("fuzukue-client-connection-save"))
                                     .disabled(self.pending)
                                     .on_click(cx.listener(move |panel, _, _, cx| {
@@ -198,6 +213,20 @@ impl Render for ChatDefaultsPanel {
                 .map(|key| div().text_color(cx.theme().danger).child(locale.text(key))),
         )
     }
+}
+
+fn job_limit_stepper(
+    button: BaseButton,
+    icon: IconName,
+    label: &'static str,
+    hover: gpui_kit::Hsla,
+) -> BaseButton {
+    button
+        .size(TOUCH_TARGET)
+        .rounded_md()
+        .hover(move |style| style.bg(hover))
+        .accessibility_label(label)
+        .child(Icon::new(icon).with_size(ICON_SIZE))
 }
 
 pub(super) struct RoleModels {
@@ -479,9 +508,8 @@ impl RoleModels {
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = cx.weak_entity();
-        Button::new(id.clone())
+        touch_button(id.clone())
             .outline()
-            .small()
             .w_full()
             .justify_start()
             .label(current.clone())
@@ -498,7 +526,7 @@ impl RoleModels {
                     let checked = *checked;
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            div().id(option_id.clone()).child(label.clone())
+                            h_flex().id(option_id.clone()).min_h(crate::sizes::ROW_HEIGHT).child(label.clone())
                         })
                         .checked(checked)
                         .on_click(move |_, _, cx| {
