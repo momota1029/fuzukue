@@ -821,11 +821,12 @@ impl Runner {
                 && (0..count).filter(|&row| row != index).all(|row| {
                     row_bounds(row).is_some_and(|bounds| {
                         bounds.size.height >= px(44.)
-                            && bounds.size.width >= selected.size.width + close.size.width
-                    }) && window.shot_element_bounds(&format!("tab-menu-{row}")).is_none()
-                        && window.shot_element_bounds(&format!("close-tab-{row}")).is_none()
+                            && bounds.size.width == selected.size.width
+                    }) && window.shot_element_bounds(&format!("tab-menu-{row}")).is_some()
+                        && window.shot_element_bounds(&format!("close-tab-{row}"))
+                            .is_some_and(|bounds| bounds.origin.x == close.origin.x && bounds.size == close.size)
                 })
-        })?, "Unselected tabs exposed menu or close controls, or tab hit areas were too small");
+        })?, "Sidebar tab actions shifted between rows or had undersized hit areas");
         self.capture(cx, "sidebar-selected-en.png")?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
@@ -837,13 +838,6 @@ impl Runner {
             cx.notify();
         })?;
         self.search(cx, "drug-a.md").await?;
-        ensure!(cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            (0..count).all(|row| {
-                window.shot_element_bounds(&format!("tab-menu-{row}")).is_none()
-                    && window.shot_element_bounds(&format!("close-tab-{row}")).is_none()
-            })
-        })?, "Search left a tab menu or close button visible");
         self.capture(cx, "sidebar-unselected-en.png")?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
@@ -908,11 +902,11 @@ impl Runner {
         ensure!(cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             window.shot_element_bounds(&format!("unpin-tab-{index}")).is_some()
-                && window.shot_element_bounds(&menu).is_none()
+                && window.shot_element_bounds(&menu).is_some()
                 && window.shot_element_bounds(&format!("close-tab-{index}")).is_none()
                 && window.shot_element_bounds(&format!("tab-menu-{other}")).is_some()
                 && window.shot_element_bounds(&format!("close-tab-{other}")).is_some()
-        })?, "Unselected pinned tab must retain its pin but hide its menu");
+        })?, "Unselected pinned tab must retain its pin and menu");
         self.capture(cx, "sidebar-unselected-pin-en.png")?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");

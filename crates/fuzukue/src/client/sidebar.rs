@@ -91,15 +91,18 @@ fn icon_button(
     id: impl Into<ElementId>,
     name: &str,
     data: &'static [u8],
-    cx: &Context<Client>,
+    foreground: gpui_kit::Hsla,
+    ring: gpui_kit::Hsla,
 ) -> BaseButton {
-    let foreground = cx.theme().sidebar_foreground;
     BaseButton::new(id)
         .size(px(TOUCH_SIZE))
         .flex_none()
         .text_color(foreground.opacity(0.8))
         .hover(move |style| style.text_color(foreground))
-        .focus_visible(move |style| style.text_color(foreground))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .focus_visible(move |style| style.opacity(1.).text_color(foreground).border_color(ring))
         .child(icon(data).with_size(px(20.)))
         .accessibility_label(name.to_owned())
 }
@@ -327,8 +330,6 @@ impl Client {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar().id("open-tabs")
-                    .px_2()
-                    .pb_2()
                     .children(
                         [true, false].into_iter().flat_map(|pinned| {
                             self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
@@ -347,6 +348,11 @@ impl Client {
             |document| document.locator.relative_path.clone(),
         );
         let active = !self.sidebar_search.visible && self.active_tab == Some(index);
+        let theme = cx.theme();
+        let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+        let selected = theme.sidebar_accent;
+        let hover = foreground.opacity(0.06);
+        let ring = theme.ring;
         let pinned = tab.pinned;
         let available = self.tabs_available();
         let can_close = available && !tab.memo.as_ref().is_some_and(|memo| memo.saving);
@@ -359,14 +365,17 @@ impl Client {
             &args,
         );
         let control = if pinned {
-            icon_button(format!("unpin-tab-{index}"), &pin_name, PIN, cx)
+            icon_button(format!("unpin-tab-{index}"), &pin_name, PIN, foreground, ring)
                 .disabled(!available)
                 .on_click(cx.listener({
                     let opening = opening.clone();
                     move |this, _, window, cx| this.set_tab_pinned(opening.clone(), false, window, cx)
                 }))
         } else {
-            icon_button(format!("close-tab-{index}"), &close_name, CLOSE, cx)
+            icon_button(format!("close-tab-{index}"), &close_name, CLOSE, foreground, ring)
+                .when(!active, |button| {
+                    button.opacity(0.).group_hover("sidebar-tab", |style| style.opacity(1.))
+                })
                 .disabled(!can_close)
                 .on_click(cx.listener({
                     let opening = opening.clone();
@@ -381,7 +390,8 @@ impl Client {
                 format!("tab-menu-{index}"),
                 &locale.format("fuzukue-client-tab-menu", &args),
                 MORE,
-                cx,
+                foreground,
+                ring,
             ))
             .content(move |_, _, cx| {
                 let rename = opening.clone();
@@ -427,13 +437,20 @@ impl Client {
                             })),
                     )
             });
-        let foreground = cx.theme().sidebar_foreground;
+        let transparent = gpui_kit::transparent_black();
         h_flex()
+            .group("sidebar-tab")
+            .w_full()
             .flex_none()
-            .when(active, |row| row.rounded_md().bg(cx.theme().muted))
+            .when(active, |row| row.bg(selected))
+            .when(!active, |row| row.hover(move |style| style.bg(hover)))
             .child(
                 Button::new(format!("tab-{index}"))
-                    .custom(ButtonCustomVariant::new(cx).foreground(foreground))
+                    .custom(ButtonCustomVariant::new(cx)
+                        .color(transparent)
+                        .foreground(foreground)
+                        .hover(transparent)
+                        .active(transparent))
                     .small()
                     .h(px(TOUCH_SIZE))
                     .min_w_0()
@@ -464,8 +481,8 @@ impl Client {
                         }
                     })),
             )
-            .when(active, |row| row.child(menu))
-            .when(active || pinned, |row| row.child(control))
+            .child(menu)
+            .child(control)
     }
 
     fn open_tab_rename(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
