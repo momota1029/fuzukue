@@ -133,6 +133,25 @@ impl Desk {
     }
 
     pub async fn reply(
+        &self, server: &Server, turn: &Turn, request: Request<'_>, cwd: &Path,
+    ) -> Result<Option<String>> {
+        let developer = request.developer;
+        let first = self.reply_once(server, turn, request, cwd).await?;
+        retry_empty(first, || async {
+            let retry_turn = Turn {
+                thread_id: turn.thread_id.clone(), cursor: turn.cursor, text: turn.text.clone(),
+                attachments: Vec::new(), request_id: turn.request_id.clone(), work: turn.work.clone(),
+                cancel: turn.cancel, permission_mode: turn.permission_mode,
+            };
+            let request = Request {
+                developer,
+                input: serde_json::json!({"instruction": "Please reply to the user now in the conversation's language."}),
+            };
+            self.reply_once(server, &retry_turn, request, cwd).await
+        }).await
+    }
+
+    async fn reply_once(
         &self,
         server: &Server,
         turn: &Turn,
@@ -276,6 +295,17 @@ impl Desk {
     }
 }
 
+async fn retry_empty<F, Fut>(first: Option<String>, retry: F) -> Result<Option<String>>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Option<String>>>,
+{
+    match first {
+        Some(text) if text.trim().is_empty() => retry().await,
+        other => Ok(other),
+    }
+}
+
 pub(crate) async fn ask_approval(server: &Server, turn: &Turn, prompt_id: &str, text: String) -> Result<&'static str> {
     match turn.permission_mode {
         PermissionMode::Plan => return Ok("decline"),
@@ -385,6 +415,19 @@ pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
 #[cfg(test)]
 mod model_cache_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn empty_reply_is_retried_once() -> Result<()> {
+        let result = retry_empty(Some("  ".into()), || async { Ok(Some("Retry reply".into())) }).await?;
+        assert_eq!(result.as_deref(), Some("Retry reply"));
+        let result = retry_empty(Some(String::new()), || async { Ok(Some(String::new())) }).await?;
+        assert_eq!(result.as_deref(), Some(""));
+        let result = retry_empty(Some("Streamed reply".into()), || async { panic!("unexpected retry") }).await?;
+        assert_eq!(result.as_deref(), Some("Streamed reply"));
+        let result = retry_empty(None, || async { panic!("cancelled turn retried") }).await?;
+        assert_eq!(result, None);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn concurrent_requests_reuse_discovery_until_expiry() -> Result<()> {

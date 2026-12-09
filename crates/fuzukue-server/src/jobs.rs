@@ -93,7 +93,7 @@ pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
         Ok(Some(_)) => (
             "failed",
             Event::Progress {
-                text: "Front desk returned an empty reply".into(),
+                text: empty_reply_message(server, &turn)?,
                 worker_report: None,
             },
         ),
@@ -106,6 +106,18 @@ pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
         ),
     };
     finish_desk(server, &turn, status, vec![event])
+}
+
+fn empty_reply_message(server: &Server, turn: &Turn) -> Result<String> {
+    let history = desk::history(&server.store, turn)?;
+    let current = (turn.source() == "user").then_some(turn.text.as_str());
+    let language_text = current.filter(|text| text.chars().any(char::is_alphabetic))
+        .or_else(|| history.iter().rev().find_map(|event| match &event.body {
+            Event::UserMessage { text, .. } if text.chars().any(char::is_alphabetic) => Some(text.as_str()),
+            _ => None,
+        })).unwrap_or("");
+    let japanese = language_text.chars().any(|c| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff | 0xff66..=0xff9f));
+    Ok(if japanese { "返答を生成できなかったよ。" } else { "Could not generate a reply." }.into())
 }
 
 async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {

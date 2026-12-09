@@ -214,6 +214,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
     let mut session = None;
     let mut model = None;
     let mut replace_preview = true;
+    let mut preview = String::new();
     loop {
         let frame = tokio::select! {
             frame = process.next() => frame.map_err(|error| anyhow!(error))?
@@ -246,6 +247,8 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
                     Some("message_start") => replace_preview = true,
                     Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
                         if let Some(text) = event["delta"]["text"].as_str().filter(|text| !text.is_empty()) {
+                            if replace_preview { preview.clear(); }
+                            preview.push_str(text);
                             super::preview(server, turn, text, replace_preview)?;
                             replace_preview = false;
                         }
@@ -277,13 +280,11 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
             }
             (Some("result"), Some("success")) if frame["is_error"] != true => {
                 let session = session.context("Claude Code omitted its desk session ID")?;
-                let output = frame["result"]
-                    .as_str()
-                    .context("Claude Code omitted its desk reply")?;
+                let output = frame["result"].as_str().unwrap_or_default();
                 return Ok(Outcome::Finished {
                     session,
                     model,
-                    output: output.to_owned(),
+                    output: if output.trim().is_empty() { preview } else { output.to_owned() },
                 });
             }
             (Some("result"), _)

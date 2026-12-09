@@ -575,6 +575,7 @@ async fn follow(
     let mut final_text = None;
     let mut draft = String::new();
     let mut draft_id = None;
+    let mut preview = String::new();
     loop {
         let frame = tokio::select! {
             frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
@@ -600,7 +601,9 @@ async fn follow(
             }
             Some("turn/completed") if params["turn"]["id"] == turn => {
                 return match params["turn"]["status"].as_str() {
-                    Some("completed") => Ok(Some(final_text.unwrap_or(draft))),
+                    Some("completed") => Ok(Some(final_text.filter(|text: &String| !text.trim().is_empty())
+                        .or_else(|| (!preview.trim().is_empty()).then_some(preview))
+                        .unwrap_or(draft))),
                     Some("interrupted") => Ok(Some(String::new())),
                     _ => bail!("Codex desk turn failed"),
                 };
@@ -622,9 +625,11 @@ async fn follow(
                 let replace = draft_id.as_deref() != Some(item_id);
                 if replace {
                     draft.clear();
+                    preview.clear();
                 }
                 draft_id = Some(item_id.to_owned());
                 draft.push_str(delta);
+                preview.push_str(delta);
                 if let Some(approval) = approval {
                     super::preview(approval.server, approval.turn, delta, replace)?;
                 }

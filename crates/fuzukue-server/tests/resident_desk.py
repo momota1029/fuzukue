@@ -457,7 +457,19 @@ def claude_fixture(args):
                     "type": "content_block_delta", "delta": {"type": "text_delta", "text": delta},
                 })
             wait_for_stream_release("claude")
-            emit(type="result", subtype="success", is_error=False, result="Hello from Claude")
+            emit(type="result", subtype="success", is_error=False, result="")
+            continue
+        if received.get("original_request") in {"Empty then retry", "返答を空にしてね"}:
+            Path("empty-reply-fixture").write_text(received["original_request"], encoding="utf-8")
+            emit(type="result", subtype="success", is_error=False, result="")
+            continue
+        if "instruction" in received:
+            assert "--resume" in args
+            assert "conversation's language" in received["instruction"]
+            original = Path("empty-reply-fixture").read_text(encoding="utf-8")
+            Path("empty-reply-fixture").unlink()
+            emit(type="result", subtype="success", is_error=False,
+                 result="Retry succeeded" if original == "Empty then retry" else "")
             continue
         reply = ("TODO #42 に追加して、ジョブ job-2b4e1181 に渡したよ〜"
                  if received["original_request"] == "この作業を TODO に追加して進めてねぇ"
@@ -771,6 +783,10 @@ project_model = "fixture-worker"
             assert settings()["last_used"] == {**chosen, "model": "fixture-sonnet-actual"}
             finish(switch, post(switch, "Resume Claude turn"), reply="Claude native reply")
             check_stream(switch, "Claude")
+            finish(switch, post(switch, "Empty then retry"), reply="Retry succeeded")
+            events = finish(switch, post(switch, "返答を空にしてね"), outcome="failed")
+            assert any(e["type"] == "progress" and e["text"] == "返答を生成できなかったよ。"
+                       for e in events), events
             finish(switch, post(switch, "この作業を TODO に追加して進めてねぇ"),
                    reply="TODO #42 に追加して、ジョブ job-2b4e1181 に渡したよ〜")
             codex = dict(backend="codex", model="fixture-consult", effort="low")
