@@ -1,3 +1,5 @@
+use fuzukue_i18n::{FluentArgs, Locale};
+use fuzukue_server_protocol::WorkActivity;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     component::{
@@ -6,7 +8,7 @@ use gpui_kit::{
     },
     div, list,
     prelude::*,
-    px, Context, Div, Stateful,
+    px, relative, Context, Div, Stateful,
 };
 
 use super::{progress_data::JobProgress, Client, RightArea};
@@ -22,6 +24,30 @@ fn overall_estimate(
             let (job_done, job_total) = estimate?;
             Some((done + u128::from(job_done), total + u128::from(job_total)))
         })
+}
+
+fn plan_progress(job: &serde_json::Value) -> Option<(u64, u64)> {
+    let plan = &job["plan_progress"];
+    let (done, total) = (plan[0].as_u64()?, plan[1].as_u64()?);
+    (total > 0 && done <= total).then_some((done, total))
+}
+
+fn activity_label(locale: Locale, activity: WorkActivity) -> String {
+    let (key, argument) = match activity {
+        WorkActivity::Tests => ("fuzukue-client-activity-tests", None),
+        WorkActivity::Command => ("fuzukue-client-activity-command", None),
+        WorkActivity::Edit { file: None } => ("fuzukue-client-activity-edit", None),
+        WorkActivity::Edit { file: Some(file) } => ("fuzukue-client-activity-edit-file", Some(file)),
+        WorkActivity::Search => ("fuzukue-client-activity-search", None),
+        WorkActivity::Tool { name } => ("fuzukue-client-activity-tool", Some(name)),
+    };
+    if let Some(value) = argument {
+        let mut args = FluentArgs::new();
+        args.set("target", value);
+        locale.format(key, &args)
+    } else {
+        locale.text(key).to_owned()
+    }
 }
 
 fn page_range(len: usize, page: usize) -> (std::ops::Range<usize>, usize) {
@@ -289,8 +315,18 @@ impl Client {
         let mut ids = Vec::new();
         let mut models = Vec::new();
         let mut pending = false;
+        let mut activity = None;
+        let mut done = 0_u128;
+        let mut total = 0_u128;
         for &index in jobs {
             let job = &self.work_jobs()[index];
+            if let Some((job_done, job_total)) = plan_progress(job) {
+                done += u128::from(job_done);
+                total += u128::from(job_total);
+            }
+            if activity.is_none() {
+                activity = serde_json::from_value::<WorkActivity>(job["activity"].clone()).ok();
+            }
             let id = job["id"].as_str();
             let progress = id.and_then(|id| self.job_progress(id));
             pending |= job["state"] == "approval" || progress.is_some_and(|p| !p.pending.is_empty());
@@ -324,6 +360,25 @@ impl Client {
                     .when(!models.is_empty(), |text| {
                         text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
                             .child(models.join(" · ")))
+                    })
+                    .when(total > 0, |text| {
+                        text.child(
+                            h_flex().gap_2().text_xs().text_color(theme.muted_foreground)
+                                .child(
+                                    div().flex_1().h(px(3.)).rounded_full().bg(theme.border)
+                                        .child(div().h_full().rounded_full().bg(theme.primary)
+                                            .w(relative(done as f32 / total as f32))),
+                                )
+                                .child(format!("{done}/{total}")),
+                        )
+                    })
+                    .when(!jobs.is_empty(), |text| {
+                        let label = activity.map_or_else(
+                            || self.locale.text("fuzukue-client-activity-waiting").to_owned(),
+                            |activity| activity_label(self.locale, activity),
+                        );
+                        text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
+                            .child(label))
                     }),
             )
             .when(!ids.is_empty(), |row| row.child(
@@ -512,6 +567,15 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_activity_labels_are_localized() {
+        let ja = Locale::JAPANESE;
+        assert_eq!(activity_label(ja, WorkActivity::Tests), "テスト実行中");
+        let label = activity_label(ja, WorkActivity::Edit { file: Some("jobs.rs".into()) });
+        assert_eq!(label.replace(['\u{2068}', '\u{2069}'], ""), "jobs.rs を編集中");
+        assert_eq!(activity_label(Locale::supported("en").unwrap(), WorkActivity::Command), "Running a command");
+    }
 
     #[test]
     fn work_jobs_group_under_each_visible_parent() {

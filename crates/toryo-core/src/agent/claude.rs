@@ -23,6 +23,8 @@ pub enum ClaudeStreamEvent {
     ToolStarted { id: String, name: String },
     ToolCompleted { id: String, is_error: bool },
     FileEdited { path: String },
+    EditStarted { id: String, path: String },
+    PlanUpdated { completed: u64, total: u64 },
     CommandRan { command: String },
     ShellStarted { id: String, command: String },
     /// Shell or command-tool result as reported by Claude, including failures.
@@ -44,6 +46,7 @@ pub struct ClaudeStreamDecoder {
     streamed_text: bool,
     emitted_text: bool,
     seen_tools: std::collections::BTreeSet<String>,
+    seen_plans: std::collections::BTreeSet<String>,
     edit_paths: std::collections::BTreeMap<String, String>,
     shell_commands: std::collections::BTreeMap<String, (String, bool)>,
 }
@@ -93,17 +96,32 @@ impl ClaudeStreamDecoder {
                             }
                         } else if item["type"] == "tool_use" {
                             if let (Some(id), Some(name)) = (item["id"].as_str(), item["name"].as_str()) {
-                                if matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
-                                    if let Some(path) = item["input"]["file_path"].as_str()
-                                        .or_else(|| item["input"]["notebook_path"].as_str())
-                                    {
-                                        self.edit_paths.insert(id.to_owned(), path.to_owned());
-                                    }
-                                }
                                 if self.seen_tools.insert(id.to_owned()) {
                                     events.push(ClaudeStreamEvent::ToolStarted {
                                         id: id.to_owned(), name: name.to_owned(),
                                     });
+                                }
+                                if matches!(name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+                                    if let Some(path) = item["input"]["file_path"].as_str()
+                                        .or_else(|| item["input"]["notebook_path"].as_str())
+                                    {
+                                        if !self.edit_paths.contains_key(id) {
+                                            events.push(ClaudeStreamEvent::EditStarted {
+                                                id: id.to_owned(), path: path.to_owned(),
+                                            });
+                                            self.edit_paths.insert(id.to_owned(), path.to_owned());
+                                        }
+                                    }
+                                }
+                                if name == "TodoWrite" {
+                                    if let Some(todos) = item["input"]["todos"].as_array() {
+                                        if self.seen_plans.insert(id.to_owned()) {
+                                            events.push(ClaudeStreamEvent::PlanUpdated {
+                                                completed: todos.iter().filter(|todo| todo["status"] == "completed").count() as u64,
+                                                total: todos.len() as u64,
+                                            });
+                                        }
+                                    }
                                 }
                                 let shell = name == "Bash";
                                 let command = if shell {
@@ -177,6 +195,7 @@ impl ClaudeStreamDecoder {
                 self.streamed_text = false;
                 self.emitted_text = false;
                 self.seen_tools.clear();
+                self.seen_plans.clear();
             }
             _ => {}
         }
@@ -188,6 +207,18 @@ impl ClaudeStreamDecoder {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn todo_write_counts_completed_items_once_per_tool_call() {
+        let mut decoder = ClaudeStreamDecoder::default();
+        let frame = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"plan","name":"TodoWrite","input":{"todos":[
+                {"status":"completed"},{"status":"in_progress"},{"status":"pending"}
+            ]}}
+        ]}});
+        assert!(decoder.decode(&frame).contains(&ClaudeStreamEvent::PlanUpdated { completed: 1, total: 3 }));
+        assert!(decoder.decode(&frame).is_empty());
+    }
 
     #[test]
     fn streaming_text_is_not_repeated_by_final_messages() {

@@ -275,6 +275,16 @@ pub struct RunningWorkSummary {
     pub summary: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkActivity {
+    Tests,
+    Command,
+    Edit { file: Option<String> },
+    Search,
+    Tool { name: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunningWorkUnavailable {
     pub host: String,

@@ -104,7 +104,8 @@ impl CommonAgentEvent {
             }),
             ClaudeStreamEvent::Session { .. } | ClaudeStreamEvent::FileEdited { .. }
                 | ClaudeStreamEvent::CommandRan { .. } | ClaudeStreamEvent::ShellStarted { .. }
-                | ClaudeStreamEvent::ShellResult { .. } => None,
+                | ClaudeStreamEvent::ShellResult { .. } | ClaudeStreamEvent::EditStarted { .. }
+                | ClaudeStreamEvent::PlanUpdated { .. } => None,
         }
     }
 }

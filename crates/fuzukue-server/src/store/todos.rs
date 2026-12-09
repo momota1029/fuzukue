@@ -188,7 +188,9 @@ impl Store {
                           AND json_extract(event.body, '$.status') IN ('draft', 'queued')
                           AND json_extract(event.body, '$.model') IS NOT NULL
                         ORDER BY event.cursor LIMIT 1
-                    ), json_extract(job.spec, '$.model'))
+                    ), json_extract(job.spec, '$.model')),
+                    json_extract(job.remote, '$.overview.plan'),
+                    json_extract(job.remote, '$.overview.active[#-1][1]')
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              ORDER BY job.rowid",
@@ -203,6 +205,17 @@ impl Store {
             });
             if let Some(model) = r.get::<_, Option<String>>(6)? {
                 job["model"] = model.into();
+            }
+            if job["open"] == true {
+                for (column, field) in [(7, "plan_progress"), (8, "activity")] {
+                    if let Some(value) = r.get::<_, Option<String>>(column)? {
+                        job[field] = serde_json::from_str(&value).map_err(|err| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                column, rusqlite::types::Type::Text, Box::new(err)
+                            )
+                        })?;
+                    }
+                }
             }
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -324,12 +337,14 @@ mod tests {
         )));
         assert_eq!(db.open_work(&thread)?["jobs"][0]["model"], "queued-model");
         let job = db.active_workers()?.into_iter().find(|job| job.id == job_id).unwrap();
-        db.checkpoint_worker(&job, Some(r#"{"input":{"model":"actual-model"}}"#), &[])?;
+        db.checkpoint_worker(&job, Some(r#"{"input":{"model":"actual-model"},"overview":{"plan":[1,3],"active":[["tool",{"kind":"tests"}]]}}"#), &[])?;
         let work = db.open_work(&thread)?;
         assert_eq!(work["jobs"][0]["todo_ids"], serde_json::json!([linked, related]));
         assert_eq!(work["jobs"][0]["workspace"], "project");
         assert_eq!(work["jobs"][0]["state"], "queued");
         assert_eq!(work["jobs"][0]["model"], "actual-model");
+        assert_eq!(work["jobs"][0]["plan_progress"], serde_json::json!([1, 3]));
+        assert_eq!(work["jobs"][0]["activity"], serde_json::json!({"kind":"tests"}));
         let ids = work["todos"].as_array().unwrap().iter()
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids, [linked, related, first, manual]);
