@@ -45,7 +45,7 @@ impl Prompts {
                         let command = input["command"]
                             .as_str()
                             .map_or_else(|| format!("{tool} {input}"), str::to_owned);
-                        Some(("claude/requestApproval", json!({"command":command})))
+                        Some(("claude/requestApproval", json!({"command":command, "tool":tool})))
                     }
                     _ => None,
                 };

@@ -1,11 +1,11 @@
-use super::{Event, Server, Toryo, Turn, text_field};
+use super::{Event, PermissionMode, Server, Toryo, Turn, WorkerJob, text_field};
 use anyhow::{Context, Result, bail};
 use fuzukue_server_protocol::PromptKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct NativePrompt {
     pub(super) id: u64,
     kind: Kind,
@@ -13,9 +13,70 @@ pub(super) struct NativePrompt {
     approval_choices: Option<Vec<bool>>,
     #[serde(default)]
     pub(super) sent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    committed_approval: Option<bool>,
+    #[serde(default)]
+    edit: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Action, Store};
+
+    #[test]
+    fn pending_worker_approval_is_rechecked_before_commit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(&temp.path().join("db"))?;
+        let thread = store.create("Live approvals")?.id;
+        store.set_permission_mode(&thread, PermissionMode::Confirm)?;
+        store.admit(&thread, "message", "Delegate")?;
+        let turn = store.active_turn(&thread)?.unwrap();
+        store.delegate(&thread, "project", &json!({"instruction":"Run command"}), 1)?;
+        store.checkpoint(&turn, None, None, &[Event::TurnFinished { outcome: "completed".into() }])?;
+        let job = store.active_workers()?.pop().unwrap();
+        let request = "worker";
+        let prompt = NativePrompt::parse(&json!({
+            "id": 1, "method": "item/commandExecution/requestApproval", "details": {"command":"test"}
+        }))?;
+
+        let (pending, generation, events) =
+            prompt.evaluate_approval(&store, &turn, &job, request, true)?.unwrap();
+        assert!(pending.committed_approval.is_none());
+        assert!(store.checkpoint_worker_at_permission(&job, None, &events, Some(generation))?);
+        let old_card = pending.card_id(request);
+
+        store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        assert_eq!(store.approve(&thread, &old_card, true)?, Action::Conflict);
+        let (allowed, generation, events) =
+            pending.evaluate_approval(&store, &turn, &job, request, true)?.unwrap();
+        assert_eq!(allowed.committed_approval, Some(true));
+        assert!(events.iter().any(|event| matches!(event, Event::AutoApproved { .. })));
+
+        store.set_permission_mode(&thread, PermissionMode::Confirm)?;
+        let stale = serde_json::to_string(&allowed)?;
+        assert!(!store.checkpoint_worker_at_permission(&job, Some(&stale), &events, Some(generation))?);
+        let (replacement, generation, events) =
+            pending.evaluate_approval(&store, &turn, &job, request, true)?.unwrap();
+        assert!(replacement.committed_approval.is_none());
+        assert!(store.checkpoint_worker_at_permission(&job, None, &events, Some(generation))?);
+        let replacement_card = replacement.card_id(request);
+        assert_ne!(replacement_card, old_card);
+        assert!(matches!(store.approve(&thread, &replacement_card, true)?, Action::Accepted(_)));
+
+        store.set_permission_mode(&thread, PermissionMode::Plan)?;
+        let (denied, _, _) = replacement.evaluate_approval(&store, &turn, &job, request, true)?.unwrap();
+        assert_eq!(denied.committed_approval, Some(false));
+        store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        let (denied, _, _) = replacement.evaluate_approval(&store, &turn, &job, request, false)?.unwrap();
+        assert_eq!(denied.committed_approval, Some(false));
+        Ok(())
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 enum Kind {
     Approval(String),
     Question {
@@ -24,7 +85,7 @@ enum Kind {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Field {
     id: String,
     text: String,
@@ -95,7 +156,16 @@ impl NativePrompt {
             kind,
             approval_choices,
             sent: false,
+            generation: None,
+            committed_approval: None,
+            edit: method == "item/fileChange/requestApproval"
+                || method == "claude/requestApproval"
+                    && matches!(details["tool"].as_str(), Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit")),
         })
+    }
+
+    pub(super) fn is_approval(&self) -> bool {
+        matches!(self.kind, Kind::Approval(_))
     }
 
     pub(super) fn card_id(&self, request: &str) -> String {
@@ -103,7 +173,74 @@ impl NativePrompt {
             Kind::Approval(_) => 0,
             Kind::Question { answers, .. } => answers.len(),
         };
-        format!("{request}-prompt-{}-{field}", self.id)
+        let card = format!("{request}-prompt-{}-{field}", self.id);
+        match self.generation {
+            Some(generation) => format!("{card}-permission-{generation}"),
+            None => card,
+        }
+    }
+
+    /// Prepare a card replacement or a final, retryable approval response.
+    /// The caller checkpoints the result with a generation check before delivery.
+    pub(super) fn evaluate_approval(
+        &self, store: &crate::store::Store, turn: &Turn, job: &WorkerJob, request: &str, writable: bool,
+    ) -> Result<Option<(Self, i64, Vec<Event>)>> {
+        if !self.is_approval() || self.sent || self.committed_approval.is_some() {
+            return Ok(None);
+        }
+        let card = self.card_id(request);
+        let (mode, generation, current) = store.worker_permission(job, &card)?;
+        let decision = if current {
+            store.prompt_decision(turn, &card)?
+        } else {
+            None
+        };
+        Ok(self.approval_update(job, request, writable, mode, generation, current, decision))
+    }
+
+    fn approval_update(
+        &self, job: &WorkerJob, request: &str, writable: bool, mode: PermissionMode,
+        generation: i64, current: bool, decision: Option<Event>,
+    ) -> Option<(Self, i64, Vec<Event>)> {
+        let Kind::Approval(text) = &self.kind else { return None };
+        let selectable = |approve| self.approval_choices.as_ref().is_none_or(|choices| choices.contains(&approve));
+        let can_approve = writable && mode != PermissionMode::Plan && selectable(true);
+        let automatic = can_approve && (mode == PermissionMode::AllowAll
+            || mode == PermissionMode::AcceptEdits && self.edit);
+        let answer = match decision {
+            Some(Event::ApprovalDecided { approved: false, .. }) => Some(false),
+            _ if !writable || mode == PermissionMode::Plan => selectable(false).then_some(false),
+            Some(Event::ApprovalDecided { approved: true, .. }) if can_approve => Some(true),
+            _ if automatic => Some(true),
+            _ => None,
+        };
+        let card = self.card_id(request);
+        let mut revised = self.clone();
+        let mut events = Vec::new();
+        if let Some(answer) = answer {
+            revised.committed_approval = Some(answer);
+            events.push(Event::PromptClosed { prompt_id: card.clone() });
+            if automatic && answer && !matches!(decision, Some(Event::ApprovalDecided { .. })) {
+                events.push(Event::AutoApproved {
+                    text: format!("Worker · {text}"), prompt_id: Some(card),
+                });
+                events.push(Event::Progress {
+                    text: String::new(),
+                    worker_report: Some(fuzukue_server_protocol::WorkerReport::AllowedCommand {
+                        job_id: job.id.clone(), command: text.clone(),
+                    }),
+                });
+            }
+        } else if !current && self.generation != Some(generation) {
+            events.push(Event::PromptClosed { prompt_id: card });
+            revised.generation = Some(generation);
+            if can_approve || (writable && mode != PermissionMode::Plan && selectable(false)) {
+                events.push(revised.event(request, &job.id));
+            }
+        } else {
+            return None;
+        }
+        Some((revised, generation, events))
     }
 
     pub(super) fn event(&self, request: &str, job_id: &str) -> Event {
@@ -133,12 +270,10 @@ impl NativePrompt {
             return Ok(None);
         }
         let card = self.card_id(request);
-        let decision = server.store.prompt_decision(turn, &card)?;
+        let decision = if self.is_approval() { None } else { server.store.prompt_decision(turn, &card)? };
         let input = match (&mut self.kind, decision) {
-            (Kind::Approval(_), Some(Event::AutoApproved { .. })) => {
-                json!({"type":"approval", "question":self.id, "approve":true})
-            }
-            (Kind::Approval(_), Some(Event::ApprovalDecided { approved, .. })) => {
+            (Kind::Approval(_), _) => {
+                let Some(approved) = self.committed_approval else { return Ok(None) };
                 json!({"type":"approval", "question":self.id, "approve":approved})
             }
             (

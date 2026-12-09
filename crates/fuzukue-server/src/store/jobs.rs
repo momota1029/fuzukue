@@ -100,7 +100,6 @@ pub(crate) struct WorkerJob {
     pub workspace: String,
     pub spec: String,
     pub remote: Option<String>,
-    pub auto_approve: bool,
 }
 
 #[derive(Serialize)]
@@ -210,15 +209,14 @@ impl Store {
     pub(crate) fn active_workers(&self) -> Result<Vec<WorkerJob>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote, turn.permission_mode = ?1
+                "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote
                  FROM worker_jobs job LEFT JOIN worker_job_drafts d ON d.job_id = job.id
                  JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = coalesce(d.start_origin, job.origin)
                  WHERE job.outcome IS NULL AND (d.job_id IS NULL OR d.start_origin IS NOT NULL)",
             )?;
-            let allow_all = serde_json::to_string(&fuzukue_server_protocol::PermissionMode::AllowAll)?;
-            let rows = stmt.query_map([allow_all], |row| Ok(WorkerJob {
+            let rows = stmt.query_map([], |row| Ok(WorkerJob {
                 id: row.get(0)?, thread_id: row.get(1)?, origin: row.get(2)?,
-                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?, auto_approve: row.get(6)?,
+                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?,
             }))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -333,7 +331,23 @@ impl Store {
         remote: Option<&str>,
         events: &[EventBody],
     ) -> Result<()> {
+        self.checkpoint_worker_at_permission(job, remote, events, None)?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint_worker_at_permission(
+        &self,
+        job: &WorkerJob,
+        remote: Option<&str>,
+        events: &[EventBody],
+        generation: Option<i64>,
+    ) -> Result<bool> {
         self.write(|tx| {
+            if let Some(expected) = generation {
+                if permission_generation(tx, &job.thread_id)? != expected {
+                    return Ok(false);
+                }
+            }
             let changed = tx.execute(
                 "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND outcome IS NULL",
                 params![job.id, remote],
@@ -341,19 +355,6 @@ impl Store {
             ensure!(changed == 1, "Worker job already finished");
             for event in events {
                 match event {
-                    EventBody::WorkerPrompt { kind: PromptKind::Approval, prompt_id, text, approval_choices, .. }
-                        if job.auto_approve && approval_choices.as_ref().is_none_or(|choices| choices.contains(&true)) =>
-                    {
-                        append(tx, &job.thread_id, &EventBody::AutoApproved {
-                            text: format!("Worker · {text}"), prompt_id: Some(prompt_id.clone()),
-                        })?;
-                        append(tx, &job.thread_id, &EventBody::Progress {
-                            text: String::new(),
-                            worker_report: Some(fuzukue_server_protocol::WorkerReport::AllowedCommand {
-                                job_id: job.id.clone(), command: text.clone(),
-                            }),
-                        })?;
-                    }
                     EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
                         let status = match kind {
                             PromptKind::Question => "needs_answer",
@@ -380,7 +381,20 @@ impl Store {
                     _ => { append(tx, &job.thread_id, event)?; }
                 }
             }
-            Ok(())
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn worker_permission(
+        &self, job: &WorkerJob, card: &str,
+    ) -> Result<(fuzukue_server_protocol::PermissionMode, i64, bool)> {
+        self.read(|conn| {
+            let generation = permission_generation(conn, &job.thread_id)?;
+            Ok((
+                super::permission_mode(conn, &job.thread_id)?,
+                generation,
+                current_approval_card(conn, &job.thread_id, card, generation)?,
+            ))
         })
     }
 
@@ -510,6 +524,24 @@ fn record_document_creation(
     Ok(())
 }
 
+fn permission_generation(conn: &Connection, thread: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT coalesce(max(cursor), 0) FROM events
+         WHERE thread_id = ?1 AND json_extract(body, '$.type') = 'permission_mode_changed'",
+        [thread], |row| row.get(0),
+    )?)
+}
+
+fn current_approval_card(conn: &Connection, thread: &str, card: &str, generation: i64) -> Result<bool> {
+    let prompt_event = super::history_pages::PROMPT_EVENT;
+    Ok(conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id = ?1 AND cursor > ?3
+         AND {prompt_event} AND json_extract(body, '$.type') = 'worker_prompt'
+         AND json_extract(body, '$.prompt_id') = ?2)"),
+        params![thread, card, generation], |row| row.get(0),
+    )?)
+}
+
 pub(super) fn decide(
     tx: &Transaction<'_>,
     thread: &str,
@@ -518,6 +550,12 @@ pub(super) fn decide(
     event: &EventBody,
 ) -> Result<Action> {
     if let EventBody::ApprovalDecided { approved, .. } = event {
+        if *approved && super::permission_mode(tx, thread)? == fuzukue_server_protocol::PermissionMode::Plan {
+            return Ok(Action::Conflict);
+        }
+        if !current_approval_card(tx, thread, prompt, permission_generation(tx, thread)?)? {
+            return Ok(Action::Conflict);
+        }
         let available: bool = tx.query_row(
             "SELECT NOT EXISTS (
                 SELECT 1 FROM events
@@ -643,7 +681,6 @@ mod tests {
         db.start_draft(&thread, &id, origin)?;
         assert!(db.start_draft(&thread, &id, origin).is_err());
         let job = db.active_workers()?.pop().unwrap();
-        assert!(!job.auto_approve);
         assert_eq!(db.worker_origin(&job)?.permission_mode, PermissionMode::Confirm);
         assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "queued");
         let todos = db.todo_list(&thread, false)?;
@@ -1004,7 +1041,7 @@ mod tests {
 
 #[cfg(test)]
 #[test]
-fn worker_inherits_approval_mode_while_event_turn_uses_current_selection() -> Result<()> {
+fn worker_and_event_turn_use_current_permission_selection() -> Result<()> {
     use fuzukue_server_protocol::PermissionMode;
     use serde_json::json;
 
@@ -1025,12 +1062,21 @@ fn worker_inherits_approval_mode_while_event_turn_uses_current_selection() -> Re
 
     let db = Store::open(&path)?;
     let job = db.active_workers()?.pop().unwrap();
-    assert!(job.auto_approve);
     db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
         job_id: job.id.clone(), kind: PromptKind::Approval, approval_choices: None,
         prompt_id: "approval".into(), text: "Run command".into(),
     }])?;
-    assert!(matches!(db.prompt_decision(&turn, "approval")?, Some(EventBody::AutoApproved { .. })));
+    let (mode, generation, current) = db.worker_permission(&job, "approval")?;
+    assert_eq!(mode, PermissionMode::Confirm);
+    assert!(current);
+    assert!(matches!(db.approve(&thread, "approval", true)?, Action::Accepted(_)));
+    db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+    assert_eq!(db.worker_permission(&job, "approval")?.0, PermissionMode::AllowAll);
+    db.set_permission_mode(&thread, PermissionMode::Confirm)?;
+    assert!(!db.checkpoint_worker_at_permission(&job, Some("stale"), &[], Some(generation))?);
+    assert!(db.active_workers()?[0].remote.is_none());
+    assert!(!db.worker_permission(&job, "approval")?.2);
+    assert_eq!(db.approve(&thread, "approval", true)?, Action::Conflict);
     db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
         job_id: job.id.clone(), kind: PromptKind::Question, approval_choices: None,
         prompt_id: "question".into(), text: "Which option?".into(),

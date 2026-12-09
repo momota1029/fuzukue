@@ -612,6 +612,22 @@ async fn follow(
                             cancellation_sent = true;
                             continue;
                         }
+                        if let Some(prompt) = remote.prompts.front() {
+                            let writable = remote.input["permissions"]["mode"] == "Writable";
+                            if let Some((revised, generation, events)) =
+                                prompt.evaluate_approval(&server.store, turn, job, &remote.request, writable)?
+                            {
+                                let previous = std::mem::replace(&mut remote.prompts[0], revised);
+                                let checkpoint = serde_json::to_string(remote)?;
+                                if !server.store.checkpoint_worker_at_permission(
+                                    job, Some(&checkpoint), &events, Some(generation),
+                                )? {
+                                    remote.prompts[0] = previous;
+                                    continue;
+                                }
+                                server.announce_changes();
+                            }
+                        }
                         if let Some(prompt) = remote.prompts.front_mut() {
                             let was_sent = prompt.sent;
                             let next = prompt.respond(server, turn, route, &remote.request, remote_id, &job.id).await?;
@@ -884,15 +900,12 @@ fn prepare(
         server.resolve_role_model(&turn.thread_id, role)?
     };
     let plan = turn.permission_mode == PermissionMode::Plan;
-    let confirm = turn.permission_mode == PermissionMode::Confirm;
     let writable = worker_writable(route.writable, turn.permission_mode);
     let approval = if !writable {
         // Toryo cannot approve an escalation from a read-only grant.
         "elicitation_only"
-    } else if confirm || turn.permission_mode == PermissionMode::AllowAll {
-        "untrusted"
     } else {
-        "on_request"
+        "untrusted"
     };
     let adapter = crate::model_roles::adapter(choice.backend);
     let codex = adapter == toryo_core::AgentAdapter::Codex;
@@ -902,7 +915,7 @@ fn prepare(
         "codex_approval":codex.then_some(approval),
         "plan":plan,
         "claude_prompts":!codex,
-        "claude_manual":!codex && writable && confirm,
+        "claude_manual":!codex && writable,
         "permissions":{"mode":if writable {"Writable"} else {"ReadOnly"},"allow_network":writable && route.allow_network},
     });
     if !turn.attachments.is_empty() {
@@ -990,9 +1003,7 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
     match event["type"].as_str() {
         Some("question") => {
             let prompt = NativePrompt::parse(&event["question"])?;
-            let shown = remote
-                .prompts
-                .is_empty()
+            let shown = (remote.prompts.is_empty() && !prompt.is_approval())
                 .then(|| prompt.event(&remote.request, job));
             remote.prompts.push_back(prompt);
             Ok(shown.into_iter().collect())
@@ -1017,6 +1028,7 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
                     remote
                         .prompts
                         .front()
+                    .filter(|prompt| !prompt.is_approval())
                         .map(|prompt| prompt.event(&remote.request, job)),
                 );
             }
@@ -1183,7 +1195,8 @@ mod tests {
         }))?;
         let question = json!({
             "type": "question", "question": {
-                "id": 7, "method": "item/commandExecution/requestApproval", "details": {"command":"check"}
+                "id": 7, "method": "item/tool/requestUserInput",
+                "details": {"questions":[{"id":"check","question":"Continue?"}]}
             }
         });
         let events = project_progress(&mut remote, &job.id, 1, &question)?.unwrap();

@@ -274,6 +274,10 @@ impl Store {
         }
         memory::init(&tx)?;
         model_roles::init(&tx)?;
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS permission_change_cursors ON events(thread_id, cursor)
+             WHERE json_extract(body, '$.type') = 'permission_mode_changed';",
+        )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS running_work_cursors (
             host TEXT NOT NULL, job_id TEXT NOT NULL, cursor TEXT NOT NULL,
             PRIMARY KEY (host, job_id)
