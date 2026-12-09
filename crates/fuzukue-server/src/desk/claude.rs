@@ -213,6 +213,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
     let mut seen_tools = HashSet::new();
     let mut session = None;
     let mut model = None;
+    let mut replace_preview = true;
     loop {
         let frame = tokio::select! {
             frame = process.next() => frame.map_err(|error| anyhow!(error))?
@@ -238,6 +239,19 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
             }
             (Some("control_request"), _) => {
                 handle_request(server, turn, process, &frame).await?;
+            }
+            (Some("stream_event"), _) if frame["parent_tool_use_id"].is_null() => {
+                let event = &frame["event"];
+                match event["type"].as_str() {
+                    Some("message_start") => replace_preview = true,
+                    Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                        if let Some(text) = event["delta"]["text"].as_str().filter(|text| !text.is_empty()) {
+                            super::preview(server, turn, text, replace_preview)?;
+                            replace_preview = false;
+                        }
+                    }
+                    _ => {}
+                }
             }
             (Some("assistant"), _) => {
                 if frame["parent_tool_use_id"].is_null() {

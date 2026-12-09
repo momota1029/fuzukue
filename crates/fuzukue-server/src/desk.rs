@@ -89,6 +89,16 @@ pub(crate) fn prepare_workspace(home: &Path) -> Result<&Path> {
     Ok(home)
 }
 
+fn preview(server: &Server, turn: &Turn, text: &str, replace: bool) -> Result<()> {
+    if !text.is_empty() {
+        server.checkpoint(turn, None, None, &[EventBody::ReplyPreview {
+            text: text.to_owned(),
+            replace,
+        }])?;
+    }
+    Ok(())
+}
+
 impl Desk {
     pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
         crate::model_roles::backend(adapter).as_str()

@@ -163,6 +163,46 @@ async fn protocol_handshake_accepts_previous_tcp_clients_and_rejects_incompatibl
 }
 
 #[tokio::test]
+async fn desk_text_reaches_the_subscriber_before_turn_completion() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let thread = server.store.create("Streaming reply")?.id;
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let mut client = BufReader::new(client);
+    let exercise = async {
+        let ack = hello(&mut client, Hello::local(&[negotiation::DESK_REPLY_PREVIEW])).await?;
+        assert_eq!(ack["enabled_capabilities"], json!([negotiation::DESK_REPLY_PREVIEW]));
+        request(&mut client, json!({
+            "op":"post_message", "thread_id":thread, "client_request_id":"stream", "text":"Start",
+        })).await?;
+        assert_eq!(reply(&mut client).await?["type"], "accepted");
+        request(&mut client, json!({"op":"subscribe", "thread_id":thread, "after":0})).await?;
+        assert_eq!(reply(&mut client).await?["event"]["type"], "user_message");
+        let turn = server.store.active_turn(&thread)?.context("Missing active turn")?;
+        for (text, replace) in [("Hello", true), (" there", false)] {
+            server.checkpoint(&turn, None, None, &[EventBody::ReplyPreview {
+                text: text.into(),
+                replace,
+            }])?;
+            let event = reply(&mut client).await?;
+            assert_eq!(event["event"]["type"], "reply_preview");
+            assert_eq!(event["event"]["text"], text);
+            assert_eq!(event["event"]["replace"], replace);
+            assert!(server.store.active_turn(&thread)?.is_some());
+        }
+        server.checkpoint(&turn, None, None, &[EventBody::TurnFinished {
+            outcome: "completed".into(),
+        }])?;
+        assert_eq!(reply(&mut client).await?["event"]["type"], "turn_finished");
+        drop(client);
+        Ok(())
+    };
+    tokio::try_join!(server.client(input, output), exercise)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn protocol_replay_and_request_dedup_survive_reopening_the_server_database() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);

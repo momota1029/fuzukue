@@ -18,6 +18,7 @@ pub const REGENERATE_REPLY: &str = "regenerate_reply";
 pub const CHAT_TITLE_UPDATES: &str = "chat_title_updates";
 pub const CONVERSATION_ALERTS: &str = "conversation_alerts";
 pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";
+pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Hello {

@@ -22,8 +22,13 @@ def request(address, **body):
         return response
 
 
-def replay(address, thread_id, after, until, timeout=35):
+def replay(address, thread_id, after, until, timeout=35, capabilities=()):
     with socket.create_connection(address, timeout=timeout) as conn, conn.makefile("rb") as reader:
+        if capabilities:
+            send(conn, op="hello", protocol_current=3, protocol_min=1, protocol_max=3,
+                 capabilities=capabilities)
+            hello = recv(reader)
+            assert hello["type"] == "hello_ack" and set(capabilities) <= set(hello["enabled_capabilities"]), hello
         send(conn, op="subscribe", thread_id=thread_id, after=after)
         while True:
             response = recv(reader)

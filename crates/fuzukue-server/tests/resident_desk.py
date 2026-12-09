@@ -157,6 +157,14 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if original == "Stream Codex":
+                for delta in ("Hello", " from Codex"):
+                    emit(method="item/agentMessage/delta", params={
+                        "threadId": thread, "turnId": turn, "itemId": "final", "delta": delta,
+                    })
+                wait_for_stream_release("codex")
+                answer(thread, turn, "Hello from Codex")
+                continue
             if state[thread][0] == "fixture-chat-title":
                 assert received == {"user": "Explain the Moon", "assistant": "Explain the Moon"}, received
                 with Path("title-requests.jsonl").open("a") as log:
@@ -384,6 +392,13 @@ def check_attachments(address, create, finish, stop, start):
     assert inbox() == [file] and read(image) == png and read(file) == large
 
 
+def wait_for_stream_release(backend):
+    deadline = time.monotonic() + 15
+    while not Path(f"release-stream-{backend}").exists():
+        assert time.monotonic() < deadline, f"{backend} preview never reached the subscriber"
+        time.sleep(0.025)
+
+
 def claude_fixture(args):
     if args == ["auth", "status"]:
         sys.exit(1 if Path("claude-signed-out").exists() else 0)
@@ -431,6 +446,16 @@ def claude_fixture(args):
         emit(type="system", subtype="init", session_id=session, model=model,
              mcp_servers=[{"name": "fuzukue_memory", "status": "connected"}])
         emit(type="assistant", message={"model": "fixture-sonnet-actual", "content": []})
+        if received.get("original_request") == "Stream Claude":
+            assert "--include-partial-messages" in args
+            emit(type="stream_event", parent_tool_use_id=None, event={"type": "message_start"})
+            for parent, delta in (("tool", "Hidden"), (None, "Hello"), (None, " from Claude")):
+                emit(type="stream_event", parent_tool_use_id=parent, event={
+                    "type": "content_block_delta", "delta": {"type": "text_delta", "text": delta},
+                })
+            wait_for_stream_release("claude")
+            emit(type="result", subtype="success", is_error=False, result="Hello from Claude")
+            continue
         emit(type="result", subtype="success", is_error=False, result="Claude native reply")
 
 
@@ -509,6 +534,25 @@ project_model = "fixture-worker"
             assert all(e["type"] not in {"job_linked", "result_linked"} for e in events), events
             assert "".join(e["text"] for e in events if e["type"] == "reply_delta") == (reply or ""), events
             return events
+
+        def check_stream(thread, backend):
+            cursor = post(thread, f"Stream {backend}")
+            events = replay(address, thread, cursor - 1, terminal, timeout=10,
+                            capabilities=("desk_reply_preview",))
+            assert next(events)["type"] == "user_message"
+            for text, replace in (("Hello", True), (f" from {backend}", False)):
+                event = next(events)
+                assert (event["type"], event["text"], event["replace"]) == ("reply_preview", text, replace), event
+            assert request(address, op="get_thread", thread_id=thread)["thread"]["active"]
+            (home / f"release-stream-{backend.lower()}").touch()
+            remaining = list(events)
+            assert [event["type"] for event in remaining] == ["reply_delta", "turn_finished"], remaining
+            assert remaining[0]["text"] == f"Hello from {backend}", remaining
+            assert remaining[1]["outcome"] == "completed", remaining
+            legacy = list(replay(address, thread, cursor, terminal))
+            assert [event["type"] for event in legacy] == [
+                "progress", "progress", "reply_delta", "turn_finished",
+            ], legacy
 
         def saved(thread):
             with sqlite3.connect(home / "conversations.sqlite3") as db:
@@ -679,6 +723,7 @@ project_model = "fixture-worker"
 
             switch = create("Backend switching")
             finish(switch, post(switch, "Switch from Codex"), reply="Switch from Codex")
+            check_stream(switch, "Codex")
 
             def settings(thread=switch, discover=False):
                 return request(address, op="get_conversation_model_settings", thread_id=thread,
@@ -719,6 +764,7 @@ project_model = "fixture-worker"
             finish(switch, post(switch, "First Claude turn"), reply="Claude native reply")
             assert settings()["last_used"] == {**chosen, "model": "fixture-sonnet-actual"}
             finish(switch, post(switch, "Resume Claude turn"), reply="Claude native reply")
+            check_stream(switch, "Claude")
             codex = dict(backend="codex", model="fixture-consult", effort="low")
             assert choose(codex)["last_used"]["model"] == "fixture-sonnet-actual"
             finish(switch, post(switch, "Return from Claude"), reply="Return from Claude")

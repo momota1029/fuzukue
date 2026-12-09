@@ -49,6 +49,7 @@ pub(crate) struct Transcript {
     pub(crate) progress: Option<String>,
     locale: Option<Locale>,
     reply: Option<usize>,
+    reply_preview: Option<usize>,
     regenerate_current_turn: bool,
     replacing_reply: Option<usize>,
     pub(super) regeneratable_reply: Option<usize>,
@@ -99,7 +100,24 @@ impl Transcript {
                     self.lines.push(Line { cursor: self.cursor, role: Role::User, text, attachments, result_id: None });
                 }
             }
+            EventBody::ReplyPreview { text, replace } => {
+                if let Some(row) = self.reply_preview {
+                    if replace {
+                        self.lines[row].text.clear();
+                    }
+                    self.lines[row].text.push_str(&text);
+                    self.changed_row = Some(row);
+                } else {
+                    self.reply_preview = Some(self.lines.len());
+                    self.push(Role::Reply, text);
+                }
+            }
             EventBody::ReplyDelta { text, document_edit } => {
+                if let Some(row) = self.reply_preview.take() {
+                    self.lines[row].text.clear();
+                    self.lines[row].cursor = self.cursor;
+                    self.reply = Some(row);
+                }
                 if let Some(reference) = document_edit {
                     self.regenerate_current_turn = false;
                     self.document_edits.insert(self.reply.unwrap_or(self.lines.len()), reference);
@@ -240,6 +258,10 @@ impl Transcript {
             EventBody::TurnFinished { outcome } => {
                 self.active = false;
                 self.pending = None;
+                if let Some(row) = self.reply_preview.take() {
+                    self.hidden_replies.insert(row);
+                    self.changed_row = Some(row);
+                }
                 let reply = self.reply.take().filter(|&row| !self.lines[row].text.is_empty());
                 let replaced = self.replacing_reply.take();
                 if outcome == "completed" && reply.is_some() {
@@ -393,6 +415,37 @@ impl Transcript {
             attachments: Vec::new(),
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn desk_preview_updates_the_reply_before_completion_and_is_replaced_by_final_text() {
+    let mut transcript = Transcript::default();
+    transcript.active = true;
+    for (cursor, text, replace, expected) in [
+        (1, "Checking tools", true, "Checking tools"),
+        (2, "First", true, "First"),
+        (3, " draft", false, "First draft"),
+    ] {
+        transcript.apply(Event {
+            cursor,
+            body: EventBody::ReplyPreview { text: text.into(), replace },
+        });
+        assert!(transcript.active);
+        assert_eq!(transcript.lines.len(), 1);
+        assert_eq!(transcript.lines[0].text, expected);
+    }
+    transcript.apply(Event {
+        cursor: 4,
+        body: EventBody::ReplyDelta { text: "Final reply".into(), document_edit: None },
+    });
+    transcript.apply(Event {
+        cursor: 5,
+        body: EventBody::TurnFinished { outcome: "completed".into() },
+    });
+    assert!(!transcript.active);
+    assert_eq!(transcript.lines.len(), 1);
+    assert_eq!(transcript.lines[0].text, "Final reply");
 }
 
 #[cfg(test)]

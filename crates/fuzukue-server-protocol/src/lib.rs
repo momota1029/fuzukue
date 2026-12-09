@@ -762,6 +762,11 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document_edit: Option<DocumentEditReference>,
     },
+    /// Live desk text. The final ReplyDelta replaces this preview.
+    ReplyPreview {
+        text: String,
+        replace: bool,
+    },
     Progress {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

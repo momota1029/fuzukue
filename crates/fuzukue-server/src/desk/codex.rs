@@ -97,7 +97,7 @@ enum Command {
         method: &'static str,
         params: Value,
         reply: Reply,
-        stream: Option<mpsc::Sender<Value>>,
+        stream: Option<mpsc::UnboundedSender<Value>>,
     },
     Respond(Value),
     Disconnect(String),
@@ -361,7 +361,7 @@ impl Connection {
     pub async fn summarize(
         &self, conversation: &Conversation, input: String, deadline: TokioInstant,
     ) -> Result<String> {
-        let (tx, mut events) = mpsc::channel(256);
+        let (tx, mut events) = mpsc::unbounded_channel();
         let thread = &conversation.id;
         let started = tokio::time::timeout_at(deadline, self.call("turn/start", json!({
             "threadId":thread,
@@ -392,7 +392,7 @@ impl Connection {
             return Ok(None);
         }
         let thread = &conversation.id;
-        let (tx, mut events) = mpsc::channel(256);
+        let (tx, mut events) = mpsc::unbounded_channel();
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
         input.extend(desk_turn.attachments.iter().filter(|file| file.is_image()).map(|file| {
             json!({"type":"localImage","path":crate::attachments::path(&server.home, file)})
@@ -450,7 +450,7 @@ impl Connection {
         &self,
         method: &'static str,
         params: Value,
-        stream: Option<mpsc::Sender<Value>>,
+        stream: Option<mpsc::UnboundedSender<Value>>,
     ) -> Result<Value> {
         let (reply, receive) = oneshot::channel();
         timeout(RPC_TIMEOUT, async {
@@ -563,7 +563,7 @@ fn approval_policy(mode: PermissionMode) -> Value {
 }
 
 async fn follow(
-    events: &mut mpsc::Receiver<Value>,
+    events: &mut mpsc::UnboundedReceiver<Value>,
     turn: &str,
     cancelled: &impl Fn() -> Result<bool>,
     approval: Option<&McpApproval<'_>>,
@@ -614,11 +614,20 @@ async fn follow(
                 }
             }
             Some("item/agentMessage/delta") if params["turnId"] == turn => {
-                if draft_id.as_ref() != params.get("itemId") {
-                    draft.clear();
-                    draft_id = params.get("itemId").cloned();
+                let delta = field(params, "delta")?;
+                if delta.is_empty() {
+                    continue;
                 }
-                draft.push_str(field(params, "delta")?);
+                let item_id = field(params, "itemId")?;
+                let replace = draft_id.as_deref() != Some(item_id);
+                if replace {
+                    draft.clear();
+                }
+                draft_id = Some(item_id.to_owned());
+                draft.push_str(delta);
+                if let Some(approval) = approval {
+                    super::preview(approval.server, approval.turn, delta, replace)?;
+                }
             }
             Some("item/completed")
                 if params["turnId"] == turn && params["item"]["type"] == "agentMessage" =>
@@ -627,7 +636,7 @@ async fn follow(
                 if item["phase"] != "commentary" {
                     final_text = Some(field(item, "text")?.to_owned());
                 }
-                if draft_id.as_ref() == item.get("id") {
+                if draft_id.as_deref() == item["id"].as_str() {
                     draft.clear();
                     draft_id = None;
                 }
@@ -661,7 +670,7 @@ async fn dispatch(
     idle: &IdleThreads,
 ) -> Result<()> {
     let mut pending: HashMap<u64, (&'static str, Reply)> = HashMap::new();
-    let mut streams: HashMap<String, mpsc::Sender<Value>> = HashMap::new();
+    let mut streams: HashMap<String, mpsc::UnboundedSender<Value>> = HashMap::new();
     let mut sequence = 0;
     let mut clean = interval(Duration::from_secs(15));
     clean.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -693,7 +702,8 @@ async fn dispatch(
                     if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
-                                if stream.try_send(frame.clone()).is_ok() {
+                                // A desk may be persisting deltas or waiting on an approval.
+                                if stream.send(frame.clone()).is_ok() {
                                     continue;
                                 }
                                 streams.remove(&thread);

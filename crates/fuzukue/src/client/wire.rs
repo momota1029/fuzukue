@@ -74,6 +74,7 @@ impl Connection {
             negotiation::CONVERSATION_ALERTS,
             negotiation::CHAT_TITLE_UPDATES,
             negotiation::THREAD_HISTORY_PAGES,
+            negotiation::DESK_REPLY_PREVIEW,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,
         ]);

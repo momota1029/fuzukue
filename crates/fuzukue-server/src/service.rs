@@ -56,10 +56,13 @@ struct EventReplay {
     after: u64,
     document_events: bool,
     durable_replay: bool,
+    desk_reply_preview: bool,
 }
 
-fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool) {
-    if !document_events && matches!(event.body, EventBody::DocumentCreated { .. }) {
+fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool, desk_reply_preview: bool) {
+    if (!document_events && matches!(event.body, EventBody::DocumentCreated { .. }))
+        || (!desk_reply_preview && matches!(event.body, EventBody::ReplyPreview { .. }))
+    {
         // Old subscribers require contiguous cursors and cannot decode new event types.
         event.body = EventBody::Progress { text: String::new(), worker_report: None };
     }
@@ -497,6 +500,7 @@ impl Server {
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
         let mut chat_title_updates = false;
+        let mut desk_reply_preview = false;
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -572,6 +576,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
+                        negotiation::DESK_REPLY_PREVIEW,
                     ];
                     if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
                         capabilities.push(negotiation::MANAGED_UPDATE);
@@ -585,6 +590,7 @@ impl Server {
                     managed_update = client_push && ack.supports(negotiation::MANAGED_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
+                    desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
@@ -667,13 +673,18 @@ impl Server {
                         error("invalid_cursor", "Invalid history page boundary")
                     } else {
                         self.store.thread_page(&thread_id, before, pending_request.as_deref())?
-                            .map_or_else(missing, |page| Response::ThreadPage { page })
+                            .map_or_else(missing, |mut page| {
+                                for event in page.thread.events.iter_mut().chain(&mut page.worker_context) {
+                                    compatible_event(event, true, desk_reply_preview);
+                                }
+                                Response::ThreadPage { page }
+                            })
                     };
                     send(&mut output, response).await?;
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay }), None)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay, desk_reply_preview }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
@@ -690,7 +701,7 @@ impl Server {
                         _ => unreachable!(),
                     };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay }), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay, desk_reply_preview }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -825,6 +836,12 @@ impl Server {
                         request => self.dispatch(request),
                     };
                     let response = match result {
+                        Ok(Response::Thread { mut thread }) => {
+                            for event in &mut thread.events {
+                                compatible_event(event, true, desk_reply_preview);
+                            }
+                            Response::Thread { thread }
+                        }
                         Ok(response) => response,
                         Err(error) => {
                             eprintln!("fuzukue-server conversation database: {error:#}");
@@ -977,7 +994,7 @@ impl Server {
             Request::GetThread { thread_id } => {
                 self.store.get(&thread_id)?.map_or_else(missing, |mut thread| {
                     for event in &mut thread.events {
-                        compatible_event(event, false);
+                        compatible_event(event, false, true);
                     }
                     Response::Thread { thread }
                 })
@@ -1353,7 +1370,7 @@ impl Server {
                         return send(writer, missing()).await;
                     };
                     for event in &mut thread.events {
-                        compatible_event(event, replay.document_events);
+                        compatible_event(event, replay.document_events, replay.desk_reply_preview);
                     }
                     let cursor = thread.events.last().map_or(0, |event| event.cursor);
                     send(writer, Response::CursorExpired {
@@ -1363,7 +1380,7 @@ impl Server {
                     break;
                 }
                 after = event.cursor;
-                compatible_event(&mut event, replay.document_events);
+                compatible_event(&mut event, replay.document_events, replay.desk_reply_preview);
                 send(
                     writer,
                     Response::Event {
