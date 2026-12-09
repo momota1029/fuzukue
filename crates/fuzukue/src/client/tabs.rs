@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -174,7 +174,49 @@ impl Client {
     }
 
     pub(super) fn open_tab(&mut self, target: EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&target, EditorTabTarget::Conversation { .. }) {
+            if let Some(index) = self.tab_index(&target) {
+                self.select_open_chat(self.tabs[index].opening.clone(), window, cx);
+                return;
+            }
+        }
         self.change_tabs(TabAction::Open(target), window, cx);
+    }
+
+    fn select_open_chat(&mut self, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_busy || self.close_request.is_some() {
+            return;
+        }
+        self.tab_busy = true;
+        self.document_error = None;
+        cx.notify();
+
+        let address = self.address;
+        cx.spawn_in(window, async move |view, cx| {
+            // The server orders activation against expiry and validates the opening's generation.
+            let response = tab_command(address, &Request::RecordEditorTabUse {
+                tab: opening.clone(),
+            }).await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.tab_busy = false;
+                match response {
+                    Response::EditorTabUseRecorded => {
+                        if let Some(index) = this.tabs.iter().position(|tab| tab.opening == opening) {
+                            this.tabs[index].last_activity = Some(Instant::now());
+                            this.focus_tab(index, window, cx);
+                        }
+                    }
+                    Response::Error { code, .. } if code == "tab_closed" || code == "invalid_request" => {
+                        this.change_tabs(TabAction::Open(opening.target), window, cx);
+                    }
+                    response => this.document_error = Some(unexpected(response).to_string()),
+                }
+                this.open_queued_documents(window, cx);
+                this.refresh_after_inactivity(window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn create_memo(&mut self, window: &mut Window, cx: &mut Context<Self>) {

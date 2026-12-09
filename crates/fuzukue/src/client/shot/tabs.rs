@@ -158,8 +158,19 @@ impl Runner {
             "The editor did not receive the draft"
         );
         self.click(cx, "tab-2")?;
-        self.wait(cx, "conversation tab activated", |view| view.active_tab == Some(2) && !view.tab_busy)
-            .await?;
+        self.wait(cx, "existing conversation tab reloaded its transcript", |view| {
+            view.active_tab == Some(2)
+                && !view.tab_busy
+                && rows_match(
+                    view,
+                    &second,
+                    &[
+                        (Role::User, "Open the document next to this conversation."),
+                        (Role::Reply, "Fixture reply: Open the document next to this conversation."),
+                    ],
+                )
+        })
+        .await?;
         ensure!(
             self.update(cx, |view, window, cx| {
                 let candidates = view.tabs[..2].iter().map(|tab| tab.opening.clone()).collect();
