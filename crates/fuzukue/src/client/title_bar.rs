@@ -118,8 +118,36 @@ impl Client {
         &self, popup: &WeakEntity<PopoverState>, cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        v_flex().id("title-add-menu").w(px(238.)).gap_1()
-            .child(
+        let menu = v_flex().id("title-add-menu").w(px(238.)).gap_1();
+        #[cfg(windows)]
+        let menu = menu.children(cx.try_global::<super::enrollment_commands::NativeEnrollment>().map(|_| {
+            Button::new("send-client-key")
+                .ghost()
+                .small()
+                .label(locale.text("fuzukue-client-send-key"))
+                .on_click(self.add_action(popup, cx, |this, window, cx| {
+                    this.send_key_dialog(window, cx);
+                }))
+        }));
+        #[cfg(windows)]
+        let menu = menu.children(
+            self.launcher.as_ref().filter(|_| {
+                cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_none()
+                    && super::remote_enrollment::configured().is_none()
+            }).map(|_| {
+                Button::new("choose-client-connection")
+                    .ghost()
+                    .small()
+                    .label(locale.text("fuzukue-client-choose-connection"))
+                    .disabled(self.tabs.iter().any(|tab| tab.is_saving(cx) || tab.has_unsaved_changes(cx)))
+                    .on_click(self.add_action(popup, cx, |this, window, cx| {
+                        if let Some(launcher) = &this.launcher {
+                            let _ = launcher.update(cx, |launcher, cx| launcher.choose_connection(window, cx));
+                        }
+                    }))
+            }),
+        );
+        menu.child(
                 Button::new("add-folder")
                     .ghost()
                     .small()

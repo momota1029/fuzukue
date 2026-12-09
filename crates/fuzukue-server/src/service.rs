@@ -2,6 +2,7 @@ use crate::{
     attachments,
     desk::{memory, Desk},
     jobs,
+    remote_enrollment::{self, RemoteAuth},
     settings::{self, Settings},
     store::{
         documents::DocumentOutcome,
@@ -35,6 +36,8 @@ mod chat_titles;
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
+#[cfg(windows)]
+mod native;
 mod tab_inactivity;
 mod document_renames;
 
@@ -95,6 +98,19 @@ pub fn run() -> Result<()> {
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let home = std::path::absolute(settings::home_from_args()?)?;
     let settings = Settings::load(&home)?;
+    run_service(home, settings, None)
+}
+
+#[cfg(windows)]
+pub use native::{enroll, request_stop, run as run_native};
+
+struct NativeService<'a> {
+    root: &'a Path,
+    publish_ready: &'a (dyn Fn(SocketAddr) -> Result<()> + Sync),
+    check_workers: &'a (dyn Fn() -> Result<()> + Sync),
+}
+
+fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<'_>>) -> Result<()> {
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     let (changed, _) = watch::channel(());
     tokio::runtime::Builder::new_multi_thread()
@@ -116,7 +132,7 @@ pub fn run() -> Result<()> {
                 running_work_locks: Default::default(),
             });
             let result = tokio::select! {
-                result = Arc::clone(&server).serve() => result,
+                result = Arc::clone(&server).serve(native) => result,
                 result = memory::serve(listener, Arc::clone(&server)) => result,
             };
             server.desk.shutdown().await;
@@ -133,37 +149,117 @@ fn managed_tailnet_address(value: &str, port: u16) -> Result<SocketAddr> {
     Ok(address)
 }
 
-async fn accept_tailnet(address: SocketAddr, clients: mpsc::Sender<TcpStream>) -> Result<()> {
+async fn accept_tailnet(
+    address: SocketAddr,
+    root: PathBuf,
+    clients: mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>,
+) -> Result<()> {
     let mut reported = false;
-    let listener = loop {
-        match TcpListener::bind(address).await {
-            Ok(listener) => break listener,
+    let (listener, auth) = loop {
+        let prepare = async {
+            let auth = RemoteAuth::load(root.clone(), address).await?;
+            let listener = TcpListener::bind(address).await?;
+            Ok::<_, anyhow::Error>((listener, Arc::new(auth)))
+        };
+        match prepare.await {
+            Ok(ready) => break ready,
             Err(error) => {
                 if !reported {
-                    eprintln!("Waiting for the Tailscale listener at {address}: {error}");
+                    eprintln!("Waiting for authenticated Tailscale listener at {address}: {error:#}");
                     reported = true;
                 }
                 sleep(Duration::from_secs(2)).await;
             }
         }
     };
+    forward_tailnet(listener, auth, clients).await
+}
+
+async fn forward_tailnet(
+    listener: TcpListener,
+    auth: Arc<RemoteAuth>,
+    clients: mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>,
+) -> Result<()> {
     eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
     while let Ok((stream, _)) = listener.accept().await {
-        if clients.send(stream).await.is_err() {
+        if clients.send((stream, Arc::clone(&auth))).await.is_err() {
             break;
         }
     }
     Ok(())
 }
 
+fn tailnet_listener(
+    settings: &Settings,
+    native: Option<&NativeService<'_>>,
+) -> Result<Option<(SocketAddr, PathBuf)>> {
+    let address = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN").ok();
+    let root = match native {
+        Some(native) => Some(remote_enrollment::native_enrollment_root(native.root)),
+        None => std::env::var_os("FUZUKUE_REMOTE_ENROLLMENT").map(PathBuf::from),
+    };
+    let Some(root) = root else {
+        if address.is_some() {
+            anyhow::ensure!(settings.listen_address.is_loopback(), "Expected a loopback primary listener");
+            eprintln!("The Tailscale listener requires FUZUKUE_REMOTE_ENROLLMENT.");
+        }
+        return Ok(None);
+    };
+    let installed_endpoint = if native.is_some() {
+        remote_enrollment::configured_endpoint(&root)?
+    } else {
+        None
+    };
+    let address = match (installed_endpoint, address) {
+        (Some(endpoint), _) => Some(endpoint),
+        (None, Some(address)) => Some(managed_tailnet_address(&address, settings.port)?),
+        (None, None) => None,
+    };
+    if address.is_some() {
+        anyhow::ensure!(settings.listen_address.is_loopback(), "Expected a loopback primary listener");
+    }
+    Ok(address.map(|address| (address, root)))
+}
+
 impl Server {
-    async fn serve(self: Arc<Self>) -> Result<()> {
+    async fn serve(self: Arc<Self>, native: Option<&NativeService<'_>>) -> Result<()> {
+        let tailnet = match tailnet_listener(&self.settings, native) {
+            Err(error) if native.is_some() => {
+                eprintln!("Cannot configure the authenticated Tailscale listener: {error:#}");
+                None
+            }
+            result => result?,
+        };
+        self.serve_with_tailnet(native, move |clients| async move {
+            match tailnet {
+                Some((address, root)) => accept_tailnet(address, root, clients).await,
+                None => Ok(()),
+            }
+        }).await
+    }
+
+    async fn serve_with_tailnet<F>(
+        self: Arc<Self>,
+        native: Option<&NativeService<'_>>,
+        listen_tailnet: impl FnOnce(mpsc::Sender<(TcpStream, Arc<RemoteAuth>)>) -> F,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        anyhow::ensure!(!fuzukue_server_protocol::update::operator::is_tailscale(self.settings.listen_address.into()),
+            "Use the authenticated listener for a Tailscale address");
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
-        let idle_file = std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from);
+        let idle_file = match native {
+            Some(native) => Some(native.root.join("native-drain")),
+            None => std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from),
+        };
         let requests = Arc::new(RwLock::new(false));
-        let operator = operator::Operator::configured()?;
+        let operator = match native {
+            Some(native) => Some(operator::Operator::local(native.root.to_owned())),
+            None => operator::Operator::configured()?,
+        };
         let operator_requests = Arc::clone(&requests);
         let serve_operator = async {
             if let Some(operator) = operator.clone() {
@@ -174,13 +270,11 @@ impl Server {
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
         let (tailnet_clients, mut tailnet) = mpsc::channel(1);
-        if let Ok(address) = std::env::var("FUZUKUE_DOGFOOD_TAILSCALE_LISTEN") {
-            anyhow::ensure!(self.settings.listen_address.is_loopback(), "Expected a loopback primary listener");
-            connections.spawn(accept_tailnet(
-                managed_tailnet_address(&address, self.settings.port)?,
-                tailnet_clients,
-            ));
+        if let Some(native) = native {
+            (native.publish_ready)(listener.local_addr()?)?;
         }
+        connections.spawn(listen_tailnet(tailnet_clients));
+        let remote_capacity = Arc::new(tokio::sync::Semaphore::new(64));
         if let Some(feed) = client_updates::Feed::configured(&self.settings) {
             let server = Arc::clone(&self);
             connections.spawn(async move { server.client_updates.watch_feed(feed).await });
@@ -200,7 +294,7 @@ impl Server {
         let mut running = HashSet::new();
         let mut workers = JoinSet::new();
         let (pause_workers, _) = watch::channel(false);
-        let keep_toryo = operator.is_some()
+        let keep_toryo = native.is_none() && operator.is_some()
             && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").as_deref() == Some(std::ffi::OsStr::new("1"));
         let mut running_workers = HashSet::new();
         let mut inactivity = interval(tab_inactivity::INTERVAL);
@@ -212,20 +306,32 @@ impl Server {
         loop {
             tokio::select! {
                 _ = &mut serve_operator => unreachable!(),
-                client = async {
-                    tokio::select! {
-                        client = listener.accept() => client.map(|(stream, _)| stream),
-                        Some(stream) = tailnet.recv() => Ok(stream),
-                    }
-                } => {
-                    let stream = client?;
+                client = listener.accept() => {
+                    let (stream, peer) = client?;
                     let server = Arc::clone(&self);
                     let requests = Arc::clone(&requests);
                     connections.spawn(async move {
-                        let local = stream.peer_addr()?.ip().is_loopback();
                         let (input, output) = stream.into_split();
-                        server.client_with_shutdown(input, output, &requests, local).await
+                        server.client_with_shutdown(input, output, &requests, peer.ip().is_loopback(), None).await
                     });
+                }
+                Some((socket, auth)) = tailnet.recv() => {
+                    if let Ok(permit) = Arc::clone(&remote_capacity).try_acquire_owned() {
+                        let server = Arc::clone(&self);
+                        let requests = Arc::clone(&requests);
+                        connections.spawn(async move {
+                            let _permit = permit;
+                            let (stream, id, peer, address) = tokio::time::timeout(
+                                fuzukue_server_protocol::enrollment::IO_TIMEOUT,
+                                auth.authenticate(socket),
+                            ).await??;
+                            let (input, output) = tokio::io::split(stream);
+                            tokio::select! {
+                                result = auth.expires(id, peer, address) => result,
+                                result = server.client_with_shutdown(input, output, &requests, false, Some((&auth, id))) => result,
+                            }
+                        });
+                    }
                 }
                 _ = connections.join_next(), if !connections.is_empty() => {}
                 _ = inactivity.tick() => {
@@ -253,6 +359,12 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = clock.tick() => {
+                    if let Some(native) = native {
+                        if native.root.join("native-force-stop").is_file() {
+                            return Ok(());
+                        }
+                        (native.check_workers)()?;
+                    }
                     let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
                     if update_pending && keep_toryo {
                         pause_workers.send_if_modified(|paused| !std::mem::replace(paused, true));
@@ -362,7 +474,7 @@ impl Server {
         input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        self.client_with_shutdown(input, output, &RwLock::new(false), true).await
+        self.client_with_shutdown(input, output, &RwLock::new(false), true, None).await
     }
 
     async fn client_with_shutdown(
@@ -371,6 +483,7 @@ impl Server {
         mut output: impl AsyncWrite + Unpin,
         requests: &RwLock<bool>,
         local: bool,
+        enrollment: Option<(&RemoteAuth, fuzukue_server_protocol::enrollment::Id)>,
     ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut status_nonce: Option<[u8; 32]> = None;
@@ -404,6 +517,9 @@ impl Server {
                 )
                 .await?;
                 return Ok(());
+            }
+            if let Some((auth, id)) = enrollment {
+                auth.check(id)?;
             }
             let can_negotiate = std::mem::replace(&mut first, false);
             let request = serde_json::from_slice::<Request>(&frame);
@@ -457,7 +573,7 @@ impl Server {
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
                     ];
-                    if operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
+                    if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
                         capabilities.push(negotiation::MANAGED_UPDATE);
                     }
                     let Some(ack) = Hello::local(&capabilities).negotiate(&offer) else {

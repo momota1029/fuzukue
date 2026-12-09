@@ -32,6 +32,7 @@ pub(in crate::update_channel) fn supervise(path: &Path) -> Result<()> {
         "managed install and state paths must be absolute");
     fs::create_dir_all(&config.state)?;
     let _supervisor = exclusive(&config.state)?;
+    forbid_legacy_handoff(&config.install)?;
     let request = config.state.join(operator::REQUEST_FILE);
     let startup = config.state.join(operator::STARTUP_FILE);
     let result = config.state.join(operator::RESULT_FILE);
@@ -91,6 +92,7 @@ pub(in crate::update_channel) fn supervise(path: &Path) -> Result<()> {
             Err(error) => return Err(error.into()),
         };
         let _lock = exclusive(&config.install)?;
+        forbid_legacy_handoff(&config.install)?;
         let mut state = load(&config.install)?;
         write_json(&startup, &selected)?;
         let applied = apply_locked(&config.install, &config.feed, &config.channel,

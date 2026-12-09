@@ -4,9 +4,12 @@
 #[path = "../../../tools/self-release/lib.rs"]
 pub mod developer;
 mod feed;
+pub mod handoff;
 mod install;
 mod release;
 mod serve_feed;
+
+pub use install::{previous_updater, HandoffInstallation, StagedApply};
 
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::signed_update::*;
@@ -36,9 +39,43 @@ fn stage_write(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     Ok(temp)
 }
 
+#[cfg(not(windows))]
 fn commit_write(stage: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     stage.persist(path)?;
     sync_directory(path.parent().context("metadata path has no parent")?)
+}
+
+#[cfg(windows)]
+fn commit_write(stage: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let (file, transient) = stage.into_parts();
+    drop(file);
+    let parent = path.parent().context("metadata path has no parent")?;
+    let file_name = path.file_name().context("metadata path has no filename")?;
+    let destination = fs::canonicalize(parent)?.join(file_name);
+    let source = fs::canonicalize(&transient)?;
+    let wide = |path: &Path| {
+        path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>()
+    };
+    let source = wide(&source);
+    let destination = wide(&destination);
+    // Both buffers are terminated and remain valid until the call returns. Omitting
+    // COPY_ALLOWED keeps this an atomic rename within the staging filesystem.
+    let replaced = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if replaced == 0 {
+        return Err(std::io::Error::last_os_error()).context("make update metadata durable");
+    }
+    Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -63,7 +100,10 @@ mod state_write_interrupt {
     }
 
     pub(super) fn at_boundary(path: &Path, committed: bool) {
-        if path.file_name().is_none_or(|name| name != "state.json") {
+        if path
+            .file_name()
+            .is_none_or(|name| name != "state.json" && name != "handoff-v1.json")
+        {
             return;
         }
         CUT.with(|cut| {
@@ -138,6 +178,37 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
         (Some("protocol"), 2) => {
             let value = install::protocol(path(0), Role::parse(string(1)?)?)?;
             println!("{}:{}:{}", value.current, value.min, value.max);
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-participant"), 1) => handoff::serve_participant(path(0)),
+        #[cfg(target_os = "linux")]
+        (Some("handoff-worker"), 6) => handoff::linux_worker::run(path(0), string(1)?, string(2)?, string(3)?, string(4)?, string(5)?),
+        #[cfg(target_os = "linux")]
+        (Some("handoff-enroll"), 4) => {
+            HandoffInstallation::lock(path(0))?.enroll_linux(string(1)?, string(2)?, string(3)?)
+        }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-stage"), 2 | 4) => {
+            let root = path(0);
+            let installation = HandoffInstallation::lock(root)?;
+            let identity = root.join("handoff-install-id");
+            handoff::store::check_file(&identity)?;
+            ensure!(read_bytes(&identity)? == string(1)?.as_bytes(), "WSL installation identity mismatch");
+            match args.len() {
+                4 => println!("{}", serde_json::to_string(&installation.stage_apply(path(2), string(3)?.parse()?)?)?),
+                _ => println!("{}", serde_json::to_string(&installation.stage_previous()?)?),
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        (Some("handoff-prune"), 3) => {
+            let root = path(0);
+            let installation = HandoffInstallation::lock(root)?;
+            let identity = root.join("handoff-install-id");
+            handoff::store::check_file(&identity)?;
+            ensure!(read_bytes(&identity)? == string(1)?.as_bytes(), "WSL installation identity mismatch");
+            installation.prune_committed(string(2)?, handoff::Host::Wsl)?;
             Ok(())
         }
         #[cfg(target_os = "linux")]

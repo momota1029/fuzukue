@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, time::Duration};
 
+use super::remote_enrollment;
 use anyhow::{bail, Context, Result};
 use fuzukue_server_protocol::{
     negotiation::{self, Hello, HelloAck},
@@ -7,15 +8,18 @@ use fuzukue_server_protocol::{
 };
 use smol::{
     future::race,
-    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader},
     net::TcpStream,
     Timer,
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 
+pub(super) trait WireStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> WireStream for T {}
+
 pub(crate) struct Connection {
-    stream: BufReader<TcpStream>,
+    stream: BufReader<Box<dyn WireStream>>,
     peer: Option<HelloAck>,
 }
 
@@ -27,9 +31,35 @@ impl Connection {
     }
 
     pub(crate) async fn connect(address: SocketAddr) -> Result<Self> {
-        let stream = bounded(TcpStream::connect(address))
-            .await?
-            .with_context(|| format!("Connecting to {address}"))?;
+        let remote = remote_enrollment::configured();
+        if let Some(remote) = remote {
+            remote.wait(address).await?;
+        }
+        let connect = async {
+            let stream = TcpStream::connect(address)
+                .await
+                .with_context(|| format!("Connecting to {address}"))?;
+            match remote {
+                Some(remote) => remote.stream(stream).await,
+                None => Ok(Box::new(stream) as Box<dyn WireStream>),
+            }
+        };
+        let stream = match remote {
+            Some(remote) => {
+                let result = race(connect, async {
+                    Timer::after(fuzukue_server_protocol::enrollment::IO_TIMEOUT).await;
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "Remote server authentication timed out",
+                    )
+                    .into())
+                })
+                .await;
+                remote.observe(&result);
+                result?
+            }
+            None => bounded(connect).await??,
+        };
         let mut connection = Self {
             stream: BufReader::new(stream),
             peer: None,
@@ -55,7 +85,7 @@ impl Connection {
         {
             Response::HelloAck { ack } if offer.accepts(&ack) => connection.peer = Some(ack),
             // Version 1 responds to unknown operations and keeps the connection open.
-            Response::Error { code, .. } if code == "invalid_request" => {}
+            Response::Error { code, .. } if code == "invalid_request" && remote.is_none() => {}
             Response::Error { code, message } => bail!("{code}: {message}"),
             _ => bail!("Invalid fuzukue-server handshake"),
         }
@@ -104,7 +134,11 @@ impl Connection {
     pub(crate) async fn receive(&mut self) -> Result<Response> {
         let mut line = String::new();
         if self.stream.read_line(&mut line).await? == 0 {
-            bail!("fuzukue-server closed the connection");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "fuzukue-server closed the connection",
+            )
+            .into());
         }
         serde_json::from_str(&line).context("Reading a fuzukue-server response")
     }
@@ -115,10 +149,18 @@ pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Re
     connection.bounded_receive().await
 }
 
+pub(super) fn transient(error: &anyhow::Error) -> bool {
+    error.chain().any(|source| source.is::<std::io::Error>())
+}
+
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {
     race(async { Ok(future.await) }, async {
         Timer::after(COMMAND_TIMEOUT).await;
-        bail!("fuzukue-server did not respond in time")
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "fuzukue-server did not respond in time",
+        )
+        .into())
     })
     .await
 }

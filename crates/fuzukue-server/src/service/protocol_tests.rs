@@ -11,6 +11,76 @@ fn managed_tailnet_listener_excludes_non_tailnet_interfaces() {
     }
 }
 
+#[tokio::test]
+async fn native_serve_keeps_loopback_ready_and_authenticates_tailnet_peers() -> Result<()> {
+    use fuzukue_server_protocol::enrollment::{tls, Reprovision};
+    use tokio::{net::TcpSocket, sync::oneshot};
+
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let (ready, mut readiness) = mpsc::channel(1);
+    let publish_ready = |address| {
+        ready.try_send(address)?;
+        Ok(())
+    };
+    let native = NativeService {
+        root: home.path(),
+        publish_ready: &publish_ready,
+        check_workers: &|| Ok(()),
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let client_socket = || -> Result<TcpSocket> {
+        let socket = TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        Ok(socket)
+    };
+    let authorized = client_socket()?;
+    let unauthorized = client_socket()?;
+    let (auth, settings, seed) = remote_enrollment::tests::listener_fixture(
+        home.path(), address, authorized.local_addr()?, unauthorized.local_addr()?,
+    );
+    let (start_tailnet, start) = oneshot::channel();
+    let (tailnet_ready, bound) = oneshot::channel();
+    let serve = server.serve_with_tailnet(Some(&native), |clients| async move {
+        start.await?;
+        tailnet_ready.send(()).map_err(|_| anyhow::anyhow!("listener test ended"))?;
+        forward_tailnet(listener, Arc::new(auth), clients).await
+    });
+    let exercise = async move {
+        let local = readiness.recv().await.context("Native loopback never became ready")?;
+        assert!(local.ip().is_loopback());
+        assert_ne!(local, address);
+        let mut loopback = BufReader::new(TcpStream::connect(local).await?);
+        request(&mut loopback, json!({"op":"list_threads"})).await?;
+        assert_eq!(reply(&mut loopback).await?["type"], "threads");
+
+        start_tailnet.send(()).map_err(|_| anyhow::anyhow!("tailnet listener was not started"))?;
+        bound.await?;
+        let socket = authorized.connect(address).await?;
+        let stream = tls::authenticate(socket, &settings, &seed).await?;
+        let mut remote = BufReader::new(stream);
+        assert_eq!(hello(&mut remote, Hello::local(&[])).await?["type"], "hello_ack");
+        request(&mut remote, json!({"op":"list_threads"})).await?;
+        assert_eq!(reply(&mut remote).await?["type"], "threads");
+
+        let socket = unauthorized.connect(address).await?;
+        let error = tls::authenticate(socket, &settings, &seed).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<Reprovision>().map(|error| error.0),
+            Some("The server denied this enrollment"),
+        );
+        request(&mut loopback, json!({"op":"list_threads"})).await?;
+        assert_eq!(reply(&mut loopback).await?["type"], "threads");
+
+        std::fs::write(native.root.join("native-force-stop"), b"")?;
+        Ok::<_, anyhow::Error>(())
+    };
+    timeout(Duration::from_secs(8), async { tokio::try_join!(serve, exercise) }).await??;
+    Ok(())
+}
+
 async fn connect(server: Arc<Server>) -> Result<BufReader<TcpStream>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -22,20 +92,23 @@ async fn connect(server: Arc<Server>) -> Result<BufReader<TcpStream>> {
     Ok(BufReader::new(TcpStream::connect(address).await?))
 }
 
-async fn request(io: &mut BufReader<TcpStream>, request: Value) -> Result<()> {
+async fn request(io: &mut (impl AsyncWrite + Unpin), request: Value) -> Result<()> {
     let mut frame = serde_json::to_vec(&request)?;
     frame.push(b'\n');
     io.write_all(&frame).await?;
     Ok(())
 }
 
-async fn reply(io: &mut BufReader<TcpStream>) -> Result<Value> {
+async fn reply(io: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Value> {
     let mut frame = String::new();
     timeout(Duration::from_secs(3), io.read_line(&mut frame)).await??;
     Ok(serde_json::from_str(&frame)?)
 }
 
-async fn hello(io: &mut BufReader<TcpStream>, offer: Hello) -> Result<Value> {
+async fn hello(
+    io: &mut (impl tokio::io::AsyncBufRead + AsyncWrite + Unpin),
+    offer: Hello,
+) -> Result<Value> {
     let request_frame = Request::Hello { offer };
     request(io, serde_json::to_value(request_frame)?).await?;
     reply(io).await

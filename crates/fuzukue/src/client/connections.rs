@@ -164,14 +164,17 @@ pub(super) struct Launcher {
     error: Option<String>,
     update_error: Option<String>,
     pending: Option<Task<()>>,
+    retrying: bool,
     client: Option<Entity<Client>>,
 }
 
 impl Launcher {
-    pub(super) fn new(
+    pub(super) fn with_startup_error(
         path: PathBuf,
         address: Option<SocketAddr>,
         document: Option<PathBuf>,
+        failure: Option<String>,
+        choose_connection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,10 +188,13 @@ impl Launcher {
             error: None,
             update_error: client_push::startup_error(),
             pending: None,
+            retrying: false,
             client: None,
         };
         launcher.reload();
-        if let Some(address) = address.or(launcher.saved.default) {
+        if let Some(error) = failure {
+            launcher.error = Some(error);
+        } else if let Some(address) = address.or_else(|| launcher.saved.default.filter(|_| !choose_connection)) {
             launcher.connect(address, None, window, cx);
         }
         launcher
@@ -216,13 +222,29 @@ impl Launcher {
         }
         self.error = None;
         self.pending = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match wire::command(address, &Request::ListThreads).await {
-                Ok(Response::Threads { .. }) => Ok(()),
-                Ok(response) => Err(unexpected(response)),
-                Err(error) => Err(error),
+            let result = loop {
+                let result = match wire::command(address, &Request::ListThreads).await {
+                    Ok(Response::Threads { .. }) => Ok(()),
+                    Ok(response) => Err(unexpected(response)),
+                    Err(error) if super::remote_enrollment::configured().is_some()
+                        && !super::remote_enrollment::permanent(&error) && wire::transient(&error) => {
+                        let remote = super::remote_enrollment::configured().expect("enrolled client");
+                        remote.observe(&Err::<(), _>(error));
+                        if view.update_in(cx, |this, _, cx| {
+                            this.retrying = true;
+                            cx.notify();
+                        }).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                };
+                break result;
             };
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
+                this.retrying = false;
                 if let Err(error) = result {
                     this.error = Some(format!(
                         "{} · {address}\n{}",
@@ -244,9 +266,15 @@ impl Launcher {
                         }
                     }
                     let document = this.document.take();
+                    #[cfg(windows)]
+                    let launcher = cx.weak_entity();
                     this.client = Some(cx.new(|cx| {
                         let mut client = Client::new(address, document, window, cx);
                         client.connection_file = this.path.clone();
+                        #[cfg(windows)]
+                        {
+                            client.launcher = Some(launcher);
+                        }
                         client.client_update.error = this.update_error.take();
                         if let Err(error) = client_push::connected() {
                             client.client_update.error = Some(format!("{error:#}"));
@@ -260,7 +288,63 @@ impl Launcher {
         cx.notify();
     }
 
+    #[cfg(windows)]
+    pub(super) fn choose_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.client = None;
+        self.form = ConnectionForm::new(window, cx);
+        self.error = None;
+        self.reload();
+        cx.notify();
+    }
+
+    #[cfg(windows)]
+    fn receive_key(&mut self, command: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if super::remote_enrollment::configured().is_some() {
+            self.error = Some("This window already has an enrolled identity".to_owned());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        let profile = super::client_state_dir();
+        let (tx, rx) = smol::channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = fuzukue_server::enrollment_receiver::receive_client_key(&profile, &command, |dir| {
+                tx.send_blocking(Ok(dir)).context("The enrollment window closed")
+            });
+            if let Err(error) = result {
+                let _ = tx.send_blocking(Err(error));
+            }
+        });
+        self.pending = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match rx.recv().await {
+                Ok(Ok(dir)) => super::remote_enrollment::activate(dir, None),
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.into()),
+            };
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.pending = None;
+                match result {
+                    Ok(address) => this.connect(address, None, window, cx),
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            let command = self.form.address.read(cx).value();
+            if command.split_whitespace().next() == Some("receive-key") {
+                self.receive_key(command.to_string(), window, cx);
+                return;
+            }
+        }
         match self.form.destination(self.locale, cx) {
             Ok(destination) => self.connect(destination.address, Some(destination), window, cx),
             Err(error) => {
@@ -353,7 +437,9 @@ impl Render for Launcher {
                                 h_flex().justify_end().child(
                                     Button::new("connect-client")
                                         .primary()
-                                        .label(locale.text(if connecting {
+                                        .label(locale.text(if self.retrying {
+                                            "sidebar-reconnecting"
+                                        } else if connecting {
                                             "fuzukue-client-connecting"
                                         } else {
                                             "fuzukue-client-connect"
@@ -441,7 +527,7 @@ pub(super) async fn verify_startup(
      -> Result<(AnyWindowHandle, Entity<Launcher>)> {
         Ok(cx.update(|cx| {
             gpui_kit::open_window(super::window_options(cx), cx, |window, cx| {
-                cx.new(|cx| Launcher::new(path, None, None, window, cx))
+                cx.new(|cx| Launcher::with_startup_error(path, None, None, None, false, window, cx))
             })
         })?)
     };

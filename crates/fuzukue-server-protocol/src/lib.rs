@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod negotiation;
+pub mod enrollment;
 pub mod update;
 pub mod updater;
 pub mod signed_update;

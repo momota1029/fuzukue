@@ -1,4 +1,10 @@
 use super::*;
+
+mod handoff_state;
+mod updater_slot;
+pub use handoff_state::{HandoffInstallation, StagedApply};
+pub use updater_slot::previous_updater;
+
 use fuzukue_server_protocol::update::{Component, Phase, Status};
 use std::{
     collections::BTreeMap,
@@ -26,7 +32,7 @@ impl From<(&Release, &Channel)> for Version {
 
 type Versions = BTreeMap<Role, Version>;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct State {
     schema: u32,
     channel: String,
@@ -40,7 +46,7 @@ struct State {
     failure: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 struct Transaction {
     kind: Change,
     order: Vec<Role>,
@@ -49,11 +55,30 @@ struct Transaction {
     target: Versions,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Change {
     Apply,
     Revert,
+}
+
+fn forbid_legacy_handoff(root: &Path) -> Result<()> {
+    #[cfg(windows)]
+    match fs::symlink_metadata(root.join(handoff::NATIVE_OPT_IN)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect native orchestration opt-in"),
+        Ok(_) => bail!("this installation opted in to native orchestration"),
+    }
+    let path = root.join(handoff::store::JOURNAL_NAME);
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => {
+            Err(error).context("inspect handoff journal before using the legacy launcher")
+        }
+        Ok(_) => bail!(
+            "this installation requires v1 handoff reconciliation before using the legacy launcher"
+        ),
+    }
 }
 
 fn state_path(root: &Path) -> PathBuf {
@@ -173,8 +198,8 @@ pub(super) fn init(root: &Path, feed: &Path, public: &Path, name: &str) -> Resul
     }
     let key = read_bytes(public)?;
     let channel = release::read_channel(feed, name, &key)?;
-    let (release, source) = release::read_release(feed, &channel)?;
-    release::install_release(root, &release, feed, &source, Platform::native()?)?;
+    let manifest = release::ReleaseManifest::read(feed, &channel)?;
+    manifest.install(root, feed, Platform::native()?)?;
     atomic_write(&root.join("trusted-public-key"), &key)?;
     if let Some(locator) = feed::locator(feed)?.to_str() {
         atomic_write(
@@ -190,7 +215,7 @@ pub(super) fn init(root: &Path, feed: &Path, public: &Path, name: &str) -> Resul
             sequence: channel.sequence,
             channel_revision: channel.revision.clone(),
             channel_digest: channel.manifest_sha256.clone(),
-            current: cohort((&release, &channel).into()),
+            current: cohort((&manifest.release, &channel).into()),
             previous: None,
             transaction: None,
             held: None,
@@ -249,6 +274,7 @@ pub(super) fn protocol(root: &Path, role: Role) -> Result<Protocol> {
 
 /// Check the configured signed channel while managed processes still hold their lease.
 pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
+    forbid_legacy_handoff(root)?;
     let state = load(root)?;
     ensure!(
         state.channel == name,
@@ -283,6 +309,11 @@ pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
 fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Result<Channel> {
     let key = read_bytes(&root.join("trusted-public-key"))?;
     let channel = release::read_channel(feed, name, &key)?;
+    check_channel_sequence(state, &channel)?;
+    Ok(channel)
+}
+
+fn check_channel_sequence(state: &State, channel: &Channel) -> Result<()> {
     ensure!(
         channel.sequence >= state.sequence,
         "channel sequence went backwards"
@@ -294,7 +325,7 @@ fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Resul
             "channel changed without advancing its sequence"
         );
     }
-    Ok(channel)
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -326,6 +357,7 @@ fn apply_roles(
     roles: &[Role],
 ) -> Result<()> {
     let _lock = exclusive(root)?;
+    forbid_legacy_handoff(root)?;
     let mut state = load(root)?;
     let expected = std::env::var("FUZUKUE_UPDATE_EXPECT_SEQUENCE")
         .ok()
@@ -401,9 +433,9 @@ fn apply_locked(
         }
         return Ok(());
     }
-    let (release, source) = release::read_release(feed, &channel)?;
+    let manifest = release::ReleaseManifest::read(feed, &channel)?;
     check_known_revision(state, &channel)?;
-    let version: Version = (&release, &channel).into();
+    let version: Version = (&manifest.release, &channel).into();
     let mut target = state.current.clone();
     for &role in roles {
         target.insert(role, version.clone());
@@ -414,7 +446,7 @@ fn apply_locked(
         advance(state, channel);
         return write_json(&state_path(root), &state);
     }
-    release::install_release(root, &release, feed, &source, Platform::native()?)?;
+    manifest.install(root, feed, Platform::native()?)?;
     state.transaction = Some(Transaction {
         kind: Change::Apply,
         order,
@@ -465,6 +497,7 @@ pub(super) fn revert_client(root: &Path, server: Protocol) -> Result<()> {
 
 fn revert_roles(root: &Path, peers: &[(Role, Protocol)], roles: &[Role]) -> Result<()> {
     let _lock = exclusive(root)?;
+    forbid_legacy_handoff(root)?;
     let mut state = load(root)?;
     let result = revert_locked(root, peers, roles, &mut state);
     record_failure(root, result)
@@ -618,6 +651,7 @@ pub(super) fn start_windows(
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let updater = std::env::current_exe()?;
     loop {
+        forbid_legacy_handoff(root)?;
         let state = load(root)?;
         let installed =
             installed(root, Role::Server, &state.current[&Role::Server]).join(WINDOWS_LAUNCHER);
@@ -690,6 +724,7 @@ pub(super) fn server_path(root: &Path) -> Result<PathBuf> {
 fn launch_state(root: &Path) -> Result<(PathBuf, InstallationLease, State)> {
     let root = std::path::absolute(root)?;
     let lock = shared(&root)?;
+    forbid_legacy_handoff(&root)?;
     let state = load(&root)?;
     if state.transaction.is_some() {
         bail!("finish or revert the interrupted update before starting this installation");
@@ -797,6 +832,10 @@ mod tests {
 
     impl RollbackFixture {
         fn new() -> Result<Self> {
+            Self::with_server(None)
+        }
+
+        fn with_server(server: Option<&[u8]>) -> Result<Self> {
             let sandbox = tempfile::tempdir()?;
             let public = sandbox.path().join("public");
             let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
@@ -807,8 +846,8 @@ mod tests {
                 key: Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
             };
             fs::write(&public, fixture.key.public_key().as_ref())?;
-            fixture.write_release(PRIOR)?;
-            fixture.write_release(HELD)?;
+            fixture.write_release_with_server(PRIOR, server)?;
+            fixture.write_release_with_server(HELD, server)?;
             fixture.offer(PRIOR, 3, true)?;
             init(&fixture.root, &fixture.feed, &public, CHANNEL)?;
             fixture.offer(HELD, 4, true)?;
@@ -819,6 +858,10 @@ mod tests {
         }
 
         fn write_release(&self, revision: &str) -> Result<()> {
+            self.write_release_with_server(revision, None)
+        }
+
+        fn write_release_with_server(&self, revision: &str, server: Option<&[u8]>) -> Result<()> {
             let directory = self.feed.join("releases").join(revision);
             let mut platforms = vec![LINUX_X64, WINDOWS_X64, Platform::native()?];
             platforms.sort_unstable();
@@ -827,13 +870,17 @@ mod tests {
             for platform in platforms {
                 for role in ORDER {
                     for file in platform.files(role) {
-                        let bytes = format!("{revision}/{file}");
+                        let fixture = format!("{revision}/{file}");
+                        let bytes = match (platform, role, file.as_str(), server) {
+                            (WINDOWS_X64, Role::Server, "fuzukue-server.exe", Some(server)) => server,
+                            _ => fixture.as_bytes(),
+                        };
                         let artifact = Artifact {
                             platform,
                             role,
                             file,
                             size: bytes.len() as u64,
-                            sha256: hash(bytes.as_bytes()),
+                            sha256: hash(bytes),
                         };
                         let path = artifact.path(&directory);
                         fs::create_dir_all(path.parent().unwrap())?;
@@ -1214,6 +1261,566 @@ mod tests {
         assert!(fixture.root.join("versions").join(PRIOR).exists());
         assert!(fixture.root.join("versions").join(NEXT).exists());
         Ok(())
+    }
+
+    fn fixture_pe_header() -> Vec<u8> {
+        let mut header = vec![0; 80];
+        header[..2].copy_from_slice(b"MZ");
+        header[60..64].copy_from_slice(&64_u32.to_le_bytes());
+        header[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+        header
+    }
+
+    fn add_windows_updater(
+        fixture: &RollbackFixture,
+        revision: &str,
+        payload: &[u8],
+    ) -> Result<Vec<u8>> {
+        use fuzukue_server_protocol::updater::{CARRIER, OVERLAY_MAGIC};
+
+        let source = fixture.feed.join("releases").join(revision);
+        let manifest_path = source.join("manifest.json");
+        let mut manifest: Release = read_json(&manifest_path)?;
+        let mut carrier = fixture_pe_header();
+        carrier.extend_from_slice(payload);
+        carrier.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        carrier.extend_from_slice(OVERLAY_MAGIC);
+        let artifact = Artifact {
+            platform: WINDOWS_X64,
+            role: Role::Server,
+            file: CARRIER.into(),
+            size: carrier.len() as u64,
+            sha256: hash(&carrier),
+        };
+        fs::write(artifact.path(&source), &carrier)?;
+        manifest.windows_enrollment.push(artifact);
+        write_json(&manifest_path, &manifest)?;
+        Ok(carrier)
+    }
+
+    #[test]
+    fn handoff_checks_previous_updater_against_accepted_release() -> Result<()> {
+        use fuzukue_server_protocol::updater::CARRIER;
+
+        const PREVIOUS: &str = "3333333333333333333333333333333333333333";
+        let fixture = RollbackFixture::new()?;
+        fixture.write_release(PREVIOUS)?;
+        let payload = fixture_pe_header();
+        let mut carrier = add_windows_updater(&fixture, PREVIOUS, &payload)?;
+        fixture.offer(PREVIOUS, 5, true)?;
+        let public = fs::read(fixture._sandbox.path().join("public"))?;
+        let channel = release::read_channel(&fixture.feed, CHANNEL, &public)?;
+        let verified = release::ReleaseManifest::read(&fixture.feed, &channel)?;
+
+        let root = fixture._sandbox.path().join("windows");
+        verified.install(&root, &fixture.feed, WINDOWS_X64)?;
+        #[cfg(unix)]
+        fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        let mut schema1 = load(&fixture.root)?;
+        schema1.previous = Some(cohort((&verified.release, &channel).into()));
+        write_json(&state_path(&root), &schema1)?;
+        assert_eq!(previous_updater(&root, None)?, payload);
+
+        // Old installers retain the carrier and accepted digest, so they can
+        // supply the same manifest from the historical release object.
+        let previous = root.join("versions").join(PREVIOUS);
+        let retained = previous.join(release::RETAINED_MANIFEST);
+        fs::remove_file(&retained)?;
+        fixture.offer(PRIOR, 6, true)?;
+        assert!(previous_updater(&root, None).is_err());
+        assert_eq!(previous_updater(&root, Some(&fixture.feed))?, payload);
+
+        // A present but changed local manifest is an error, even with a feed.
+        fs::write(&retained, b"{}")?;
+        assert!(previous_updater(&root, Some(&fixture.feed)).is_err());
+        fs::remove_file(retained)?;
+        carrier[80] ^= 1;
+        fs::write(previous.join("server").join(CARRIER), carrier)?;
+        assert!(previous_updater(&root, Some(&fixture.feed)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn handoff_stages_selected_release_without_moving_pointers() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o700))?;
+        }
+        let original = fs::read(state_path(&fixture.root))?;
+        let installation = HandoffInstallation::lock(&fixture.root)?;
+        assert!(installation.stage_apply(&fixture.feed, 4).is_err());
+        fixture.offer(HELD, 5, true)?;
+        assert!(installation.stage_apply(&fixture.feed, 4).is_err());
+        let staged = installation.stage_apply(&fixture.feed, 5)?;
+        assert_eq!(staged.slots.before[&Role::Server].revision, PRIOR);
+        assert_eq!(staged.slots.target[&Role::Server].revision, HELD);
+        assert_eq!(staged.slots.accepted.sequence, 4);
+        assert_eq!(fs::read(state_path(&fixture.root))?, original);
+        assert!(installation.journal_store()?.read()?.is_none());
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    mod handoff_state_tests {
+        use super::*;
+        use crate::update_channel::{
+            handoff::{
+                AcceptedRelease, Cohort, Host, Journal, Operation, Phase, Plan, Shortcut, Slots,
+                WslIdentity,
+            },
+            state_write_interrupt::{CUT, EXIT_CODE},
+        };
+        use fuzukue_server_protocol::updater::Handoff;
+        use std::process::Stdio;
+
+        #[cfg(windows)]
+        mod windows_tests {
+            include!("install/handoff_windows_tests.rs");
+
+            mod packaged {
+                include!("install/handoff_packaged_tests.rs");
+            }
+        }
+
+        #[test]
+        fn native_enrollment_restores_manifestless_legacy_slots() -> Result<()> {
+            const NEXT: &str = "3333333333333333333333333333333333333333";
+            let fixture = RollbackFixture::new()?;
+            let root = fixture._sandbox.path().join("legacy-installation");
+            let public = fixture._sandbox.path().join("public");
+            fixture.write_release(NEXT)?;
+            fixture.offer(PRIOR, 6, true)?;
+            init(&root, &fixture.feed, &public, CHANNEL)?;
+            #[cfg(unix)]
+            fs::set_permissions(
+                &root,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )?;
+            fixture.offer(HELD, 7, true)?;
+            apply(&root, &fixture.feed, CHANNEL, None)?;
+            fixture.offer(NEXT, 8, true)?;
+            apply(&root, &fixture.feed, CHANNEL, None)?;
+            for revision in [HELD, NEXT] {
+                fs::remove_file(root.join("versions").join(revision).join(release::RETAINED_MANIFEST))?;
+            }
+            let original_state = fs::read(state_path(&root))?;
+            let installation = HandoffInstallation::lock(&root)?;
+            let previous_source = fixture.feed.join("releases").join(HELD).join("manifest.json");
+            let previous_bytes = fs::read(&previous_source)?;
+            let previous_destination = root.join("versions").join(HELD).join(release::RETAINED_MANIFEST);
+            fs::write(&previous_source, b"{}")?;
+            let error = installation.migration_cohort().unwrap_err();
+            assert!(format!("{error:#}").contains("release manifest SHA-256 mismatch"));
+            assert!(!previous_destination.exists());
+            assert_eq!(fs::read(state_path(&root))?, original_state);
+
+            fs::write(previous_source, &previous_bytes)?;
+            assert_eq!(installation.migration_cohort()?[&Role::Server].revision, NEXT);
+            assert_eq!(fs::read(previous_destination)?, previous_bytes);
+            let current_source = fixture.feed.join("releases").join(NEXT).join("manifest.json");
+            let current_destination = root.join("versions").join(NEXT).join(release::RETAINED_MANIFEST);
+            assert_eq!(fs::read(current_destination)?, fs::read(current_source)?);
+            fs::remove_dir_all(&fixture.feed)?;
+            assert_eq!(installation.migration_cohort()?[&Role::Server].revision, NEXT);
+            assert_eq!(fs::read(state_path(&root))?, original_state);
+            Ok(())
+        }
+
+        fn host() -> Host {
+            if cfg!(windows) {
+                Host::Windows
+            } else {
+                Host::Wsl
+            }
+        }
+
+        fn planned_cohort(versions: &Versions) -> Cohort {
+            versions
+                .iter()
+                .map(|(&role, version)| {
+                    (
+                        role,
+                        crate::update_channel::handoff::Version {
+                            revision: version.revision.clone(),
+                            digest: version.digest.clone(),
+                            protocol: version.protocol,
+                        },
+                    )
+                })
+                .collect()
+        }
+
+        fn setup(operation: Operation) -> Result<(RollbackFixture, Journal, Option<Vec<u8>>)> {
+            setup_with_fixture(operation, RollbackFixture::new()?)
+        }
+
+        fn setup_with_fixture(
+            operation: Operation,
+            fixture: RollbackFixture,
+        ) -> Result<(RollbackFixture, Journal, Option<Vec<u8>>)> {
+            fixture.offer(HELD, 5, true)?;
+            #[cfg(unix)]
+            fs::set_permissions(
+                &fixture.root,
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )?;
+            let applying = operation == Operation::Apply;
+            if !applying {
+                fixture.apply_from_supervisor(5)?;
+            }
+            let state = load(&fixture.root)?;
+            let envelope = applying
+                .then(|| read_bytes(&release::channel_path(&fixture.feed, CHANNEL)?))
+                .transpose()?;
+            let (target, sequence, digest) = if let Some(envelope) = &envelope {
+                let public = read_bytes(&fixture.root.join("trusted-public-key"))?;
+                let channel = verify_channel(envelope, CHANNEL, &public)?;
+                let manifest = release::ReleaseManifest::read(&fixture.feed, &channel)?;
+                manifest.install(&fixture.root, &fixture.feed, Platform::native()?)?;
+                (
+                    cohort((&manifest.release, &channel).into()),
+                    channel.sequence,
+                    channel.manifest_sha256,
+                )
+            } else {
+                (
+                    state.previous.clone().unwrap(),
+                    state.sequence,
+                    state.channel_digest.clone(),
+                )
+            };
+            let slots = Slots {
+                before: planned_cohort(&state.current),
+                target: planned_cohort(&target),
+                previous: state.previous.as_ref().map(planned_cohort),
+                accepted: AcceptedRelease {
+                    sequence: state.sequence,
+                    revision: state.channel_revision,
+                    digest: state.channel_digest,
+                    held: state.held,
+                },
+            };
+            let plan = Plan {
+                handoff: Handoff {
+                    version: 1,
+                    transaction_id: "a".repeat(32),
+                    restart_nonce: "b".repeat(32),
+                },
+                install_id: "c".repeat(32),
+                operation,
+                channel: CHANNEL.into(),
+                sequence,
+                manifest_sha256: digest,
+                windows: slots.clone(),
+                wsl: slots,
+                wsl_identity: WslIdentity {
+                    distribution: "Fixture".into(),
+                    uid: 1000,
+                    root: "/home/fixture/install".into(),
+                },
+                shortcut: Shortcut {
+                    before_sha256: "d".repeat(64),
+                    target_sha256: "e".repeat(64),
+                },
+                before_updater_sha256: "d".repeat(64),
+                target_updater_sha256: "e".repeat(64),
+            };
+            let installation = HandoffInstallation::lock(&fixture.root)?;
+            let journal = Journal {
+                plan,
+                phase: Phase::Prepared,
+                ready: None,
+            };
+            installation.check(&journal, host(), envelope.as_deref())?;
+            if let Some(envelope) = &envelope {
+                fs::write(fixture.root.join("test-signed-channel.json"), envelope)?;
+            }
+            Ok((fixture, journal, envelope))
+        }
+
+        #[test]
+        fn handoff_retention_keeps_two_slots_and_protects_pending_or_held_versions() -> Result<()> {
+            const OBSOLETE: &str = "3333333333333333333333333333333333333333";
+            let (fixture, mut journal, envelope) = setup(Operation::Apply)?;
+            let installation = HandoffInstallation::lock(&fixture.root)?;
+            let store = installation.journal_store()?;
+            let obsolete = fixture.root.join("versions").join(OBSOLETE);
+            fs::create_dir(&obsolete)?;
+            let transaction = journal.plan.handoff.transaction_id.clone();
+            store.write(&journal)?;
+            assert!(installation.prune_committed(&transaction, host()).is_err());
+            assert!(obsolete.is_dir());
+
+            journal.phase = Phase::Switching;
+            store.write(&journal)?;
+            installation.switch(&journal, host(), envelope.as_deref(), true)?;
+            journal.phase = Phase::Committed;
+            journal.ready = Some(handoff::Ready {
+                handoff: journal.plan.handoff.clone(),
+                install_id: journal.plan.install_id.clone(),
+                windows: journal.plan.windows.target.clone(),
+                wsl: journal.plan.wsl.target.clone(),
+            });
+            store.write(&journal)?;
+            let mut current = load(&fixture.root)?;
+            current.held = Some(OBSOLETE.into());
+            write_json(&state_path(&fixture.root), &current)?;
+            assert!(!installation.prune_committed(&transaction, host())?);
+            assert!(obsolete.is_dir());
+
+            current.held = None;
+            write_json(&state_path(&fixture.root), &current)?;
+            assert!(installation.prune_committed(&transaction, host())?);
+            assert!(!obsolete.exists());
+            assert!(fixture.root.join("versions").join(PRIOR).is_dir());
+            assert!(fixture.root.join("versions").join(HELD).is_dir());
+            Ok(())
+        }
+
+        #[test]
+        fn handoff_fences_the_legacy_launcher_and_legacy_switches() -> Result<()> {
+            let (fixture, mut journal, _) = setup(Operation::Recover)?;
+            let before = fs::read(state_path(&fixture.root))?;
+            journal.phase = Phase::Aborted;
+            handoff::JournalStore::open(&fixture.root)?.write(&journal)?;
+
+            assert!(launch_state(&fixture.root).is_err());
+            assert!(check(&fixture.root, &fixture.feed, CHANNEL).is_err());
+            assert!(apply(&fixture.root, &fixture.feed, CHANNEL, None).is_err());
+            assert!(revert(&fixture.root, None).is_err());
+            assert_eq!(fs::read(state_path(&fixture.root))?, before);
+            Ok(())
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn handoff_wsl_pipe_reconciles_a_restarted_participant() -> Result<()> {
+            use handoff::participant::{Hello, Reply, Request};
+            use std::io::BufRead;
+
+            let (fixture, mut journal, _) = setup(Operation::Recover)?;
+            journal.plan.wsl_identity.root = fixture
+                .root
+                .to_str()
+                .context("fixture path is UTF-8")?
+                .into();
+            // SAFETY: geteuid reads the calling process's effective user ID.
+            journal.plan.wsl_identity.uid = unsafe { libc::geteuid() };
+            fs::write(
+                fixture.root.join("handoff-install-id"),
+                &journal.plan.install_id,
+            )?;
+            let hello = Hello {
+                plan: journal.plan.clone(),
+                signed_channel: None,
+            };
+            let session = |requests: &[Request], distro: &str| -> Result<Vec<Reply>> {
+                let mut input = serde_json::to_vec(&hello)?;
+                input.push(b'\n');
+                for request in requests {
+                    serde_json::to_writer(&mut input, request)?;
+                    input.push(b'\n');
+                }
+                let mut output = Vec::new();
+                handoff::participant_session(&fixture.root, distro, input.as_slice(), &mut output)?;
+                output
+                    .as_slice()
+                    .lines()
+                    .map(|line| Ok(serde_json::from_str(&line?)?))
+                    .collect()
+            };
+            let distro = &journal.plan.wsl_identity.distribution;
+            assert!(session(&[Request::ReadJournal], "another-distro").is_err());
+            assert!(handoff::JournalStore::open(&fixture.root)?
+                .read()?
+                .is_none());
+            let prepared = journal.clone();
+            journal.phase = Phase::Switching;
+            let replies = session(
+                &[
+                    Request::ReadJournal,
+                    Request::WriteJournal {
+                        journal: Box::new(prepared),
+                    },
+                    Request::WriteJournal {
+                        journal: Box::new(journal.clone()),
+                    },
+                    Request::Switch { target: true },
+                    Request::CheckCohort { target: true },
+                ],
+                distro,
+            )?;
+            assert!(matches!(
+                replies.get(1),
+                Some(Reply::Journal { journal: None })
+            ));
+            let switched = load(&fixture.root)?;
+            assert!(switched
+                .current
+                .values()
+                .all(|version| version.revision == PRIOR));
+
+            journal.phase = Phase::RollbackIntent;
+            let replies = session(
+                &[
+                    Request::ReadJournal,
+                    Request::WriteJournal {
+                        journal: Box::new(journal.clone()),
+                    },
+                    Request::Switch { target: false },
+                    Request::CheckCohort { target: false },
+                ],
+                distro,
+            )?;
+            assert!(matches!(
+                replies.get(1),
+                Some(Reply::Journal { journal: Some(record) }) if record.phase == Phase::Switching
+            ));
+            let restored = load(&fixture.root)?;
+            assert!(restored
+                .current
+                .values()
+                .all(|version| version.revision == HELD));
+            assert_eq!(restored.sequence, switched.sequence);
+            assert_eq!(restored.channel_digest, switched.channel_digest);
+            Ok(())
+        }
+
+        #[test]
+        fn handoff_schema_1_interruption_child() -> Result<()> {
+            let Some(root) = std::env::var_os("FUZUKUE_HANDOFF_STATE_TEST_ROOT") else {
+                return Ok(());
+            };
+            let root = PathBuf::from(root);
+            let boundary = std::env::var("FUZUKUE_HANDOFF_STATE_TEST_BOUNDARY")?.parse()?;
+            let after = std::env::var("FUZUKUE_HANDOFF_STATE_TEST_AFTER")? == "1";
+            let installation = HandoffInstallation::lock(&root)?;
+            let journal = installation
+                .journal_store()?
+                .read()?
+                .context("missing handoff")?;
+            let envelope = (journal.plan.operation == Operation::Apply)
+                .then(|| read_bytes(&root.join("test-signed-channel.json")))
+                .transpose()?;
+            CUT.set(Some((boundary, after)));
+            installation.switch(
+                &journal,
+                host(),
+                envelope.as_deref(),
+                journal.phase == Phase::Switching,
+            )?;
+            panic!("did not reach the configured state.json write");
+        }
+
+        fn interrupt(fixture: &RollbackFixture, boundary: usize, after: bool) -> Result<()> {
+            let status = Command::new(std::env::current_exe()?)
+                .args(["--exact", "update_channel::install::tests::handoff_state_tests::handoff_schema_1_interruption_child"])
+                .env("FUZUKUE_HANDOFF_STATE_TEST_ROOT", &fixture.root)
+                .env("FUZUKUE_HANDOFF_STATE_TEST_BOUNDARY", boundary.to_string())
+                .env("FUZUKUE_HANDOFF_STATE_TEST_AFTER", if after { "1" } else { "0" })
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status()?;
+            assert_eq!(
+                status.code(),
+                Some(EXIT_CODE),
+                "state write {boundary} after={after}"
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn handoff_schema_1_switch_and_rollback_survive_each_write() -> Result<()> {
+            for operation in [Operation::Apply, Operation::Revert, Operation::Recover] {
+                for rollback in [false, true] {
+                    // The schema 1 transaction contains an initial record,
+                    // three role-pointer writes and a final record.
+                    for boundary in 0..ORDER.len() + 2 {
+                        for after in [false, true] {
+                            let (fixture, mut journal, envelope) = setup(operation)?;
+                            let before = load(&fixture.root)?;
+                            {
+                                let installation = HandoffInstallation::lock(&fixture.root)?;
+                                let store = installation.journal_store()?;
+                                journal.phase = Phase::Switching;
+                                store.write(&journal)?;
+                                if rollback {
+                                    installation.switch(
+                                        &journal,
+                                        host(),
+                                        envelope.as_deref(),
+                                        true,
+                                    )?;
+                                    installation.check_cohort(&journal.plan.windows, true)?;
+                                    journal.phase = Phase::RollbackIntent;
+                                    store.write(&journal)?;
+                                }
+                            }
+                            interrupt(&fixture, boundary, after)?;
+                            let interrupted = load(&fixture.root)?;
+                            let installation = HandoffInstallation::lock(&fixture.root)?;
+                            journal.phase = Phase::RollbackIntent;
+                            installation.journal_store()?.write(&journal)?;
+                            installation.check(&journal, host(), envelope.as_deref())?;
+                            installation.switch(&journal, host(), envelope.as_deref(), false)?;
+                            installation.switch(&journal, host(), envelope.as_deref(), false)?;
+                            installation.check_cohort(&journal.plan.windows, false)?;
+                            let restored = load(&fixture.root)?;
+                            assert_eq!(restored.current, before.current);
+                            assert_eq!(restored.previous, before.previous);
+                            assert_eq!(restored.sequence, interrupted.sequence);
+                            assert_eq!(restored.channel_digest, interrupted.channel_digest);
+                            if operation == Operation::Apply && (rollback || boundary > 0 || after)
+                            {
+                                assert_eq!(restored.sequence, journal.plan.sequence);
+                                assert_eq!(restored.held.as_deref(), Some(HELD));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn handoff_schema_1_rejects_forged_channel_unplanned_state_and_changed_artifact(
+        ) -> Result<()> {
+            let (fixture, mut journal, envelope) = setup(Operation::Apply)?;
+            let installation = HandoffInstallation::lock(&fixture.root)?;
+            let store = installation.journal_store()?;
+            journal.phase = Phase::Switching;
+            store.write(&journal)?;
+            let before = fs::read(state_path(&fixture.root))?;
+            assert!(installation
+                .switch(&journal, host(), Some(b"{}"), true)
+                .is_err());
+
+            let mut unexpected = load(&fixture.root)?;
+            unexpected.sequence += 100;
+            write_json(&state_path(&fixture.root), &unexpected)?;
+            assert!(installation
+                .switch(&journal, host(), envelope.as_deref(), true)
+                .is_err());
+            let path = Platform::native()?.files(Role::Server).remove(0);
+            let selected = &journal.plan.windows.target[&Role::Server];
+            fs::write(
+                fixture
+                    .root
+                    .join("versions")
+                    .join(&selected.revision)
+                    .join("server")
+                    .join(path),
+                b"changed",
+            )?;
+            fs::write(state_path(&fixture.root), &before)?;
+            assert!(installation
+                .switch(&journal, host(), envelope.as_deref(), true)
+                .is_err());
+            assert_eq!(fs::read(state_path(&fixture.root))?, before);
+            Ok(())
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ mod live;
 #[cfg(test)]
 mod tests;
 mod windows_updater;
+#[cfg(all(test, windows))]
+pub(crate) use windows_updater::bundle as bundle_windows_updater;
 
 pub(super) use live::LivePublication;
 

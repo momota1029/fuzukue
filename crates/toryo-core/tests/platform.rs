@@ -871,13 +871,20 @@ fn windows_cancel_waits_for_descendant_before_recycling_slot() {
         .unwrap()
         .accepted
         .id;
-    let directory = job_dir(&management, &job);
+    // This fixture submits one job. Locate it without opening state.json while
+    // the Windows dispatcher may be replacing that file to lease the slot.
+    let mut jobs = fs::read_dir(management.join("jobs")).unwrap();
+    let directory = jobs.next().expect("fixture job directory").unwrap().path();
+    assert!(jobs.next().is_none(), "expected a single fixture job");
+    drop(jobs);
     let pid = wait(|| {
-        if let Ok(completed) = core.get_job_result(&owner, &job) {
-            panic!(
+        match core.get_job_result(&owner, &job) {
+            Err(Error::Pending) => {}
+            Ok(completed) => panic!(
                 "fixture exited before descendant was observed: {:?}",
                 completed.end
-            );
+            ),
+            Err(error) => panic!("could not observe fixture result: {error}"),
         }
         let logs = fs::read_to_string(directory.join("stdout")).ok()?;
         logs.lines()
@@ -902,12 +909,16 @@ fn windows_cancel_waits_for_descendant_before_recycling_slot() {
     core.cancel_job(&owner, &"cancel".into(), &job).unwrap();
     wait(|| {
         let published = core.get_job_result(&owner, &job).is_ok();
+        let slot = &core.list_slots(&owner, &workspace).unwrap()[0];
         let stopped =
             unsafe { WaitForSingleObject(descendant.as_raw_handle(), 0) } == WAIT_OBJECT_0;
-        assert!(
-            !published || stopped,
-            "result published while descendant was alive"
-        );
+        if !stopped {
+            assert!(!published, "result published while descendant was alive");
+            assert_eq!(
+                slot.reference.generation, original_slot.reference.generation,
+                "slot recycled while descendant was alive"
+            );
+        }
         stopped.then_some(())
     });
     drop(descendant);

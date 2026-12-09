@@ -1,5 +1,6 @@
 [package]
 name = "fuzukue-server"
+default-run = "fuzukue-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -21,6 +22,8 @@ sha2 = "0.10"
 toryo-core = { path = "../toryo-core" }
 
 ring = "0.17"
+zeroize = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [build-dependencies]
 embed-resource = "3"

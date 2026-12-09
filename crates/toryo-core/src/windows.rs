@@ -6,6 +6,7 @@ mod storage;
 
 pub(crate) use codex_tests::WindowsTests;
 pub(crate) use launch::{native_path, Job};
+pub(crate) use storage::{check_local_installation, check_process_user};
 
 use crate::runner::WINDOWS_APPCONTAINER_RUNNER;
 use crate::{

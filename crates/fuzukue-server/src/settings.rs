@@ -264,6 +264,44 @@ impl Settings {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn native_worker_hosts(&self) -> Result<(String, String)> {
+        let routes = self.toryo.as_slice();
+        ensure!(routes.len() == 2, "native service requires one Windows and one WSL Toryo route");
+        let windows = routes.iter().find(|route| route.management_directory.is_some())
+            .context("missing Windows Toryo route")?;
+        let wsl = routes.iter().find(|route| route.management_directory.is_none() && route.connection.is_none())
+            .context("missing WSL Toryo route")?;
+        ensure!(windows.connection.is_none(), "Windows route must use its management directory");
+        Ok((windows.host.clone(), wsl.host.clone()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_native_worker_routes(
+        &mut self,
+        runtime: &toryo_core::update_channel::handoff::NativeRuntime,
+        workers: &toryo_core::update_channel::handoff::NativeWorkers,
+    ) -> Result<()> {
+        for route in self.toryo.as_mut_slice() {
+            route.stdin_owner_key = None;
+            if route.management_directory.is_some() {
+                let configured = route.management_directory.as_deref().context("missing Windows management directory")?;
+                ensure!(fs::canonicalize(configured)? == fs::canonicalize(&workers.management)?,
+                    "Windows Toryo route points outside the enrolled management directory");
+                route.owner_key_file = workers.windows_owner_key.clone();
+            } else {
+                ensure!(
+                    route.distro == runtime.wsl_identity().distribution && route.user == workers.wsl_user,
+                    "WSL Toryo route disagrees with the enrolled distro or user"
+                );
+                route.bridge.clone_from(&workers.wsl_bridge);
+                route.socket.clone_from(&workers.wsl_socket);
+                route.owner_key_file = workers.wsl_owner_key.clone();
+            }
+        }
+        Ok(())
+    }
+
     pub fn workspaces(&self) -> Vec<Toryo> {
         self.toryo.as_slice().iter().cloned()
             .chain(self.added.read().unwrap().iter().map(|(_, route)| route.clone()))

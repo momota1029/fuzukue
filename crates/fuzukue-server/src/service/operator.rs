@@ -20,9 +20,14 @@ use tokio::{
 pub(super) struct Operator {
     root: PathBuf,
     address: Option<SocketAddr>,
+    native: bool,
 }
 
 impl Operator {
+    pub(super) fn local(root: PathBuf) -> Self {
+        Self { root, address: None, native: true }
+    }
+
     pub(super) fn configured() -> Result<Option<Self>> {
         let Some(root) = std::env::var_os("FUZUKUE_DOGFOOD_OPERATOR_ROOT") else {
             return Ok(None);
@@ -41,7 +46,7 @@ impl Operator {
                 "The Dogfood operator needs a loopback or Tailscale address with a fixed port"
             );
         }
-        Ok(Some(Self { root, address }))
+        Ok(Some(Self { root, address, native: false }))
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -52,8 +57,13 @@ impl Operator {
         use std::io::Write as _;
         anyhow::ensure!(!self.root.join(operator::STARTUP_FILE).is_file(),
             "The managed installation is already restarting");
-        if let Some(install) = std::env::var_os("FUZUKUE_UPDATE_INSTALL") {
-            let installed = toryo_core::update_channel::status(std::path::Path::new(&install))?;
+        let install = if self.native {
+            Some(self.root.clone())
+        } else {
+            std::env::var_os("FUZUKUE_UPDATE_INSTALL").map(PathBuf::from)
+        };
+        if let Some(install) = install {
+            let installed = toryo_core::update_channel::status(&install)?;
             if installed.sequence == sequence {
                 use fuzukue_server_protocol::update::Phase;
                 anyhow::ensure!(matches!(installed.phase, Phase::Ready | Phase::Busy),
@@ -89,6 +99,15 @@ impl Operator {
         }
         match fs::read(self.root.join(operator::RESULT_FILE)) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == ErrorKind::NotFound && self.native => {
+                use toryo_core::update_channel::handoff::{JournalStore, Phase};
+                Ok(match JournalStore::open(&self.root)?.read()?.map(|journal| journal.phase) {
+                    Some(Phase::Committed) => State::Completed,
+                    Some(Phase::RolledBack | Phase::Aborted) => State::Failed,
+                    Some(_) => State::WaitingForIdle,
+                    None => State::Idle,
+                })
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(State::Idle),
             Err(error) => Err(error.into()),
         }
@@ -206,6 +225,7 @@ mod tests {
         let operator = Operator {
             root: root.path().into(),
             address: Some(address),
+            native: false,
         };
         let handler = operator.clone();
         let requests = Arc::new(RwLock::new(false));
