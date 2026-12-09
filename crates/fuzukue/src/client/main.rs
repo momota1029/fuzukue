@@ -159,7 +159,6 @@ struct Client {
     chat_role_models: Option<Entity<chat_settings::RoleModels>>,
     chat_image_limit: Option<u64>,
     chat_image_limit_task: Option<Task<()>>,
-    supports_regeneration: bool,
     fetching: bool,
     list_error: Option<String>,
     stream_error: Option<String>,
@@ -239,7 +238,6 @@ impl Client {
             chat_role_models: None,
             chat_image_limit: None,
             chat_image_limit_task: None,
-            supports_regeneration: false,
             fetching: false,
             list_error: None,
             stream_error: None,
@@ -366,7 +364,6 @@ impl Client {
         self.stream_error = None;
         self.scroll.reset(0);
         self.scroll.set_follow_mode(FollowMode::Tail);
-        self.supports_regeneration = false;
         let address = self.address;
         self.open_work = serde_json::Value::Null;
         match self.right_area {
@@ -493,9 +490,7 @@ impl Client {
                         }
                     };
                     stream.send(&request).await?;
-                    let supports_regeneration = stream.supports(negotiation::REGENERATE_REPLY) == Some(true);
                     view.update_in(cx, |this, _, cx| {
-                        this.supports_regeneration = supports_regeneration;
                         this.stream_error = None;
                         cx.notify();
                     })?;
@@ -1009,31 +1004,6 @@ impl Client {
             }).into_any_element())
     }
 
-    fn regenerate_button(&self, index: usize, cx: &Context<Self>) -> Option<Button> {
-        let transcript = self.transcript.as_ref()?;
-        let thread = self.selected.as_ref()?;
-        if !self.supports_regeneration || transcript.active || transcript.regeneratable_reply != Some(index) {
-            return None;
-        }
-        let cursor = transcript.cursor;
-        let id = thread.clone();
-        Some(Button::new("regenerate-reply")
-            .label(self.locale.text("chat-rewrite"))
-            .ghost()
-            .xsmall()
-            .disabled(!self.can_send(&self.drafts[thread]))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.selected.as_ref() == Some(&id)
-                    && this.transcript.as_ref().is_some_and(|transcript| transcript.cursor == cursor)
-                {
-                    this.action(id.clone(), Request::RegenerateReply {
-                        thread_id: id.clone(),
-                        expected_cursor: cursor,
-                    }, None, window, cx);
-                }
-            })))
-    }
-
     fn conversation_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(transcript) = self.transcript.as_ref() else { return div().into_any_element() };
         let Some(line) = transcript.lines.get(index) else { return div().into_any_element() };
@@ -1072,13 +1042,14 @@ impl Client {
                         .map(|reference| self.proposal_controls(index, reference, cx)))
                     .child(h_flex().gap_2()
                         .child(Button::new(format!("copy-reply-{index}"))
-                            .label(self.locale.text("chat-copy-message"))
+                            .icon(gpui_kit::component::Icon::default().data(include_bytes!("../../assets/icons/copy.svg")))
+                            .tooltip(self.locale.text("chat-copy-message"))
+                            .accessibility_label(self.locale.text("chat-copy-message"))
                             .ghost()
                             .xsmall()
                             .on_click(move |_, _, cx| {
                                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
-                            }))
-                        .children(self.regenerate_button(index, cx)))
+                            })))
             }
             Role::Delegation => div()
                 .w_full()
