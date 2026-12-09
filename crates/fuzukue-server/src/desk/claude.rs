@@ -112,6 +112,7 @@ pub(super) async fn reply(
     saved: Option<&Conversation>,
     model: &str,
     effort: Option<&str>,
+    cwd: &Path,
 ) -> Result<Option<String>> {
     let mut prompt = tempfile::NamedTempFile::new()?;
     prompt.write_all(request.developer.as_bytes())?;
@@ -145,7 +146,7 @@ pub(super) async fn reply(
         if launch.resume.is_none() {
             request.input["history"] = serde_json::to_value(history(&server.store, turn)?)?;
         }
-        let mut process = ClaudeProcess::start(&executable, &server.home, &launch)
+        let mut process = ClaudeProcess::start(&executable, cwd, &launch)
             .map_err(|error| anyhow!(error))?;
         let result = async {
             let text = request.input.to_string();

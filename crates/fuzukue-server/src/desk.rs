@@ -11,7 +11,7 @@ use crate::{service::Server, store::{Store, Turn}};
 use anyhow::{Context, Result};
 use codex::{CodexDesk, ThreadSettings};
 use serde_json::Value;
-use std::{future::Future, time::Duration};
+use std::{future::Future, io::{self, Write}, path::Path, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 use fuzukue_server_protocol::{
     ConversationBackend, ConversationModelOption, Event, EventBody,
@@ -67,6 +67,28 @@ pub struct Request<'a> {
     pub input: Value,
 }
 
+pub(crate) fn prepare_workspace(home: &Path) -> Result<&Path> {
+    // Installed servers can run without a checkout. Keep the default persona
+    // beside the desk's existing native skills and preserve local instructions.
+    for (name, content) in [
+        ("AGENTS.md", include_str!("../../../AGENTS.md")),
+        ("CLAUDE.md", include_str!("../../../CLAUDE.md")),
+    ] {
+        let path = home.join(name);
+        if path.try_exists()? {
+            continue;
+        }
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        file.write_all(content.as_bytes())?;
+        if let Err(error) = file.persist_noclobber(&path) {
+            if error.error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error.error).with_context(|| format!("Install {}", path.display()));
+            }
+        }
+    }
+    Ok(home)
+}
+
 impl Desk {
     pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
         crate::model_roles::backend(adapter).as_str()
@@ -105,6 +127,7 @@ impl Desk {
         server: &Server,
         turn: &Turn,
         mut request: Request<'_>,
+        cwd: &Path,
     ) -> Result<Option<String>> {
         let home = &server.home;
         let store = &server.store;
@@ -123,7 +146,7 @@ impl Desk {
         let saved = store.conversation(&turn.thread_id)?;
         if next.backend == Some(ConversationBackend::Claude) {
             let saved = saved.as_ref().filter(|c| c.runtime == claude::RUNTIME);
-            return claude::reply(server, turn, request, saved, model, effort).await;
+            return claude::reply(server, turn, request, saved, model, effort, cwd).await;
         }
         // Codex sessions pin their model. Reopen with transcript history if the setting changed.
         let saved = saved.filter(|c| {
@@ -131,11 +154,11 @@ impl Desk {
         });
         let servers = memory::codex_servers(server, turn)?;
         let mcp_servers = Some(&servers);
-        let connection = self.codex.connection(home).await?;
+        let connection = self.codex.connection(cwd).await?;
         let opened = connection
             .open(
                 ThreadSettings {
-                    cwd: home,
+                    cwd,
                     developer: request.developer,
                     model,
                     effort,
@@ -376,4 +399,20 @@ mod model_cache_tests {
         assert!(cache.get(async { Ok(Vec::new()) }).await?.is_empty());
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn installed_workspace_loads_the_persona_for_both_backends() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let cwd = prepare_workspace(home.path())?;
+    assert_eq!(cwd, home.path());
+    let agents = cwd.join("AGENTS.md");
+    assert_eq!(std::fs::read_to_string(&agents)?, include_str!("../../../AGENTS.md"));
+    assert_eq!(std::fs::read_to_string(cwd.join("CLAUDE.md"))?.trim(), "@AGENTS.md");
+
+    std::fs::write(&agents, "Local desk persona")?;
+    prepare_workspace(cwd)?;
+    assert_eq!(std::fs::read_to_string(agents)?, "Local desk persona");
+    Ok(())
 }

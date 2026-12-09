@@ -104,7 +104,8 @@ pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
 
 async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     let workspace = server.settings.workspace(None)?;
-    let mut developer = settings::role_instructions(&server.home, "front", FRONT)?;
+    let cwd = desk::prepare_workspace(&server.home).context("Prepare the front desk workspace")?;
+    let mut developer = settings::role_instructions(cwd, "front", FRONT)?;
     developer.push_str("\n\n");
     developer.push_str(REPLY_DIAGRAMS);
     developer.push_str("\n\n");
@@ -181,6 +182,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
                 developer: &developer,
                 input,
             },
+            cwd,
         )
         .await
 }

@@ -120,6 +120,7 @@ def codex_fixture():
             }})
             assert params["approvalsReviewer"] == "user"
             assert Path(params["cwd"]) == Path.cwd()
+            assert "RESIDENT-FIXTURE" in Path("AGENTS.md").read_text(encoding="utf-8")
             assert "RESIDENT-FIXTURE" in params["developerInstructions"]
             model_and_effort = [params["model"], params["config"]["model_reasoning_effort"]]
             thread = params.get("threadId")
@@ -407,6 +408,8 @@ def claude_fixture(args):
             return
 
         assert request["type"] == "user"
+        assert Path("CLAUDE.md").read_text(encoding="utf-8").strip() == "@AGENTS.md"
+        assert "RESIDENT-FIXTURE" in Path("AGENTS.md").read_text(encoding="utf-8")
         content = request["message"]["content"]
         model = args[args.index("--model") + 1]
         assert model == "fixture-sonnet", model
