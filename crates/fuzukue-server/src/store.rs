@@ -22,7 +22,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 19;
+const SCHEMA_VERSION: u32 = 20;
 
 pub struct Store(Mutex<Connection>);
 
@@ -271,6 +271,9 @@ impl Store {
         if version < 15 {
             // Earlier servers would see a draft's worker job as queued.
             jobs::migrate_drafts(&tx)?;
+        }
+        if version < 20 {
+            todos::migrate_derived_state(&tx)?;
         }
         memory::init(&tx)?;
         model_roles::init(&tx)?;

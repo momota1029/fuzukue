@@ -277,8 +277,8 @@ impl Runner {
             view.open_work = serde_json::json!({
                 "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
                          {"id":2,"text":"ログの確認","state":"doing"}],
-                "jobs":[{"id":"job-fixture","text":"ログの確認","state":"running"},
-                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft"}]
+                "jobs":[{"id":"job-fixture","text":"ログを調べる","state":"running","workspace":"fixture","todo_ids":[2]},
+                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft","workspace":"fixture"}]
             });
             cx.notify();
         })?;
@@ -758,8 +758,8 @@ impl Runner {
         self.update(cx, |view, _, cx| {
             use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
             view.open_work = serde_json::json!({
-                "todos": [{"text":"Review notes","state":"doing"}],
-                "jobs": [{"id":"job-a7b1c83d","text":"Review the example","state":"running"}]
+                "todos": [{"id":1,"text":"Review notes","state":"doing"}],
+                "jobs": [{"id":"job-a7b1c83d","text":"Review the example","state":"running","workspace":"fixture","todo_ids":[1]}]
             });
             let transcript = view.transcript.as_mut().unwrap();
             let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),

@@ -237,3 +237,7 @@ fuzukue-client-update-error = Could not update the client
 fuzukue-client-load-older-history = Load older messages
 fuzukue-client-loading-older-history = Loading older messages…
 fuzukue-client-retry-older-history = Retry loading older messages
+
+fuzukue-client-job-running = Running job
+fuzukue-client-job-completed = Completed job
+fuzukue-client-job-cancelled = Cancelled job

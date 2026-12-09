@@ -31,12 +31,12 @@ async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
     let mcp = |method, params| mcp_request(address, &bearer, &thread, method, params);
     let tools = mcp("tools/list", json!({})).await?;
     assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "todo_set_state"));
-    for (id, state, denied) in [(unrelated, "todo", true), (retry, "todo", false), (continue_work, "doing", false)] {
+    for (id, state, denied) in [(unrelated, "todo", true), (retry, "todo", false), (continue_work, "doing", true), (continue_work, "todo", false)] {
         let response = mcp("tools/call", json!({"name":"todo_set_state", "arguments":{"id":id, "state":state}})).await?;
         assert_eq!(response["result"]["isError"], denied);
     }
     let todos = server.store.todo_list(&thread, true)?;
-    assert_eq!(todos.iter().map(|todo| todo.state.as_str()).collect::<Vec<_>>(), ["todo", "doing", "done"]);
+    assert_eq!(todos.iter().map(|todo| todo.state.as_str()).collect::<Vec<_>>(), ["todo", "todo", "done"]);
     runner.abort();
     Ok(())
 }

@@ -416,13 +416,14 @@ impl Store {
                 .transpose()?;
             let reported_outcome = remote.as_ref()
                 .and_then(|checkpoint| checkpoint["reported_outcome"].as_str());
-            let changed = tx.execute(
-                "UPDATE worker_jobs SET outcome = ?2, remote = NULL WHERE id = ?1 AND outcome IS NULL",
+            let Some(user_cancelled) = tx.query_row(
+                "UPDATE worker_jobs SET outcome = ?2, remote = NULL
+                 WHERE id = ?1 AND outcome IS NULL RETURNING cancelled",
                 params![job.id, status],
-            )?;
-            if changed == 0 {
+                |row| row.get::<_, bool>(0),
+            ).optional()? else {
                 return Ok(false);
-            }
+            };
             let label = outcome.map_or("unknown outcome", WorkerOutcome::label);
             let mut evidence = format!("{}: {status} ({label})", job.id);
             if let Some(snapshot) = outcome.and_then(|outcome| outcome.snapshot.as_deref()) {
@@ -433,7 +434,7 @@ impl Store {
                 evidence.push_str("\n");
                 evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
             }
-            let completed_todos = todos::finish_worker_links(tx, &job.id, status != "cancelled", &evidence)?;
+            let completed_todos = todos::finish_worker_links(tx, &job.id, !user_cancelled, &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
             )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -665,7 +666,10 @@ mod tests {
         assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "draft");
         assert!(db.active_workers()?.is_empty());
         let open_work = db.open_work(&thread)?;
-        assert_eq!(open_work["jobs"][0], json!({"id": id, "text": "work", "state": "draft"}));
+        assert_eq!(open_work["jobs"][0], json!({
+            "id": id, "text": "work", "state": "draft", "workspace": "project",
+            "todo_ids": [todo], "open": true,
+        }));
         assert_eq!(open_work["todos"][0]["state"], "todo");
         assert_eq!(db.todo_list(&thread, false)?[0].draft_job_ids, vec![id.clone()]);
         db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
@@ -756,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn todo_closes_wait_for_all_jobs_and_survive_restart() -> Result<()> {
+    fn todo_closes_on_first_terminal_job_and_survives_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("db");
         let db = Store::open(&path)?;
@@ -784,32 +788,31 @@ mod tests {
         assert!(queued[0].evidence.as_deref().unwrap().contains(second.as_str()));
         db.finish_worker(first_job, "failed", "Fixed the first part", None, None, Some(&changed))?;
         assert_eq!(db.todo_list(&thread, false)?[0].state, "doing");
-        assert!(completion_notification(&db, &thread, &first)?.get("completed_todo_ids").is_none());
+        assert_eq!(completion_notification(&db, &thread, &first)?["completed_todo_ids"], json!([todo]));
         drop(db);
 
         let db = Store::open(&path)?;
         db.finish_worker(second_job, "completed", "Fixed the second part", None, None, Some(&changed))?;
         let todos = db.todo_list(&thread, true)?;
         assert_eq!(todos[0].state, "done");
-        assert_eq!(todos[1].state, "doing");
-        let notification = completion_notification(&db, &thread, &second)?;
-        assert_eq!(notification["completed_todo_ids"], json!([todo]));
+        assert_eq!(todos[1].state, "todo");
+        let notification = completion_notification(&db, &thread, &first)?;
         assert_eq!(notification["worker_outcome"], "unreported");
         assert!(notification["text"].as_str().unwrap().contains("The worker did not report an outcome."));
         let evidence = todos[0].evidence.as_deref().unwrap();
-        for detail in [first.as_str(), second.as_str(), "snapshot-fixture", "Fixed the first part", "Fixed the second part"] {
+        for detail in [first.as_str(), second.as_str(), "snapshot-fixture", "Fixed the first part"] {
             assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
         }
-        db.rollback_completed_todo(&thread, todo, "todo", &second)?;
+        db.rollback_completed_todo(&thread, todo, "todo", &first)?;
         assert!(!db.finish_worker(second_job, "completed", "Repeated completion", None, None, Some(&changed))?);
         assert_eq!(db.todo_list(&thread, true)?[0].state, "todo");
         assert!(db.todo_list(&thread, true)?[0].evidence.is_none());
-        assert_eq!(completion_notification(&db, &thread, &second)?, notification);
+        assert_eq!(completion_notification(&db, &thread, &first)?, notification);
         Ok(())
     }
 
     #[test]
-    fn completed_closes_ignore_outcome_and_can_be_rolled_back_to_doing() -> Result<()> {
+    fn completed_closes_ignore_outcome_and_can_be_reopened() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
@@ -824,11 +827,12 @@ mod tests {
             assert!(db.todo_list(&thread, false)?.iter().all(|item| item.id != todo));
             assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
 
-            db.rollback_completed_todo(&thread, todo, "doing", &job_id)?;
+            assert!(db.rollback_completed_todo(&thread, todo, "doing", &job_id).is_err());
+            db.rollback_completed_todo(&thread, todo, "todo", &job_id)?;
             assert!(!db.finish_worker(&job, "completed", "Repeated signal", None, None, outcome.as_ref())?);
             let todos = db.todo_list(&thread, false)?;
             let reopened = todos.iter().find(|item| item.id == todo).unwrap();
-            assert_eq!(reopened.state, "doing");
+            assert_eq!(reopened.state, "todo");
             assert!(reopened.evidence.is_none());
         }
         Ok(())
@@ -878,26 +882,29 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_closes_and_manual_state_changes_prevent_auto_completion() -> Result<()> {
+    fn user_cancellation_and_manual_state_changes_prevent_auto_completion() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
         db.admit(&thread, "go", "Work on TODOs")?;
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: None };
-        for status in ["cancelled"] {
+        for (status, user_cancelled, expected) in [
+            ("failed", false, "done"),
+            ("cancelled", false, "done"),
+            ("cancelled", true, "todo"),
+        ] {
             let id = db.todo_add(&thread, status)?;
-            let (first, _) = db.delegate(&thread, "project", &json!({"instruction":"first", "closes":[id]}), 2)?;
-            let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[id]}), 2)?;
-            let workers = db.active_workers()?;
-            let first_job = workers.iter().find(|job| job.id == first).unwrap();
-            let second_job = workers.iter().find(|job| job.id == second).unwrap();
-            db.finish_worker(first_job, status, "", None, None, Some(&changed))?;
-            db.finish_worker(second_job, "completed", "Other job succeeded", None, None, Some(&changed))?;
+            let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[id]}), 2)?;
+            let job = db.active_workers()?.pop().unwrap();
+            if user_cancelled {
+                db.cancel_worker(&thread, &job_id)?;
+            }
+            db.finish_worker(&job, status, "", None, None, Some(&changed))?;
             let todos = db.todo_list(&thread, true)?;
             let todo = todos.iter().find(|todo| todo.id == id).unwrap();
-            assert_eq!(todo.state, "doing");
+            assert_eq!(todo.state, expected);
             assert!(todo.evidence.as_deref().unwrap().contains(status));
-            assert!(completion_notification(&db, &thread, &second)?.get("completed_todo_ids").is_none());
+            assert_eq!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none(), user_cancelled);
         }
 
         let manual = db.todo_add(&thread, "Manual decision")?;
@@ -905,11 +912,10 @@ mod tests {
         let job = db.active_workers()?.pop().unwrap();
         db.todo_state(&thread, manual, "done", Some("Manually verified"))?;
         db.todo_state(&thread, manual, "todo", None)?;
-        db.todo_state(&thread, manual, "doing", None)?;
         db.finish_worker(&job, "completed", "Late completion", None, None, Some(&changed))?;
         let todos = db.todo_list(&thread, true)?;
         let todo = todos.iter().find(|todo| todo.id == manual).unwrap();
-        assert_eq!(todo.state, "doing");
+        assert_eq!(todo.state, "todo");
         assert!(todo.evidence.is_none());
         assert!(completion_notification(&db, &thread, &job.id)?.get("completed_todo_ids").is_none());
         Ok(())

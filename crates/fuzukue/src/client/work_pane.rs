@@ -30,6 +30,29 @@ fn page_range(len: usize, page: usize) -> (std::ops::Range<usize>, usize) {
     (end.saturating_sub(WORK_PAGE_SIZE)..end, page)
 }
 
+fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<Vec<usize>>, Vec<usize>) {
+    let by_id: std::collections::HashMap<_, _> = todos.iter().enumerate()
+        .filter_map(|(index, todo)| Some((todo["id"].as_i64()?, index)))
+        .collect();
+    let mut linked = vec![Vec::new(); todos.len()];
+    let mut standalone = Vec::new();
+    for (index, job) in jobs.iter().enumerate() {
+        let mut has_parent = false;
+        for todo_id in job["todo_ids"].as_array().into_iter().flatten().filter_map(|id| id.as_i64()) {
+            if let Some(&parent) = by_id.get(&todo_id) {
+                if linked[parent].last() != Some(&index) {
+                    linked[parent].push(index);
+                }
+                has_parent = true;
+            }
+        }
+        if !has_parent && job["open"] != false {
+            standalone.push(index);
+        }
+    }
+    (linked, standalone)
+}
+
 #[derive(Clone)]
 pub(super) enum WorkSelection {
     Detail(usize),
@@ -65,7 +88,7 @@ impl Client {
 
     pub(super) fn work_overall_estimate(&self, jobs: &[serde_json::Value]) -> Option<(u128, u128)> {
         let transcript = self.transcript.as_ref()?;
-        overall_estimate(jobs.iter().map(|job| {
+        overall_estimate(jobs.iter().filter(|job| job["open"] != false).map(|job| {
             let id = job["id"].as_str()?;
             transcript.job_progress.get(id)?.estimate
         }))
@@ -157,9 +180,10 @@ impl Client {
     }
 
     fn render_work_overview(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let (range, page) = page_range(self.work_jobs().len(), self.work_items_page);
-        // Keep the overview and history in the same scroll surface as the jobs.
-        let count = range.len() + 2;
+        let (linked, standalone) = group_jobs(self.work_todos(), self.work_jobs());
+        let (range, page) = page_range(standalone.len(), self.work_items_page);
+        let todo_count = linked.len();
+        let count = todo_count + range.len() + 2;
         if self.work_overview.item_count() != count {
             self.work_overview.reset(count);
         }
@@ -170,12 +194,14 @@ impl Client {
                     this.work_overview_header(cx)
                 } else if row == count - 1 {
                     this.work_overview_footer(range.clone(), page, cx)
+                } else if row <= todo_count {
+                    div().child(this.work_todo_card(row - 1, &linked[row - 1], cx))
                 } else {
                     div()
                         .w_full()
                         .px_3()
                         .pt_2()
-                        .child(this.work_job_card(range.start + row - 1, cx))
+                        .child(this.work_job_card(standalone[range.start + row - todo_count - 1], cx))
                 };
                 element.into_any_element()
             }),
@@ -200,14 +226,41 @@ impl Client {
             .unwrap_or(&[])
     }
 
+    fn work_todos(&self) -> &[serde_json::Value] {
+        self.open_work["todos"].as_array().map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    fn work_todo_card(&self, index: usize, linked: &[usize], cx: &Context<Self>) -> Stateful<Div> {
+        let todo = &self.work_todos()[index];
+        let label = if todo["state"] == "doing" {
+            "fuzukue-client-doing"
+        } else {
+            "fuzukue-client-todo"
+        };
+        let pending = linked.iter().any(|&index| {
+            let job = &self.work_jobs()[index];
+            job["state"] == "approval" || job["id"].as_str().is_some_and(|id| {
+                self.transcript.as_ref().and_then(|t| t.job_progress.get(id))
+                    .is_some_and(|progress| !progress.pending.is_empty())
+            })
+        });
+        v_flex()
+            .id(format!("todo-card-{index}"))
+            .px_3()
+            .pt_2()
+            .gap_1()
+            .child(self.progress_card(None, todo["text"].as_str().unwrap_or(""), label, None, cx)
+                .when(pending, |card| card.border_color(cx.theme().danger).child(
+                    div().text_xs().text_color(cx.theme().danger)
+                        .child(self.locale.text("fuzukue-client-approval-needed")),
+                )))
+            .children(linked.iter().map(|&index| div().pl_3().child(self.work_job_card(index, cx))))
+    }
+
     fn work_overview_header(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let transcript = self.transcript.as_ref();
         let jobs = self.work_jobs();
-        let todos = self.open_work["todos"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
         let body = v_flex().w_full().px_3().pt_3().gap_2();
         body.when(!jobs.is_empty(), |body| {
             let (id, label) = match self.work_overall_estimate(jobs) {
@@ -233,15 +286,6 @@ impl Client {
                     .child(label),
             )
         })
-        .children(todos.iter().enumerate().map(|(index, todo)| {
-            let label = if todo["state"] == "doing" {
-                "fuzukue-client-doing"
-            } else {
-                "fuzukue-client-todo"
-            };
-            self.progress_card(None, todo["text"].as_str().unwrap_or(""), label, None, cx)
-                .id(format!("todo-card-{index}"))
-        }))
         .children(
             transcript
                 .filter(|t| {
@@ -266,26 +310,30 @@ impl Client {
         let job = &jobs[index];
         let title = job["text"].as_str().unwrap_or("");
         let state = job["state"].as_str();
-        if state == Some("draft") {
-            return self
-                .progress_card(None, title, "fuzukue-client-job-draft", None, cx)
-                .id(format!("work-item-{index}"));
-        }
         let id = job["id"].as_str().unwrap_or("");
         let progress = self.transcript.as_ref().and_then(|t| t.job_progress.get(id));
         let empty = JobProgress::default();
         let key = match state {
+            Some("draft") => "fuzukue-client-job-draft",
             Some("queued") => "fuzukue-client-job-queued",
             Some("cancelling") => "fuzukue-client-job-cancelling",
-            _ => "fuzukue-client-job",
+            Some("approval") => "fuzukue-client-approval-needed",
+            Some("completed") => "fuzukue-client-job-completed",
+            Some("failed") => "fuzukue-client-work-failed",
+            Some("cancelled") => "fuzukue-client-job-cancelled",
+            _ => "fuzukue-client-job-running",
         };
-        self.progress_card(
-            Some(WorkSelection::Job(id.to_owned())),
+        let show_activity = state != Some("draft") && job["open"] != false;
+        let card = self.progress_card(
+            (state != Some("draft")).then(|| WorkSelection::Job(id.to_owned())),
             title,
             key,
-            Some(progress.unwrap_or(&empty)),
+            progress.or_else(|| show_activity.then_some(&empty)),
             cx,
-        )
+        );
+        card.children(job["workspace"].as_str().map(|workspace| {
+            div().text_xs().text_color(cx.theme().muted_foreground).child(workspace.to_owned())
+        }))
         .id(format!("work-item-{index}"))
     }
 
@@ -336,9 +384,7 @@ impl Client {
                     .flat_map(|t| t.job_progress.iter())
                     .filter(|(id, progress)| {
                         (!progress.denied.is_empty() || !progress.pending.is_empty())
-                            && !range
-                                .clone()
-                                .any(|index| jobs[index]["id"].as_str() == Some(id))
+                            && !jobs.iter().any(|job| job["id"].as_str() == Some(id))
                     })
                     .map(|(id, progress)| {
                         let title = jobs
@@ -564,6 +610,19 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_jobs_group_under_each_visible_parent() {
+        use serde_json::json;
+        let todos = [json!({"id": 1}), json!({"id": 2})];
+        let jobs = [
+            json!({"todo_ids": [1, 2, 1]}),
+            json!({"todo_ids": [2], "open": false}),
+            json!({}),
+            json!({"todo_ids": [3], "open": false}),
+        ];
+        assert_eq!(group_jobs(&todos, &jobs), (vec![vec![0], vec![0, 1]], vec![2]));
+    }
 
     #[test]
     fn overall_progress_uses_reported_counts() {

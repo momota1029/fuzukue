@@ -237,3 +237,7 @@ fuzukue-client-update-error = クライアントを更新できませんでし�
 fuzukue-client-load-older-history = 過去のメッセージを読み込む
 fuzukue-client-loading-older-history = 過去のメッセージを読み込み中…
 fuzukue-client-retry-older-history = 過去のメッセージを再読み込み
+
+fuzukue-client-job-running = 実行中の仕事
+fuzukue-client-job-completed = 完了した仕事
+fuzukue-client-job-cancelled = 中止した仕事

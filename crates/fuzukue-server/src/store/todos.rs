@@ -48,6 +48,18 @@ pub(super) fn init_worker_links(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+// Drafts have no persisted links until they start.
+const ACTIVE_JOB: &str = "EXISTS (
+    SELECT 1 FROM todo_worker_jobs link JOIN worker_jobs job ON job.id = link.job_id
+    WHERE link.todo_id = todo.id AND job.outcome IS NULL AND NOT job.cancelled
+)";
+
+pub(super) fn migrate_derived_state(tx: &Transaction<'_>) -> Result<()> {
+    // Active items also use a todo base state so they become todo when their last job ends.
+    tx.execute("UPDATE thread_todos SET state = 'todo' WHERE state = 'doing'", [])?;
+    Ok(())
+}
+
 pub(super) fn link_worker(
     tx: &Transaction<'_>,
     thread: &str,
@@ -68,10 +80,11 @@ pub(super) fn link_worker(
                 params![thread, id],
             )?;
             ensure!(
-                tx.execute(
-                    "UPDATE thread_todos SET state = 'doing' WHERE thread_id = ?1 AND id = ?2",
+                tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM thread_todos WHERE thread_id = ?1 AND id = ?2)",
                     params![thread, id],
-                )? == 1,
+                    |row| row.get::<_, bool>(0),
+                )?,
                 "Unknown TODO {id} in this thread"
             );
             tx.execute(
@@ -88,7 +101,7 @@ pub(super) fn link_worker(
 pub(super) fn finish_worker_links(
     tx: &Transaction<'_>,
     job: &str,
-    may_close: bool,
+    completed: bool,
     evidence: &str,
 ) -> Result<Vec<i64>> {
     let affected = tx.prepare(
@@ -99,7 +112,7 @@ pub(super) fn finish_worker_links(
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut completed_todos = Vec::new();
     for (id, closes, eligible) in affected {
-        if eligible && refresh_worker_evidence(tx, id, closes && may_close)? {
+        if eligible && refresh_worker_evidence(tx, id, closes && completed)? {
             completed_todos.push(id);
         }
     }
@@ -108,64 +121,86 @@ pub(super) fn finish_worker_links(
 }
 
 fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Result<bool> {
-    let done = may_close && tx.query_row(
-        "SELECT NOT EXISTS (
-            SELECT 1 FROM todo_worker_jobs AS link JOIN worker_jobs AS job ON job.id = link.job_id
-            WHERE link.todo_id = ?1 AND link.eligible AND link.closes
-            AND (job.outcome IS NULL OR job.outcome = 'cancelled' OR job.cancelled)
-        )",
-        [id],
-        |row| row.get::<_, bool>(0),
-    )?;
     let updated = tx.execute(
-        "UPDATE thread_todos SET state = CASE WHEN ?2 THEN 'done' ELSE 'doing' END,
+        "UPDATE thread_todos SET state = CASE WHEN ?2 THEN 'done' ELSE state END,
          evidence = (
             SELECT group_concat(evidence, char(10)) FROM (
                 SELECT evidence FROM todo_worker_jobs
                 WHERE todo_id = ?1 AND eligible AND (closes OR NOT ?2) ORDER BY rowid
             )
          )
-         WHERE id = ?1 AND state = 'doing'",
-        params![id, done],
+         WHERE id = ?1 AND state != 'done'",
+        params![id, may_close],
     )?;
-    Ok(done && updated == 1)
+    Ok(may_close && updated == 1)
 }
 
 impl Store {
     pub(crate) fn open_work(&self, thread: &str) -> Result<serde_json::Value> {
         let conn = self.0.lock().unwrap();
-        let mut todos = conn.prepare("SELECT todo.id,todo.text,todo.state FROM thread_todos todo
-            WHERE todo.thread_id=?1 AND todo.state != 'done'
-            ORDER BY (todo.state = 'doing' AND EXISTS (
-                SELECT 1 FROM todo_worker_jobs link JOIN worker_jobs job ON job.id = link.job_id
-                WHERE link.todo_id = todo.id AND link.eligible AND job.outcome IS NULL
-            )) DESC, todo.id")?;
+        let visible_todos = "WITH visible_todos AS (
+            SELECT id FROM thread_todos WHERE thread_id = ?1 AND state != 'done'
+            UNION
+            SELECT link.todo_id FROM worker_jobs job JOIN todo_worker_jobs link ON link.job_id = job.id
+            WHERE job.thread_id = ?1 AND job.outcome IS NULL AND NOT job.cancelled
+        )";
+        let mut todos = conn.prepare(&format!("{visible_todos}
+            SELECT todo.id,todo.text,
+                CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state
+            FROM visible_todos visible JOIN thread_todos todo ON todo.id = visible.id
+            ORDER BY (display_state = 'doing') DESC, todo.id"))?;
         let todo_rows = todos.query_map([thread], |r| Ok(serde_json::json!({
             "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut jobs = conn.prepare(
-            "SELECT job.id, json_extract(job.spec, '$.instruction'),
-                    CASE WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
+        let mut jobs = conn.prepare(&format!(
+            "{visible_todos}, visible_jobs AS (
+                SELECT id FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
+                UNION
+                SELECT link.job_id FROM visible_todos todo JOIN todo_worker_jobs link ON link.todo_id = todo.id
+             )
+             SELECT job.id, json_extract(job.spec, '$.instruction'),
+                    CASE WHEN job.outcome IS NOT NULL THEN job.outcome
+                         WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
                          WHEN job.cancelled THEN 'cancelling'
+                         WHEN EXISTS (SELECT 1 FROM worker_prompts prompt
+                                      WHERE prompt.job_id = job.id AND NOT prompt.closed
+                                      AND prompt.kind = 'approval') THEN 'approval'
                          WHEN json_extract(job.remote, '$.job') IS NOT NULL THEN 'running'
-                         ELSE 'queued' END
-             FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
-             WHERE job.thread_id = ?1 AND job.outcome IS NULL ORDER BY job.rowid",
-        )?;
-        let job_rows = jobs.query_map([thread], |r| Ok(serde_json::json!({
-            "id":r.get::<_,String>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?
-        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                         ELSE 'queued' END,
+                    job.workspace,
+                    (SELECT json_group_array(todo_id) FROM (
+                        SELECT todo_id FROM todo_worker_jobs WHERE job_id = job.id
+                        UNION
+                        SELECT value FROM json_each(job.spec, '$.closes')
+                        WHERE draft.job_id IS NOT NULL AND draft.start_origin IS NULL AND type = 'integer'
+                        UNION
+                        SELECT value FROM json_each(job.spec, '$.refs')
+                        WHERE draft.job_id IS NOT NULL AND draft.start_origin IS NULL AND type = 'integer'
+                    )),
+                    job.outcome IS NULL
+             FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
+             LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+             ORDER BY job.rowid",
+        ))?;
+        let job_rows = jobs.query_map([thread], |r| {
+            let todo_ids: Vec<i64> = serde_json::from_str(&r.get::<_, String>(4)?)
+                .map_err(|err| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(err)))?;
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?, "text": r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                "state": r.get::<_, String>(2)?, "workspace": r.get::<_, String>(3)?,
+                "todo_ids": todo_ids, "open": r.get::<_, bool>(5)?
+            }))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows}))
     }
 
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
         let conn = self.0.lock().unwrap();
-        let sql = if include_done {
-            "SELECT id,text,state,evidence,spec,waiting FROM thread_todos WHERE thread_id=?1 ORDER BY id"
-        } else {
-            "SELECT id,text,state,evidence,spec,waiting FROM thread_todos WHERE thread_id=?1 AND state != 'done' ORDER BY id"
-        };
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&format!("SELECT todo.id,todo.text,
+            CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END,
+            todo.evidence,todo.spec,todo.waiting FROM thread_todos todo
+            WHERE todo.thread_id = ?1 AND (?2 OR todo.state != 'done' OR {ACTIVE_JOB})
+            ORDER BY todo.id"))?;
         let mut drafts = conn.prepare(
             "SELECT job.id FROM worker_job_drafts draft JOIN worker_jobs job ON job.id = draft.job_id
              WHERE job.thread_id = ?1 AND job.outcome IS NULL AND draft.start_origin IS NULL
@@ -173,7 +208,7 @@ impl Store {
                   OR EXISTS (SELECT 1 FROM json_each(job.spec, '$.refs') WHERE value = ?2))
              ORDER BY job.rowid",
         )?;
-        let rows = stmt.query_map([thread], |r| {
+        let rows = stmt.query_map(params![thread, include_done], |r| {
             let id: i64 = r.get(0)?;
             let draft_job_ids = drafts
                 .query_map(params![thread, id], |row| row.get(0))?
@@ -201,13 +236,13 @@ impl Store {
     }
 
     pub(crate) fn todo_state(&self, thread: &str, id: i64, state: &str, evidence: Option<&str>) -> Result<()> {
-        ensure!(matches!(state, "todo" | "doing" | "done"), "Invalid TODO state");
+        ensure!(matches!(state, "todo" | "done"), "Invalid TODO state");
         ensure!(state != "done" || evidence.is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096), "Completion requires a short evidence note");
         self.write(|tx| set_state(tx, thread, id, state, evidence))
     }
 
     pub(crate) fn rollback_completed_todo(&self, thread: &str, id: i64, state: &str, job_id: &str) -> Result<()> {
-        ensure!(matches!(state, "todo" | "doing"), "A completion can only be reopened as todo or doing");
+        ensure!(state == "todo", "A completion can only be reopened as todo");
         self.write(|tx| {
             let still_auto_completed = tx.query_row(
                 "SELECT EXISTS (
@@ -260,13 +295,61 @@ mod tests {
         db.admit(&thread, "go", "Work on TODOs")?;
         let first = db.todo_add(&thread, "Not started")?;
         let manual = db.todo_add(&thread, "Manual work")?;
-        db.todo_state(&thread, manual, "doing", None)?;
+        assert!(db.todo_state(&thread, manual, "doing", None).is_err());
         let linked = db.todo_add(&thread, "Delegated")?;
         let related = db.todo_add(&thread, "Related")?;
         db.delegate(&thread, "project", &serde_json::json!({"instruction":"Work", "closes":[linked], "refs":[related]}), 2)?;
-        let ids = db.open_work(&thread)?["todos"].as_array().unwrap().iter()
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][0]["todo_ids"], serde_json::json!([linked, related]));
+        assert_eq!(work["jobs"][0]["workspace"], "project");
+        assert_eq!(work["jobs"][0]["state"], "queued");
+        let ids = work["todos"].as_array().unwrap().iter()
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids, [linked, related, first, manual]);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_doing_is_normalized_and_live_jobs_still_derive_state() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Work")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        let idle = db.todo_add(&thread, "Idle")?;
+        let active = db.todo_add(&thread, "Active")?;
+        let (job_id, _) = db.delegate(&thread, "project", &serde_json::json!({
+            "instruction": "Investigate", "refs": [active],
+        }), 1)?;
+        db.write(|tx| {
+            tx.execute("UPDATE thread_todos SET state = 'doing' WHERE id IN (?1, ?2)", params![idle, active])?;
+            tx.pragma_update(None, "user_version", 19)?;
+            Ok(())
+        })?;
+        drop(db);
+        let db = Store::open(&path)?;
+        let todos = db.todo_list(&thread, false)?;
+        assert_eq!(todos[0].state, "todo");
+        assert_eq!(todos[1].state, "doing");
+        db.read(|conn| {
+            assert_eq!(conn.query_row(
+                "SELECT count(*) FROM thread_todos WHERE state = 'doing'",
+                [], |row| row.get::<_, i64>(0),
+            )?, 0);
+            Ok(())
+        })?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.checkpoint_worker(&job, Some(r#"{"job":"remote"}"#), &[])?;
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "running");
+        db.checkpoint_worker(&job, None, &[fuzukue_server_protocol::EventBody::WorkerPrompt {
+            job_id, prompt_id: "approval".into(), kind: fuzukue_server_protocol::PromptKind::Approval,
+            text: "Approve work".into(), approval_choices: None,
+        }])?;
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "approval");
+        assert_eq!(db.todo_list(&thread, false)?[1].state, "doing");
+        db.finish_worker(&job, "completed", "", None, None, None)?;
+        assert_eq!(db.todo_list(&thread, false)?[1].state, "todo");
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "completed");
         Ok(())
     }
 
@@ -335,7 +418,6 @@ mod tests {
         assert!(db.todo_spec(&second, id, "wrong thread", true).is_err());
         db.todo_spec(&first, id, "Format: Markdown", true)?;
         assert!(db.todo_list(&first, false)?[0].waiting);
-        db.todo_state(&first, id, "doing", None)?;
         db.todo_state(&first, id, "done", Some("test passed"))?;
         assert!(db.todo_list(&first, false)?.is_empty());
         assert!(db.todo_list(&second, true)?.is_empty());
