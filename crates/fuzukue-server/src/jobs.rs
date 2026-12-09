@@ -230,6 +230,13 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             if workspace != route.project_workspace {
                 route.test = None;
             }
+            let slots = server.settings.chat_defaults().toryo_slots_per_workspace;
+            if let Err(error) = route.set_workspace_slots(Some(&workspace), false, slots).await {
+                eprintln!("fuzukue-server set workspace slots on {}: {error:#}", route.host);
+            }
+            if server.settings.chat_defaults().toryo_slots_per_workspace != slots {
+                server.settings.workspace_slots_changed.notify_one();
+            }
             route.project_workspace = workspace;
         }
         if let Some(test) = &spec.test {

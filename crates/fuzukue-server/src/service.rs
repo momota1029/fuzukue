@@ -137,6 +137,7 @@ fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<
             let result = tokio::select! {
                 result = Arc::clone(&server).serve(native) => result,
                 result = memory::serve(listener, Arc::clone(&server)) => result,
+                () = server.sync_workspace_slots() => unreachable!("workspace slot sync runs for the service lifetime"),
             };
             server.desk.shutdown().await;
             result
@@ -225,6 +226,36 @@ fn tailnet_listener(
 }
 
 impl Server {
+    async fn sync_workspace_slots(&self) {
+        // Routes may come online after the server or reconnect after a setting change.
+        let mut failed = std::collections::HashSet::new();
+        loop {
+            let slots = self.settings.chat_defaults().toryo_slots_per_workspace;
+            let mut updates = JoinSet::new();
+            for route in self.settings.workspaces() {
+                updates.spawn(async move {
+                    let workspace = (!route.project_workspace.is_empty()).then_some(route.project_workspace.as_str());
+                    let result = route.set_workspace_slots(workspace, true, slots).await;
+                    (route.host, result)
+                });
+            }
+            while let Some(update) = updates.join_next().await {
+                let Ok((host, result)) = update else { continue };
+                match result {
+                    Ok(()) => { failed.remove(&host); }
+                    Err(error) if failed.insert(host.clone()) => {
+                        eprintln!("fuzukue-server set workspace slots on {host}: {error:#}");
+                    }
+                    Err(_) => {}
+                }
+            }
+            tokio::select! {
+                () = self.settings.workspace_slots_changed.notified() => {},
+                () = sleep(Duration::from_secs(30)) => {},
+            }
+        }
+    }
+
     async fn serve(self: Arc<Self>, native: Option<&NativeService<'_>>) -> Result<()> {
         let tailnet = match tailnet_listener(&self.settings, native) {
             Err(error) if native.is_some() => {
@@ -572,7 +603,7 @@ impl Server {
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::CONVERSATION_MODEL_SETTINGS,
                         negotiation::ROLE_MODEL_SETTINGS,
-                        negotiation::CHAT_DEFAULTS,
+                        negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
@@ -764,7 +795,10 @@ impl Server {
                             "op":"list_files", "workspace":route.project_workspace, "relative_path":"",
                         }), "file_entries").await {
                             Ok(_) => match self.settings.add_environment(&self.home, environment, route) {
-                                Ok(()) => Response::DevelopmentEnvironmentAdded,
+                                Ok(()) => {
+                                    self.settings.workspace_slots_changed.notify_one();
+                                    Response::DevelopmentEnvironmentAdded
+                                }
                                 Err(err) => error("environment", &err.to_string()),
                             },
                             Err(_) => error("environment", "Could not open the selected development environment"),
@@ -995,15 +1029,20 @@ impl Server {
             Request::GetChatDefaults => Response::ChatDefaults {
                 settings: self.settings.chat_defaults(),
             },
-            Request::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread } => {
+            Request::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread, toryo_slots_per_workspace } => {
                 if max_active_jobs_per_thread.is_some_and(|limit| {
                     !fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit)
                 }) {
                     return Ok(error("invalid_request", "The active job limit must be between 1 and 16"));
                 }
+                if toryo_slots_per_workspace.is_some_and(|slots| {
+                    !fuzukue_server_protocol::TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&slots)
+                }) {
+                    return Ok(error("invalid_request", "The workspace slot count must be between 1 and 8"));
+                }
                 Response::ChatDefaults {
                     settings: self.settings.save_chat_defaults(
-                        &self.home, default_permission_mode, max_active_jobs_per_thread,
+                        &self.home, default_permission_mode, max_active_jobs_per_thread, toryo_slots_per_workspace,
                     )?,
                 }
             }

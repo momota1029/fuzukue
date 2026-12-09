@@ -167,6 +167,22 @@ impl Toryo {
         self.call("command", command, reply).await
     }
 
+    pub(crate) async fn set_workspace_slots(
+        &self,
+        workspace: Option<&str>,
+        include_directories: bool,
+        slots: u32,
+    ) -> Result<()> {
+        self.agent(
+            json!({
+                "op":"set_workspace_slots", "workspace":workspace,
+                "include_directories":include_directories, "slots":slots,
+            }),
+            "workspace_slots_set",
+        ).await?;
+        Ok(())
+    }
+
     pub async fn agent(&self, call: Value, reply: &str) -> Result<Value> {
         self.call("agent", call, reply).await
     }

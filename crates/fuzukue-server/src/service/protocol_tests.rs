@@ -50,12 +50,13 @@ owner_key_file = "owner-key"
     );
     request(
         &mut io,
-        json!({"op":"set_chat_defaults", "max_active_jobs_per_thread":8}),
+        json!({"op":"set_chat_defaults", "max_active_jobs_per_thread":8, "toryo_slots_per_workspace":5}),
     )
     .await?;
     let updated = ChatDefaults {
         default_permission_mode: PermissionMode::Plan,
         max_active_jobs_per_thread: 8,
+        toryo_slots_per_workspace: 5,
     };
     assert_eq!(reply(&mut io).await?["settings"], json!(updated));
     assert_eq!(server.settings.chat_defaults(), updated);
@@ -72,6 +73,10 @@ owner_key_file = "owner-key"
     )
     .await?;
     assert_eq!(reply(&mut io).await?["code"], "invalid_request");
+    for slots in [0, 9] {
+        request(&mut io, json!({"op":"set_chat_defaults", "toryo_slots_per_workspace":slots})).await?;
+        assert_eq!(reply(&mut io).await?["code"], "invalid_request");
+    }
     assert_eq!(std::fs::read_to_string(&config_path)?, saved_config);
     assert_eq!(server.settings.chat_defaults(), updated);
 

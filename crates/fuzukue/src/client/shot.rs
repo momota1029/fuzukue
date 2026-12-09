@@ -230,6 +230,7 @@ impl Runner {
         self.click(cx, "title-settings")?;
         self.wait_visible(cx, "default-permission-mode").await?;
         self.wait_visible(cx, "active-job-limit").await?;
+        self.wait_visible(cx, "workspace-slots").await?;
         self.wait_visible(cx, "global-model-front-model").await?;
         self.capture(cx, "dogfood-chat-defaults.png")?;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;

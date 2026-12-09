@@ -213,6 +213,56 @@ impl ToryoCore {
         Ok(Page { items, next })
     }
 
+    /// Set the desired concurrency of a workspace owned by the actor.
+    /// Excess leased slots are retired when their jobs release them.
+    pub fn set_workspace_slots(
+        &self,
+        actor: &ActorId,
+        workspace: &WorkspaceId,
+        slots: std::num::NonZeroU32,
+    ) -> Result<(), Error> {
+        self.resize_workspaces(actor, Some(workspace), false, slots)
+    }
+
+    pub(crate) fn resize_workspaces(
+        &self,
+        actor: &ActorId,
+        workspace: Option<&WorkspaceId>,
+        include_directories: bool,
+        slots: std::num::NonZeroU32,
+    ) -> Result<(), Error> {
+        let mut runtime = self.inner.lock()?;
+        if let Some(id) = workspace {
+            runtime.state.workspace(actor, id)?;
+        }
+        let changed: Vec<_> = runtime.state.workspaces.values()
+            .filter(|entry| &entry.owner == actor
+                && (workspace == Some(&entry.workspace.id) || (include_directories && entry.per_request))
+                && entry.workspace.settings.slots != slots)
+            .map(|entry| entry.workspace.id.clone())
+            .collect();
+        if changed.is_empty() {
+            return Ok(());
+        }
+
+        let mut state = runtime.state.clone();
+        for id in changed {
+            let missing = (slots.get() as usize).saturating_sub(state.workspaces[&id].slots.len());
+            let added: Vec<_> = (0..missing).map(|_| Slot {
+                reference: SlotRef { id: SlotId(state.allocate("slot")), generation: 0 },
+                ws: id.clone(),
+                state: SlotState::Idle,
+            }).collect();
+            let entry = state.workspaces.get_mut(&id).expect("workspace exists");
+            entry.workspace.settings.slots = slots;
+            entry.slots.extend(added);
+            entry.retire_idle_slots();
+        }
+        self.inner.commit(&mut runtime, state)?;
+        self.inner.schedule_dispatch();
+        Ok(())
+    }
+
     /// Look up the current slot generations for a workspace.
     pub fn list_slots(&self, actor: &ActorId, workspace: &WorkspaceId) -> Result<Vec<Slot>, Error> {
         let runtime = self.inner.lock()?;

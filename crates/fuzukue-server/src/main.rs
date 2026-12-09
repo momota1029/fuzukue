@@ -77,12 +77,20 @@ fn fixture_role_models(s: &State, thread: Option<&str>, discover: bool) -> R {
 fn handle(s: &mut State, q: Q) -> R {
     match q {
         Q::GetChatDefaults => R::ChatDefaults { settings: s.chat_defaults },
-        Q::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread } => {
+        Q::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread, toryo_slots_per_workspace } => {
+            if toryo_slots_per_workspace.is_some_and(|slots| {
+                !fuzukue_server_protocol::TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&slots)
+            }) {
+                return error("invalid_request", "The workspace slot count must be between 1 and 8");
+            }
             if let Some(limit) = max_active_jobs_per_thread {
                 if !fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit) {
                     return error("invalid_request", "The active job limit must be between 1 and 16");
                 }
                 s.chat_defaults.max_active_jobs_per_thread = limit;
+            }
+            if let Some(slots) = toryo_slots_per_workspace {
+                s.chat_defaults.toryo_slots_per_workspace = slots;
             }
             if let Some(mode) = default_permission_mode {
                 s.chat_defaults.default_permission_mode = mode;
@@ -234,7 +242,7 @@ fn handle(s: &mut State, q: Q) -> R {
             None => error("not_found", "thread not found"),
         },
         Q::Hello { offer } => {
-            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::CHAT_DEFAULTS]);
+            let local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS]);
             match local.negotiate(&offer) {
                 Some(ack) => R::HelloAck { ack },
                 None => error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED),

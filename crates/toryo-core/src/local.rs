@@ -158,6 +158,7 @@ pub enum Response {
     CursorExpired(ReplaySnapshot),
     Workspace(Receipt<Workspace>),
     WorkspaceInfo(Workspace),
+    WorkspaceSlotsSet,
     WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
