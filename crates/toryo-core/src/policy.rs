@@ -34,7 +34,9 @@ impl Inner {
     ) -> WorkspaceExecution {
         let settings = &entry.workspace.settings;
         let mut capabilities = self.isolation();
-        let network_requested = settings.allow_network || settings.allow_local_connections;
+        // Bubblewrap already includes private loopback in its isolated network policy.
+        let network_requested = settings.allow_network
+            || (settings.allow_local_connections && !cfg!(target_os = "linux"));
         let network_controls = if settings.allow_local_connections {
             self.runner
                 .controls_with_local_connections(mode, settings.allow_network)

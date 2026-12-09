@@ -113,7 +113,7 @@ def run(target, run_dir):
     subprocess.run(["git", "init", "--quiet", "--template=", root], check=True)
 
     # A short path is required by the Unix socket address used by the bridge.
-    with TemporaryDirectory(prefix="fuzukue-rename-", dir="/tmp") as endpoint, contextlib.ExitStack() as stack:
+    with TemporaryDirectory(prefix="fz-", dir="/tmp") as endpoint, contextlib.ExitStack() as stack:
         endpoint = Path(endpoint)
         key = run_dir / "owner-key"
         toryo = subprocess.Popen(

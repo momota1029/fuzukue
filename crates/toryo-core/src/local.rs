@@ -223,11 +223,18 @@ pub struct LocalServer {
 #[cfg(unix)]
 impl LocalServer {
     pub fn bind(core: ToryoCore, actor: ActorId) -> io::Result<Self> {
-        let directory = tempfile::Builder::new()
+        let mut builder = tempfile::Builder::new();
+        builder
             .prefix("toryo-")
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()?;
-        let path = directory.path().join("commands.sock");
+            .permissions(std::fs::Permissions::from_mode(0o700));
+        let socket_name = "commands.sock";
+        let mut directory = builder.tempdir()?;
+        if std::os::unix::net::SocketAddr::from_pathname(directory.path().join(socket_name))
+            .is_err()
+        {
+            directory = builder.tempdir_in("/tmp")?;
+        }
+        let path = directory.path().join(socket_name);
         let listener = UnixListener::bind(&path)?;
         // SAFETY: geteuid takes no arguments and reads this process's effective UID.
         let uid = unsafe { libc::geteuid() };

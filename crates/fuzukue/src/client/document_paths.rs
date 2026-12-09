@@ -12,7 +12,7 @@ use fuzukue_server_protocol::{DocumentLocator, DocumentRoot, Request, Response};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{document_browser::document_roots, unexpected, wire};
+use super::{document_browser::document_roots_with_legacy, unexpected, wire};
 
 #[derive(Clone, Deserialize)]
 struct Root {
@@ -152,7 +152,7 @@ impl DocumentPaths {
         if documents.is_empty() {
             return Ok(errors);
         }
-        let roots = document_roots(address).await?;
+        let roots = document_roots_with_legacy(address).await?;
         for document in documents {
             let migrated = async {
                 let path = self.legacy_path(&document.locator)?;

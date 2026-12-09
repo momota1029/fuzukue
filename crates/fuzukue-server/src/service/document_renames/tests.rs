@@ -343,7 +343,8 @@ async fn lost_reply(obscure_identity: bool) -> Result<()> {
     let metadata = fs::metadata(fixture.root.join(SOURCE))?;
 
     // Forward a real authenticated command, then hold and drop only its reply.
-    let proxy_path = fixture.home.path().join("proxy");
+    let proxy_dir = tempfile::Builder::new().prefix("fz-").tempdir_in("/tmp")?;
+    let proxy_path = proxy_dir.path().join("proxy");
     let proxy = UnixListener::bind(&proxy_path)?;
     let (received, reply_held) = oneshot::channel();
     let (release, discard) = oneshot::channel();

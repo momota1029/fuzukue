@@ -98,11 +98,12 @@ fn approve_network_policy(core: &ToryoCore, owner: &ActorId, workspace: &Workspa
 
 #[test]
 fn linux_jobs_reject_restricted_syscalls_and_keep_local_networking() {
-    check_linux_syscalls(NetworkAccess::Denied);
-    check_linux_syscalls(NetworkAccess::Full);
+    check_linux_syscalls(NetworkAccess::Denied, false);
+    check_linux_syscalls(NetworkAccess::Denied, true);
+    check_linux_syscalls(NetworkAccess::Full, false);
 }
 
-fn check_linux_syscalls(network_access: NetworkAccess) {
+fn check_linux_syscalls(network_access: NetworkAccess, allow_local_connections: bool) {
     let temp = tempfile::tempdir().unwrap();
     let management = temp.path().join("management");
     let root = temp.path().join("repo");
@@ -130,6 +131,7 @@ fn check_linux_syscalls(network_access: NetworkAccess) {
             &root,
             RunSettings {
                 allow_network: network_access == NetworkAccess::Full,
+                allow_local_connections,
                 ..RunSettings::default()
             },
         )
@@ -180,6 +182,13 @@ fn check_linux_syscalls(network_access: NetworkAccess) {
         assert_eq!(
             execution.allow_network,
             network_access == NetworkAccess::Full
+        );
+        assert_eq!(execution.allow_local_connections, allow_local_connections);
+        assert_eq!(
+            execution.controls.iter().any(|report| {
+                report.control == "private loopback" && report.status == ControlStatus::Applied
+            }),
+            allow_local_connections
         );
         assert!(execution.controls.iter().any(|report| {
             report.control == "system call filter" && report.status == ControlStatus::Applied

@@ -42,6 +42,20 @@ pub(super) async fn document_roots(address: SocketAddr) -> Result<Vec<DocumentRo
     legacy_document_roots(address).await
 }
 
+pub(super) async fn document_roots_with_legacy(address: SocketAddr) -> Result<Vec<DocumentRoot>> {
+    let mut roots = document_roots(address).await?;
+    if let Ok(legacy) = legacy_document_roots(address).await {
+        for root in legacy {
+            if !roots.iter().any(|candidate| {
+                candidate.toryo_id == root.toryo_id && candidate.root_id == root.root_id
+            }) {
+                roots.push(root);
+            }
+        }
+    }
+    Ok(roots)
+}
+
 pub(super) async fn legacy_document_roots(address: SocketAddr) -> Result<Vec<DocumentRoot>> {
     match wire::command(address, &Request::ListDocumentRoots).await? {
         Response::DocumentRoots { roots } => Ok(roots),

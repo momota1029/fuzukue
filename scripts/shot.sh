@@ -323,8 +323,16 @@ client_features=headless-shot
 if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     client_bin=fuzukue-client
     client_features+=,fuzukue-client
-    git_dir=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)
-    client_target="${FUZUKUE_WORKER_TARGET_DIR:-${git_dir%/.git}/target/worker-shared}"
+    if [[ -n ${FUZUKUE_WORKER_TARGET_DIR:-} ]]; then
+        client_target=$FUZUKUE_WORKER_TARGET_DIR
+    elif git_dir=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+        client_target="${git_dir%/.git}/target/worker-shared"
+    else
+        # Toryo can provide a source snapshot and a separate build cache.
+        [[ ! -L $root/target ]] || { echo "shot.sh needs a local target directory." >&2; exit 2; }
+        client_target=${CARGO_TARGET_DIR:-$root/target/worker-shared}
+        export FUZUKUE_WORKER_TARGET_DIR="$client_target"
+    fi
     RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
         bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
             --features "$client_features" --bin "$client_bin" >&2
@@ -392,6 +400,7 @@ elif [[ $mode == fuzukue-client ]]; then
     fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
+        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
         FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
@@ -424,6 +433,7 @@ if [[ -z $icd ]]; then
 fi
 [[ -r $icd ]] || { echo "Mesa Lavapipe Vulkan ICD is missing. See docs/headless.md." >&2; exit 2; }
 (
+    unset FUZUKUE_CLIENT_STATE_DIR
     unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET FUZUKUE_SELECT FUZUKUE_AUTOPROMPT FUZUKUE_ISSUE FUZUKUE_PAPER FUZUKUE_READ FUZUKUE_PDF FUZUKUE_THEME
     export HOME="$run/home" TMPDIR="$run/tmp" XDG_RUNTIME_DIR="$run/runtime" XDG_CONFIG_HOME="$run/config"
     export XDG_CACHE_HOME="$run/cache" XDG_DATA_HOME="$run/data" XDG_STATE_HOME="$run/state"
