@@ -42,6 +42,7 @@ mod progress_data;
 mod title_bar;
 
 use right_area::RightArea;
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 use std::{collections::HashMap, ffi::OsString, net::SocketAddr, path::PathBuf, time::Duration};
 
@@ -1159,6 +1160,7 @@ impl Client {
                     this.conversation_row(index, window, cx)
                 })).size_full()
             )
+            .vertical_scrollbar(&self.scroll)
             .when(self.selected.is_none() && !self.fetching && self.list_error.is_none(), |view| {
                 view.relative().child(div().absolute().inset_0().p_6()
                     .text_sm().text_color(muted)

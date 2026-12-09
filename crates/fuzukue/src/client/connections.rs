@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{
     fs::{self, File},
     io::{ErrorKind, Write as _},
@@ -303,7 +304,7 @@ impl Render for Launcher {
                     .id("client-connection-screen")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar().id("client-connection-screen")
                     .items_center()
                     .p_5()
                     .pt_8()

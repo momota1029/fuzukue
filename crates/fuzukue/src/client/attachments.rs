@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use crate::{unexpected, wire, Client};
 use anyhow::{ensure, Context as _, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -523,7 +524,7 @@ impl Client {
             v_flex()
                 .id("attachment-inbox")
                 .h_full()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar().id("attachment-inbox")
                 .px_3()
                 .py_2()
                 .gap_1()

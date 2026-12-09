@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
@@ -110,7 +111,7 @@ impl Client {
             .min_h_0()
             .p_3()
             .gap_2()
-            .overflow_y_scroll();
+            .overflow_y_scrollbar().id("work-scroll");
         let transcript = self.transcript.as_ref();
         let body = match &self.work_selection {
             Some(WorkSelection::Job(id)) => body.children(
@@ -143,7 +144,8 @@ impl Client {
                     .and_then(|thread| self.results.get(&(thread.clone(), id.clone())))
                     .map(|result| div().id("work-result").text_sm().child(result.clone())),
             ),
-            None => self.render_work_overview(cx),
+            None => return v_flex().id("work-pane").size_full().min_h_0().bg(theme.background)
+                .child(header).child(self.render_work_overview(cx)),
         };
         v_flex()
             .id("work-pane")
@@ -188,6 +190,7 @@ impl Client {
         .size_full();
 
         div().id("work-scroll").flex_1().min_h_0().child(surface)
+            .vertical_scrollbar(&self.work_overview)
     }
 
     fn work_jobs(&self) -> &[serde_json::Value] {

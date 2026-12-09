@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet};
@@ -198,7 +199,7 @@ impl Client {
         v_flex()
             .id("reference-materials")
             .h_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar().id("reference-materials")
             .gap_2()
             .p_3()
             .child(div().font_semibold().child(locale.text("fuzukue-client-references")))

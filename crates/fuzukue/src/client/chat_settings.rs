@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use anyhow::{Result, bail};
@@ -428,7 +429,7 @@ impl Client {
             v_flex()
                 .id("chat-settings-content")
                 .h_full()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar().id("chat-settings-content")
                 .p_3()
                 .gap_3()
                 .child(

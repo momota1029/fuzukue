@@ -1,3 +1,4 @@
+use gpui_kit::component::scroll::ScrollableElement as _;
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{DocumentSummary, EditorTab, EditorTabTarget, Memo, Request, Response};
 use gpui_kit::{
@@ -263,7 +264,7 @@ impl Client {
                         .id("sidebar-search-results")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar().id("sidebar-search-results")
                         .gap_1()
                         .children(results.into_iter().map(|result| {
                             let target = result.target;
@@ -325,7 +326,7 @@ impl Client {
                     .id("open-tabs")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar().id("open-tabs")
                     .px_2()
                     .pb_2()
                     .children(
