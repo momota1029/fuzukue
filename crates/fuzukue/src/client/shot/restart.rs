@@ -70,14 +70,6 @@ impl Drop for Process {
     }
 }
 
-struct Directory(PathBuf);
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Start a server and read the address from its `listening on` line.
 async fn start_server(command: &mut Command, log: &Path) -> Result<(Process, SocketAddr)> {
     let output = fs::File::create(log)?;
@@ -738,18 +730,14 @@ impl Runner {
         git_init(&root)?;
 
         // Unix socket addresses are short, so the endpoint cannot live in the scratch tree.
-        let endpoint = Directory(PathBuf::from(format!(
-            "/tmp/fuzukue-restart-{}",
-            std::process::id()
-        )));
-        fs::create_dir(&endpoint.0)?;
+        let endpoint = tempfile::Builder::new().prefix("fz-").tempdir_in("/tmp")?;
         let key = scratch.join("owner-key");
         let mut toryo = Process(
             Command::new(binaries.join("toryo-server"))
-                .arg(endpoint.0.join("toryo"))
+                .arg(endpoint.path().join("toryo"))
                 .args(["fixture", "--agent-owner", "--owner-key-file"])
                 .arg(&key)
-                .env("TMPDIR", &endpoint.0)
+                .env("TMPDIR", endpoint.path())
                 .stdout(Stdio::piped())
                 .spawn()?,
         );

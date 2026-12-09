@@ -48,7 +48,9 @@ impl Runner {
             !view.fetching && !view.tab_busy && view.active_tab == Some(0) && view.tabs.len() == 1
         })
         .await?;
-        ensure!(self.update(cx, |view, _, _| view.document_error.is_none())?, "Opening the startup argument failed");
+        if let Some(error) = self.update(cx, |view, _, _| view.document_error.clone())? {
+            anyhow::bail!("Opening the startup argument failed: {error:?}");
+        }
         let document_viewer = self
             .update(cx, |view, _, _| {
                 view.tabs[0]

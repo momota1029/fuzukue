@@ -67,7 +67,7 @@ pub struct RunSettings {
         deserialize_with = "deserialize_allow_network"
     )]
     pub allow_network: bool,
-    /// Request IP loopback access on macOS. Full network access also includes loopback there.
+    /// Request IP loopback access. On Linux this uses the job’s private network namespace.
     #[serde(default)]
     pub allow_local_connections: bool,
 }

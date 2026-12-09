@@ -1634,6 +1634,12 @@ impl FixtureEditorTabs {
         };
         let unavailable = || error("toryo_unavailable", "Fixture Toryo folder is unavailable");
         let response = match request {
+            Request::ListEnvironments
+                if std::env::var_os("FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS").as_deref()
+                    == Some(std::ffi::OsStr::new("true")) =>
+            {
+                error("unsupported", "This fixture exposes legacy document roots")
+            }
             Request::ListDocumentRoots | Request::ListEnvironments => Response::DocumentRoots {
                 roots: self.files.iter().map(|_| fuzukue_server_protocol::DocumentRoot {
                     toryo_id: TORYO.into(),

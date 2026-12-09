@@ -24,7 +24,7 @@ Debian / Ubuntu では、通常の Rust・C ビルド環境に加えて次のパ
 
 ```sh
 sudo apt install xvfb xauth x11-utils imagemagick python3 libvulkan1 mesa-vulkan-drivers \
-  libfontconfig1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+  pkg-config libfontconfig-dev libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
   fonts-ipaexfont-gothic fonts-ipaexfont-mincho fonts-dejavu-core fonts-dejavu-mono
 ```
 
@@ -76,6 +76,8 @@ scripts/shot.sh examples/lab tests/shots/review-agents.json
 ローカル実行では、プロジェクトを一時ディレクトリにコピーします。Git メタデータ、ビルドキャッシュ（`.lake`、`target`）、コピーの外を指すシンボリックリンクは除きます。サーバーは隔離した設定・状態ディレクトリと動的に割り当てられたループバックポートを使い、終了時に停止します。固定応答で再現する Claude Code（`tests/shots/claude`）と Codex app-server（`tests/shots/codex`）を使い、分離した PATH で起動します。シナリオに `build_paper` がある場合は、その PATH に PDF ビルド用の CLI も追加します。自動査読はシナリオに `"auto_review": true` がある場合だけ有効です。自動ビルドは無効、自動承認は手動確認に設定しています。チャットシナリオの「承認」付きの発言では、ツールの表示と承認リクエストまで再現します。
 
 Linux では起動前に、フィクスチャ用の `127.0.0.1` の TCP リスナーと Xvfb 用の Unix ソケットを検査します。その操作が権限で拒否された場合は、`headless capture needs loopback sockets; this environment forbids them` と 1 行出力して終了コード `77` で撮影をスキップします。起動済みサーバーを使う `--url` では Xvfb 用の Unix ソケットを検査します。
+
+Toryo の Linux コマンド実行では、`allow_local_connections` に対応しています。Bubblewrap がジョブ専用のネットワーク名前空間を作り、その中のループバックを使います。
 
 作業役にはジョブ専用の `TMPDIR` が渡ります。Codex の Linux プロファイルでネットワークを無効にすると、ループバック TCP も Unix ソケットの `bind` も拒否されます。`network.enabled = true` はネットワークを有効にする設定です。プロキシの宛先設定から、撮影に必要な Unix ソケットの `bind` だけをジョブ領域に許可することはできません。Claude Code の起動時に設定するファイル用フックも、外側のサンドボックスのソケット制限は変更できません。撮影をスキップした場合は、撮影に必要なソケットを使える環境で実行してください。[ワークスペースの設定](../cards/design/workspaces.md) [Codex の Linux ソケット制限](https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/linux-sandbox/src/seccomp.rs)
 

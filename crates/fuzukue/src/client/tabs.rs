@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use super::{
-    document_browser::document_roots,
+    document_browser::document_roots_with_legacy,
     document_content::DocumentFile,
     document_paths::DocumentPaths,
     memo::MemoEditor,
@@ -768,7 +768,7 @@ async fn startup_document(
     let absolute = std::path::absolute(path)?;
     let path = path.canonicalize().unwrap_or(absolute);
     let paths = paths.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
-    let locator = paths.locate(&path, &document_roots(address).await?)?;
+    let locator = paths.locate(&path, &document_roots_with_legacy(address).await?)?;
     Ok(DocumentFile::resolve(address, locator).await?.id)
 }
 

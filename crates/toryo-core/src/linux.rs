@@ -89,6 +89,23 @@ impl Runner for LinuxSandboxRunner {
         Some(self.controls(mode))
     }
 
+    fn controls_with_local_connections(
+        &self,
+        mode: Mode,
+        allow_network: bool,
+    ) -> Option<Vec<ControlReport>> {
+        self.program.as_ref().ok()?;
+        let mut controls = self.controls(mode);
+        if !allow_network {
+            controls.push(ControlReport {
+                control: "private loopback".into(),
+                status: ControlStatus::Applied,
+                reason: "Bubblewrap enables loopback inside a private network namespace.".into(),
+            });
+        }
+        Some(controls)
+    }
+
     fn controls(&self, _mode: Mode) -> Vec<ControlReport> {
         if self.program.is_err() {
             return Vec::new();

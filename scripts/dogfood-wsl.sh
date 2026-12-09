@@ -125,7 +125,7 @@ start_worker() {
         else
             registered=$(jq -nc --argjson root "$(printf %s "$repo" | od -An -tu1 -v |
                 jq -Rs '[splits("\\s+") | select(length > 0) | tonumber]')" \
-                '{op:"register_workspace",request:"dogfood-register",root:$root,settings:{slots:1,allowed_ignored_inputs:[]}}' |
+                '{op:"register_workspace",request:"dogfood-register",root:$root,settings:{slots:1,allowed_ignored_inputs:[],allow_local_connections:true}}' |
                 call_toryo owner) || return 1
             workspace=$(jq -er '.accepted.id' <<<"$registered") || return 1
             printf '%s\n' "$workspace" >"$state/workspace-id.new" || return 1
