@@ -2,9 +2,9 @@
 
 ## 目的と範囲
 
-本書は、署名済み feed から fuzukue を導入する将来の downloader に先立ち、初回導入用 environment-setup の配置契約を定める設計案である。先行する setup と後続 downloader は、同じ初期ディスク状態を作る。downloader の受け入れ基準は、同一入力に対する setup の結果とのパス・ファイル・権限・内容の一致とする。
+本書は、署名済み feed から fuzukue を導入する将来の downloader に先立ち、environment-setup の配置契約を定める。新規導入では、先行する setup と後続 downloader が、同一入力に対してパス・ファイル・権限・内容が一致する初期ディスク状態を作ることを受け入れ基準とする。Tailscale 経由で push した初回導入、server が配信した更新、将来の公開ダウンロードのいずれにも、setup と同じ配置契約を適用する。配送経路によって root、版スロット、状態・設定の配置や権限を変えない。setup の対象には、既存稼働環境を新配置へ移行する一回限りの手順も含む。
 
-今回は仕様のみを定める。PowerShell／shell スクリプトは作らない。setup は一度だけ初期配置と必要な OS 登録を行う。通常起動、更新、復旧は署名済み release EXE が担い、PowerShell やコンソールを起動しない。Windows／WSL の EXE は利用者権限で実行し、管理者権限は標準経路に含めない。管理者権限が必要と判明した OS 登録は別途合意し、理由を明示する。
+本書の範囲は仕様に限る。Windows の通常起動、更新、復旧は署名済み release EXE が担い、PowerShell やコンソールを起動しない。Windows／WSL の実行ファイルは利用者権限で実行する。管理者権限が必要な OS 登録が判明した場合は、理由を明示して別途合意する。
 
 ## 根拠と確度
 
@@ -14,106 +14,139 @@ Windows launcher 仕様は、version directory に client/server を不変配置
 
 ## 推奨方式
 
-Windows 用の一回限りの `environment-setup.ps1` を唯一の入口とし、WSL は同じ PS1 から `wsl.exe --distribution <distro> --user <user> --exec` を通じて初期化する。WSL の作業は小さな companion `.sh` としてリポジトリ／配布物に置き、PS1 が検証済みのファイルを一時場所へ置いて明示引数で実行する。実行前に distro、user、architecture、Linux filesystem 上の配置先を確認し、結果コードを検査する。Windows 用 PS1 は Linux filesystem を直接編集しない。
+Windows／WSL host 用の一回限りの入口を `environment-setup.ps1` とし、WSL は同じ PS1 から `wsl.exe --distribution <distro> --user <user> --exec` を通じて初期化する。WSL の作業は小さな companion `.sh` としてリポジトリ／配布物に置き、PS1 が検証済みのファイルを一時場所へ置いて明示引数で実行する。実行前に distro、user、architecture、Linux filesystem 上の配置先を確認し、結果コードを検査する。Windows 用 PS1 は Linux filesystem を直接編集しない。
 
 この方式は Windows と WSL の導入を一つの再実行可能な入口にまとめ、Linux バイナリを NTFS／DrvFS ではなく WSL の私有 filesystem に置ける。別々の手動手順による設定差も抑えられる。companion shell は初回 setup 専用であり、起動・更新・復旧の経路では呼ばない。単一 PS1 に shell 内容を埋め込む方式は、引用・改行・標準入力の境界が増えるため採用しない。
 
-PS1 は引数を持つ非対話モードを基本とし、確認が必要な信頼鍵 fingerprint は曖昧な既定値で進めず明示比較を要求する。自動化用に fingerprint／channel を別経路で提示できる設計とし、出所を画面に表示する。setup 自身の表示は setup の真正性を証明しない。
+通常の新規導入では、利用者が更新公開鍵の fingerprint を独立した既知の信頼経路の値と目視で照合し、一致を確認してから pin する。setup は照合用の値とその出所を表示し、確認結果を明示入力として受け取る。ZnO の初期信頼は後述の配送手順に従う。
 
 ## 初回インストールの配置契約
 
-以下は新規ユーザー用の提案である。既存環境で同じパスが既に存在する場合、setup は中身を調べる前に削除・置換・初期化してはならない。整合する完全なインストールなら再利用し、不完全・不明・異なる版なら停止して診断する。既存の会話、添付、workspace、承認、設定、資格情報は常に保存する。バックアップ先へ勝手に移動する設計にもせず、既存データを上書きしない。
+既存の新配置が完全で入力と一致する場合、setup は検証だけ行う。旧配置を検出した場合は「既存稼働環境の移行」に従う。不完全な配置や出所不明のファイルを検出したときは、内容を初期化・上書きせず停止する。
 
 ### Windows host
 
-標準ユーザーの install root は `%LOCALAPPDATA%\Fuzukue-SelfUpdate` とする。これは 2026-12-08 の launcher 仕様と live layout audit に現れる root である。新規に確定する子名は downloader と EXE が共有する契約として扱う。
+Windows host と Windows client-only は、ユーザー単位の root を `%LOCALAPPDATA%\Fuzukue` に統一する。表中の相対パスはこの root を基準とする。
 
 | パス | 役割／初回の所有者 |
 |---|---|
-| `%LOCALAPPDATA%\Fuzukue-SelfUpdate\update-install\` | updater の管理 root。setup が作成する。 |
-| `update-install\state.json` | updater が読む schema 1 の installation state。初回は setup が署名検証後に初期状態を作る。current／previous は revision と digest、protocol を記録する。次版適用時に updater が current を切り替え、直前の一版を previous として一つだけ保持する。 |
-| `update-install\versions\<revision>\` | 提案する immutable version slot。初回は feed から検証した Windows client/server 等を配置する。更新は新 slot を作り、検証完了まで既存 slot を変更しない。実際の layout 名は既存 install 実装との照合が必要。 |
-| `update-install\update-feed-source` | 選択 channel/feed の参照。setup が作成する。live audit では Windows と WSL の両 pointer が同じ feed を選ぶ。 |
-| `update-install\trusted-keys\<key-id>.pub` | 提案する Ed25519 trusted public key の保存先。setup が公開鍵と channel を pin する。fingerprint を独立した既知の信頼経路と比較して一致した場合だけ作成する。秘密鍵は受領・生成・保存しない。 |
-| `update-install\installation.lock`、`journal\`、`staging\` | updater の lock、durable transaction journal、検証済み一時配置。必要になった時に EXE が作成し、setup は空の placeholder を作らない。 |
-| `%LOCALAPPDATA%\Fuzukue-SelfUpdate\logs\` | 提案する setup/updater/client の診断ログ。setup が directory を用意し、EXE が初回起動時に log file を作る。token、秘密鍵、enrollment response は記録しない。 |
-| `%LOCALAPPDATA%\Fuzukue\` | 提案する user-scoped client 設定・状態領域。初回 EXE が必要な設定や cache を作成する。正確な設定 schema と log の最終配置は client 実装前に固定する。 |
-| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Fuzukue.lnk` | 提案する per-user 起動 shortcut。setup が検証済み version の `fuzukue-client.exe` を直接指す shortcut を作る。更新時は updater が安全な一時 shortcut を作って置換する。 |
-| Task Scheduler / Startup | 標準構成では作らない。仕様は client shortcut から直接起動する。自動常駐が必要になった場合のみ、ユーザー単位の登録を別途決める。 |
+| `update-install\` | updater の管理ディレクトリ。setup が作成する。 |
+| `update-install\state.json` | updater が読む schema 1 の installation state。新規導入時は setup が署名検証後に初期状態を作る。current／previous は revision、digest、protocol を記録する。次版適用時に updater が current を切り替え、直前の一版を previous として保持する。 |
+| `update-install\versions\<revision>\` | 署名済み feed で検証した Windows client/server 等の不変版スロット。更新は新しいスロットを作る。 |
+| `update-install\update-feed-source` | HNO3 等で使うローカル feed と channel の参照。setup が保存する。remote client の更新は既存の認証済み server 接続を使う。 |
+| `update-install\trusted-keys\<key-id>.pub` | Ed25519 更新公開鍵の保存先案。setup が確認済みの鍵と channel を pin する。署名用秘密鍵は導入先に配布しない。 |
+| `update-install\installation.lock`、`update-install\journal\`、`update-install\staging\` | updater が必要時に作成する排他・復旧・検証用領域。 |
+| `logs\` | setup／updater／client の診断ログ。setup がディレクトリを用意し、EXE がログファイルを作る。資格情報は記録しない。 |
+| `client\config\`、`client\state\` | client 設定と client 固有の状態・キャッシュ。初回起動時に必要なものを作る。秘密の資格情報は利用者単位の Windows の保護機構で管理する。 |
+| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` | ユーザー単位の起動ショートカットの登録先。検証済み current の `fuzukue-client.exe` を直接指す。更新時は updater が既知の登録を安全に切り替える。ファイル名は未決。 |
+| Task Scheduler／Startup | 標準構成では登録しない。 |
 
-Windows の現在の live audit は `Fuzukue Self Update.lnk` から PowerShell script を呼ぶ旧登録であり、提案する EXE shortcut とは別物である。新しい setup は旧 shortcut を黙って上書き・削除しない。移行処理は別の明示的な作業とする。
-
-Feed の実データ配置は環境依存である。live audit 時点では feed directory が `%LOCALAPPDATA%\Fuzukue-SelfUpdate\update-feed`、channel manifest が `channels\dogfood\manifest.json`、過去 release が `releases\<revision>\`、channel history が `history\dogfood\` にあった。これは既存 publisher 用 feed の観測であり、一般 downloader の固定 URL や各利用者の install root と同一視しない。setup は feed source と channel を明示して保存する。signed channel manifest と release manifest／artifact は updater が読み取る feed 上のデータであり、インストール済み EXE が feed manifest を書き換えない。
+HNO3 の既存 publisher が管理する Windows 共有 feed の移行先は「既存稼働環境の移行」で定める。remote client の配送経路は後述する。インストール済み EXE は署名済み channel manifest、release manifest、artifact を読み取り専用で扱う。
 
 ### WSL host
 
-Linux 用 install root と state root は Linux filesystem 上に置く。提案する初期値は `$HOME/.local/lib/fuzukue` と `$HOME/.local/state/fuzukue`。既存 cutover／live audit では updater state は `$HOME/.local/state/fuzukue-self-update/update-install`、現在の WSL feed pointer は `update-install/update-feed-source` にあった。この実在名を互換対象にするか、新しい root に統一するかは未決であり、downloader 実装前に一つへ決定する。特に二つの state root を同時に作らない。
+インストール、版スロット、更新状態、実行時状態を Linux filesystem 上の `~/.local/state/fuzukue` に統一する。既存の `update-install/` の相対構成を保って状態と版をまとめて移せるため、`~/.local/lib/fuzukue` に別のインストール root は作らない。WSL へ配置する Linux x64 実行ファイルは Toryo と server とする。
 
 | パス | 役割／初回の所有者 |
 |---|---|
-| `$HOME/.local/lib/fuzukue/update-install/` | 提案する updater 管理 root。setup が作成する。既存の `fuzukue-self-update` を採用する場合は同 root 名へ統一する。 |
-| `state.json` | Windows と同じ schema 1 の current／previous と role version、digest、protocol。setup が署名検証後の初期 state を作り、後の遷移は updater が書く。 |
-| `versions/<revision>/` | Linux x64 の immutable Toryo/server artifact。初回に setup が signed manifest と hash を確認して配置する。前版は一つだけ保持する。 |
-| `update-feed-source`、`trusted-keys/<key-id>.pub` | feed/channel pointer と public-key pin。setup が作成する。live layout は Windows feed を `/mnt/c/Users/momot/AppData/Local/Fuzukue-SelfUpdate/update-feed` として参照していた。これは当該 host の観測値で、他端末に固定しない。 |
-| `installation.lock`、`journal/`、`staging/` | Linux updater が必要時に作成する排他・復旧・検証用領域。 |
-| `$HOME/.local/state/fuzukue/` | 提案する run state、cache、ログ。setup が private directory（mode 0700）を作り、EXE が初回 run file を作成する。log は資格情報を含めない。 |
-| `$HOME/.config/fuzukue/` | 提案する user config。初回 EXE が必要な場合に作る。remote client の秘密情報はここに平文保存しない。 |
-| WSL autostart | systemd user unit や shell profile の自動起動登録は標準では作らない。Windows server EXE が必要時に `wsl.exe --exec` で WSL worker を隠し起動・管理する。 |
+| `~/.local/state/fuzukue/update-install/` | updater の管理ディレクトリ。以下の更新用相対パスはここを基準とする。 |
+| `state.json` | Windows と同じ schema 1 の current／previous と role version、digest、protocol。新規導入時は setup が署名検証後の初期状態を作り、後の遷移は updater が書く。 |
+| `versions/<revision>/` | 検証済みの不変 Toryo／server スロット。前版を一つ保持する。 |
+| `update-feed-source`、`trusted-keys/<key-id>.pub` | feed／channel の参照と更新公開鍵の pin。setup が保存する。公開鍵ファイル名は案とする。 |
+| `installation.lock`、`journal/`、`staging/` | updater が必要時に作成する排他・復旧・検証用領域。 |
+| `~/.local/state/fuzukue/` | 実行時状態の root。新規作成時は mode 0700 とし、キャッシュとログもこの配下に置く。 |
+| `~/.config/fuzukue/` | 利用者単位の設定。 |
+| WSL 自動起動 | systemd user unit や shell profile の自動起動登録は標準では作らない。Windows server EXE が必要時に `wsl.exe --exec` で WSL worker を起動・管理する。 |
 
 WSL feed は、対象端末で読める immutable signed feed URL か、Windows host の共有 feed のいずれかにする。共有 feed を使う場合も feed は読み取り専用として扱い、Linux 用 artifact をコピーした後は Linux filesystem から実行する。Windows 側だけの hash 検証を WSL での実行許可根拠にせず、Linux 側でも同一 manifest、key、hash、sequence を検証する。実行可能 mount、distro、architecture の要件を満たさない場合は停止する。
 
-## Remote client（ZnO 等）
+## Windows client-only（ZnO）
 
-ZnO は client-only であり、server、Toryo、WSL、local updater state は配置しない。install root と version slot は Windows 表の client artifact に限定する。local client の初回起動では local server を開始しない。remote を選んだ時だけ認証済み接続を使う。
+ZnO では Windows と同じ `%LOCALAPPDATA%\Fuzukue` 配下に client だけを配置し、client の版スロット、設定、状態、ログを使う。server、Toryo、WSL、host 側の更新状態は配置しない。ショートカットから client を起動し、認証済みの remote に接続する。
 
-remote enrollment 後の device 専用秘密鍵、server TLS pin、更新公開鍵／channel pin は user-scoped client の資格情報である。setup はそれらを独自生成・再発行・ログ出力しない。既存 remote client 仕様の初回配送／enrollment 手順から保護された credential store へ渡す。資格情報保存先は Windows credential protection の採用を前提とするが、credential store と WSL 側 client の必要性は実装前に決める。ZnO の初回 setup は enrollment bundle がない状態で credential を空生成せず、remote enrollment 手順へ進む前に停止する。
+remote client の初回導入では、Tailscale 上で対象ノードの同一性を確認し、client と更新公開鍵を送り手から push する。この配送を fuzukue の正式なサポート対象とする。HNO3 の Windows 側から `ssh ZnO` で ZnO へ渡す現行経路がその例であり、ZnO では Tailscale のノード同一性を初期信頼の起点とする。remote enrollment に必要な device 専用秘密鍵と server TLS pin は既存の remote client 仕様に従って取り扱う。Windows 上の秘密の資格情報は利用者単位の保護された保存先に渡す。setup は秘密鍵を独自生成・再発行せず、必要な enrollment 情報が揃うまで remote 接続を開始しない。
 
-## 再実行と非破壊性
+導入後は、fuzukue-server が client の既存の認証済み接続を使って、署名済み manifest と artifact を配信する。client は pin した更新公開鍵で署名を検証し、channel／sequence、platform、role、artifact の hash と protocol を確認してから適用する。HNO3 側はローカル feed を維持する。
 
-1. 入力（platform、channel/feed、trusted fingerprint、WSL distro/user）と現在の状態を読み取り専用で検査する。
-2. root や shortcut が既存なら所有者、署名状態、version、state schema と user data の有無を確認する。所有者が不明、内容が不一致、未対応 schema、既存 credential がある場合は変更せず停止する。
-3. 新規導入では別 staging に署名済み manifest、公開鍵、artifact を取得し、channel signature、fingerprint、platform、role、size、hash、sequence、protocol を検証する。全て成功するまで install root、state、shortcut を公開しない。
-4. ファイルを atomic rename で配置し、初期 state は一度だけ作る。再実行は一致する配置を検証して成功扱いにする。欠落や破損の修復で既存データを上書きする場合は自動修復せず、別の復旧操作とする。
-5. Windows／WSL の一方だけが成功した場合は成功と報告しない。完了 marker と各側の revision／digest を照合し、不一致時は未完了のまま停止する。片側を初期化し直したり削除したりしない。
+## Linux client-only（Ubuntu）
 
-## setup が作るものと EXE 初回 run が作るもの
+知人の Ubuntu 端末向けに、ZnO と同様に認証済みの remote に接続する client-only パッケージを用意する。対象 Ubuntu のアーキテクチャ向け Linux client ビルドターゲットと、配布用 artifact の生成が前提となる。Tailscale で到達できる Ubuntu には同じ初回配送を適用する。知人の Ubuntu のように到達できない端末の初回導入は、後続段階の公開ダウンロード経路で扱う。導入後は同じ認証済み接続で更新を受け取る。server、Toryo は同梱せず、client 起動時にも開始しない。
+
+| パス／登録 | 役割 |
+|---|---|
+| `$XDG_STATE_HOME/fuzukue/`（既定 `~/.local/state/fuzukue/`） | client の実行時状態とログ。client のインストールを版管理する場合は `update-install/versions/<revision>/` を同じ root 配下に置く。 |
+| `$XDG_CONFIG_HOME/fuzukue/`（既定 `~/.config/fuzukue/`） | remote 接続先等の client 設定。 |
+| `$XDG_DATA_HOME/applications/`（既定 `~/.local/share/applications/`） | 利用者単位の `.desktop` エントリ案。インストール済み client を直接起動する。 |
+| 自動起動 | 登録しない。 |
+
+秘密の資格情報の保存先は未決とし、デスクトップの Secret Service 対応キーリングと、利用者専用ディレクトリに置くファイル（ディレクトリ mode 0700、ファイル mode 0600）を候補とする。保護方式は対象端末のキーリングの有無とログイン時の利用可否を踏まえて決める。
+
+## 既存稼働環境の移行
+
+1. **事前調査。** Windows／WSL 両方の旧・新パス、ショートカットの対象・引数・作業ディレクトリ、稼働プロセス、所有者と権限、設定と資格情報の保存先、`state.json` の schema・sequence・current／previous・保留状態、版スロット、feed の参照元と publish 経路を読み取り専用で棚卸しする。秘密の内容は表示しない。Windows／WSL の server、client、worker、updater、publisher が稼働中、または更新トランザクションが進行中なら setup を停止し、それらが停止・解消されてから再開する。作業中も旧経路からの起動・公開を止める。
+2. **対応表と衝突確認。** Windows は `%LOCALAPPDATA%\Fuzukue-SelfUpdate` 配下を `%LOCALAPPDATA%\Fuzukue` 配下の対応先へ移す。既存の client 設定・状態は新配置の `client\config\`／`client\state\` へ対応付ける。WSL は `~/.local/state/fuzukue-self-update` 配下を `~/.local/state/fuzukue` 配下へ移す。移行項目ごとに移動元と移動先、事前の状態、検証条件を永続的な移行記録に残す。共有の親ディレクトリが既にある場合は子ごとに確認し、ファイルや移動単位の宛先に既存内容があれば停止する。由来不明の内容や移行先を確定できない項目も停止条件とする。
+3. **データ移動。** 同一ボリュームでは上書きなしの rename で移動する。別ボリュームが判明した場合は、権限と完全性を保持できる移行方法が確認できるまで停止する。会話、添付、workspace、承認、設定、資格情報、`state.json`、current／previous の実体と参照、更新履歴を保持する。OS が管理する資格情報は元の保護を保ったまま新 client から利用できることを確認する。`state.json` を初期化せず、データベースを移す場合は関連ファイルも一組として扱う。
+4. **feed と経路の切替。** HNO3 の Windows 共有 feed は `%LOCALAPPDATA%\Fuzukue\update-feed` に移す。監査時の HNO3 ユーザーでは Windows から `C:\Users\momot\AppData\Local\Fuzukue\update-feed`、WSL から `/mnt/c/Users/momot/AppData/Local/Fuzukue/update-feed` として参照する。Windows と WSL の `update-install/update-feed-source` をこの同じディレクトリへ向け、main の publisher の publish 経路と fuzukue-server の client 更新配信元も移行後の共有 feed を指すようにする。別系統の WSL ネイティブ feed は `~/.local/state/fuzukue/update-feed` に独立して移し、これを明示的に参照する経路も更新する。各 feed の `channels/`、`releases/`、`history/` と署名を保つ。publish 設定の signing-key パス、引き継ぐ launcher／worker 設定の state パス、明示的な feed override も棚卸しし、切替後に使う参照を移行前値と照合して更新する。両 platform の updater と fuzukue-server が新しい参照先の feed を読めること、署名と sequence が維持されていること、publisher の設定と権限が移行先を指していることを確認する。
+5. **起動経路の切替。** 新しい版配置と設定・資格情報へのアクセスを検証してから、ユーザー単位の Start Menu に検証済み current の `fuzukue-client.exe` を直接指すショートカットを登録する。旧 `Fuzukue Self Update.lnk` は、事前に記録した PowerShell 登録と一致すると確認できたものだけを退役させる。同名で切り替える場合は確認済みの旧登録を先に退避する。既存の別登録と衝突した場合は停止する。Windows／WSL の起動と状態の引き継ぎを確認してから完了とする。
+6. **再開。** Windows／WSL 両側の進捗を移行記録に残し、各項目の実行前後の状態を照合して再開する。移動済みと扱うには、旧パスがなく、新パスの内容・権限が記録と一致することを確認する。切替済みの参照も記録と照合して再変更を省く。片側だけ移行済みの場合や記録にない差異がある場合は初期化や削除で解消せず、検証できた地点から再開するか、衝突として停止する。両側の完了を検証できた再実行では変更しない。
+
+### 旧パス参照の更新対象
+
+origin/main の `43af2eea` を対象に、`Fuzukue-SelfUpdate` と `fuzukue-self-update` を大文字・小文字を区別して検索した結果を示す。後続実装では既定値と運用例を更新し、移行元や監査時点の観測として記録した旧パスはその用途が分かるように記す。
+
+| ファイル | 参照と後続作業 |
+|---|---|
+| `crates/secretaire/src/service.rs` | `50-fuzukue-self-update.conf` は systemd drop-in のファイル名。既存登録との互換性を確認する。 |
+| `scripts/install-self-update-windows.ps1` | Windows の `Root` と WSL の `WslState` の既定値。新 root への切替と、その既定値を使う場合の検査を更新する。 |
+| `docs/launcher-registration-inventory-2026-12-08.md` | 旧ショートカット、root、feed、鍵のパス、publish 経路の観測。新しい運用値を追記する。 |
+| `docs/update-cutover-to-main-2026-12-08.md` | cutover 手順の Windows／WSL 引数、起動例、feed・publish パス。新配置で使う手順を更新する。 |
+| `docs/windows-exe-launcher-spec-2026-12-08.md` | installation state の観測パス。観測時点を明記し、新 root の仕様を参照する。 |
+
+## 新規導入の再実行
+
+1. platform、channel、配送経路、初期信頼の入力、対象となる WSL distro／user、既存の root と登録を読み取り専用で検査する。
+2. staging で channel signature、鍵の pin、platform、role、size、hash、sequence、protocol を検証する。検証が完了してからファイルを atomic rename で配置し、初期 state を一度だけ作る。
+3. 既存の新配置が完全で一致するときは検証だけ行う。不一致や既存データとの衝突時は停止する。Windows／WSL を一緒に導入する場合は、完了記録と各側の revision／digest を照合し、両方の配置を確認して完了とする。
+
+## 新規導入時の setup と初回起動の分担
 
 | 項目 | setup | EXE 初回 run |
 |---|---|---|
 | install root、trusted key pin、feed pointer、検証済み初期 version slots、initial `state.json` | 作成 | 読み取り・検証 |
 | user data / config、credential、既存会話・添付・workspace | 作成しない。既存物は触れない | 必要な新規 config/cache のみ作成。既存値は移行契約なしに更新しない |
 | log directory | 親を作成 | log file を作成。secret を記録しない |
-| Windows client shortcut | 検証済み client を直接指すものを作成 | 使用。自己書換えしない |
+| 起動登録 | Windows の直接起動ショートカットを作成。Ubuntu client-only では `.desktop` エントリを提案 | 登録から client を起動できる |
 | WSL user service / profile hook / scheduled task | 作成しない | 作成しない |
 | locks、staging、journal、update result | placeholder を作成しない | 更新・復旧操作時に作成 |
 | server runtime state、workspace routes、ready record | 作成しない | server 初回起動時に必要なものを作成 |
-| ZnO remote credential | 作成・配布・再生成しない | 明示 enrollment 済み credential を保護保存先から読む |
+| remote credential | 指定の配送・enrollment 手順を利用し、生成・再発行は行わない | enrollment 済み資格情報を保護された保存先から読む |
 
-## 確認済みの事実と仮定
-
-### 確認済み
+## 確認済みの事実
 
 - origin/main の対象 commit は `43af2eea` である。
-- launcher 設計は user-scoped Windows root `%LOCALAPPDATA%\Fuzukue-SelfUpdate`、`update-install\state.json`、current／previous、一つの前版、不変 version directory、直接 client shortcut、署名 feed、journal に言及する。これらは目標契約の一部で、全てが実装済みとは限らない。
-- cutover 文書と fixed-feed audit は、Windows root と WSL state root、WSL の `update-feed-source`、Windows feed を参照する実機配置を記録する。値や登録は観測時点のもの。
-- remote client 仕様は ZnO を client-only とし、専用秘密鍵と server TLS pin／update key pin を安全に配送する設計を記す。既存 archive がその要件を満たすとは仮定しない。
-- fixed-feed audit は signing directory の中身を読まず、今回も鍵・credential ファイルの内容を読んでいない。ライブ配置の事実は paths のみを用いる。
+- 既存の Windows launcher 仕様は、`update-install\state.json` の current／previous、一つの前版、不変版スロット、直接起動する client ショートカット、署名済み feed、journal を扱う。
+- cutover 文書と fixed-feed audit は、Windows／WSL の既存 root、両側の `update-feed-source`、HNO3 の共有 Windows feed と別系統の WSL ネイティブ feed を記録する。値や登録は観測時点のものであり、移行前に再確認する。
+- remote client 仕様は ZnO を client-only とし、専用秘密鍵、server TLS pin、更新鍵 pin の安全な受け渡しを定める。既存 archive の適合性は導入前に検証する。
+- fixed-feed audit と本書の調査では、署名用秘密鍵や credential ファイルの内容を読んでいない。
 
-### 仮定・提案
+## 決定事項（2026-12-09）
 
-- Windows の新規ユーザー install root は既存 dogfood root と同じ `%LOCALAPPDATA%\Fuzukue-SelfUpdate`。
-- WSL は `$HOME/.local/lib/fuzukue` と `$HOME/.local/state/fuzukue` に整理する案。ただし既存 `fuzukue-self-update` root との互換を決めるまでは contract として確定しない。
-- companion `.sh` を PS1 から `wsl.exe` で一回だけ動かす方式を推奨する。
-- Windows Start Menu shortcut は per-user、Task Scheduler と Startup autostart はなし。server は Windows client/server EXE が必要時に起動する。
-- credential store、client config/log の最終パス、および feed URL は既存仕様だけでは確定できない。
+### 配送と更新の順序
 
-## ユーザー確認事項
+1. Tailscale 経由で別端末へ client と更新公開鍵を push する機能を、remote client の初回導入を担う fuzukue の正式な機能とする。現行の HNO3 Windows から `ssh ZnO` への配送がその例であり、ZnO は Tailscale のノード同一性を初期信頼の起点とする。
+2. 初回導入後は、fuzukue-server が既存の認証済み接続を通じて更新を配信する。client は署名済み manifest と artifact を検証して適用する。HNO3 はローカル feed ディレクトリを維持し、server の配信元として使う。
+3. Tailscale で到達できない端末への初回導入用に、公開ダウンロード先を後続段階で設ける。GitHub Releases に署名済み artifact を載せる方式が候補となる。いずれの経路にも同じ配置契約を適用する。
 
-1. WSL の state root は既存 live 名 `~/.local/state/fuzukue-self-update` を維持するか、提案の `~/.local/state/fuzukue` へ統一するか。
-2. Windows install root を `%LOCALAPPDATA%\Fuzukue-SelfUpdate` に固定するか、それとも client-only 端末と host 端末で別 root にするか。
-3. feed source は固定 HTTPS endpoint とするか、HNO3 の Windows feed directory を WSL 共有で使うか。dogfood／stable の初期 channel も指定が必要。
-4. 新規 install で fingerprint をどの既知端末／配布経路と照合するか。表示を見比べる方式を標準とするか、認証済み enrollment bundle を初期信頼にする端末種別を定めるか。
-5. WSL の初回配置対象は Linux x64 Toryo/server のみか、WSL 内で動く client も必要か。
-6. Windows 起動 shortcut の表示名・場所と、ログおよび client config の標準パスを確定するか。
-7. remote client credential を Windows credential store だけに置くか。ZnO の初回導入で必要な enrollment bundle と、その配送／失効担当をどうするか。
-8. setup が既存 root を見つけた時の扱いは「完全一致なら no-op、それ以外は停止」でよいか。旧 PowerShell shortcut の移行をこの一回限り setup の範囲に含めるか。
+### 配置と移行
+
+- WSL のインストール・状態 root は `~/.local/state/fuzukue` とし、版スロットも配下に置く。WSL 用 client の初回配置は行わない。
+- Windows host と Windows client-only は `%LOCALAPPDATA%\Fuzukue` に統一する。更新状態・版スロット、ログ、client 設定・状態を子ディレクトリで分け、起動はユーザー単位の Start Menu から EXE を直接指す。
+- 通常の新規導入では、更新公開鍵の fingerprint を目視で照合する。
+- 知人の Ubuntu 向けに remote 接続専用の Linux client パッケージを用意する。利用者単位の起動経路を設け、自動起動は登録しない。
+- 一回限りの setup に、稼働環境の Windows／WSL の旧 root、固定 feed の参照・publish 経路、旧 PowerShell ショートカットの移行を含める。
+
+## 未決事項
+
+1. **Fingerprint の照合経路。** 通常導入で比較元をどの既知端末・配布経路から取得するか、表示形式と公開鍵ファイルの最終パスを決める。
+2. **Linux client の資格情報保存先。** 対象 Ubuntu の環境を確認して、キーリングまたは利用者専用ファイルなどの保存方式を決める。
+3. **Windows の新ショートカット名。** Start Menu の表示名と `.lnk` ファイル名を決める。
