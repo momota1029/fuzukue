@@ -430,6 +430,7 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
 const LINUX_BUILD: &str = r#"
 set -euo pipefail
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 TMPDIR=/tmp TMP=/tmp TEMP=/tmp
+mkdir -p -- "${CARGO_TARGET_DIR:?}"
 build_root=$(mktemp -d "${CARGO_TARGET_DIR:?}/release-build.XXXXXXXX")
 trap 'rm -rf -- "$build_root"' EXIT
 export CARGO_TARGET_DIR="$build_root"
