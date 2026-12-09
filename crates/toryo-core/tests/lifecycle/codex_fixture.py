@@ -61,7 +61,7 @@ for line in sys.stdin:
             assert params["runtimeWorkspaceRoots"] == [str(pathlib.Path.cwd())]
             approval = "on-request"
             instructions = params["developerInstructions"]
-            if instructions.endswith("Untrusted scoped job rules"):
+            if instructions.endswith("Untrusted scoped job rules") or "You are the project worker." in instructions:
                 approval = "untrusted"
             elif instructions.endswith("Plan scoped job rules"):
                 approval = {"granular": {
