@@ -31,6 +31,8 @@ pub(super) fn render(
                 ReplyPart::Markdown(text) if text.trim().is_empty() => None,
                 ReplyPart::Markdown(text) => Some(
                     TextView::markdown(key, text.to_owned())
+                        .w_full()
+                        .min_w_0()
                         .code_block_actions(move |block, _, _| {
                             let code = block.code();
                             Button::new("copy-code")

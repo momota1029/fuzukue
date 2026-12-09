@@ -19,6 +19,8 @@ mod alerts;
 mod client_push;
 mod attachments;
 mod chat_reply;
+#[path = "../image_render.rs"]
+mod image_render;
 mod chat_settings;
 mod connections;
 mod document_browser;
@@ -162,7 +164,7 @@ struct Client {
     list_error: Option<String>,
     stream_error: Option<String>,
     results: HashMap<(String, String), String>,
-    attachment_images: HashMap<String, Option<std::sync::Arc<gpui_kit::Image>>>,
+    attachment_images: HashMap<String, Option<attachments::TranscriptImage>>,
     opened_attachments: Vec<tempfile::TempDir>,
 }
 
@@ -1044,11 +1046,14 @@ impl Client {
         let bubble = theme.secondary;
         let text = line.text.clone();
         let row = match line.role {
-            Role::User => div().flex().justify_end().child(
+            Role::User => div().w_full().min_w_0().flex().justify_end().child(
                 style_user_bubble(
-                    v_flex().gap_2().max_w(relative(0.82)).px_4().py_3().bg(bubble),
+                    v_flex().gap_2().min_w_0().max_w(relative(0.82)).px_4().py_3().bg(bubble),
                     rems(0.75),
                 )
+                .when(line.attachments.iter().any(|file| file.is_image()), |bubble| {
+                    bubble.w(relative(0.82))
+                })
                 .when(!text.is_empty(), |bubble| bubble.child(text))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))
@@ -1058,7 +1063,10 @@ impl Client {
                 let copy_code = self.locale.text("chat-copy-code");
                 let reply = chat_reply::render(index, &text, copy_code, window, cx);
                 div()
-                    .children(reply)
+                    .w_full()
+                    .min_w_0()
+                    .child(div().id(format!("conversation-reply-{index}"))
+                        .w_full().min_w_0().children(reply))
                     .children(self.transcript.as_ref()
                         .and_then(|transcript| transcript.document_edits.get(&index))
                         .map(|reference| self.proposal_controls(index, reference, cx)))
@@ -1124,8 +1132,8 @@ impl Client {
                 }
             }
         };
-        div().id(format!("conversation-row-{index}")).w_full()
-            .child(v_flex().w_full().max_w(px(700.)).mx_auto().px_6()
+        div().id(format!("conversation-row-{index}")).w_full().min_w_0()
+            .child(v_flex().w_full().min_w_0().max_w(px(700.)).mx_auto().px_6()
                 .when(index == 0, |item| item.pt_5())
                 .pb_5().child(row))
             .into_any_element()
@@ -1156,6 +1164,8 @@ impl Client {
         let transcript = div()
             .id("history")
             .flex_1()
+            .w_full()
+            .min_w_0()
             .min_h_0()
             .child(
                 list(self.scroll.clone(), cx.processor(|this, index, window, cx| {

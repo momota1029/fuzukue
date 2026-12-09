@@ -956,8 +956,8 @@ impl Runner {
             "the failed attachment could not be removed");
 
         let mut png = Cursor::new(Vec::new());
-        let image = image::RgbImage::from_fn(240, 140, |x, y| {
-            if (x as i32 - 120).pow(2) + (y as i32 - 70).pow(2) <= 44 * 44 {
+        let image = image::RgbImage::from_fn(1200, 1800, |x, y| {
+            if (x as i32 - 600).pow(2) + (y as i32 - 900).pow(2) <= 420 * 420 {
                 image::Rgb([250, 211, 87])
             } else {
                 image::Rgb([46, 84, 158])
@@ -998,6 +998,26 @@ impl Runner {
             })
         }).await?;
         smol::Timer::after(Duration::from_millis(180)).await;
+        self.update(cx, |view, window, _| {
+            let lines = &view.transcript.as_ref().unwrap().lines;
+            let (user_index, file) = lines.iter().enumerate().find_map(|(index, line)| {
+                line.attachments.first().map(|file| (index, file))
+            }).context("Missing image message")?;
+            let reply_index = lines.iter().position(|line| line.text == "Attachments received.")
+                .context("Missing attachment reply")?;
+            let image = window.shot_element_bounds(&format!("message-attachment-image-{}", file.id))
+                .context("Missing transcript image bounds")?;
+            let user = window.shot_element_bounds(&format!("conversation-row-{user_index}"))
+                .context("Missing user row bounds")?;
+            let reply = window.shot_element_bounds(&format!("conversation-reply-{reply_index}"))
+                .context("Missing reply text bounds")?;
+            ensure!(image.size.height > px(0.) && image.size.height <= px(320.));
+            ensure!((image.size.width.as_f32() - image.size.height.as_f32() * 2. / 3.).abs() <= 1.);
+            ensure!(image.left() >= user.left() && image.right() <= user.right());
+            ensure!(image.bottom() <= user.bottom() && user.bottom() <= reply.top());
+            ensure!(reply.left() >= user.left() && reply.right() <= user.right());
+            Ok::<_, anyhow::Error>(())
+        })??;
         self.capture(cx, "attachments-transcript.png")?;
         self.verify_chat_model_flow(&thread, &other, cx).await?;
 

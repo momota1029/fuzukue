@@ -15,6 +15,7 @@ use gpui_kit::{
     div, img,
     prelude::*,
     px, ClipboardEntry, ClipboardItem, Context, Image, ImageFormat, ObjectFit, PathPromptOptions,
+    RenderImage,
 };
 use smol::io::{AsyncRead, AsyncReadExt as _};
 use std::{
@@ -29,6 +30,17 @@ pub(super) struct Attachments {
     pub(super) pending: Vec<PendingFile>,
     pub(super) inbox: Vec<Attachment>,
     inbox_request: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct TranscriptImage {
+    render: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+}
+
+fn transcript_image_width(width: u32, height: u32) -> f32 {
+    (width as f32).min(320. * (width as f32 / height as f32))
 }
 
 pub(super) struct PendingFile {
@@ -239,10 +251,6 @@ impl Client {
                         file.uploading = false;
                         match result {
                             Ok((stored, thumbnail, dimensions)) => {
-                                if let Some(image) = &thumbnail {
-                                    this.attachment_images
-                                        .insert(stored.id.clone(), Some(Arc::clone(image)));
-                                }
                                 file.stored = Some(stored);
                                 file.thumbnail = thumbnail;
                                 file.reduced_dimensions = dimensions;
@@ -367,7 +375,14 @@ impl Client {
                 })
                 .await
                 {
-                    Ok(()) => smol::unblock(move || thumbnail(Cursor::new(data)))
+                    Ok(()) => smol::unblock(move || {
+                        let image = decode_image(Cursor::new(data))?;
+                        Ok::<_, anyhow::Error>(TranscriptImage {
+                            width: image.width(),
+                            height: image.height(),
+                            render: crate::image_render::from_rgba(image.into_rgba8()),
+                        })
+                    })
                         .await
                         .ok(),
                     Err(_) => None,
@@ -410,7 +425,7 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = self.locale.text("fuzukue-client-open-attachment");
-        v_flex().gap_1().children(files.iter().map(|file| {
+        v_flex().w_full().min_w_0().gap_1().children(files.iter().map(|file| {
             let id = format!("message-attachment-{}", file.id);
             let image = self
                 .attachment_images
@@ -419,8 +434,26 @@ impl Client {
             let item = file.clone();
             div()
                 .id(id)
+                .w_full()
+                .min_w_0()
                 .cursor_pointer()
-                .children(image.map(|image| preview(image, 280., 200.)))
+                .children(image.map(|image| {
+                    div()
+                        .id(format!("message-attachment-image-{}", file.id))
+                        .relative()
+                        .w_full()
+                        .max_w(px(transcript_image_width(image.width, image.height)))
+                        .aspect_ratio(image.width as f32 / image.height as f32)
+                        .rounded_sm()
+                        .overflow_hidden()
+                        .child(
+                            img(image.render)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                }))
                 .child(div().text_sm().child(file.name.clone()))
                 .aria_label(format!("{open} {}", file.name))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(item.clone(), cx)))
@@ -928,6 +961,13 @@ fn open_local(path: PathBuf) -> Result<()> {
 mod tests {
     use super::*;
     use fuzukue_server_protocol::CLAUDE_IMAGE_LIMIT;
+
+    #[test]
+    fn transcript_image_width_preserves_native_size_and_caps_height() {
+        assert_eq!(transcript_image_width(64, 32), 64.);
+        assert_eq!(transcript_image_width(600, 1200), 160.);
+        assert_eq!(transcript_image_width(1200, 600), 640.);
+    }
 
     #[test]
     fn reduction_respects_byte_limit_and_preserves_aspect_ratio() {
