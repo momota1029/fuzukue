@@ -49,6 +49,7 @@ fn build_job<'a>(
         platform: LINUX_X64,
         placement: Placement::Auto,
         output,
+        challenge: "test-release",
         argv: vec!["sleep".into(), "120".into()],
     }
 }

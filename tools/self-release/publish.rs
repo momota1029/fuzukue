@@ -6,14 +6,16 @@ use ring::{
     signature::{Ed25519KeyPair, KeyPair},
 };
 use sha2::{Digest, Sha256};
-use std::{
-    io::{self, Seek, SeekFrom},
-    process::{Command, Stdio},
-};
+use std::io::{self, Seek, SeekFrom};
+#[cfg(test)]
+use std::process::{Command, Stdio};
 
+mod live;
 #[cfg(test)]
 mod tests;
 mod windows_updater;
+
+pub(super) use live::LivePublication;
 
 pub(super) fn keygen(private: &Path, public: &Path) -> Result<()> {
     let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
@@ -39,6 +41,7 @@ fn parse_private(bytes: &[u8]) -> Result<Ed25519KeyPair> {
     Ed25519KeyPair::from_pkcs8(bytes).map_err(|_| anyhow::anyhow!("invalid Ed25519 private key"))
 }
 
+#[cfg(test)]
 fn promoted_protocol(repo: &Path, commit: &str) -> Result<Protocol> {
     revision(commit)?;
     let git = || {
@@ -64,11 +67,7 @@ fn promoted_protocol(repo: &Path, commit: &str) -> Result<Protocol> {
 }
 
 fn git_protocol(repo: &Path, commit: &str) -> Result<Protocol> {
-    let negotiation = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .stdin(Stdio::null())
+    let negotiation = super::build::git(repo)
         .args([
             "show",
             &format!("{commit}:crates/fuzukue-server-protocol/src/negotiation.rs"),
@@ -253,7 +252,8 @@ fn check_binary(input: &mut (impl Read + Seek), platform: Platform) -> Result<()
     Ok(())
 }
 
-pub(super) fn publish(
+#[cfg(test)]
+fn publish(
     repo: &Path,
     feed: &Path,
     linux: &Path,
@@ -275,7 +275,8 @@ pub(super) fn publish(
     .map(|_| ())
 }
 
-pub(super) fn publish_self(
+#[cfg(test)]
+fn publish_self(
     repo: &Path,
     feeds: [&Path; 2],
     linux: &Path,
@@ -296,6 +297,7 @@ pub(super) fn publish_self(
     )
 }
 
+#[cfg(test)]
 fn publish_packages(
     repo: &Path,
     feeds: &[&Path],
@@ -362,58 +364,14 @@ fn publish_packages(
             .context("channel sequence exhausted")?,
     };
 
-    let mut release: Release = read_json(&linux.join("manifest.json"))?;
+    let release: Release = read_json(&linux.join("manifest.json"))?;
     let other: Release = read_json(&windows.join("manifest.json"))?;
-    validate(&release, &[LINUX_X64])?;
-    validate(&other, &[WINDOWS_X64])?;
-    let expected = if let Some(commit) = commit {
-        ensure!(
-            release.revision == commit,
-            "package is for a different release commit"
-        );
-        git_protocol(repo, commit)?
-    } else {
-        promoted_protocol(repo, &release.revision)?
-    };
-    ensure!(
-        release.revision == other.revision
-            && release.protocol == other.protocol
-            && release.protocol == expected,
-        "packages must agree on the release commit and protocol window"
-    );
-
-    let updater_source = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .stdin(Stdio::null())
-        .args([
-            "ls-tree",
-            "--full-tree",
-            &release.revision,
-            "--",
-            windows_updater::SOURCE,
-        ])
-        .output()?;
-    ensure!(
-        updater_source.status.success(),
-        "cannot check the promoted updater source"
-    );
-    let updater_carrier = if updater_source.stdout.is_empty() {
-        None
-    } else {
-        Some(
-            other
-                .windows_enrollment
-                .iter()
-                .find(|artifact| artifact.file == windows_updater::LAUNCHER)
-                .context("missing Windows updater carrier")?
-                .path(Path::new("")),
-        )
-    };
-    release.artifacts.extend(other.artifacts);
-    release.windows_launcher = other.windows_launcher;
-    release.windows_enrollment = other.windows_enrollment;
+    let selected = commit.unwrap_or(&release.revision).to_owned();
+    if commit.is_none() {
+        promoted_protocol(repo, &selected)?;
+    }
+    let release = combine_release(repo, &selected, release, other)?;
+    let updater_carrier = updater_carrier(repo, &release)?;
     let bytes = serde_json::to_vec(&release)?;
     let manifest_sha256 = hash(&bytes);
     if let Some(head) = current.filter(|head| head.sequence == sequence) {
@@ -457,6 +415,52 @@ fn publish_packages(
     Ok(sequence)
 }
 
+fn combine_release(
+    repo: &Path,
+    commit: &str,
+    mut linux: Release,
+    windows: Release,
+) -> Result<Release> {
+    validate(&linux, &[LINUX_X64])?;
+    validate(&windows, &[WINDOWS_X64])?;
+    ensure!(
+        linux.revision == commit
+            && windows.revision == commit
+            && linux.protocol == windows.protocol
+            && linux.protocol == git_protocol(repo, commit)?,
+        "packages must agree on the release commit and protocol window"
+    );
+    linux.artifacts.extend(windows.artifacts);
+    linux.windows_launcher = windows.windows_launcher;
+    linux.windows_enrollment = windows.windows_enrollment;
+    Ok(linux)
+}
+
+fn source_file(repo: &Path, commit: &str, path: &str) -> Result<bool> {
+    let output = super::build::git(repo)
+        .args(["ls-tree", "--full-tree", commit, "--", path])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "cannot check release source {path}"
+    );
+    Ok(!output.stdout.is_empty())
+}
+
+fn updater_carrier(repo: &Path, release: &Release) -> Result<Option<std::path::PathBuf>> {
+    if !source_file(repo, &release.revision, windows_updater::SOURCE)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        release
+            .windows_enrollment
+            .iter()
+            .find(|artifact| artifact.file == windows_updater::LAUNCHER)
+            .context("missing Windows updater carrier")?
+            .path(Path::new("")),
+    ))
+}
+
 fn stage_release(
     feed: &Path,
     linux: &Path,
@@ -467,8 +471,16 @@ fn stage_release(
 ) -> Result<()> {
     let releases = feed.join("releases");
     fs::create_dir_all(&releases)?;
+    ensure!(
+        releases.canonicalize()? == feed.canonicalize()?.join("releases"),
+        "release directory is outside the feed"
+    );
     let target = releases.join(&release.revision);
-    let stage = if target.exists() {
+    let stage = if target.try_exists()? {
+        ensure!(
+            target.canonicalize()? == releases.canonicalize()?.join(&release.revision),
+            "release is outside its fixed path"
+        );
         if read_bytes(&target.join("manifest.json"))? != bytes {
             bail!("an immutable release already exists with different contents");
         }

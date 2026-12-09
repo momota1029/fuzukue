@@ -13,6 +13,8 @@ param(
     [ValidateRange(1024, 65535)][int]$Port = 49964,
     [switch]$LoopbackOnly,
     [switch]$NoLaunch,
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string]$RequireCommit,
     [string]$WindowsRepository = (Join-Path $env:USERPROFILE 'fuzukue')
 )
 
@@ -48,7 +50,9 @@ $windowsPath = $root.Replace('\', '/')
 $setup = "$Repository/scripts/setup-self-update-wsl.sh"
 function Invoke-WslSetup([string]$Action, [string]$Value) {
     $wslBase = @('--distribution', $Distro, '--user', $WslUser, '--exec')
-    & wsl.exe @wslBase /usr/bin/bash $setup $Action $Repository $WslState $windowsPath ($windowsRepo.Replace('\', '/')) $Value
+    $arguments = @($setup, $Action, $Repository, $WslState, $windowsPath, $windowsRepo.Replace('\', '/'), $Value)
+    if ($Action -eq 'prepare' -and $RequireCommit) { $arguments += $RequireCommit }
+    & wsl.exe @wslBase /usr/bin/bash @arguments
     if ($LASTEXITCODE -ne 0) { throw "WSL self-update setup failed during $Action ($LASTEXITCODE)." }
 }
 
@@ -73,22 +77,22 @@ description: Run this user's enrolled fuzukue self-update when they explicitly s
 
 This personal skill applies to this user's enrolled fuzukue installation. For an explicit __TRIGGER__ in the fuzukue conversation, run this exact command from the front desk's Windows PowerShell:
 
-    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh"
+    & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh --require-commit FULL_SHA"
 
 Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. The desk's direct PowerShell-to-WSL invocation fails on this PC.
 
-The command submits paired release jobs to the native Windows and WSL Toryos. Their sources are local main in __WINDOWS_REPOSITORY__ and __REPOSITORY__, respectively. Each job builds the same committed tree. Uncommitted changes stay in their checkouts.
+The command submits paired release jobs to the native Windows and WSL Toryos. Each job builds a pinned Git snapshot of the requested commit from its enrolled checkout (__WINDOWS_REPOSITORY__ or __REPOSITORY__).
 
 When the user asks to update or build fuzukue, select the worker environment by the command and toolchain it needs. Open the relevant folder in that environment. Use `list_jobs` and `job_status` to follow related jobs. Complete the requested integration before selecting its release SHA.
 
-If a SHA was specified, resolve it against the two local main branches. Otherwise select WSL main, or the verified promotion commit for the requested change. Append `--require-commit FULL_SHA` to launch the exact selected commit. A checkout missing the object can retrieve it from its peer without changing branches or working files.
+Use the explicitly agreed full SHA of WSL origin main as FULL_SHA. Verify it against origin main before launching the build. Ask for the SHA if the release request does not identify it. A checkout missing the object can retrieve it without changing branches or working files.
 
 For separate command jobs, use the same verified full SHA and an isolated source snapshot of that commit on each platform. Dispatch these commands in their respective environments with absolute paths and distinct writable build roots; use the platform's release tool and keep Cargo concurrency appropriate to the host:
 
 - WSL: `bash SOURCE/scripts/build-update-linux.sh --source SOURCE FULL_SHA BUILD_ROOT RELEASE_TOOL`. The package is `BUILD_ROOT/linux-x64-FULL_SHA`, with binaries under `artifacts/COMPONENT/linux-x64/`.
 - Windows PowerShell: `& 'SOURCE\scripts\build-update-windows.ps1' -Source 'SOURCE' -Revision 'FULL_SHA' -BuildRoot 'BUILD_ROOT' -ReleaseTool 'RELEASE_TOOL' -BuildJobs 1`. The package is `BUILD_ROOT\windows-x64-FULL_SHA`, with binaries under `artifacts\COMPONENT\windows-x64\`.
 
-Replace SOURCE, BUILD_ROOT and RELEASE_TOOL with absolute paths in that job's environment, and FULL_SHA with the verified commit ID. Source mode accepts a full SHA for an already verified snapshot; repository mode instead requires the revision on local main's first-parent history. These build jobs produce packages; coordinate admission and publication separately under the user's permissions.
+Replace SOURCE, BUILD_ROOT and RELEASE_TOOL with absolute paths in that job's environment, and FULL_SHA with the verified commit ID. Source mode accepts a full SHA for an already verified snapshot. Repository mode requires the revision on local main's first-parent history. These commands produce local packages for inspection. Use the paired release command for publication.
 
 Reply after the launch command returns. Report the run ID and both Toryo job IDs. Say when the command returned an existing run. If admission is still pending, report the available IDs and keep the run ID for a later check. If the launch failed, report the actual error. Do not wait in this desk turn for the jobs to finish.
 
@@ -135,6 +139,11 @@ try {
         }
     } elseif (Test-Path -LiteralPath (Join-Path $root 'update-install\state.json')) {
         throw 'This directory already contains a managed installation.'
+    }
+    $needsBootstrap = !(Test-Path -LiteralPath (Join-Path $root 'update-feed\channels\dogfood\manifest.json') -PathType Leaf) -or
+        ($previous -and !$previous.windows_repository)
+    if ($needsBootstrap -and !$RequireCommit) {
+        throw 'Initial publication requires -RequireCommit with the full lowercase SHA of origin main.'
     }
     $running = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $running.Dispose()
@@ -189,12 +198,11 @@ try {
     $bootstrapTools = @($updater, (Join-Path $bootstrapDir 'fuzukue-release.exe'), (Join-Path $bootstrapDir 'toryo-server.exe'))
     $null = New-Item -ItemType Directory -Force -Path $bootstrapDir
     $archive = Join-Path $root 'bootstrap-source.tar'
-    $needsBootstrap = !(Test-Path -LiteralPath (Join-Path $root 'update-feed\channels\dogfood\manifest.json') -PathType Leaf) -or
-        ($previous -and !$previous.windows_repository)
     if (Test-Path -LiteralPath $archive -PathType Leaf) {
         $source = Join-Path $root ('bootstrap-' + [guid]::NewGuid().ToString('N'))
         $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
         $env:CARGO_INCREMENTAL = '0'
+        $env:FUZUKUE_CLIENT_BUILD_ID = [IO.File]::ReadAllText((Join-Path $root 'bootstrap-source.revision')).Trim()
         $env:TEMP = Join-Path $root 'tmp'
         $env:TMP = $env:TEMP
         $env:TMPDIR = $env:TEMP
@@ -223,7 +231,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dogfood-windows.ps1') -Destination (Join-Path $root 'managed-dogfood-windows.ps1') -Force
     $feed = Join-Path $root 'update-feed'
     if ($needsBootstrap) {
-        & $launcher -Root $root -Bootstrap -SetupProfile $profileJson
+        & $launcher -Root $root -Bootstrap -SetupProfile $profileJson -RequireCommit $RequireCommit
     }
     Write-SetupFile $config $profileJson
     Invoke-WslSetup install ''

@@ -14,21 +14,16 @@ config="$enrolled/dogfood.toml"
 tool="$enrolled/bin/fuzukue-release"
 runs="$enrolled/runs"
 
-if [[ ! -f $config ]]; then
-    echo 'Set up self-update with scripts/install-self-update-windows.ps1 first.' >&2
-    exit 1
-fi
-
 print_run() {
     local run=$1 result exit_code elapsed
     printf 'Self-update run %s\n' "$run"
-    awk '/^Toryo (linux-x64|windows-x64) (job|cached package) / && !seen[$0]++' "$runs/$run/build.log"
+    awk '/^Toryo (linux-x64|windows-x64) job / && !seen[$0]++' "$runs/$run/build.log"
     if [[ -f $runs/$run/result ]]; then
         read -r exit_code elapsed < "$runs/$run/result"
         if [[ $exit_code == 0 ]]; then result=succeeded; else result=failed; fi
         printf 'Self-update %s (exit %s, %s seconds).\n' "$result" "$exit_code" "$elapsed"
         tail -n 16 "$runs/$run/build.log" |
-            awk '!/^Toryo (linux-x64|windows-x64) (job|cached package) /'
+            awk '!/^Toryo (linux-x64|windows-x64) job /'
     elif flock -n "$runs/$run/active.lock" true; then
         echo 'The self-update coordinator was interrupted before recording a result.'
     else
@@ -50,30 +45,29 @@ if [[ ${1:-} == --status ]]; then
     exit
 fi
 
-export PATH="$HOME/.cargo/bin:$PATH"
-mkdir -p "$enrolled/tmp"
-export TMPDIR="$enrolled/tmp" TMP="$enrolled/tmp" TEMP="$enrolled/tmp"
-export CARGO_BUILD_JOBS=2
-ulimit -n "$(ulimit -Hn)"
-
 ensure_coordinator() {
-    local built
-    # Existing enrollments can still have the shared-feed coordinator.
-    if [[ $("$tool" feed-layout 2>/dev/null) != native-v1 ]]; then
-        (
-            flock 7 || exit
-            if [[ $("$tool" feed-layout 2>/dev/null) != native-v1 ]]; then
-                local target="$enrolled/coordinator-target"
-                cargo build --manifest-path "$repo/Cargo.toml" --target-dir "$target" \
-                    --locked --offline --release -p toryo-core --features developer-release \
-                    --bin fuzukue-release || exit
-                built=$(mktemp "$enrolled/bin/fuzukue-release.XXXXXXXX") || exit
-                trap 'rm -f -- "$built"' EXIT
-                install -m 700 "$target/release/fuzukue-release" "$built" || exit
-                mv -T -- "$built" "$tool"
-            fi
-        ) 7>"$enrolled/coordinator.lock"
-    fi
+    export PATH="$HOME/.cargo/bin:$PATH"
+    mkdir -p "$enrolled/tmp" || return
+    export TMPDIR="$enrolled/tmp" TMP="$enrolled/tmp" TEMP="$enrolled/tmp" CARGO_BUILD_JOBS=2
+    ulimit -n "$(ulimit -Hn)" || return
+    local policy=remote-main-paired-build-v1
+    if [[ $("$tool" publication-policy 2>/dev/null) == "$policy" ]]; then return; fi
+    (
+        flock 7 || exit
+        if [[ $("$tool" publication-policy 2>/dev/null) == "$policy" ]]; then exit; fi
+        local target="$enrolled/coordinator-target" source revision
+        revision=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}') || exit
+        source=$(mktemp -d "$enrolled/tmp/coordinator.XXXXXXXX") || exit
+        trap 'rm -rf -- "$source"' EXIT
+        GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" archive "$revision" | tar -x -C "$source" || exit
+        FUZUKUE_CLIENT_BUILD_ID="$revision" cargo build --manifest-path "$source/Cargo.toml" --target-dir "$target" \
+            --locked --offline --release -p toryo-core --features developer-release \
+            --bin fuzukue-release || exit
+        [[ $("$target/release/fuzukue-release" publication-policy) == "$policy" ]] || exit 1
+        install -D -m 700 "$target/release/fuzukue-release" "$source/fuzukue-release" || exit
+        mkdir -p -- "$(dirname -- "$tool")" || exit
+        mv -T -- "$source/fuzukue-release" "$tool"
+    ) 7>"$enrolled/coordinator.lock"
 }
 
 run_build() {
@@ -86,7 +80,9 @@ if [[ ${1:-} == --coordinator ]]; then
     [[ $# == 2 && $run =~ ^[a-f0-9]{40}\.[a-zA-Z0-9]{8}$ && -e /proc/$$/fd/8 ]]
     started=$SECONDS
     exit_code=0
+    printf 'Self-update run %s started at %s\n' "$run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     run_build "${run%%.*}" || exit_code=$?
+    printf 'Self-update run %s finished at %s\n' "$run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf '%s %s\n' "$exit_code" "$((SECONDS - started))" > "$runs/$run/result.pending"
     mv -T -- "$runs/$run/result.pending" "$runs/$run/result"
     exit "$exit_code"
@@ -107,16 +103,21 @@ while (( $# )); do
             shift 2
             ;;
         *)
-            echo 'Usage: scripts/self-update.sh [--require-commit SHA] [--wait] | --status [RUN]' >&2
+            echo 'Usage: scripts/self-update.sh --require-commit FULL_SHA [--wait] | --status [RUN]' >&2
             exit 2
             ;;
     esac
 done
-ensure_coordinator
-commit=$("$tool" resolve "$config" "${selection[@]}")
-if $wait_for_build; then
-    exec "$tool" build "$config" "$commit"
+if [[ ! ${selection[0]:-} =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'Supply the full lowercase SHA of origin main with --require-commit.' >&2
+    exit 2
 fi
+if [[ ! -f $config ]]; then
+    echo 'Set up self-update with scripts/install-self-update-windows.ps1 first.' >&2
+    exit 1
+fi
+ensure_coordinator
+commit=$("$tool" resolve "$config" "${selection[0]}")
 
 umask 077
 mkdir -p "$runs"
@@ -152,10 +153,18 @@ if [[ -z ${run:-} ]]; then
 fi
 exec 9>&-
 
+if $wait_for_build; then
+    flock "$runs/$run/active.lock" true
+    print_run "$run"
+    if [[ ! -f $runs/$run/result ]]; then exit 1; fi
+    read -r exit_code _ < "$runs/$run/result"
+    exit "$exit_code"
+fi
+
 # Leave time for the desk to send its reply. Slow admission can be checked later.
 for ((attempt=0; attempt<120; attempt++)); do
     if [[ -f $runs/$run/result ]] ||
-       awk '/^Toryo (linux-x64|windows-x64) (job|cached package) / {seen[$2] = 1}
+       awk '/^Toryo (linux-x64|windows-x64) job / {seen[$2] = 1}
             END {exit !(seen["linux-x64"] && seen["windows-x64"])}' "$runs/$run/build.log"; then
         break
     fi

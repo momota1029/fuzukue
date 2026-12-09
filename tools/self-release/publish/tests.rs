@@ -8,7 +8,7 @@ use fuzukue_server_protocol::update::Phase;
 
 mod windows_updater_compat;
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -23,7 +23,7 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-fn commit(root: &Path, current: u32) -> String {
+pub(super) fn commit(root: &Path, current: u32) -> String {
     let file = root.join("crates/fuzukue-server-protocol/src/negotiation.rs");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(
@@ -51,7 +51,7 @@ fn commit(root: &Path, current: u32) -> String {
     git(root, &["rev-parse", "HEAD"])
 }
 
-fn fixture(root: &Path, revision: &str, protocol: Protocol, platform: Platform) {
+pub(super) fn fixture(root: &Path, revision: &str, protocol: Protocol, platform: Platform) {
     let mut artifacts = Vec::new();
     for role in ORDER {
         for file in platform.files(role) {
@@ -454,6 +454,7 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let revision = commit(&repo, 2);
     let windows_repo = root.join("windows-repo");
     git(&root, &["clone", "-q", "repo", "windows-repo"]);
+    git(&repo, &["remote", "add", "origin", root.join("windows-repo").to_str().unwrap()]);
     git(&repo, &["checkout", "-qb", "dev/v11"]);
 
     let windows_root = root.join("windows");

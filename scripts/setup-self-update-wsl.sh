@@ -66,8 +66,20 @@ case "$action" in
         port=$6
         lock_enrollment
         export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1
-        revision=$(git -C "$repo" rev-parse --verify 'refs/heads/main^{commit}')
-        git -C "$windows_repo" rev-parse --verify 'refs/heads/main^{commit}' >/dev/null
+        revision=${7:-}
+        if [[ -n $revision ]]; then
+            [[ $revision =~ ^[0-9a-f]{40}$ ]]
+            remote=$(GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --exit-code origin refs/heads/main)
+            if [[ $remote != "$revision"$'\t'refs/heads/main ]]; then
+                echo 'The requested bootstrap SHA must equal origin main.' >&2
+                exit 1
+            fi
+            if ! git -C "$repo" cat-file -e "$revision^{commit}"; then
+                git -C "$repo" fetch --no-tags --no-write-fetch-head --no-recurse-submodules origin refs/heads/main
+            fi
+        else
+            revision=$(git -C "$repo" rev-parse --verify 'refs/heads/main^{commit}')
+        fi
         mkdir -p "$state/tmp" "$state/update-bootstrap" "$state/bin" "$local_dir/bin"
         export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
         export CARGO_TARGET_DIR="$state/release-work/cargo-target" CARGO_INCREMENTAL=0
@@ -75,12 +87,17 @@ case "$action" in
         if [[ -f $local_dir/bootstrap-revision ]]; then
             linux_revision=$(<"$local_dir/bootstrap-revision")
         fi
+        linux_policy=
+        if [[ -n ${7:-} && -x $tool ]]; then
+            linux_policy=$("$tool" publication-policy 2>/dev/null) || linux_policy=
+        fi
         if [[ ! -x $tool || ! -x $toryo || ! -x $state/bin/toryo-server ]] ||
-           [[ $linux_revision != "$revision" ]]; then
+           [[ $linux_revision != "$revision" ]] ||
+           [[ -n ${7:-} && $linux_policy != remote-main-paired-build-v1 ]]; then
             bootstrap=$(mktemp -d "$state/bootstrap-source.XXXXXXXX")
             trap 'rm -rf -- "$bootstrap"' EXIT
             git -C "$repo" archive "$revision" | tar -x -C "$bootstrap"
-            cargo build --manifest-path "$bootstrap/Cargo.toml" --locked --offline --release -j2 \
+            FUZUKUE_CLIENT_BUILD_ID="$revision" cargo build --manifest-path "$bootstrap/Cargo.toml" --locked --offline --release -j2 \
                 -p toryo-core --features developer-release --bin fuzukue-release --bin toryo --bin toryo-server
             rm -rf -- "$bootstrap"
             trap - EXIT
@@ -105,10 +122,14 @@ case "$action" in
         if [[ -f $windows_bootstrap/revision ]]; then
             windows_revision=$(<"$windows_bootstrap/revision")
         fi
+        windows_policy=
+        if [[ -n ${7:-} && -f $windows_bootstrap/fuzukue-release.exe ]]; then
+            windows_policy=$("$windows_bootstrap/fuzukue-release.exe" publication-policy 2>/dev/null | tr -d '\r') || windows_policy=
+        fi
         if [[ ! -f $windows_bootstrap/fuzukue-release.exe || ! -f $windows_bootstrap/toryo.exe ||
               ! -f $windows_bootstrap/toryo-server.exe ]] ||
-           [[ $windows_revision != "$revision" ]]; then
-            revision=$("$tool" resolve "$local_dir/dogfood.toml" "$revision")
+           [[ $windows_revision != "$revision" ]] ||
+           [[ -n ${7:-} && $windows_policy != remote-main-paired-build-v1 ]]; then
             if ! git -C "$windows_repo" cat-file -e "$revision^{commit}"; then
                 git -C "$windows_repo" -c protocol.file.allow=always fetch --no-tags --no-write-fetch-head \
                     --no-auto-maintenance --no-recurse-submodules "$repo" "$revision"
@@ -118,6 +139,8 @@ case "$action" in
         fi
         ;;
     bootstrap-build)
+        revision=${6:?Initial publication requires the full SHA of origin main}
+        [[ $revision =~ ^[0-9a-f]{40}$ ]]
         run_id="release-bootstrap-$$"
         wsl_worker=(bash "$state/update-bootstrap/dogfood-wsl.sh" --state "$state" --workspace "$repo" --local-workspace)
         "${wsl_worker[@]}" start "$run_id" &
@@ -126,7 +149,7 @@ case "$action" in
         for ((attempt=0; attempt<300; attempt++)); do
             if ! kill -0 "$worker_pid" 2>/dev/null; then break; fi
             if jq -e --arg id "$run_id" '.run == $id' "$state/ready.json" >/dev/null 2>&1; then
-                "$repo/scripts/self-update.sh" --wait
+                "$repo/scripts/self-update.sh" --require-commit "$revision" --wait
                 exit
             fi
             sleep 0.2

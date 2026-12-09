@@ -1,7 +1,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [switch]$Bootstrap,
-    [string]$SetupProfile
+    [string]$SetupProfile,
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string]$RequireCommit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +35,7 @@ try {
     $bootstrapDir = Join-Path $root 'update-bootstrap'
     $supervisor = Join-Path $root 'managed-dogfood-windows.ps1'
     if ($Bootstrap) {
+        if (!$RequireCommit) { throw 'Initial publication requires -RequireCommit.' }
         # The initial release needs the same Toryo workspace before the signed stack exists.
         $management = Join-Path $root 'windows\toryo'
         $ownerKey = Join-Path $root 'windows\owner-key'
@@ -60,7 +63,7 @@ try {
         & $supervisor -Action EnrollNativeWorkspace -Root $root -WindowsRepository $windowsRepo -ApproveWindowsIsolation
         $wslSetup = @('--distribution', $enrollment.distro, '--user', $enrollment.user, '--exec',
             '/usr/bin/bash', "$($enrollment.repository)/scripts/setup-self-update-wsl.sh", 'bootstrap-build',
-            $enrollment.repository, $enrollment.state, $root.Replace('\', '/'), $windowsRepo.Replace('\', '/'))
+            $enrollment.repository, $enrollment.state, $root.Replace('\', '/'), $windowsRepo.Replace('\', '/'), $RequireCommit)
         & wsl.exe @wslSetup
     } else {
         foreach ($name in 'FUZUKUE_UPDATE_FEED', 'FUZUKUE_DOGFOOD_FEED', 'FUZUKUE_UPDATE_WSL_FEED',

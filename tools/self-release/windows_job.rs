@@ -2,8 +2,18 @@ use super::job::BuildJob;
 use super::*;
 use crate::{client::Endpoint, Placement, WorkspaceId};
 
-pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: bool) -> Result<()> {
+pub(super) fn build(
+    root: &Path,
+    repository: &Path,
+    commit: &str,
+    output: &Path,
+    challenge: &str,
+) -> Result<()> {
     revision(commit)?;
+    ensure!(
+        challenge.len() == 32 && challenge.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid release candidate ID"
+    );
     let native = root.join("windows");
     let endpoint = Endpoint::windows_discover(&native.join("toryo"))
         .context("Start the enrolled Windows Toryo before running the self-build")?;
@@ -14,6 +24,7 @@ pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: b
             .to_owned(),
     );
     let release_tool = std::env::current_exe()?;
+    let cargo_target = format!("target/release-{challenge}");
     let argv = [
         "powershell.exe",
         "-NoProfile",
@@ -29,7 +40,7 @@ pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: b
         "-BuildRoot",
         "release-output",
         "-TargetDirectory",
-        "target",
+        &cargo_target,
         "-BuildJobs",
         "2",
         "-ReleaseTool",
@@ -37,7 +48,6 @@ pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: b
             .to_str()
             .context("The Windows release tool path must be Unicode")?,
     ];
-    let output = root.join("release-packages").join(commit);
     let job = BuildJob {
         endpoint,
         owner_key: owner_key.trim(),
@@ -46,16 +56,14 @@ pub(super) fn build(root: &Path, repository: &Path, commit: &str, coordinated: b
         commit,
         platform: WINDOWS_X64,
         placement: Placement::ConfiguredBuild,
-        output: &output,
+        output,
+        challenge,
         argv: argv.into_iter().map(str::to_owned).collect(),
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
-            if !coordinated {
-                return job.run().await;
-            }
             let (closed, coordinator) = tokio::sync::oneshot::channel();
             // A plain thread allows successful builds to exit with stdin open.
             std::thread::Builder::new()
