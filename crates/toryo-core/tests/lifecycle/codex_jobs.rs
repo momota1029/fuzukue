@@ -31,6 +31,8 @@ fn setup(root: &Path, adapter: CodexAdapter, retention: Retention) -> (ToryoCore
         adapter: AgentAdapter::Codex,
         model: "ordinary".into(),
         instruction: "ask".into(),
+        commit_message: None,
+        todo_title: None,
         attachments: Vec::new(),
         developer_instructions: None,
         effort: None,
@@ -1564,6 +1566,7 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
     let ws = input.workspace.clone();
     let session = CommandSession::new(core.clone(), owner());
     input.instruction = "report integration result".into();
+    input.commit_message = Some("Promote enrolled result\n\nPreserve the result details".into());
     let job = session.submit_agent("enrolled-result".into(), input.clone()).await.unwrap().accepted.id;
     timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
     let later = session.submit_agent("enrolled-dirty-result".into(), input).await.unwrap().accepted.id;
@@ -1598,6 +1601,9 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
     assert_eq!(fs::read_to_string(root.join("local-untracked.txt")).unwrap(), "preserve");
     assert_eq!(git_text(&root, &["status", "--porcelain", "--untracked-files=no"]), "");
     assert_eq!(git_text(&root, &["show", "-s", "--format=%an <%ae>", "HEAD"]), "Toryo Test <test@example.test>");
+    let message = format!("Promote enrolled result\n\nPreserve the result details\n\nToryo-Job: {}", job.0);
+    assert_eq!(git_text(&root, &["show", "-s", "--format=%B", &publication.commit.0]), message);
+    assert_eq!(git_text(&root, &["show", "-s", "--format=%B", "HEAD"]), message);
     assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
 
     let enrolled = git_text(&root, &["rev-parse", "HEAD"]);

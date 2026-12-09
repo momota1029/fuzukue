@@ -40,6 +40,12 @@ pub struct AgentRequest {
     pub adapter: AgentAdapter,
     pub model: String,
     pub instruction: String,
+    /// An explicit Git commit subject and optional body for this job's result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_message: Option<String>,
+    /// The title of a TODO this job is expected to close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo_title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::AgentAttachment>,
     /// Trusted host instructions for this job, applied as Codex developer instructions.
@@ -541,7 +547,8 @@ impl ToryoCore {
     pub fn check_codex_settings(&self, model: String, effort: Option<String>, fast: bool) -> Result<String, Error> {
         let input = AgentRequest {
             workspace: WorkspaceId(String::new()), snapshot: SnapshotId(String::new()),
-            adapter: AgentAdapter::Codex, model, instruction: String::new(), attachments: Vec::new(),
+            adapter: AgentAdapter::Codex, model, instruction: String::new(),
+            commit_message: None, todo_title: None, attachments: Vec::new(),
             developer_instructions: None, effort, mcp_tools: None, mcp_auto_approve: Vec::new(),
             plan: false, codex_approval: None, claude_prompts: false, claude_manual: false, fast,
             permissions: AgentPermissions { mode: Mode::ReadOnly, allow_network: false },

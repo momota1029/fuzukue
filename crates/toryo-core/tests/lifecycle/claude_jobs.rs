@@ -44,6 +44,8 @@ fn setup_with_runner(
         adapter: AgentAdapter::Claude,
         model: "fixture-haiku".into(),
         instruction: "test dispatch".into(),
+        commit_message: None,
+        todo_title: None,
         attachments: Vec::new(),
         developer_instructions: None,
         effort: None,

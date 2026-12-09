@@ -50,16 +50,7 @@ pub(crate) fn publish(
     if let Some(parent) = parent {
         commit.args(["-p", &parent.0]);
     }
-    let commit = oid(commit
-        .arg("-m")
-        .arg(commit_message(
-            &entry.job.id.0,
-            entry.worker_reports.commit_subject(),
-            entry
-                .agent
-                .as_ref()
-                .map_or("", |agent| agent.request.instruction.as_str()),
-        )))?;
+    let commit = oid(commit.arg("-m").arg(job_commit_message(entry)))?;
     let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
     checked(git().args(["update-ref", &reference, &commit, ""]))?;
     let changed_paths = if changed {
@@ -79,7 +70,31 @@ pub(crate) fn publish(
     Ok((GitResult { commit: CommitId(commit), reference, changed_paths }, changed))
 }
 
-fn commit_message(job_id: &str, worker_subject: Option<&str>, instruction: &str) -> String {
+pub(crate) fn job_commit_message(entry: &JobEntry) -> String {
+    let request = entry.agent.as_ref().map(|agent| &agent.request);
+    commit_message(
+        &entry.job.id.0,
+        request.and_then(|request| request.commit_message.as_deref()),
+        entry.worker_reports.commit_subject(),
+        request.and_then(|request| request.todo_title.as_deref()),
+        request.map_or("", |request| request.instruction.as_str()),
+    )
+}
+
+fn commit_message(
+    job_id: &str,
+    explicit: Option<&str>,
+    worker_subject: Option<&str>,
+    todo_title: Option<&str>,
+    instruction: &str,
+) -> String {
+    if let Some(message) = explicit {
+        let message = message.replace('\0', "");
+        if !message.trim().is_empty() {
+            return format!("{}\n\nToryo-Job: {job_id}", message.trim());
+        }
+    }
+
     // The fuzukue server wraps delegated instructions with their reference context.
     let envelope = serde_json::from_str::<serde_json::Value>(instruction).ok();
     let instruction = envelope
@@ -88,8 +103,9 @@ fn commit_message(job_id: &str, worker_subject: Option<&str>, instruction: &str)
         .and_then(serde_json::Value::as_str)
         .unwrap_or(instruction);
 
-    let subject = [worker_subject.unwrap_or_default(), instruction]
+    let subject = [worker_subject, todo_title, Some(instruction)]
         .into_iter()
+        .flatten()
         .filter_map(|text| text.trim_start().lines().next())
         .map(|line| {
             line.chars()
@@ -163,8 +179,24 @@ mod tests {
     #[test]
     fn prefers_worker_subject_and_puts_job_id_in_trailer() {
         assert_eq!(
-            commit_message("job-123", Some("  Fix checkout\nExtra details"), "Update Git"),
+            commit_message("job-123", None, Some("  Fix checkout\nExtra details"), Some("TODO title"), "Update Git"),
             "Fix checkout\n\nToryo-Job: job-123"
+        );
+    }
+
+    #[test]
+    fn explicit_message_keeps_its_body_and_overrides_generated_subjects() {
+        assert_eq!(
+            commit_message("job-123", Some("Explicit subject\n\nKeep these details"), Some("Worker subject"), Some("TODO title"), "Instruction"),
+            "Explicit subject\n\nKeep these details\n\nToryo-Job: job-123"
+        );
+    }
+
+    #[test]
+    fn prefers_linked_todo_title_to_instruction_when_worker_subject_is_blank() {
+        assert_eq!(
+            commit_message("job-123", Some(" "), Some(" "), Some("結果を保存する"), "Instruction"),
+            "結果を保存する\n\nToryo-Job: job-123"
         );
     }
 
@@ -175,7 +207,7 @@ mod tests {
             "memory_reference": ["Context"]
         });
         assert_eq!(
-            commit_message("job-123", Some("  "), &instruction.to_string()),
+            commit_message("job-123", None, Some("  "), None, &instruction.to_string()),
             "Improve result commits\n\nToryo-Job: job-123"
         );
     }
@@ -184,7 +216,7 @@ mod tests {
     fn limits_plain_instruction_subject_by_character_count() {
         let instruction = format!("{}\nDetails", "作".repeat(80));
         assert_eq!(
-            commit_message("job-123", None, &instruction),
+            commit_message("job-123", None, None, None, &instruction),
             format!("{}\n\nToryo-Job: job-123", "作".repeat(72))
         );
     }
@@ -192,7 +224,7 @@ mod tests {
     #[test]
     fn uses_generic_subject_when_only_job_id_is_available() {
         assert_eq!(
-            commit_message("job-123", Some("job-123"), "job-123"),
+            commit_message("job-123", None, Some("job-123"), None, "job-123"),
             "Save project changes\n\nToryo-Job: job-123"
         );
     }

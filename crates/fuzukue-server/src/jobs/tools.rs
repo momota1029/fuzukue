@@ -332,7 +332,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job completes the item when it ends, except on user cancellation. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Toryo uses commit_message if supplied, then the worker's proposed subject, then the title of the first available TODO in closes, then the first line of instruction. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job completes the item when it ends, except on user cancellation. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":{"type":"string","description":"Worker instructions in English. Start with a short task summary for the fallback result commit subject."},"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},
@@ -340,6 +340,7 @@ pub(crate) fn definitions() -> Vec<Value> {
                      "argv":{"type":"array","items":string,"minItems":1}, "timeout":{"type":"integer","minimum":1}
                  },"required":["argv","timeout"],"additionalProperties":false},
                  "role":{"type":"string","enum":["light","heavy","bulk"],"default":"light"},"start":{"type":"boolean","default":true},
+                 "commit_message":{"type":"string","description":"Explicit Git commit subject with an optional body separated by a blank line. Takes precedence over generated subjects."},
                  "closes":{"type":"array","items":{"type":"integer"}},
                  "refs":{"type":"array","items":{"type":"integer"}},
                  "generation":{"type":"object","properties":{
@@ -401,13 +402,16 @@ mod tests {
         assert_eq!(schema["required"], json!(["instruction"]));
         let legacy: Delegate = serde_json::from_value(json!({"instruction":"Existing call"}))?;
         let legacy = serde_json::to_value(legacy)?;
+        assert!(legacy.get("commit_message").is_none());
+        assert_eq!(schema["properties"]["commit_message"]["type"], "string");
         for link in ["closes", "refs"] {
             assert!(legacy.get(link).is_none());
             assert_eq!(schema["properties"][link], json!({"type":"array","items":{"type":"integer"}}));
         }
         let linked: Delegate = serde_json::from_value(
-            json!({"instruction":"Linked call", "closes":[1, 2], "refs":[3]}),
+            json!({"instruction":"Linked call", "closes":[1, 2], "refs":[3], "commit_message":"Subject\n\nBody"}),
         )?;
+        assert_eq!(linked.commit_message.as_deref(), Some("Subject\n\nBody"));
         assert_eq!(linked.closes, [1, 2]);
         assert_eq!(linked.refs, [3]);
         Ok(())

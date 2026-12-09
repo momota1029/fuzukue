@@ -117,7 +117,7 @@ fn tool_catalog(shared_tests: bool) -> Vec<Value> {
                     "request_id":{"type":"string","minLength":1},
                     "outcome":{"type":"string","enum":["succeeded","failed","no_change","cancelled"]},
                     "summary":{"type":"string","minLength":1},"reason":{"type":"string"},
-                    "commit_subject":{"type":"string","description":"For saved changes, provide a concise English Git commit subject in the imperative, up to 72 characters."},
+                    "commit_subject":{"type":"string","description":"For saved changes, propose a concise English Git commit subject in the imperative, up to 72 characters. An explicit delegated commit message takes precedence."},
                     "evidence":{"type":"array","items":{"type":"object","additionalProperties":false,
                         "required":["kind","id"],"properties":{"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1}}}}
                 }}

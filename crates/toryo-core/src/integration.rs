@@ -347,6 +347,7 @@ impl ToryoCore {
             trial.base == base && trial.staging_base == staging_base && trial.test_log.is_some()
         }) {
             let original = bundle.git.commit.clone();
+            let message = crate::git_result::job_commit_message(entry);
             let logs = directory.join("integration").join(&item.report.id);
             fs::create_dir_all(&logs)?;
             let trial_dir = tempfile::Builder::new()
@@ -372,13 +373,14 @@ impl ToryoCore {
                     root,
                     staging_base,
                     &original,
+                    &message,
                     &trial_dir.join("staging.merge"),
                 )?
             } else {
                 Some(original)
             };
             let candidate = match candidate {
-                Some(candidate) => merge(root, &base, &candidate, &trial_dir.join("main.merge"))?,
+                Some(candidate) => merge(root, &base, &candidate, &message, &trial_dir.join("main.merge"))?,
                 None => None,
             };
             let Some(candidate) = candidate else {
@@ -683,6 +685,7 @@ fn merge(
     root: &Path,
     base: &CommitId,
     candidate: &CommitId,
+    message: &str,
     log: &Path,
 ) -> Result<Option<CommitId>, Error> {
     if is_ancestor(root, base, candidate)? {
@@ -728,7 +731,7 @@ fn merge(
         "-p",
         &candidate.0,
         "-m",
-        "Integrate Toryo result",
+        message,
     ]))
     .map(|commit| Some(CommitId(commit)))
 }
@@ -820,6 +823,31 @@ fn cleanup(ws: &WorkspaceEntry, directory: &Path, item: &Integration) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_merge_preserves_the_resolved_commit_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        checked(git::command(root).args(["init", "-q", "-b", "main"])).unwrap();
+        checked(git::command(root).args(["config", "user.name", "Fixture"])).unwrap();
+        checked(git::command(root).args(["config", "user.email", "fixture@example.test"])).unwrap();
+        checked(git::command(root).args(["commit", "--allow-empty", "-qm", "base"])).unwrap();
+        let base = tip(root, "refs/heads/main").unwrap();
+        let tree = oid(git::command(root).args(["rev-parse", "HEAD^{tree}"])).unwrap();
+        let child = |message: &str| {
+            CommitId(oid(git::command(root).args([
+                "commit-tree", &tree, "-p", &base.0, "-m", message,
+            ])).unwrap())
+        };
+        let head = child("Advance main");
+        let message = "作業結果を保存する\n\nResult details\n\nToryo-Job: job-fixture";
+        let result = child(message);
+        let merged = merge(root, &head, &result, message, &root.join("merge.log"))
+            .unwrap()
+            .unwrap();
+        let output = checked(git::command(root).args(["show", "-s", "--format=%B", &merged.0])).unwrap();
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), message);
+    }
 
     #[test]
     fn result_bundle_round_trips_from_a_canonical_job_directory() {
