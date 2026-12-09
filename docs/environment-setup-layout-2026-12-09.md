@@ -38,7 +38,7 @@ Windows host と Windows client-only は、ユーザー単位の root を `%LOCA
 | `update-install\installation.lock`、`update-install\journal\`、`update-install\staging\` | updater が必要時に作成する排他・復旧・検証用領域。 |
 | `logs\` | setup／updater／client の診断ログ。setup がディレクトリを用意し、EXE がログファイルを作る。資格情報は記録しない。 |
 | `client\config\`、`client\state\` | client 設定と client 固有の状態・キャッシュ。初回起動時に必要なものを作る。秘密の資格情報は利用者単位の Windows の保護機構で管理する。 |
-| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` | ユーザー単位の起動ショートカットの登録先。検証済み current の `fuzukue-client.exe` を直接指す。更新時は updater が既知の登録を安全に切り替える。ファイル名は未決。 |
+| `%APPDATA%\Microsoft\Windows\Start Menu\Programs\` | ユーザー単位の起動ショートカットの登録先。表示名は `Fuzukue`、ファイル名は `Fuzukue.lnk`。検証済み current の `fuzukue-client.exe` を直接指す。更新時は updater が既知の登録を安全に切り替える。 |
 | Task Scheduler／Startup | 標準構成では登録しない。 |
 
 HNO3 の既存 publisher が管理する Windows 共有 feed の移行先は「既存稼働環境の移行」で定める。remote client の配送経路は後述する。インストール済み EXE は署名済み channel manifest、release manifest、artifact を読み取り専用で扱う。
@@ -143,10 +143,11 @@ origin/main の `43af2eea` を対象に、`Fuzukue-SelfUpdate` と `fuzukue-self
 - Windows host と Windows client-only は `%LOCALAPPDATA%\Fuzukue` に統一する。更新状態・版スロット、ログ、client 設定・状態を子ディレクトリで分け、起動はユーザー単位の Start Menu から EXE を直接指す。
 - 通常の新規導入では、更新公開鍵の fingerprint を目視で照合する。
 - 知人の Ubuntu 向けに remote 接続専用の Linux client パッケージを用意する。利用者単位の起動経路を設け、自動起動は登録しない。
+- Windows のユーザー単位の Start Menu ショートカットは、表示名を `Fuzukue`、`.lnk` ファイル名を `Fuzukue.lnk` とする。
 - 一回限りの setup に、稼働環境の Windows／WSL の旧 root、固定 feed の参照・publish 経路、旧 PowerShell ショートカットの移行を含める。
 
 ## 未決事項
 
 1. **Fingerprint の照合経路。** 通常導入で比較元をどの既知端末・配布経路から取得するか、表示形式と公開鍵ファイルの最終パスを決める。
 2. **Linux client の資格情報保存先。** 対象 Ubuntu の環境を確認して、キーリングまたは利用者専用ファイルなどの保存方式を決める。
-3. **Windows の新ショートカット名。** Start Menu の表示名と `.lnk` ファイル名を決める。
+
