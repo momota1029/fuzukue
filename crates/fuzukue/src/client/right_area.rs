@@ -146,7 +146,7 @@ impl Client {
 
     pub(super) fn right_area_content(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let area = self.right_area?;
@@ -155,7 +155,7 @@ impl Client {
             (theme.border, theme.background)
         };
         let panel = match area {
-            RightArea::Progress => self.render_work_pane(cx).into_any_element(),
+            RightArea::Progress => self.render_work_pane(window, cx).into_any_element(),
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
             RightArea::History => self.history_panel(cx),
             RightArea::References => self.references_panel(cx).into_any_element(),
@@ -267,7 +267,7 @@ impl Client {
 
     pub(super) fn minor_notice(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let current = [

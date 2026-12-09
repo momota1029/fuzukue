@@ -43,6 +43,7 @@ mod remote_enrollment;
 #[cfg(windows)]
 mod enrollment_commands;
 mod work_pane;
+mod working_status;
 mod right_area;
 mod history;
 mod history_pages;
@@ -113,6 +114,7 @@ struct Post {
     text: String,
     attachment_ids: Vec<String>,
     sending: bool,
+    started: std::time::Instant,
 }
 
 struct Client {
@@ -154,6 +156,8 @@ struct Client {
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
+    work_clock: Option<working_status::ServerClock>,
+    work_groups: std::rc::Rc<work_pane::WorkGroups>,
     right_area: Option<RightArea>,
     history: history::History,
     notice: Option<(String, std::time::Instant)>,
@@ -233,6 +237,8 @@ impl Client {
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
+            work_clock: None,
+            work_groups: Default::default(),
             right_area: None,
             history: history::History::new(cx.weak_entity()),
             notice: None,
@@ -323,7 +329,7 @@ impl Client {
         self.reset_history_pages();
         self.watch = None;
         self.work_watch = None;
-        self.open_work = serde_json::Value::Null;
+        self.set_open_work(serde_json::Value::Null);
         if matches!(self.right_area, Some(RightArea::Inbox | RightArea::ChatSettings)) {
             self.right_area = None;
         }
@@ -370,7 +376,7 @@ impl Client {
         self.scroll.reset(0);
         self.scroll.set_follow_mode(FollowMode::Tail);
         let address = self.address;
-        self.open_work = serde_json::Value::Null;
+        self.set_open_work(serde_json::Value::Null);
         match self.right_area {
             Some(RightArea::Inbox) => self.refresh_inbox(&id, cx),
             Some(RightArea::Progress) => self.right_area = None,
@@ -394,7 +400,7 @@ impl Client {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
                                 view.update_in(cx, |this, _, cx| {
-                                    this.open_work = work;
+                                    this.set_open_work(work);
                                     cx.notify();
                                 })?;
                             }
@@ -728,6 +734,7 @@ impl Client {
             text: text.clone(),
             attachment_ids: attachment_ids.clone(),
             sending: true,
+            started: std::time::Instant::now(),
         });
         draft.error = None;
         let address = self.address;
@@ -1112,28 +1119,47 @@ impl Client {
             .into_any_element()
     }
 
-    fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn conversation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let send_tint = theme.button_primary.opacity(0.22);
         let background = theme.background;
         let muted = theme.muted_foreground;
         let border = theme.border;
         let sending = self.selected.as_ref().and_then(|id| self.drafts.get(id))
-            .and_then(|draft| draft.post.as_ref()).is_some_and(|post| post.sending);
+            .and_then(|draft| draft.post.as_ref()).filter(|post| post.sending);
+        let thinking = if self.stream_error.is_some() {
+            None
+        } else if let Some(transcript) = self.transcript.as_ref().filter(|t| t.pending.is_none()) {
+            if let Some((cursor, started)) = transcript.thinking_since() {
+                let snapshot = &self.open_work["desk"];
+                let server_start = (snapshot["cursor"].as_u64() == Some(cursor))
+                    .then(|| self.server_start(&snapshot["started_at_ms"]))
+                    .flatten();
+                Some(server_start.unwrap_or(working_status::Start::Local(started)))
+            } else {
+                sending.map(|post| working_status::Start::Local(post.started))
+            }
+        } else {
+            None
+        };
         let status = if self.stream_error.is_some() {
             Some("Reconnecting")
+        } else if self.transcript.as_ref().is_some_and(|t| t.pending.is_some()) {
+            Some(self.locale.text("fuzukue-client-waiting-for-response"))
+        } else if self.transcript.is_none() && self.selected.is_some() {
+            Some("Loading history")
         } else {
-            match &self.transcript {
-                Some(transcript) if transcript.pending.is_some() => {
-                    Some(self.locale.text("fuzukue-client-waiting-for-response"))
-                }
-                Some(transcript) if transcript.active || sending => {
-                    Some(self.locale.text("fuzukue-client-working"))
-                }
-                None if self.selected.is_some() => Some("Loading history"),
-                _ => None,
-            }
+            None
         };
+        let status = thinking.map(|start| {
+            use working_status::{Dots, Elapsed, ElapsedKind, Pulse};
+            h_flex()
+                .child(self.locale.text("fuzukue-client-thinking"))
+                .child(Pulse::new("desk-thinking", Dots::Thinking, window, cx))
+                .child(div().ml(sizes::STATUS_GAP)
+                    .child(Elapsed::new("desk-thinking", self.locale, Some(start), ElapsedKind::Thinking, window, cx)))
+                .into_any_element()
+        }).or_else(|| status.map(|text| div().child(text).into_any_element()));
 
         let transcript = div()
             .id("history")
@@ -1329,7 +1355,7 @@ impl Render for Client {
                 .children(self.document_command(&viewer, cx))
                 .into_any_element(),
             Some(Err(message)) => div().p_4().child(message).into_any_element(),
-            None => self.conversation(cx).into_any_element(),
+            None => self.conversation(window, cx).into_any_element(),
         });
         let minor_notice = self.minor_notice(window, cx);
         let right_area = self.right_area_content(window, cx);

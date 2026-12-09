@@ -22,7 +22,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21;
 
 pub struct Store(Mutex<Connection>);
 
@@ -325,6 +325,22 @@ impl Store {
                      ALTER TABLE threads ADD COLUMN title_attempted INTEGER NOT NULL DEFAULT 0;",
                 )?;
             }
+            for (table, column) in [
+                ("turns", "started_at_ms"),
+                ("worker_prompts", "opened_at_ms"),
+                ("worker_jobs", "completed_duration_ms"),
+            ] {
+                if !tx.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)"),
+                    [column], |row| row.get::<_, bool>(0),
+                )? {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER;"))?;
+                }
+            }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS timed_worker_completions ON worker_jobs(thread_id)
+                 WHERE outcome = 'completed' AND completed_duration_ms IS NOT NULL;",
+            )?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;
@@ -1176,9 +1192,9 @@ fn create_turn(
 
 fn record_turn(tx: &Transaction<'_>, id: &str, cursor: i64, request: &str, text: &str) -> Result<()> {
     tx.execute(
-        "INSERT INTO turns(thread_id, cursor, request_id, text, permission_mode)
-         SELECT id, ?2, ?3, ?4, permission_mode FROM threads WHERE id = ?1",
-        params![id, cursor, request, text],
+        "INSERT INTO turns(thread_id, cursor, request_id, text, permission_mode, started_at_ms)
+         SELECT id, ?2, ?3, ?4, permission_mode, ?5 FROM threads WHERE id = ?1",
+        params![id, cursor, request, text, crate::jobs::overview::now_ms()],
     )?;
     Ok(())
 }

@@ -1365,7 +1365,9 @@ impl Server {
             changed.borrow_and_update();
             let work = self.store.open_work(id)?;
             if previous.as_ref() != Some(&work) {
-                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: work.clone() }).await?;
+                let mut snapshot = work.clone();
+                snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
+                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: snapshot }).await?;
                 previous = Some(work);
             }
             tokio::select! {

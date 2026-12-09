@@ -2,13 +2,35 @@ use fuzukue_server_protocol::WorkActivity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) struct Overview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at_ms: Option<i64>,
     plan: Option<(u64, u64)>,
     active: Vec<(String, WorkActivity)>,
 }
 
 impl Overview {
+    pub(super) fn observe_state(&mut self, state: &Value) {
+        match state.as_str() {
+            Some("Queued") if self.started_at_ms.is_none() => self.queued = Some(true),
+            Some("Running") => {
+                self.queued = Some(false);
+                self.started_at_ms.get_or_insert_with(now_ms);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn update(&mut self, event: &Value) {
         let details = &event["details"];
         let item = &details["item"];

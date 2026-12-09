@@ -22,7 +22,7 @@ use toryo_core::AgentOutcome;
 
 mod document_edits;
 mod native;
-mod overview;
+pub(crate) mod overview;
 pub(crate) mod tools;
 mod transfer;
 use native::NativePrompt;
@@ -280,6 +280,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
         if receipt.is_null() {
             return complete(server, job, "cancelled", "", None, None, None);
         }
+        remote.overview.observe_state(&json!("Queued"));
         remote.job = Some(text_field(&receipt["accepted"], "id")?.to_owned());
         save(
             server,
@@ -624,9 +625,14 @@ async fn follow(
                     status = &mut status_read => {
                         // The final result includes the full journal if a live status read fails.
                         if let Ok(status) = status {
+                            let previous_overview = remote.overview.clone();
+                            remote.overview.observe_state(&status["job"]["state"]);
                             let events = report_events(remote, &job.id, &status["worker_reports"], false)?;
-                            if !events.is_empty() {
+                            if !events.is_empty() || remote.overview != previous_overview {
                                 save(server, job, remote, &events)?;
+                                if events.is_empty() {
+                                    server.announce_changes();
+                                }
                             }
                         }
                         status_read.set(poll_reports(Duration::from_secs(2)));
@@ -731,6 +737,9 @@ fn project_progress(remote: &mut Remote, job: &str, cursor: u64, event: &Value) 
         return Ok(None);
     }
     ensure!(cursor - 1 == after, "Toryo progress cursor is not contiguous");
+    if event["type"] == "state" {
+        remote.overview.observe_state(&event["state"]);
+    }
     let events = project_event(remote, job, event)?;
     if event["type"] == "state" && event["state"] == "Running" { remote.started = true; }
     remote.after = Some(cursor);

@@ -374,8 +374,8 @@ impl Store {
                         };
                         let kind_text = prompt_kind_text(kind);
                         tx.execute(
-                            "INSERT INTO worker_prompts(id, job_id, kind, text) VALUES (?1, ?2, ?3, ?4)",
-                            params![prompt_id, job.id, kind_text, text],
+                            "INSERT INTO worker_prompts(id, job_id, kind, text, opened_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![prompt_id, job.id, kind_text, text, crate::jobs::overview::now_ms()],
                         )?;
                         append(tx, &job.thread_id, event)?;
 
@@ -428,10 +428,13 @@ impl Store {
                 .transpose()?;
             let reported_outcome = remote.as_ref()
                 .and_then(|checkpoint| checkpoint["reported_outcome"].as_str());
+            let completed_duration_ms = remote.as_ref()
+                .and_then(|remote| remote["overview"]["started_at_ms"].as_i64())
+                .map(|started| crate::jobs::overview::now_ms().saturating_sub(started).max(0));
             let Some(user_cancelled) = tx.query_row(
-                "UPDATE worker_jobs SET outcome = ?2, remote = NULL
+                "UPDATE worker_jobs SET outcome = ?2, remote = NULL, completed_duration_ms = ?3
                  WHERE id = ?1 AND outcome IS NULL RETURNING cancelled",
-                params![job.id, status],
+                params![job.id, status, completed_duration_ms],
                 |row| row.get::<_, bool>(0),
             ).optional()? else {
                 return Ok(false);

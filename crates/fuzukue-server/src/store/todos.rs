@@ -1,7 +1,7 @@
 //! Persistent, thread-scoped work items.
 use super::Store;
 use anyhow::{ensure, Result};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -158,6 +158,12 @@ impl Store {
                 SELECT id FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
                 UNION
                 SELECT link.job_id FROM visible_todos todo JOIN todo_worker_jobs link ON link.todo_id = todo.id
+                UNION
+                SELECT id FROM (
+                    SELECT id FROM worker_jobs WHERE thread_id = ?1
+                      AND outcome = 'completed' AND completed_duration_ms IS NOT NULL
+                    ORDER BY rowid DESC LIMIT 50
+                )
              )
              SELECT job.id, json_extract(job.spec, '$.instruction'),
                     CASE WHEN job.outcome IS NOT NULL THEN job.outcome
@@ -166,7 +172,8 @@ impl Store {
                          WHEN EXISTS (SELECT 1 FROM worker_prompts prompt
                                       WHERE prompt.job_id = job.id AND NOT prompt.closed
                                       AND prompt.kind = 'approval') THEN 'approval'
-                         WHEN json_extract(job.remote, '$.started') = 1 THEN 'running'
+                         WHEN json_extract(job.remote, '$.started') = 1
+                              OR json_extract(job.remote, '$.overview.queued') = 0 THEN 'running'
                          ELSE 'queued' END,
                     job.workspace,
                     (SELECT json_group_array(todo_id) FROM (
@@ -191,7 +198,11 @@ impl Store {
                         ORDER BY event.cursor LIMIT 1
                     ), json_extract(job.spec, '$.model')),
                     json_extract(job.remote, '$.overview.plan'),
-                    json_extract(job.remote, '$.overview.active[#-1][1]')
+                    json_extract(job.remote, '$.overview.active[#-1][1]'),
+                    json_extract(job.remote, '$.overview.started_at_ms'),
+                    (SELECT min(prompt.opened_at_ms) FROM worker_prompts prompt
+                     WHERE prompt.job_id = job.id AND NOT prompt.closed AND prompt.kind = 'approval'),
+                    job.completed_duration_ms
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              ORDER BY job.rowid",
@@ -218,9 +229,19 @@ impl Store {
                     }
                 }
             }
+            for (column, field) in [(9, "started_at_ms"), (10, "approval_since_ms"), (11, "completed_duration_ms")] {
+                if let Some(value) = r.get::<_, Option<i64>>(column)? {
+                    job[field] = value.into();
+                }
+            }
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows}))
+        let desk = conn.query_row(
+            "SELECT cursor, started_at_ms FROM turns WHERE thread_id = ?1 AND finished = 0",
+            [thread],
+            |row| Ok(serde_json::json!({"cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?})),
+        ).optional()?;
+        Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk}))
     }
 
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
@@ -390,15 +411,29 @@ mod tests {
         db.checkpoint_worker(&job, Some(r#"{"job":"remote","started":true}"#), &[])?;
         assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "running");
         assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "running");
-        db.checkpoint_worker(&job, None, &[fuzukue_server_protocol::EventBody::WorkerPrompt {
+        db.checkpoint_worker(&job, Some(r#"{"job":"remote","overview":{"queued":true}}"#), &[])?;
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "queued");
+        let started = crate::jobs::overview::now_ms() - 65_000;
+        let remote = serde_json::json!({"job":"remote","overview":{"queued":false,"started_at_ms":started}}).to_string();
+        db.checkpoint_worker(&job, Some(&remote), &[])?;
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][0]["state"], "running");
+        assert_eq!(work["jobs"][0]["started_at_ms"], started);
+        assert!(work["desk"]["started_at_ms"].is_i64());
+        db.checkpoint_worker(&job, Some(&remote), &[fuzukue_server_protocol::EventBody::WorkerPrompt {
             job_id, prompt_id: "approval".into(), kind: fuzukue_server_protocol::PromptKind::Approval,
             text: "Approve work".into(), approval_choices: None,
         }])?;
-        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "approval");
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][0]["state"], "approval");
+        assert!(work["jobs"][0]["approval_since_ms"].as_i64().unwrap() >= started);
         assert_eq!(db.todo_list(&thread, false)?[1].state, "doing");
         db.finish_worker(&job, "completed", "", None, None, None)?;
         assert_eq!(db.todo_list(&thread, false)?[1].state, "todo");
-        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "completed");
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][0]["state"], "completed");
+        assert!(work["jobs"][0]["completed_duration_ms"].as_i64().unwrap() >= 65_000);
+        assert!(work["jobs"][0]["approval_since_ms"].is_null());
         Ok(())
     }
 

@@ -37,6 +37,7 @@ pub(crate) struct Transcript {
     pub(super) changed_row: Option<usize>,
     pub(crate) cursor: u64,
     pub(crate) active: bool,
+    turn_started: Option<(u64, std::time::Instant)>,
     pub(crate) pending: Option<Pending>,
     pub(crate) permission_mode: fuzukue_server_protocol::PermissionMode,
     pub(crate) progress: Option<String>,
@@ -68,6 +69,14 @@ impl Transcript {
         transcript
     }
 
+    pub(super) fn thinking_since(&self) -> Option<(u64, std::time::Instant)> {
+        if self.active && self.reply.is_none() {
+            self.turn_started
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn apply(&mut self, event: Event) {
         self.changed_row = None;
         if event.cursor <= self.cursor {
@@ -77,6 +86,7 @@ impl Transcript {
         match event.body {
             EventBody::UserMessage { text, attachments, client_request_id, regenerates } => {
                 self.active = true;
+                self.turn_started = Some((self.cursor, std::time::Instant::now()));
                 self.regenerate_current_turn = !["worker:", "external:", "scheduled:"].iter()
                     .any(|prefix| client_request_id.starts_with(prefix));
                 let previous_reply = self.regeneratable_reply.take();
@@ -236,6 +246,7 @@ impl Transcript {
             }
             EventBody::WorkerEvent { status, text, .. } => {
                 self.active = true;
+                self.turn_started = Some((self.cursor, std::time::Instant::now()));
                 self.regeneratable_reply = None;
                 self.regenerate_current_turn = false;
                 self.reply = None;

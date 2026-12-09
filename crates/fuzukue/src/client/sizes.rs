@@ -50,3 +50,9 @@ pub(super) fn dialog_title(title: &'static str, close: &'static str) -> impl gpu
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         )
 }
+
+pub(super) const STATUS_DOT_SIZE: Pixels = px(6.);
+pub(super) const STATUS_GAP: Pixels = px(4.);
+pub(super) const STATUS_PULSE_PERIOD: std::time::Duration = std::time::Duration::from_millis(1350);
+pub(super) const STATUS_PULSE_FRAME: std::time::Duration = std::time::Duration::from_millis(40);
+pub(super) const THINKING_ELAPSED_DELAY: u64 = 4;

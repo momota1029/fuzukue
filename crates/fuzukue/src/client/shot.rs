@@ -279,13 +279,19 @@ impl Runner {
         .await?;
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
-            view.open_work = serde_json::json!({
+            let now = 10_000_000;
+            view.set_open_work(serde_json::json!({
+                "server_now_ms":now,
                 "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
                          {"id":2,"text":"ログの確認","state":"doing"}],
                 "jobs":[{"id":"job-fixture","text":"ログを調べる","state":"running","workspace":"fixture","todo_ids":[2],
-                         "plan_progress":[1,3],"activity":{"kind":"edit","file":"jobs.rs"}},
-                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft","workspace":"fixture"}]
-            });
+                         "started_at_ms":now - 720_000,"plan_progress":[1,3],"activity":{"kind":"edit","file":"jobs.rs"}},
+                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft","workspace":"fixture"},
+                        {"id":"job-queued","text":"次の実行枠を待つ","state":"queued"},
+                        {"id":"job-running","text":"レポートを作成する","state":"running","started_at_ms":now - 3_900_000},
+                        {"id":"job-approval","text":"検証を実行する","state":"approval","approval_since_ms":now - 300_000},
+                        {"id":"job-completed","text":"参照先を確認する","state":"completed","open":false,"completed_duration_ms":720_000}]
+            }));
             cx.notify();
         })?;
         ensure!(self.update(cx, |view, _, _| view.right_area.is_none())?, "Work must be closed by default");
@@ -318,7 +324,7 @@ impl Runner {
         self.click(cx, "work-toggle")?;
         let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
         self.update(cx, |view, _, cx| {
-            view.open_work = serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>()});
+            view.set_open_work(serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>() }));
             cx.notify();
         })?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -348,8 +354,10 @@ impl Runner {
         })?;
         self.capture(cx, "fuzukue-client-work-large-scrolled.png")?;
         self.update(cx, |view, _, cx| {
-            let jobs = view.open_work["jobs"].as_array_mut().unwrap();
+            let mut work = std::mem::take(&mut view.open_work);
+            let jobs = work["jobs"].as_array_mut().unwrap();
             jobs.extend((5000..5003).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})));
+            view.set_open_work(work);
             view.work_overview.scroll_to_end();
             cx.notify();
         })?;
@@ -371,7 +379,7 @@ impl Runner {
             ensure!(window.shot_element_bounds("work-item-5002").is_none(), "newest page must be unmounted");
             Ok::<_, anyhow::Error>(())
         })??;
-        self.update(cx, |view, _, cx| { view.open_work = saved_work; view.work_items_page = 0; cx.notify(); })?;
+        self.update(cx, |view, _, cx| { view.set_open_work(saved_work); view.work_items_page = 0; cx.notify(); })?;
         let wide = self.update(cx, |_, window, _| window.viewport_size())?;
         self.update(cx, |_, window, _| window.resize(gpui_kit::size(gpui_kit::px(760.), gpui_kit::px(690.))))?;
         let resize_started = Instant::now();
@@ -385,7 +393,7 @@ impl Runner {
         self.update(cx, |_, window, _| window.resize(wide))?;
         self.history_baseline(cx).await?;
         self.update(cx, |view, _, cx| {
-            view.open_work = serde_json::Value::Null;
+            view.set_open_work(serde_json::Value::Null);
             view.locale = std::env::var("FUZUKUE_HARNESS_LANG")
                 .ok()
                 .and_then(|tag| fuzukue_i18n::Locale::supported(&tag))
@@ -755,10 +763,10 @@ impl Runner {
         self.capture(cx, "fuzukue-client-job-running.png")?;
         self.update(cx, |view, _, cx| {
             use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
-            view.open_work = serde_json::json!({
+            view.set_open_work(serde_json::json!({
                 "todos": [{"id":1,"text":"Review notes","state":"doing"}],
                 "jobs": [{"id":"job-a7b1c83d","text":"Review the example\nCheck the references.","state":"running","workspace":"fixture","model":"fixture-model","todo_ids":[1]}]
-            });
+            }));
             let transcript = view.transcript.as_mut().unwrap();
             let report = WorkerReport::Activity { job_id: "job-a7b1c83d".into(), tool: Some("Shell".into()),
                 tool_id: Some("fixture-tool".into()), completed: None, total_steps: None, completed_steps: None };

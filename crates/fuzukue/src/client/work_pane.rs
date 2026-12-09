@@ -1,4 +1,5 @@
-use crate::sizes::touch_button;
+use crate::sizes::{STATUS_GAP, touch_button};
+use std::time::Duration;
 
 use fuzukue_i18n::{FluentArgs, Locale};
 use fuzukue_server_protocol::WorkActivity;
@@ -10,10 +11,14 @@ use gpui_kit::{
     },
     div, list,
     prelude::*,
-    px, relative, Context, Div, Stateful,
+    px, relative, AnyElement, Context, Div, Stateful, Window,
 };
 
-use super::{progress_data::JobProgress, Client, RightArea};
+use super::{
+    progress_data::JobProgress,
+    working_status::{Dots, Elapsed, ElapsedKind, Pulse, ServerClock, Start},
+    Client, RightArea,
+};
 
 const WORK_PAGE_SIZE: usize = 50;
 
@@ -65,14 +70,16 @@ fn is_active_job(job: &serde_json::Value) -> bool {
     )
 }
 
-fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> (Vec<Vec<usize>>, Vec<usize>) {
+pub(super) type WorkGroups = (Vec<Vec<usize>>, Vec<usize>);
+
+fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> WorkGroups {
     let by_id: std::collections::HashMap<_, _> = todos.iter().enumerate()
         .filter_map(|(index, todo)| Some((todo["id"].as_i64()?, index)))
         .collect();
     let mut linked = vec![Vec::new(); todos.len()];
     let mut standalone = Vec::new();
     for (index, job) in jobs.iter().enumerate() {
-        if !is_active_job(job) {
+        if !is_active_job(job) && !(job["state"] == "completed" && job["completed_duration_ms"].is_i64()) {
             continue;
         }
         let mut has_parent = false;
@@ -99,6 +106,12 @@ pub(super) enum WorkSelection {
 }
 
 impl Client {
+    pub(super) fn set_open_work(&mut self, work: serde_json::Value) {
+        self.work_clock = work["server_now_ms"].as_i64().map(ServerClock::sample);
+        self.open_work = work;
+        self.work_groups = group_jobs(self.work_todos(), self.work_jobs()).into();
+    }
+
     pub(super) fn show_work(&mut self, selection: Option<WorkSelection>, cx: &mut Context<Self>) {
         self.work_selection = selection;
         self.select_right_area(Some(RightArea::Progress), cx);
@@ -112,13 +125,13 @@ impl Client {
         }))
     }
 
-    pub(super) fn render_work_pane(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
+    pub(super) fn render_work_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (background, border) = (cx.theme().background, cx.theme().border);
         let header = h_flex()
             .p_2()
             .gap_2()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(border)
             .when(self.work_selection.is_some(), |header| {
                 header.child(
                     touch_button("work-back")
@@ -165,9 +178,9 @@ impl Client {
                 }))
                 .children(ids.iter().map(|id| {
                     let progress = self.job_progress(id);
-                    let model = self.work_jobs().iter()
-                        .find(|job| job["id"].as_str() == Some(id.as_str()))
-                        .and_then(|job| job["model"].as_str())
+                    let job = self.work_jobs().iter()
+                        .find(|job| job["id"].as_str() == Some(id.as_str()));
+                    let model = job.and_then(|job| job["model"].as_str())
                         .or_else(|| progress.and_then(|p| p.model.as_deref()));
                     v_flex()
                         .gap_2()
@@ -178,6 +191,9 @@ impl Client {
                             progress,
                             cx,
                         ))
+                        .children(job.and_then(|job| self.work_status(
+                            job, format!("work-detail-status-{id}"), false, window, cx,
+                        )))
                         .children(progress.map(|progress| self.job_detail(progress)))
                 })),
             Some(WorkSelection::Desk) => {
@@ -189,41 +205,42 @@ impl Client {
                     .and_then(|thread| self.results.get(&(thread.clone(), id.clone())))
                     .map(|result| div().id("work-result").text_sm().child(result.clone())),
             ),
-            None => return v_flex().id("work-pane").size_full().min_h_0().bg(theme.background)
+            None => return v_flex().id("work-pane").size_full().min_h_0().bg(background)
                 .child(header).child(self.render_work_overview(cx)),
         };
         v_flex()
             .id("work-pane")
             .size_full()
             .min_h_0()
-            .bg(theme.background)
+            .bg(background)
             .child(header)
             .child(body)
     }
 
     fn render_work_overview(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let (linked, standalone) = group_jobs(self.work_todos(), self.work_jobs());
-        let (range, page) = page_range(standalone.len(), self.work_items_page);
-        let todo_count = linked.len();
+        let groups = self.work_groups.clone();
+        let (range, page) = page_range(groups.1.len(), self.work_items_page);
+        let todo_count = groups.0.len();
         let count = todo_count + range.len() + 2;
         if self.work_overview.item_count() != count {
             self.work_overview.reset(count);
         }
         let surface = list(
             self.work_overview.clone(),
-            cx.processor(move |this, row: usize, _, cx| {
+            cx.processor(move |this, row: usize, window, cx| {
+                let (linked, standalone) = groups.as_ref();
                 let element = if row == 0 {
                     this.work_overview_header(cx)
                 } else if row == count - 1 {
                     this.work_overview_footer(range.clone(), page, cx)
                 } else if row <= todo_count {
-                    div().child(this.work_todo_card(row - 1, &linked[row - 1], cx))
+                    div().child(this.work_todo_card(row - 1, &linked[row - 1], window, cx))
                 } else {
                     div()
                         .w_full()
                         .px_3()
                         .pt_2()
-                        .child(this.work_job_card(standalone[range.start + row - todo_count - 1], cx))
+                        .child(this.work_job_card(standalone[range.start + row - todo_count - 1], window, cx))
                 };
                 element.into_any_element()
             }),
@@ -252,20 +269,15 @@ impl Client {
         self.open_work["todos"].as_array().map(Vec::as_slice).unwrap_or(&[])
     }
 
-    fn work_todo_card(&self, index: usize, linked: &[usize], cx: &Context<Self>) -> Stateful<Div> {
+    fn work_todo_card(&self, index: usize, linked: &[usize], window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let todo = &self.work_todos()[index];
-        let label = if todo["state"] == "doing" {
-            "fuzukue-client-doing"
-        } else {
-            "fuzukue-client-todo"
-        };
         let title = todo["text"].as_str().unwrap_or("");
         let spec = todo["spec"].as_str().filter(|spec| !spec.trim().is_empty()).unwrap_or(title);
         v_flex()
             .id(format!("todo-card-{index}"))
             .px_3()
             .pt_2()
-            .child(self.work_item(title, Some(spec), label, linked, format!("todo-detail-{index}"), cx))
+            .child(self.work_item(title, Some(spec), linked, format!("todo-detail-{index}"), window, cx))
     }
 
     fn work_overview_header(&self, cx: &Context<Self>) -> Div {
@@ -315,30 +327,71 @@ impl Client {
         )
     }
 
-    fn work_job_card(&self, index: usize, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn server_start(&self, timestamp: &serde_json::Value) -> Option<Start> {
+        Some(Start::Server { clock: self.work_clock?, timestamp: timestamp.as_i64()? })
+    }
+
+    fn work_status(
+        &self, job: &serde_json::Value, key: String, determinate: bool,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let (danger, muted, primary) = (theme.danger, theme.muted_foreground, theme.primary);
+        let row = h_flex().flex_none().gap(STATUS_GAP).text_xs().text_color(muted);
+        let pending = job["state"] == "approval"
+            || job["id"].as_str().and_then(|id| self.job_progress(id))
+                .is_some_and(|progress| !progress.pending.is_empty());
+        let row = if pending && job["open"] != false {
+            let start = self.server_start(&job["approval_since_ms"]);
+            let row = row.text_color(danger).font_weight(gpui_kit::FontWeight::SEMIBOLD);
+            if start.is_some() {
+                row.child(Elapsed::new(key, self.locale, start, ElapsedKind::Approval, window, cx))
+            } else {
+                row.child(self.locale.text("fuzukue-client-approval-needed"))
+            }
+        } else {
+            match job["state"].as_str()? {
+                "queued" => row.child(self.locale.text("fuzukue-client-work-queued")),
+                "cancelling" => row.child(self.locale.text("fuzukue-client-job-cancelling")),
+                "running" => {
+                    let start = self.server_start(&job["started_at_ms"]);
+                    row.when(!determinate, |row| row.child(Pulse::new(key.clone(), Dots::Work(primary), window, cx)))
+                        .children(start.map(|start| Elapsed::new(
+                            key, self.locale, Some(start), ElapsedKind::Working, window, cx,
+                        )))
+                }
+                "completed" => {
+                    let duration = Duration::from_millis(job["completed_duration_ms"].as_u64()?);
+                    row.child(Elapsed::new(key, self.locale, None, ElapsedKind::Completed(duration), window, cx))
+                }
+                _ => return None,
+            }
+        };
+        Some(row.into_any_element())
+    }
+
+    fn work_job_card(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let job = &self.work_jobs()[index];
         let title = job["text"].as_str().unwrap_or("").trim().lines().next().unwrap_or("");
-        let label = match job["state"].as_str() {
-            Some("queued") => "fuzukue-client-delegation-queued",
-            Some("cancelling") => "fuzukue-client-job-cancelling",
-            _ => "fuzukue-client-doing",
-        };
-        self.work_item(title, None, label, &[index], format!("job-detail-{index}"), cx).id(format!("work-item-{index}"))
+        self.work_item(title, None, &[index], format!("job-detail-{index}"), window, cx)
+            .id(format!("work-item-{index}"))
     }
 
     fn work_item(
         &self,
         title: &str,
         todo_spec: Option<&str>,
-        label: &str,
         jobs: &[usize],
         button: String,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
+        let (danger, border, muted, primary) = (theme.danger, theme.border, theme.muted_foreground, theme.primary);
         let mut ids = Vec::new();
         let mut models = Vec::new();
         let mut pending = false;
+        let mut running = false;
         let mut activity = None;
         let mut done = 0_u128;
         let mut total = 0_u128;
@@ -348,12 +401,16 @@ impl Client {
                 done += u128::from(job_done);
                 total += u128::from(job_total);
             }
-            if activity.is_none() {
-                activity = serde_json::from_value::<WorkActivity>(job["activity"].clone()).ok();
+            if job["state"] == "running" {
+                running = true;
+                if activity.is_none() {
+                    activity = serde_json::from_value::<WorkActivity>(job["activity"].clone()).ok();
+                }
             }
             let id = job["id"].as_str();
             let progress = id.and_then(|id| self.job_progress(id));
-            pending |= job["state"] == "approval" || progress.is_some_and(|p| !p.pending.is_empty());
+            pending |= job["open"] != false
+                && (job["state"] == "approval" || progress.is_some_and(|p| !p.pending.is_empty()));
             if let Some(id) = id {
                 ids.push(id.to_owned());
             }
@@ -363,7 +420,6 @@ impl Client {
                 }
             }
         }
-        let label = if pending { "fuzukue-client-approval-needed" } else { label };
         let has_jobs = !ids.is_empty();
         let selection = WorkSelection::Jobs { ids, todo_spec: todo_spec.map(str::to_owned) };
         h_flex()
@@ -375,36 +431,34 @@ impl Client {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(if pending { theme.danger } else { theme.border })
-            .child(
-                div().flex_none().rounded_full().bg(theme.secondary).px_2().py_0p5()
-                    .text_xs().text_color(if pending { theme.danger } else { theme.muted_foreground })
-                    .child(self.locale.text(label)),
-            )
+            .border_color(if pending { danger } else { border })
             .child(
                 v_flex().flex_1().min_w_0()
                     .child(div().whitespace_normal().text_sm().line_height(relative(1.5)).child(title.to_owned()))
+                    .children(jobs.iter().filter_map(|&index| self.work_status(
+                        &self.work_jobs()[index], format!("{button}-status-{index}"), total > 0, window, cx,
+                    )))
                     .when(!models.is_empty(), |text| {
-                        text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
+                        text.child(div().truncate().text_xs().text_color(muted)
                             .child(models.join(" · ")))
                     })
                     .when(total > 0, |text| {
                         text.child(
-                            h_flex().gap_2().text_xs().text_color(theme.muted_foreground)
+                            h_flex().gap_2().text_xs().text_color(muted)
                                 .child(
-                                    div().flex_1().h(px(3.)).rounded_full().bg(theme.border)
-                                        .child(div().h_full().rounded_full().bg(theme.primary)
+                                    div().flex_1().h(px(3.)).rounded_full().bg(border)
+                                        .child(div().h_full().rounded_full().bg(primary)
                                             .w(relative(done as f32 / total as f32))),
                                 )
                                 .child(format!("{done}/{total}")),
                         )
                     })
-                    .when(!jobs.is_empty(), |text| {
+                    .when(running, |text| {
                         let label = activity.map_or_else(
                             || self.locale.text("fuzukue-client-activity-waiting").to_owned(),
                             |activity| activity_label(self.locale, activity),
                         );
-                        text.child(div().truncate().text_xs().text_color(theme.muted_foreground)
+                        text.child(div().truncate().text_xs().text_color(muted)
                             .child(label))
                     }),
             )
