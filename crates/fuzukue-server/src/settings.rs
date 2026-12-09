@@ -4,6 +4,7 @@ use fuzukue_server_protocol::{
     server_home::{default_home, DEFAULT_PORT, USER_HOME_VAR},
     ChatDefaults, DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD, DevelopmentEnvironment,
     EnvironmentConnection, PermissionMode, RunningWorkLanguage,
+    TORYO_SLOTS_PER_WORKSPACE_RANGE, default_toryo_slots_per_workspace,
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -35,6 +36,10 @@ pub struct Settings {
     pub recurring: Vec<Recurring>,
     #[serde(default = "default_active_jobs")]
     max_active_jobs_per_thread: u32,
+    #[serde(default = "default_toryo_slots_per_workspace")]
+    toryo_slots_per_workspace: u32,
+    #[serde(skip)]
+    pub(crate) workspace_slots_changed: tokio::sync::Notify,
     #[serde(default)]
     default_permission_mode: PermissionMode,
     #[serde(skip)]
@@ -185,6 +190,10 @@ impl Settings {
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
         .context("Invalid fuzukue-server configuration")?;
+        ensure!(
+            TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&settings.toryo_slots_per_workspace),
+            "toryo_slots_per_workspace must be between 1 and 8"
+        );
         let route_home = if let Some(path) = endpoints {
             let routes: EnvironmentRoutes = toml::from_str(&fs::read_to_string(path)
                 .with_context(|| format!("Read Toryo endpoints from {}", path.display()))?)?;
@@ -251,6 +260,7 @@ impl Settings {
         ChatDefaults {
             default_permission_mode: self.default_permission_mode,
             max_active_jobs_per_thread: self.max_active_jobs_per_thread,
+            toryo_slots_per_workspace: self.toryo_slots_per_workspace,
         }
     }
 
@@ -266,13 +276,14 @@ impl Settings {
         home: &Path,
         permission: Option<PermissionMode>,
         job_limit: Option<u32>,
+        workspace_slots: Option<u32>,
     ) -> Result<ChatDefaults> {
         use io::Write as _;
         use toml_edit::{DocumentMut, value};
 
         let mut current = self.chat_defaults_override.write().unwrap();
         let mut next = current.unwrap_or_else(|| self.configured_chat_defaults());
-        if permission.is_none() && job_limit.is_none() {
+        if permission.is_none() && job_limit.is_none() && workspace_slots.is_none() {
             return Ok(next);
         }
         let path = home.join("config.toml");
@@ -294,6 +305,15 @@ impl Settings {
             next.max_active_jobs_per_thread = limit;
         }
 
+        if let Some(slots) = workspace_slots {
+            ensure!(
+                TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&slots),
+                "toryo_slots_per_workspace must be between 1 and 8"
+            );
+            document["toryo_slots_per_workspace"] = value(i64::from(slots));
+            next.toryo_slots_per_workspace = slots;
+        }
+
         let mut file = tempfile::NamedTempFile::new_in(home)?;
         file.as_file()
             .set_permissions(fs::metadata(&path)?.permissions())?;
@@ -301,6 +321,9 @@ impl Settings {
         file.as_file().sync_all()?;
         file.persist(path)?;
         *current = Some(next);
+        if workspace_slots.is_some() {
+            self.workspace_slots_changed.notify_one();
+        }
         Ok(next)
     }
 

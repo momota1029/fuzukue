@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
     CLAUDE_IMAGE_LIMIT, ConversationBackend, ConversationModelOption, ConversationModelSelection,
-    ACTIVE_JOB_LIMIT_RANGE, ChatDefaults, ModelRole, PermissionMode, Request, Response, negotiation,
+    ACTIVE_JOB_LIMIT_RANGE, TORYO_SLOTS_PER_WORKSPACE_RANGE, ChatDefaults, ModelRole, PermissionMode, Request, Response, negotiation,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, WeakEntity, Window,
@@ -19,7 +19,7 @@ use gpui_kit::{
         menu::{DropdownMenu as _, PopupMenuItem},
         v_flex,
     },
-    div,
+    div, px,
     prelude::*,
 };
 
@@ -29,6 +29,7 @@ pub(super) struct ChatDefaultsPanel {
     locale: Locale,
     address: SocketAddr,
     settings: Option<ChatDefaults>,
+    workspace_slots_supported: bool,
     limit_input: Option<Entity<InputState>>,
     pending: bool,
     error: Option<&'static str>,
@@ -41,6 +42,7 @@ impl ChatDefaultsPanel {
                 locale: client.locale,
                 address: client.address,
                 settings: None,
+                workspace_slots_supported: false,
                 limit_input: None,
                 pending: false,
                 error: None,
@@ -63,12 +65,15 @@ impl ChatDefaultsPanel {
                 if connection.supports(negotiation::CHAT_DEFAULTS) != Some(true) {
                     bail!("The server does not support chat defaults");
                 }
-                connection.exchange(&request).await
+                let workspace_slots_supported =
+                    connection.supports(negotiation::TORYO_WORKSPACE_SLOTS) == Some(true);
+                Ok::<_, anyhow::Error>((connection.exchange(&request).await?, workspace_slots_supported))
             }
             .await;
             let _ = view.update(cx, |panel, cx| {
                 panel.pending = false;
-                if let Ok(Response::ChatDefaults { settings }) = result {
+                if let Ok((Response::ChatDefaults { settings }, workspace_slots_supported)) = result {
+                    panel.workspace_slots_supported = workspace_slots_supported;
                     panel.settings = Some(settings);
                 } else {
                     panel.error = Some(if panel.settings.is_some() {
@@ -82,6 +87,50 @@ impl ChatDefaultsPanel {
         })
         .detach();
         cx.notify();
+    }
+
+    fn workspace_slots_dropdown(&self, current: u32, cx: &Context<Self>) -> AnyElement {
+        let label = self.locale.text("fuzukue-client-workspace-slots");
+        let view = cx.weak_entity();
+        Button::new("workspace-slots")
+            .outline()
+            .h(px(44.))
+            .label(current.to_string())
+            .icon(IconName::ChevronDown)
+            .accessibility_label(label)
+            .disabled(self.pending)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                for slots in TORYO_SLOTS_PER_WORKSPACE_RANGE {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .id(format!("workspace-slots-{slots}"))
+                                .min_h(px(44.))
+                                .flex()
+                                .items_center()
+                                .child(slots.to_string())
+                        })
+                        .checked(slots == current)
+                        .on_click(move |_, _, cx| {
+                            if slots != current {
+                                let _ = view.update(cx, |panel, cx| {
+                                    panel.request(
+                                        Request::SetChatDefaults {
+                                            default_permission_mode: None,
+                                            max_active_jobs_per_thread: None,
+                                            toryo_slots_per_workspace: Some(slots),
+                                        },
+                                        cx,
+                                    )
+                                });
+                            }
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     fn permission_dropdown(&self, current: PermissionMode, cx: &Context<Self>) -> AnyElement {
@@ -111,6 +160,7 @@ impl ChatDefaultsPanel {
                                         Request::SetChatDefaults {
                                             default_permission_mode: Some(mode),
                                             max_active_jobs_per_thread: None,
+                                            toryo_slots_per_workspace: None,
                                         },
                                         cx,
                                     )
@@ -178,6 +228,7 @@ impl Render for ChatDefaultsPanel {
                                                     Request::SetChatDefaults {
                                                         default_permission_mode: None,
                                                         max_active_jobs_per_thread: Some(limit),
+                                                        toryo_slots_per_workspace: None,
                                                     },
                                                     cx,
                                                 );
@@ -191,7 +242,14 @@ impl Render for ChatDefaultsPanel {
                                     })),
                             ),
                     ),
-                );
+                )
+                .children(self.workspace_slots_supported.then(|| {
+                    v_flex()
+                        .gap_1()
+                        .child(locale.text("fuzukue-client-workspace-slots"))
+                        .child(self.workspace_slots_dropdown(settings.toryo_slots_per_workspace, cx))
+                        .child(div().text_xs().child(locale.text("fuzukue-client-workspace-slots-help")))
+                }));
         }
         panel.children(
             self.error

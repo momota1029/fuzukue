@@ -270,6 +270,96 @@ fn environment_directory_jobs_use_isolated_copies() {
 }
 
 #[test]
+fn growing_workspace_starts_queued_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, received) = core(&dir.path().join("management"));
+    let ws = register(&core, &root, "register", 1);
+    open(&core, &ws, "open");
+    let snapshot = core.observe_workspace(&owner(), &ws).unwrap();
+    let first = submit(&core, &ws, &snapshot, "first", Mode::ReadOnly, Placement::Auto);
+    let running = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(running.job, first);
+    let second = submit(&core, &ws, &snapshot, "second", Mode::ReadOnly, Placement::Auto);
+    assert_eq!(core.get_job(&owner(), &second).unwrap().state, JobState::Queued);
+
+    core.set_workspace_slots(&owner(), &ws, NonZeroU32::new(2).unwrap()).unwrap();
+    let started = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(started.job, second);
+    assert_eq!(core.list_slots(&owner(), &ws).unwrap().len(), 2);
+    running.finish.send(RunOutcome::Exit(0)).unwrap();
+    started.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &first).end, JobEnd::Exit(0));
+    assert_eq!(result(&core, &second).end, JobEnd::Exit(0));
+}
+
+#[test]
+fn shrinking_workspace_retires_idle_slots_and_lets_active_jobs_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, received) = core(&dir.path().join("management"));
+    let ws = register(&core, &root, "register", 3);
+    open(&core, &ws, "open");
+    let snapshot = core.observe_workspace(&owner(), &ws).unwrap();
+    let first = submit(&core, &ws, &snapshot, "first", Mode::ReadOnly, Placement::Auto);
+    let first_run = received.recv_timeout(WAIT).unwrap();
+    let second = submit(&core, &ws, &snapshot, "second", Mode::ReadOnly, Placement::Auto);
+    let second_run = received.recv_timeout(WAIT).unwrap();
+
+    core.set_workspace_slots(&owner(), &ws, NonZeroU32::MIN).unwrap();
+    let slots = core.list_slots(&owner(), &ws).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert!(slots.iter().all(|slot| slot.state == SlotState::Leased));
+    assert_eq!(first_run.stop.reason(), None);
+    assert_eq!(second_run.stop.reason(), None);
+    let third = submit(&core, &ws, &snapshot, "third", Mode::ReadOnly, Placement::Auto);
+
+    first_run.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &first).end, JobEnd::Exit(0));
+    assert_eq!(core.list_slots(&owner(), &ws).unwrap().len(), 1);
+    assert_eq!(core.get_job(&owner(), &third).unwrap().state, JobState::Queued);
+    second_run.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &second).end, JobEnd::Exit(0));
+    let third_run = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(third_run.job, third);
+    third_run.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &third).end, JobEnd::Exit(0));
+    assert_eq!(core.list_slots(&owner(), &ws).unwrap().len(), 1);
+}
+
+#[test]
+fn legacy_workspace_slots_load_and_resized_slots_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let management = dir.path().join("management");
+    let root = dir.path().join("repo");
+    repo(&root);
+    let ws = {
+        let (core, _) = core(&management);
+        register(&core, &root, "register", 1)
+    };
+
+    // The legacy state stores the slot count and slot records without retirement metadata.
+    let (old, _) = core(&management);
+    assert_eq!(old.get_workspace(&owner(), &ws).unwrap().settings.slots, NonZeroU32::MIN);
+    let original = old.list_slots(&owner(), &ws).unwrap();
+    assert_eq!(original.len(), 1);
+    let desired = NonZeroU32::new(3).unwrap();
+    old.set_workspace_slots(&owner(), &ws, desired).unwrap();
+    let resized = old.list_slots(&owner(), &ws).unwrap();
+    assert_eq!(resized.len(), 3);
+    assert_eq!(resized[0], original[0]);
+    drop(old);
+
+    // A scheduled dispatch can briefly hold the core after the resize returns.
+    drop(wait_for_store_release(&management));
+    let (reopened, _) = core(&management);
+    assert_eq!(reopened.get_workspace(&owner(), &ws).unwrap().settings.slots, desired);
+    assert_eq!(reopened.list_slots(&owner(), &ws).unwrap(), resized);
+}
+
+#[test]
 fn network_permissions_default_off_for_new_and_legacy_workspaces() {
     let dir = tempfile::tempdir().unwrap();
     let management = dir.path().join("management");

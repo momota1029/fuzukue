@@ -11,6 +11,12 @@ use tokio::io::AsyncWrite;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentCall {
     EnvironmentInfo,
+    SetWorkspaceSlots {
+        workspace: Option<crate::WorkspaceId>,
+        #[serde(default)]
+        include_directories: bool,
+        slots: std::num::NonZeroU32,
+    },
     OpenDirectory { path: String, #[serde(default)] allow_network: bool, approval_workspace: Option<crate::WorkspaceId> },
     Capabilities {
         runtime: crate::AgentRuntime,
@@ -148,6 +154,9 @@ pub(super) async fn serve(
             let distro = std::env::var("WSL_DISTRO_NAME").unwrap_or_default();
             format!("{}:{host}:{distro}", std::env::consts::OS)
         }))),
+        AgentCall::SetWorkspaceSlots { workspace, include_directories, slots } => session
+            .call(move |core, actor| core.resize_workspaces(actor, workspace.as_ref(), include_directories, slots))
+            .await.map(|()| Response::WorkspaceSlotsSet),
         AgentCall::OpenDirectory { path, allow_network, approval_workspace } => session
             .call(move |core, actor| core.open_directory(actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref()))
             .await.map(Response::WorkspaceInfo),

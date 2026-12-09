@@ -1247,6 +1247,7 @@ fn release_slot(state: &mut State, job: &Job, quarantine: bool) {
             .state = WorkspaceState::RecoveryRequired;
     } else {
         recycle_slot(slot);
+        state.workspaces.get_mut(&job.ws).expect("workspace exists").retire_idle_slots();
     }
 }
 
@@ -1338,6 +1339,7 @@ pub(crate) fn recover(
                     recycle_slot(slot);
                 }
             }
+            entry.retire_idle_slots();
             entry.workspace.state = WorkspaceState::Closed;
             entry.opened_with = None;
             changed = true;
@@ -1459,16 +1461,13 @@ impl Inner {
         {
             return Err(Error::RecoveryRequired);
         }
-        for slot in &mut state
-            .workspaces
-            .get_mut(id)
-            .expect("workspace exists")
-            .slots
-        {
+        let entry = state.workspaces.get_mut(id).expect("workspace exists");
+        for slot in &mut entry.slots {
             if slot.state == SlotState::Quarantined {
                 recycle_slot(slot);
             }
         }
+        entry.retire_idle_slots();
         Ok(())
     }
 }

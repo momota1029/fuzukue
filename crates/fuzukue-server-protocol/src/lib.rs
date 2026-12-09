@@ -57,10 +57,18 @@ impl PermissionMode {
 pub const DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD: u32 = 4;
 pub const ACTIVE_JOB_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
 
+pub const TORYO_SLOTS_PER_WORKSPACE_RANGE: std::ops::RangeInclusive<u32> = 1..=8;
+
+pub const fn default_toryo_slots_per_workspace() -> u32 {
+    3
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatDefaults {
     pub default_permission_mode: PermissionMode,
     pub max_active_jobs_per_thread: u32,
+    #[serde(default = "default_toryo_slots_per_workspace")]
+    pub toryo_slots_per_workspace: u32,
 }
 
 impl Default for ChatDefaults {
@@ -68,6 +76,7 @@ impl Default for ChatDefaults {
         Self {
             default_permission_mode: PermissionMode::default(),
             max_active_jobs_per_thread: DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD,
+            toryo_slots_per_workspace: default_toryo_slots_per_workspace(),
         }
     }
 }
@@ -320,6 +329,8 @@ pub enum Request {
     SetChatDefaults {
         default_permission_mode: Option<PermissionMode>,
         max_active_jobs_per_thread: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        toryo_slots_per_workspace: Option<u32>,
     },
     GetRoleModelSettings { thread_id: Option<String>, #[serde(default)] discover: bool },
     SetRoleModel { thread_id: Option<String>, role: ModelRole, selection: Option<ConversationModelSelection> },

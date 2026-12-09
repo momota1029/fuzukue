@@ -295,6 +295,20 @@ pub(crate) struct WorkspaceEntry {
     pub(crate) slots: Vec<Slot>,
 }
 
+impl WorkspaceEntry {
+    pub(crate) fn retire_idle_slots(&mut self) {
+        let mut excess = self.slots.len().saturating_sub(self.workspace.settings.slots.get() as usize);
+        self.slots.retain(|slot| {
+            if excess > 0 && slot.state == SlotState::Idle {
+                excess -= 1;
+                return false;
+            }
+            true
+        });
+    }
+}
+
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Observed {
     pub(crate) version: Version,
