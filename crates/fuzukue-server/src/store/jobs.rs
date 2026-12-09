@@ -433,7 +433,7 @@ impl Store {
                 evidence.push_str("\n");
                 evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
             }
-            let completed_todos = todos::finish_worker_links(tx, &job.id, status == "completed", &evidence)?;
+            let completed_todos = todos::finish_worker_links(tx, &job.id, status != "cancelled", &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
             )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -782,7 +782,7 @@ mod tests {
         assert_eq!(queued[0].state, "doing");
         assert_eq!(queued[1].state, "doing");
         assert!(queued[0].evidence.as_deref().unwrap().contains(second.as_str()));
-        db.finish_worker(first_job, "completed", "Fixed the first part", None, None, Some(&changed))?;
+        db.finish_worker(first_job, "failed", "Fixed the first part", None, None, Some(&changed))?;
         assert_eq!(db.todo_list(&thread, false)?[0].state, "doing");
         assert!(completion_notification(&db, &thread, &first)?.get("completed_todo_ids").is_none());
         drop(db);
@@ -854,13 +854,37 @@ mod tests {
     }
 
     #[test]
-    fn unsuccessful_closes_and_manual_state_changes_prevent_auto_completion() -> Result<()> {
+    fn failed_terminal_jobs_close_todos_with_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        for kind in [None, Some(AgentOutcome::Changed), Some(AgentOutcome::Blocked)] {
+            let todo = db.todo_add(&thread, "Failed work")?;
+            let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[todo]}), 1)?;
+            let job = db.active_workers()?.pop().unwrap();
+            let outcome = kind.map(|kind| WorkerOutcome { kind, snapshot: None });
+            db.finish_worker(&job, "failed", "Integration stopped", None, None, outcome.as_ref())?;
+            let todos = db.todo_list(&thread, true)?;
+            let item = todos.iter().find(|item| item.id == todo).unwrap();
+            assert_eq!(item.state, "done");
+            let evidence = item.evidence.as_deref().unwrap();
+            for detail in [job_id.as_str(), "failed", "Integration stopped"] {
+                assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
+            }
+            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_closes_and_manual_state_changes_prevent_auto_completion() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
         db.admit(&thread, "go", "Work on TODOs")?;
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: None };
-        for status in ["failed", "cancelled"] {
+        for status in ["cancelled"] {
             let id = db.todo_add(&thread, status)?;
             let (first, _) = db.delegate(&thread, "project", &json!({"instruction":"first", "closes":[id]}), 2)?;
             let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[id]}), 2)?;

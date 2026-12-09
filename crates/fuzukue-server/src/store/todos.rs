@@ -88,7 +88,7 @@ pub(super) fn link_worker(
 pub(super) fn finish_worker_links(
     tx: &Transaction<'_>,
     job: &str,
-    completed: bool,
+    may_close: bool,
     evidence: &str,
 ) -> Result<Vec<i64>> {
     let affected = tx.prepare(
@@ -99,7 +99,7 @@ pub(super) fn finish_worker_links(
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut completed_todos = Vec::new();
     for (id, closes, eligible) in affected {
-        if eligible && refresh_worker_evidence(tx, id, closes && completed)? {
+        if eligible && refresh_worker_evidence(tx, id, closes && may_close)? {
             completed_todos.push(id);
         }
     }
@@ -112,7 +112,7 @@ fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Re
         "SELECT NOT EXISTS (
             SELECT 1 FROM todo_worker_jobs AS link JOIN worker_jobs AS job ON job.id = link.job_id
             WHERE link.todo_id = ?1 AND link.eligible AND link.closes
-            AND job.outcome IS NOT 'completed'
+            AND (job.outcome IS NULL OR job.outcome = 'cancelled' OR job.cancelled)
         )",
         [id],
         |row| row.get::<_, bool>(0),
