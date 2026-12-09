@@ -93,9 +93,8 @@ impl ChatDefaultsPanel {
     fn workspace_slots_dropdown(&self, current: u32, cx: &Context<Self>) -> AnyElement {
         let label = self.locale.text("fuzukue-client-workspace-slots");
         let view = cx.weak_entity();
-        Button::new("workspace-slots")
+        touch_button("workspace-slots")
             .outline()
-            .h(px(44.))
             .label(current.to_string())
             .icon(IconName::ChevronDown)
             .accessibility_label(label)
