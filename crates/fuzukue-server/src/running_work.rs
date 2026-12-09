@@ -127,8 +127,8 @@ impl Server {
         );
 
         let choice = match thread {
-            Some(thread) => self.resolve_role_model(thread, ModelRole::Light)?,
-            None => self.default_role_model(ModelRole::Light)?,
+            Some(thread) => self.resolve_role_model(thread, ModelRole::Light),
+            None => self.default_role_model(ModelRole::Light),
         };
         let aliases: BTreeMap<_, _> = self
             .store
@@ -202,7 +202,7 @@ impl Server {
                     let route = &route;
                     let job = &job;
                     let choice = &choice;
-                    summarize_job(
+                    match summarize_job(
                         &self.store,
                         &route.host,
                         &job.0,
@@ -215,18 +215,36 @@ impl Server {
                             }), "work_activity_page").await?;
                             Ok(serde_json::from_value(page)?)
                         },
-                        move |input| {
+                        move |input| async move {
+                            let choice = choice.as_ref().map_err(|error| anyhow::anyhow!(error.to_string()))?;
                             self.desk.isolated_summary(
-                                self,
-                                choice,
-                                input,
-                                MODEL_INSTRUCTIONS,
+                                self, choice, input, MODEL_INSTRUCTIONS,
                                 std::time::Duration::from_secs(300),
-                            )
+                            ).await
                         },
                     )
-                    .await
-                    .map(Some)
+                    .await {
+                        Ok(summary) => Ok(Some(summary)),
+                        Err(error) => {
+                            let mut after = None;
+                            let mut recent = std::collections::VecDeque::new();
+                            while !after.is_some_and(|cursor: Cursor| cursor.at(head.through)) {
+                                let page: Page = match route.agent(json!({
+                                    "op":"work_activity_page", "job":job, "after":after, "through":head.through,
+                                }), "work_activity_page").await.and_then(|value| Ok(serde_json::from_value(value)?)) {
+                                    Ok(page) => page,
+                                    Err(_) => break,
+                                };
+                                if Some(page.through) == after { break; }
+                                after = Some(page.through);
+                                for record in page.records {
+                                    if recent.len() == 8 { recent.pop_front(); }
+                                    recent.push_back(record);
+                                }
+                            }
+                            Ok(Some(raw_fallback(&head, &error.to_string(), recent)))
+                        }
+                    }
                 }
                 .await;
                 match outcome {
@@ -260,6 +278,13 @@ impl Server {
             .sort_by(|a, b| (&a.host, &a.job_id).cmp(&(&b.host, &b.job_id)));
         Ok(report)
     }
+}
+
+fn raw_fallback(head: &Head, error: &str, recent: std::collections::VecDeque<Value>) -> String {
+    let mut raw = json!({"summary_error":error, "state":head.state,
+        "current_context":head.context, "recent_activity":recent});
+    redact_for_summary(&mut raw);
+    raw.to_string()
 }
 
 fn timestamp_millis() -> Result<i64> {
@@ -404,6 +429,16 @@ mod tests {
             older_claude_shell_history: false,
             secrets_filtered: true,
         }
+    }
+
+    #[test]
+    fn fallback_returns_redacted_raw_activity() {
+        let mut records = std::collections::VecDeque::new();
+        records.push_back(json!({"command":"cargo test", "output":"password=secret-fixture"}));
+        let result = raw_fallback(&head(1), "model unavailable", records);
+        assert!(result.contains("cargo test"));
+        assert!(result.contains("model unavailable"));
+        assert!(!result.contains("secret-fixture"));
     }
 
     #[test]

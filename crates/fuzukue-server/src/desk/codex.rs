@@ -274,7 +274,7 @@ impl Connection {
                     && (!resumed || saved.is_some_and(|saved| saved.id == id)),
                 "Codex did not confirm the desk conversation settings"
             );
-            self.verify_mcp(id, &mcp).await
+            self.verify_mcp(id, &mcp, settings.summary_only).await
         }
         .await;
         if let Err(error) = verified {
@@ -301,7 +301,7 @@ impl Connection {
         self.call("thread/start", params, None).await
     }
 
-    async fn verify_mcp(&self, id: &str, configured: &Map<String, Value>) -> Result<()> {
+    async fn verify_mcp(&self, id: &str, configured: &Map<String, Value>, summary_only: bool) -> Result<()> {
         let status = self
             .call(
                 "mcpServerStatus/list",
@@ -317,6 +317,7 @@ impl Connection {
         ensure!(
             status["nextCursor"].is_null()
                 && rows.iter().all(|row| {
+                    if summary_only && row["runtimeStatus"] == "disabled" && row["tools"].as_object().is_some_and(Map::is_empty) && row["toolsError"].is_null() { return true; }
                     let Some(config) = row["name"].as_str().and_then(|name| configured.get(name)) else {
                         return false;
                     };

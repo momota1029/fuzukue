@@ -288,7 +288,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             &[Event::WorkerStatus {
                 job_id: job.id.clone(),
                 workspace: job.workspace.clone(),
-                status: "running".into(),
+                status: "queued".into(),
                 title: crate::store::worker_title(&spec.instruction),
                 model: remote.input["model"].as_str().map(str::to_owned),
             }],
@@ -693,6 +693,7 @@ async fn follow(
                 anyhow::bail!("Unexpected Toryo command snapshot on an agent stream");
             };
             ensure!(snapshot.job.id.0 == remote_id, "Toryo snapshot refers to a different job");
+            if snapshot.job.state == toryo_core::JobState::Running { remote.started = true; }
             let cursor = snapshot.cursor.0;
             if cursor > remote.after.unwrap_or(0) {
                 let mut events = report_events(remote, &job.id, &serde_json::to_value(snapshot.worker_reports)?, true)?;
@@ -708,9 +709,14 @@ async fn follow(
         let frame = reply.expect("agent_progress")?;
         let cursor = frame["cursor"].as_u64().context("Toryo omitted the event cursor")?;
         let previous_overview = remote.overview.clone();
-        if let Some(events) = project_progress(remote, &job.id, cursor, &frame["event"])? {
+        let was_started = remote.started;
+        if let Some(mut events) = project_progress(remote, &job.id, cursor, &frame["event"])? {
+            if !was_started && remote.started {
+                events.push(Event::WorkerStatus { job_id: job.id.clone(), workspace: job.workspace.clone(),
+                    status: "running".into(), title: None, model: None });
+            }
             save(server, job, remote, &events)?;
-            if events.is_empty() && remote.overview != previous_overview {
+            if events.is_empty() && (remote.overview != previous_overview || frame["event"]["type"] == "state") {
                 server.announce_changes();
             }
         }
@@ -726,6 +732,7 @@ fn project_progress(remote: &mut Remote, job: &str, cursor: u64, event: &Value) 
     }
     ensure!(cursor - 1 == after, "Toryo progress cursor is not contiguous");
     let events = project_event(remote, job, event)?;
+    if event["type"] == "state" && event["state"] == "Running" { remote.started = true; }
     remote.after = Some(cursor);
     Ok(Some(events))
 }
@@ -783,6 +790,8 @@ struct Remote {
     input: Value,
     job: Option<String>,
     after: Option<u64>,
+    #[serde(default)]
+    started: bool,
     #[serde(default)]
     overview: overview::Overview,
     output: String,
@@ -977,6 +986,7 @@ fn prepare(
         input,
         job: None,
         after: None,
+        started: false,
         overview: overview::Overview::default(),
         output: String::new(),
         draft: String::new(),

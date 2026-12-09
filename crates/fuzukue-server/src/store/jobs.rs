@@ -193,7 +193,7 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, workspace, json_extract(spec, '$.instruction'),
                         coalesce(outcome, CASE WHEN EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL) THEN 'draft' WHEN cancelled THEN 'cancelling'
-                            WHEN json_extract(remote, '$.job') IS NOT NULL THEN 'running' ELSE 'queued' END)
+                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END)
                  FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
                  ORDER BY rowid DESC",
             )?;

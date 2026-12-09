@@ -166,7 +166,7 @@ impl Store {
                          WHEN EXISTS (SELECT 1 FROM worker_prompts prompt
                                       WHERE prompt.job_id = job.id AND NOT prompt.closed
                                       AND prompt.kind = 'approval') THEN 'approval'
-                         WHEN json_extract(job.remote, '$.job') IS NOT NULL THEN 'running'
+                         WHEN json_extract(job.remote, '$.started') = 1 THEN 'running'
                          ELSE 'queued' END,
                     job.workspace,
                     (SELECT json_group_array(todo_id) FROM (
@@ -385,7 +385,11 @@ mod tests {
         })?;
         let job = db.active_workers()?.pop().unwrap();
         db.checkpoint_worker(&job, Some(r#"{"job":"remote"}"#), &[])?;
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "queued");
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "queued");
+        db.checkpoint_worker(&job, Some(r#"{"job":"remote","started":true}"#), &[])?;
         assert_eq!(db.open_work(&thread)?["jobs"][0]["state"], "running");
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, None)?)?[0]["status"], "running");
         db.checkpoint_worker(&job, None, &[fuzukue_server_protocol::EventBody::WorkerPrompt {
             job_id, prompt_id: "approval".into(), kind: fuzukue_server_protocol::PromptKind::Approval,
             text: "Approve work".into(), approval_choices: None,
