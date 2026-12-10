@@ -1535,7 +1535,8 @@ impl Runner {
             let position = window.shot_element_bounds("git-history-list").unwrap().center();
             window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
                 position,
-                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.))),
+                // Scroll past the full first page even when the viewport is small.
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-10000.))),
                 ..Default::default()
             }), cx);
         })?;
