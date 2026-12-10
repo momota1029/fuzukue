@@ -100,6 +100,7 @@ pub struct Server {
 pub fn run() -> Result<()> {
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let home = std::path::absolute(settings::home_from_args()?)?;
+    let _instance = fuzukue_server_protocol::resident::server_lease(&home)?;
     let settings = Settings::load(&home)?;
     run_service(home, settings, None)
 }

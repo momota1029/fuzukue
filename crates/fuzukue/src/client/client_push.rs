@@ -169,7 +169,17 @@ impl Client {
             let result = update.await;
             let _ = view.update_in(cx, |client, _, cx| {
                 match result.and_then(|restart| match restart {
-                    Restart::Supervisor => Ok(true),
+                    Restart::Supervisor => {
+                        use fuzukue_server_protocol::resident;
+                        if let Some(root) = std::env::var_os(resident::PROFILE_ENV) {
+                            // Preserve the client's intent through the supervisor's
+                            // server drain and signed release switch.
+                            if let Err(error) = resident::request_client(std::path::Path::new(&root)) {
+                                eprintln!("Could not request the updated client: {error}");
+                            }
+                        }
+                        Ok(true)
+                    }
                     Restart::Helper(handoff) => {
                         handoff.release()?;
                         Ok(true)

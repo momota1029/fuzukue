@@ -636,6 +636,19 @@ pub(super) fn start_windows(
 ) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
+    use fuzukue_server_protocol::resident;
+    let profile = root.parent().context("missing Windows profile directory")?;
+    let background = args.iter().any(|arg| arg == "-Background");
+    let interactive = !background && !args.iter().any(|arg| arg == "-NoClient");
+    let attach_only = std::env::var_os("FUZUKUE_RESIDENT_ATTACH_ONLY").is_some();
+    if attach_only && interactive && resident::enabled(profile)? {
+        // The script's session owner may still be starting the Rust launcher.
+        resident::request_client(profile)?;
+        return Ok(());
+    }
+    if attach_only || background && !resident::enabled(profile)? {
+        return Ok(());
+    }
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -644,7 +657,12 @@ pub(super) fn start_windows(
         .open(root.join("windows-launcher.lock"))?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::WouldBlock) => {
+            if interactive && resident::enabled(profile)? {
+                resident::request_client(profile)?;
+            }
+            return Ok(());
+        }
         Err(error) => return Err(error.into()),
     }
     let powershell = PathBuf::from(std::env::var_os("SystemRoot").context("missing SystemRoot")?)
@@ -672,7 +690,10 @@ pub(super) fn start_windows(
             .arg(script)
             .arg("-FollowUpdates")
             .env("FUZUKUE_WINDOWS_UPDATER", &updater)
-            .args(args)
+            .env("FUZUKUE_RESIDENT_LAUNCHER", "1")
+            .env("FUZUKUE_RESIDENT_BACKGROUND", if background { "1" } else { "0" })
+            // An older signed supervisor may still be selected during rollback.
+            .args(args.iter().filter(|arg| *arg != "-Background"))
             .status()?;
         match status.code() {
             Some(75) => continue, // The newly selected release may contain a newer supervisor.

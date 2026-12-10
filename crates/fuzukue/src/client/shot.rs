@@ -274,7 +274,36 @@ impl Runner {
         self.wait_visible(cx, "active-job-limit").await?;
         self.wait_visible(cx, "workspace-slots").await?;
         self.wait_visible(cx, "global-model-front-model").await?;
+        self.wait_visible(cx, "resident-server").await?;
+        self.capture(cx, "resident-server-settings.png")?;
+        self.click(cx, "resident-server")?;
+        self.capture(cx, "resident-server-settings-on.png")?;
+        self.click(cx, "resident-server")?;
         self.capture(cx, "dogfood-chat-defaults.png")?;
+        cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+            let position = window
+                .shot_element_bounds("global-settings-content")
+                .context("Missing settings scroll area")?
+                .center();
+            window.dispatch_event(PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position,
+                ..Default::default()
+            }), cx);
+            for _ in 0..12 {
+                if window.shot_element_bounds("notification-sounds").is_some()
+                    && window.shot_element_bounds("test-notification-sound").is_some()
+                {
+                    return Ok(());
+                }
+                window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                    position,
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-100.))),
+                    ..Default::default()
+                }), cx);
+                window.draw(cx).clear(cx);
+            }
+            bail!("Could not scroll to the sound settings")
+        })??;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? != sounds_enabled);
@@ -291,6 +320,9 @@ impl Runner {
             use gpui_kit::component::WindowExt as _;
             window.close_dialog(cx);
         })?;
+        if std::env::var_os("FUZUKUE_SHOT_SETTINGS_ONLY").is_some() {
+            return Ok(());
+        }
         let protocol = seed(address, "Protocol notes", NOTES).await?;
         let review = seed(address, "Design review", REVIEW).await?;
         self.search(cx, "").await?;

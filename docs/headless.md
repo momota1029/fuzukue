@@ -245,3 +245,30 @@ scripts/shot.sh examples/lab tests/shots/workshop.json
 `wait_research_issue` を含むシナリオは、コピーした研究室に一時 Git の `main` を作り、`tests/shots/gh` と作業役のスタブを利用します。 `--workshop` でもこの準備を明示できます。[作業場の撮影シナリオ](../tests/shots/workshop.json) は、スタブの Issue #12 と Hamming 距離のカードで着手可、作業中、確認待ちを通す。出力は `workshop-list.png`（中央の一覧）、`workshop-ready.png`（本文と履歴）、`workshop-running.png`（新規スレッドと作業役）、`workshop-needs-review.png`（報告と「取り込む」）。GitHub や Lake の実環境は使用しない。
 
 `review-reports.json` はサンプル投稿を使い、論文カードの査読マーカー、投稿の指摘表、状態絞り込みから開いた指摘の詳細を撮ります。PNG は `review-card-marker.png`、`review-points.png`、`review-point.png` です。
+
+## Windows の常駐設定
+
+Windows の管理対象セルフアップデート版では、全体設定の「常駐する」で
+Windows へのサインイン時にサーバーを起動できます。初期値はオフです。
+オンにすると、現在のユーザーの対話セッションで動くログオンタスクを登録します。
+管理者権限は不要です。既存のインストールでは、このオプションを含む
+`start-self-update-windows.ps1` と Windows ブートストラップを使ってください。
+
+常駐中にクライアントを閉じても、サーバーと受付、実行中のジョブは動き続けます。
+通常のショートカットからもう一度開くと、そのセッションに接続します。
+オフにすると次回ログオン時の起動を解除し、現在のクライアントを閉じた後に
+サーバーは作業の完了を待って終了します。すでにクライアントが閉じている場合は、
+オフを検知した時点で終了処理を始めます。
+
+「再起動して更新」では、既存の署名付き更新手順でサーバーを停止して切り替え、
+準備ができたサーバーにクライアントが接続します。更新中にショートカットから開くと、
+起動要求は監督プロセスに届き、新しいサーバーの準備後にウィンドウが開きます。
+ホームごとの OS ファイルロックは、異常終了時にも解放されるので、
+残ったロックファイルや PID を手動で消す必要はありません。
+
+`FUZUKUE_SHOT_SETTINGS_ONLY=1 scripts/shot.sh --fuzukue-client <出力先>` は
+全体設定までのシナリオを実行し、常駐のオフとオンを
+`resident-server-settings.png` と `resident-server-settings-on.png` に撮影します。
+Windows 実機では、標準ユーザーでタスクの登録と解除、ログオン直後のサーバー起動、
+ウィンドウを閉じた後のジョブ継続、サーバー PID を維持した再接続、
+更新後の接続までを確認してください。

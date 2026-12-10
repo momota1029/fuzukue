@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use crate::sizes::{CONTROL_HEIGHT, TARGET_GAP, touch_button};
 
@@ -22,6 +22,68 @@ use super::{
     document_browser::{document_roots, DocumentBrowser},
     unexpected, wire, Client, RightArea,
 };
+
+struct ResidentSetting {
+    root: Option<PathBuf>,
+    enabled: bool,
+    saving: bool,
+    error: bool,
+}
+
+impl ResidentSetting {
+    fn open() -> Option<Self> {
+        use fuzukue_server_protocol::resident;
+
+        let root = if cfg!(windows) {
+            std::env::var_os(resident::PROFILE_ENV).map(PathBuf::from)
+        } else {
+            None
+        };
+        let preview = cfg!(all(target_os = "linux", feature = "headless-shot"))
+            && std::env::var_os("FUZUKUE_SHOT_XVFB").is_some();
+        if root.is_none() && !preview {
+            return None;
+        }
+        let enabled = root.as_deref().map(resident::enabled).transpose();
+        Some(Self {
+            root,
+            saving: false,
+            error: enabled.is_err(),
+            enabled: enabled.ok().flatten().unwrap_or(false),
+        })
+    }
+
+    fn toggle(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.enabled;
+        #[cfg(windows)]
+        if let Some(root) = self.root.clone() {
+            self.saving = true;
+            self.error = false;
+            cx.notify();
+            let update = cx.background_spawn(async move {
+                fuzukue_server_protocol::resident::set_enabled(&root, enabled)
+            });
+            cx.spawn(async move |view, cx| {
+                let result = update.await;
+                let _ = view.update(cx, |setting, cx| {
+                    setting.saving = false;
+                    setting.error = result.is_err();
+                    if let Err(error) = result {
+                        eprintln!("Could not change resident server setting: {error}");
+                    } else {
+                        setting.enabled = enabled;
+                    }
+                    cx.notify();
+                });
+            }).detach();
+            return;
+        }
+        if self.root.is_none() {
+            self.enabled = enabled;
+            cx.notify();
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuGroup {
@@ -333,6 +395,7 @@ impl Client {
         let address = self.address;
         let locale = self.locale;
         let sounds = self.sound_setting.clone();
+        let resident = ResidentSetting::open().map(|setting| cx.new(|_| setting));
         let models = super::chat_settings::RoleModels::open(self, None, cx);
         let defaults = super::chat_settings::ChatDefaultsPanel::open(self, cx);
         let roots: Entity<Vec<String>> = cx.new(|_| Vec::new());
@@ -375,6 +438,28 @@ impl Client {
                                 .track_scroll(&scroll)
                                 .gap_3()
                                 .pr(Scrollbar::width() + TARGET_GAP)
+                                .children(resident.clone().map(|state| {
+                                    let setting = state.read(cx);
+                                    let label = if setting.enabled {
+                                        "fuzukue-client-resident-on"
+                                    } else {
+                                        "fuzukue-client-resident-off"
+                                    };
+                                    let saving = setting.saving;
+                                    let error = setting.error;
+                                    v_flex()
+                                        .child(h_flex().gap_2()
+                                            .child(locale.text("fuzukue-client-resident"))
+                                            .child(touch_button("resident-server")
+                                                .selected(setting.enabled)
+                                                .label(locale.text(label))
+                                                .disabled(saving)
+                                                .on_click(move |_, _, cx| state.update(cx, |setting, cx| setting.toggle(cx)))))
+                                        .when(error, |row| row.child(
+                                            div().text_sm().text_color(cx.theme().danger)
+                                                .child(locale.text("fuzukue-client-resident-save-failed"))
+                                        ))
+                                }))
                                 .child(defaults.clone())
                                 .child(div().font_semibold().child(locale.text("fuzukue-client-model-defaults")))
                                 .child(models.clone())

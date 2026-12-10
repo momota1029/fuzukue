@@ -6,6 +6,7 @@ pub mod update;
 pub mod updater;
 pub mod signed_update;
 pub mod server_home;
+pub mod resident;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};

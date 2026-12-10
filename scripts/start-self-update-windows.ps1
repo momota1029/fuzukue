@@ -1,6 +1,7 @@
 param(
     [string]$Root,
     [switch]$Bootstrap,
+    [switch]$Background,
     [string]$SetupProfile,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$RequireCommit
@@ -12,12 +13,16 @@ if (!$Root) {
     $Root = Resolve-SelfUpdateRoot
 }
 $root = [IO.Path]::GetFullPath($Root)
+$session = $null
+$attachOnly = $false
+if ($Background -and !(Test-Path -LiteralPath (Join-Path $root 'resident-server') -PathType Leaf)) { return }
 $install = Join-Path $root 'update-install'
 try {
     $session = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 } catch [IO.IOException] {
     if ($Bootstrap) { throw }
-    return
+    if ($Background -or !(Test-Path -LiteralPath (Join-Path $root 'resident-server') -PathType Leaf)) { return }
+    $attachOnly = $true
 }
 $native = $null
 try {
@@ -83,6 +88,8 @@ try {
             '-WslState', $enrollment.state, '-WslWorkspace', $enrollment.repository,
             '-WslScript', "$($enrollment.state)/update-bootstrap/dogfood-wsl.sh",
             '-SelfUpdateToryo', '-ApproveWindowsIsolation', '-WslLocalWorkspace', '-Port', $enrollment.port)
+        if ($Background) { $launchArgs += '-Background' }
+        if ($attachOnly) { $env:FUZUKUE_RESIDENT_ATTACH_ONLY = '1' }
         if ($enrollment.tailscale) { $launchArgs += @('-Tailscale', '-LoopbackWithTailscale') }
         & (Join-Path $bootstrapDir 'toryo.exe') @launchArgs
     }
@@ -98,5 +105,6 @@ try {
             $native.WaitForExit()
         }
     }
-    $session.Dispose()
+    if ($attachOnly) { Remove-Item Env:FUZUKUE_RESIDENT_ATTACH_ONLY -ErrorAction SilentlyContinue }
+    if ($session) { $session.Dispose() }
 }

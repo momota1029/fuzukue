@@ -71,6 +71,7 @@ pub fn run(root: &Path) -> Result<()> {
     runtime.clear_ready()?;
     runtime.prune_committed()?;
     let home = runtime.server_home();
+    let _instance = fuzukue_server_protocol::resident::server_lease(&home)?;
     let routes = runtime.routes_file();
     let mut settings = Settings::load_with_routes(&home, routes.as_deref())?;
     ensure!(

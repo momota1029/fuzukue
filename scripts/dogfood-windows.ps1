@@ -44,6 +44,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Background = $env:FUZUKUE_RESIDENT_BACKGROUND -eq '1'
 $tailscaleAddress = '100.94.101.24'
 $listenAddress = if ($Tailscale -and !$LoopbackWithTailscale) { $tailscaleAddress } else { '127.0.0.1' }
 $DeskAdapter = $DeskAdapter.ToLowerInvariant()
@@ -126,6 +127,10 @@ $remoteRequest = Join-Path $root 'remote-update.request'
 $remoteResult = Join-Path $root 'remote-update-result.json'
 $remoteLog = Join-Path $root 'remote-update.log'
 $startupFile = Join-Path $root 'update-startup.json'
+$residentSetting = Join-Path $root 'resident-server'
+$openResidentClient = Join-Path $root 'open-resident-client'
+$residentSupported = $FollowUpdates -and !$NoClient -and $env:FUZUKUE_RESIDENT_LAUNCHER -eq '1' -and
+    (Test-Path -LiteralPath (Join-Path $root 'start-self-update-windows.ps1') -PathType Leaf)
 $clientReady = Join-Path $root 'update-client-ready'
 if (!$WindowsRepository) { $WindowsRepository = Join-Path $env:USERPROFILE 'fuzukue' }
 $repo = [IO.Path]::GetFullPath($WindowsRepository)
@@ -464,6 +469,10 @@ if ($RemoteToryoOwner -and (!$KeepToryo -or !$RemoteUpdateChild -or $env:FUZUKUE
 if ($KeepToryo -and $Action -eq 'Start' -and !$RemoteUpdate) { throw '-KeepToryo requires -RemoteUpdate.' }
 if ($RemoteUpdateChild -and (!$supervised -or !$env:FUZUKUE_UPDATE_INSTALL)) {
     throw 'The update child must be started by the managed supervisor.'
+}
+if ($Background -and (!$residentSupported -or
+    (!$RemoteUpdateChild -and !(Test-Path -LiteralPath $residentSetting -PathType Leaf)))) {
+    return
 }
 if ($FollowUpdates -and (!$managed -or !$env:FUZUKUE_WINDOWS_UPDATER)) {
     throw 'FollowUpdates requires the managed Windows launcher.'
@@ -884,11 +893,16 @@ approval_mode = "approve"
     if ($WslClientAddress -and $wsl -and !$wsl.HasExited) {
         $null = New-Item -ItemType File -Force -Path (Join-Path $wslShare 'start-client')
     }
-    if (!$NoClient) {
+    function Start-SessionClient {
         if ($managed) { $env:FUZUKUE_MANAGED_CLIENT = '1' }
+        if ($residentSupported) { $env:FUZUKUE_RESIDENT_PROFILE = $root }
         if (Test-Path -LiteralPath $clientReady) { Remove-Item -LiteralPath $clientReady }
         $env:FUZUKUE_CLIENT_UPDATE_READY = $clientReady
-        $client = Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root
+        Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root
+    }
+    if (!$NoClient -and (!$Background -or (Test-Path -LiteralPath $openResidentClient))) {
+        Remove-Item -LiteralPath $openResidentClient -ErrorAction SilentlyContinue
+        $client = Start-SessionClient
     }
     if (Test-Path -LiteralPath $startupFile) {
         if (!$native -or $native.HasExited -or !$wsl -or $wsl.HasExited -or !$wslReady -or $wslReady.run -ne $run) {
@@ -896,7 +910,7 @@ approval_mode = "approve"
         }
         $expected = (Get-Json (Join-Path $updateInstall 'state.json')).current.client.revision
         $readyPaths = @()
-        if (!$NoClient) { $readyPaths += $clientReady }
+        if ($client) { $readyPaths += $clientReady }
         if ($WslClientAddress) { $readyPaths += (Join-Path $wslShare 'client-ready') }
         foreach ($ready in $readyPaths) {
             for ($i = 0; ; $i++) {
@@ -924,7 +938,15 @@ approval_mode = "approve"
             }
             throw "fuzukue-server exited. See $root\server.err"
         }
-        if ($managed -and $client -and $client.HasExited -and !$draining) {
+        $resident = $residentSupported -and (Test-Path -LiteralPath $residentSetting -PathType Leaf)
+        $updatePending = $RemoteUpdateChild -and (Test-Path -LiteralPath $remoteRequest)
+        if ($residentSupported -and !$draining -and !$updatePending -and
+            (Test-Path -LiteralPath $openResidentClient)) {
+            Remove-Item -LiteralPath $openResidentClient
+            if (!$client -or $client.HasExited) { $client = Start-SessionClient }
+        }
+        if ($managed -and !$resident -and !$draining -and
+            (($client -and $client.HasExited) -or ($Background -and !$client))) {
             Write-Host 'Dogfood is waiting for work to finish before stopping.'
             $null = New-Item -ItemType File -Force -Path $serverDrain
             $draining = $true
