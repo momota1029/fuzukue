@@ -117,6 +117,10 @@ if [[ ! -f $config ]]; then
     exit 1
 fi
 ensure_coordinator
+# The enrollment remains authoritative for both hosts until the offline move.
+if grep -Eiq '/(fuzukue-self-update)(/|")' "$config"; then
+    echo 'Using legacy self-update state paths. See docs/self-update-reenrollment.md for the offline migration.' >&2
+fi
 commit=$("$tool" resolve "$config" "${selection[0]}")
 
 umask 077

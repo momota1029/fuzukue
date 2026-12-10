@@ -46,6 +46,7 @@ Copy-Item -LiteralPath $bootstrapPath -Destination (Join-Path $bootstrapDirector
 Copy-Item -LiteralPath $launcherSource -Destination $launcherPath
 Copy-Item -LiteralPath $iconSource -Destination $iconPath
 Copy-Item -LiteralPath $supervisor -Destination (Join-Path $root 'managed-dogfood-windows.ps1')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'self-update-state.ps1') -Destination $root
 
 $shell = New-Object -ComObject WScript.Shell
 if (!$AutoStart -and $StartupDirectory) {

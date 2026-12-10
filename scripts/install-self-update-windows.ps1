@@ -6,7 +6,7 @@ param(
     [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$WslUser = 'momota1029',
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
-    [string]$WslState = "/home/$WslUser/.local/state/fuzukue-self-update",
+    [string]$WslState,
     [string]$Root,
     [string]$LegacyRoot = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs'),
@@ -21,19 +21,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $encoding = [Text.UTF8Encoding]::new($false)
-$defaultRoot = Join-Path $env:LOCALAPPDATA 'fuzukue'
-if (!$Root) { $Root = $defaultRoot }
+if ($MigrateRootOnly) {
+    & (Join-Path $PSScriptRoot 'migrate-state-root.ps1') -Repository $Repository -ProgramsDirectory $ProgramsDirectory
+    return
+}
+. (Join-Path $PSScriptRoot 'self-update-state.ps1')
+if (!$Root) { $Root = Resolve-SelfUpdateRoot }
+if (!$WslState) { $WslState = Resolve-SelfUpdateWslState $Distro $WslUser }
 $root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
-. (Join-Path $PSScriptRoot 'migrate-self-update-windows.ps1')
 $legacy = [IO.Path]::GetFullPath($LegacyRoot)
 $defaultLegacy = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Use a normal, non-administrator PowerShell window.'
 }
-if ($root -in $legacy.TrimEnd('\'), $defaultLegacy, (Get-SelfUpdateSourceRoot $defaultRoot) -or
+if ($root -in $legacy.TrimEnd('\'), $defaultLegacy -or
     $root -notmatch '^[A-Za-z]:\\' -or $root.Contains('%') -or
-    $WslState -in "/home/$WslUser/.local/state/fuzukue-dogfood", "/home/$WslUser/.local/state/fuzukue") {
+    $WslState -in "/home/$WslUser/.local/state/fuzukue-dogfood") {
     throw 'Choose dedicated Windows and WSL self-update directories.'
 }
 
@@ -122,26 +126,6 @@ If no run ID appears in the conversation, omit RUN_ID to read the latest enrolle
         } else {
             Write-Warning "Existing personal skill preserved: $skillPath"
         }
-    }
-}
-
-if ($MigrateRootOnly -and $root -ne $defaultRoot) {
-    throw '-MigrateRootOnly requires the default Windows install root.'
-}
-if ($root -eq $defaultRoot) {
-    try {
-        $migrationLock = [IO.File]::Open("$defaultRoot.root-migration.lock", 'OpenOrCreate', 'ReadWrite', 'None')
-    } catch [IO.IOException] {
-        throw 'Another installer is using the Windows root migration lock. Close it before retrying.'
-    }
-    try {
-        $migrationFound = Invoke-SelfUpdateRootMigration $defaultRoot $ProgramsDirectory
-        if ($MigrateRootOnly) {
-            if (!$migrationFound) { throw 'No self-update root migration was found.' }
-            return
-        }
-    } finally {
-        $migrationLock.Dispose()
     }
 }
 
@@ -259,6 +243,7 @@ try {
 
     $launcher = Join-Path $root 'start-self-update-windows.ps1'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'start-self-update-windows.ps1') -Destination $launcher -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'self-update-state.ps1') -Destination $root -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dogfood-windows.ps1') -Destination (Join-Path $root 'managed-dogfood-windows.ps1') -Force
     $feed = Join-Path $root 'update-feed'
     if ($needsBootstrap) {

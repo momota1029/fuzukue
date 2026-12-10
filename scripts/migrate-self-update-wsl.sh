@@ -10,16 +10,17 @@ action=$5
 stamp=${6:-}
 enrollment="$repo/target/self-update"
 [[ -d $enrollment && -d $state ]]
-[[ $action == check || ( $action == apply && $stamp =~ ^[0-9]{8}T[0-9]{13}Z$ ) ]]
+[[ $action == check || $action == dry-run || ( ( $action == apply || $action == rollback ) && $stamp =~ ^[0-9]{8}T[0-9]{13}Z$ ) ]]
 
 lock() {
     flock -n "$1" || { echo 'Close Fuzukue and wait for its WSL worker and release jobs to finish.' >&2; exit 1; }
 }
+if [[ $action != dry-run ]]; then
 exec 6>"$state/worker.lock" 7>"$enrollment/enrollment.lock" 8>"$enrollment/coordinator.lock"
 lock 6
 lock 7
 lock 8
-if pgrep -u "$(id -u)" -x 'fuzukue(-client|-server)?' >/dev/null; then
+if pgrep -u "$(id -u)" -x 'fuzukue(-[^ ]*)?|toryo(-server)?|secretaire' >/dev/null; then
     echo 'Close the WSL Fuzukue server and client before migrating.' >&2
     exit 1
 fi
@@ -32,44 +33,50 @@ if [[ -d $enrollment/runs ]]; then
     done
 fi
 
-python3 - "$repo" "$state" "$old" "$new" "$action" "$stamp" <<'PYTHON'
+fi
+
+python3 - "$repo" "$state" "$old" "$new" "$action" "$stamp" "$0" <<'PYTHON'
 import os
-import re
-import shutil
-import sys
-import tempfile
-import tomllib
 from pathlib import Path
+import runpy
+import sys
+import tomllib
 
 repo, state = map(Path, sys.argv[1:3])
-old, new, action, stamp = sys.argv[3:]
+old, new, action, stamp, script = sys.argv[3:]
+migration = runpy.run_path(str(Path(script).with_name("migrate-state-root.py")))
 enrollment = repo / "target/self-update/dogfood.toml"
 with enrollment.open("rb") as handle:
     config = tomllib.load(handle)
 if config.get("windows_root") not in (old, new):
     raise SystemExit(f"{enrollment} belongs to another Windows installation.")
 
-for path in (enrollment, state / "update-install/update-feed-source",
-             state / "toryo/state.json", state / "supervise.toml"):
-    if not path.is_file():
+config_dir = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+candidates = migration["candidates"]
+read = migration["read"]
+write = migration["write"]
+replace_root = migration["replace_root"]
+changed = []
+for path in sorted(set(candidates(state, repo, config_dir))):
+    backup = path.with_name(f"{path.name}.root-migration-{stamp}")
+    if action == "rollback":
+        if backup.is_file():
+            write(path, backup.read_bytes())
+            changed.append(str(path))
         continue
-    original = path.read_text(encoding="utf-8")
-    updated = re.sub(re.escape(old) + r"""(?=$|[/\s"'\],;])""", lambda _: new, original)
+    original = read(path)
+    updated = replace_root(original, old, new)
     if action == "check" or updated == original:
         continue
-    backup = path.with_name(f"{path.name}.root-migration-{stamp}")
+    if action == "dry-run":
+        print(f"Rewrite {path}")
+        continue
     if not backup.exists():
         temp_backup = backup.with_suffix(".pending")
-        shutil.copy2(path, temp_backup)
-        os.replace(temp_backup, backup)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
-            handle.write(updated.encode("utf-8"))
-            handle.flush()
-            os.fsync(handle.fileno())
-            shutil.copymode(path, temporary)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        temp_backup.write_bytes(original)
+        temp_backup.replace(backup)
+    write(path, updated)
+    changed.append(str(path))
+if action in ("apply", "rollback"):
+    migration["reload_units"](changed)
 PYTHON
