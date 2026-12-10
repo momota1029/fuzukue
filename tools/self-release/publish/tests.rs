@@ -528,6 +528,10 @@ fn update_channel_migrates_existing_dev_v11_enrollment() -> Result<()> {
     let launcher = include_bytes!("../../../scripts/dogfood-wsl.sh");
     let launcher_path = scripts.join("dogfood-wsl.sh");
     fs::write(&launcher_path, launcher)?;
+    fs::write(
+        scripts.join("self-update-state.sh"),
+        include_bytes!("../../../scripts/self-update-state.sh"),
+    )?;
     fs::create_dir_all(local_feed.join("channels/dogfood"))?;
     fs::write(local_feed.join("channels/dogfood/manifest.json"), b"{}")?;
     fs::write(
