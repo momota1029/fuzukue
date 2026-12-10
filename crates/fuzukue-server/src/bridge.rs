@@ -138,11 +138,21 @@ impl Session {
     pub async fn acknowledge(&mut self, cursor: u64) -> Result<()> {
         if self.durable_replay {
             let frame = format!("{{\"op\":\"ack\",\"cursor\":{cursor}}}\n");
-            timeout(DEADLINE, async {
+            let result = timeout(DEADLINE, async {
                 self.input.write_all(frame.as_bytes()).await?;
                 self.input.flush().await
             })
-            .await??;
+            .await?;
+            // The peer may close after sending the final frames, before we
+            // acknowledge one of them. The cursor is already saved locally;
+            // keep reading so the end frame (or a real read error) decides
+            // whether the stream completed successfully.
+            if let Err(error) = result {
+                if error.kind() != std::io::ErrorKind::BrokenPipe {
+                    return Err(error.into());
+                }
+                self.durable_replay = false;
+            }
         }
         Ok(())
     }
@@ -328,6 +338,36 @@ async fn start_bridge(mut command: Command, frame: &[u8], required_capability: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acknowledgement_after_peer_closes_still_reads_end() -> Result<()> {
+        let (client, peer) = tokio::net::UnixStream::pair()?;
+        let (reader, writer) = client.into_split();
+        let peer = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY]);
+            let greeting = json!({"type":"authenticated", "hello":offer});
+            peer.get_mut().write_all(format!("{greeting}\n").as_bytes()).await?;
+            let mut line = String::new();
+            peer.read_line(&mut line).await?;
+            let RequestHello { offer: client_offer, .. } = serde_json::from_str(&line)?;
+            let ack = offer.negotiate(&client_offer).unwrap();
+            peer.get_mut().write_all(format!("{}\n", json!({"type":"hello_ack", "value":ack})).as_bytes()).await?;
+            line.clear();
+            peer.read_line(&mut line).await?;
+            peer.get_mut().write_all(b"{\"type\":\"agent_progress\",\"value\":{}}\n{\"type\":\"end\"}\n").await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        #[derive(Deserialize)]
+        struct RequestHello { offer: Hello }
+        let mut session = Session::start(reader, writer, None, b"{}\n", None).await?;
+        peer.await??;
+        assert_eq!(session.next().await?.kind, "agent_progress");
+        session.acknowledge(1).await?;
+        assert_eq!(session.next().await?.kind, "end");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn integration_capability_is_required_before_sending_a_push() -> Result<()> {
