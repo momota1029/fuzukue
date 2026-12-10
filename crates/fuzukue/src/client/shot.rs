@@ -214,13 +214,34 @@ impl Runner {
             window.has_active_dialog(cx)
         })?);
         self.click(cx, "title-main-menu")?;
+        self.assert_visible(cx, "title-add", false)?;
+        self.assert_visible(cx, "title-toggle-sidebar", false)?;
+        self.tap(cx, "menu-file")?;
+        self.assert_visible(cx, "add-folder", true)?;
         self.assert_visible(cx, "add-development-environment", false)?;
+        self.tap(cx, "menu-file")?;
+        self.assert_visible(cx, "main-menu-dropdown", false)?;
+        // The pointer is still over File after the tap closed it, so move
+        // away first: hovering another item reopens a dropdown while the bar
+        // is open, and hovering back switches to File.
+        self.hover(cx, "fuzukue-client-menu-connection")?;
+        self.assert_visible(cx, "add-server-connection", true)?;
+        self.hover(cx, "menu-file")?;
+        self.assert_visible(cx, "add-folder", true)?;
+        self.hover(cx, "fuzukue-client-menu-connection")?;
+        self.assert_visible(cx, "add-folder", false)?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
-            let folder = window.shot_element_bounds("add-folder").context("Missing Add folder")?;
-            let server = window.shot_element_bounds("add-server-connection").context("Missing Add server connection")?;
-            ensure!(folder.right() <= server.left());
-            ensure!([folder, server].iter().all(|item| item.size.height >= crate::sizes::TOUCH_TARGET));
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            let file = bounds("menu-file")?;
+            let connection = bounds("fuzukue-client-menu-connection")?;
+            let server = bounds("add-server-connection")?;
+            ensure!(file.right() <= connection.left());
+            ensure!(connection.bottom() <= server.top());
+            ensure!([file, connection, server].iter().all(|item| {
+                item.size.height >= crate::sizes::TOUCH_TARGET
+                    && item.size.width >= crate::sizes::TOUCH_TARGET
+            }));
             Ok::<_, anyhow::Error>(())
         })??;
         let connection_profile = tempfile::tempdir()?;
@@ -447,21 +468,33 @@ impl Runner {
             ensure!(window.shot_element_bounds("chat-title").is_none());
             let menu = window.shot_element_bounds("main-menu-bar").context("Missing menu bar")?;
             let history = window.shot_element_bounds("history").context("Missing conversation")?;
-            ensure!(history.top() == menu.bottom(), "Unexpected gap above the conversation");
+            let title = window.shot_element_bounds("client-title-bar").context("Missing title bar")?;
+            ensure!(menu.top() == title.top() && menu.bottom() == title.bottom());
+            ensure!(history.top() == title.bottom(), "Unexpected gap above the conversation");
             ensure!(window.shot_element_bounds("right-area-switch").is_some());
             Ok::<_, anyhow::Error>(())
         })??;
+        self.click(cx, "menu-file")?;
+        self.assert_visible(cx, "add-folder", true)?;
         self.capture(cx, "dogfood-menu-tabs-visible.png")?;
-        self.click(cx, "title-toggle-sidebar")?;
-        self.assert_visible(cx, "open-tabs", false)?;
-        self.assert_visible(cx, "main-menu-bar", true)?;
-        self.assert_visible(cx, "title-toggle-sidebar", true)?;
-        self.capture(cx, "dogfood-menu-tabs-hidden.png")?;
-        self.key(cx, "ctrl-b")?;
-        self.assert_visible(cx, "open-tabs", true)?;
-        self.assert_visible(cx, "main-menu-bar", true)?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "main-menu-bar", false)?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-view")?;
+        self.click(cx, "toggle-sidebar")?;
+        self.assert_visible(cx, "open-tabs", false)?;
+        self.assert_visible(cx, "main-menu-bar", false)?;
+        self.assert_visible(cx, "title-toggle-sidebar", true)?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-view")?;
+        self.capture(cx, "dogfood-menu-tabs-hidden.png")?;
+        self.click(cx, "title-main-menu")?;
+        self.assert_visible(cx, "main-menu-bar", false)?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "title-drag")?;
+        self.assert_visible(cx, "main-menu-bar", false)?;
+        self.key(cx, "ctrl-b")?;
+        self.assert_visible(cx, "open-tabs", true)?;
         self.click(cx, "tab-menu-1")?;
         self.assert_visible(cx, "tab-menu-rename", true)?;
         self.click(cx, "title-settings")?;
@@ -1479,6 +1512,9 @@ impl Runner {
 
     fn assert_visible(&self, cx: &mut AsyncApp, id: &str, visible: bool) -> Result<()> {
         cx.update_window(self.handle, |_, window, cx| {
+            // Anchored popups measure their trigger on the first frame and
+            // paint their content on the next one.
+            window.draw(cx).clear(cx);
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds(id).is_some() == visible,
                 "Unexpected visibility for {id}, expected {visible}");
@@ -1488,6 +1524,38 @@ impl Runner {
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
         click(cx, self.handle, id)
+    }
+
+    fn tap(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        use gpui_kit::{TouchEvent, TouchId, TouchPhase};
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds(id)
+                .with_context(|| format!("Missing touch target {id}"))?.center();
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                window.dispatch_event(PlatformInput::Touch(TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position,
+                    predicted_position: None,
+                    force: None,
+                }), cx);
+            }
+            Ok(())
+        })?
+    }
+
+    fn hover(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds(id)
+                .with_context(|| format!("Missing hover target {id}"))?.center();
+            window.dispatch_event(PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position, ..Default::default()
+            }), cx);
+            Ok(())
+        })?
     }
 
     fn key(&self, cx: &mut AsyncApp, key: &str) -> Result<()> {

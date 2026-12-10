@@ -111,8 +111,7 @@ impl Client {
             let consumed = view.update(cx, |this, cx| {
                 if available {
                     if mods.number_of_modifiers() == 0 && key.key == "escape" && this.main_menu_open {
-                        this.main_menu_open = false;
-                        cx.notify();
+                        this.close_main_menu(cx);
                         // The focused popover may also need to handle Escape.
                     }
                     if mods.control && mods.number_of_modifiers() == 1 && key.key == "b"

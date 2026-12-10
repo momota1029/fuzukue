@@ -162,6 +162,7 @@ fuzukue-client-job-cancelling = Cancelling job
 fuzukue-client-desk = Response agent
 
 fuzukue-client-add = Add
+fuzukue-client-menu-connection = Connection
 fuzukue-client-add-folder = Add folder
 fuzukue-client-add-server-connection = Add server connection
 fuzukue-client-choose-connection = Choose connection

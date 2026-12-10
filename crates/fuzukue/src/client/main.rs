@@ -147,6 +147,7 @@ struct Client {
     _update_watch: Task<()>,
     client_update: client_push::Panel,
     main_menu_open: bool,
+    main_menu_group: Option<title_bar::MenuGroup>,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     reference_roots: Option<Result<Vec<fuzukue_server_protocol::DocumentRoot>, String>>,
     reference_roots_task: Option<Task<()>>,
@@ -209,6 +210,7 @@ impl Client {
             _update_watch: client_push::watch(address, window, cx),
             client_update: Default::default(),
             main_menu_open: false,
+            main_menu_group: None,
             reference_folders: Vec::new(),
             reference_roots: None,
             reference_roots_task: None,
@@ -1383,7 +1385,6 @@ impl Render for Client {
                 }
             }))
             .child(self.title_bar(window, cx))
-            .children(self.main_menu_bar(cx))
             .child(h_flex().relative().flex_1().min_h_0().w_full()
             .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
             .child(

@@ -162,6 +162,7 @@ fuzukue-client-job-cancelling = 中止中の仕事
 fuzukue-client-desk = 応答エージェント
 
 fuzukue-client-add = 追加
+fuzukue-client-menu-connection = 接続
 fuzukue-client-add-folder = フォルダーを追加
 fuzukue-client-add-server-connection = サーバー接続先を追加
 fuzukue-client-choose-connection = 接続先を選ぶ
