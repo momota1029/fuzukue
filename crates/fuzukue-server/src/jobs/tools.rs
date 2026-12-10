@@ -79,7 +79,7 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     use fuzukue_server_protocol::{EventBody, PermissionMode, WorkerReport};
     ensure!(
         turn.source() == "user" && turn.permission_mode != PermissionMode::Plan,
-        "A push requires approval in a user-initiated turn"
+        "A push requires a user-initiated turn outside plan mode"
     );
     let args: Push = serde_json::from_value(args)?;
     let route = server.settings.workspace(args.workspace.as_deref())?;
@@ -103,21 +103,24 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     }) {
         return Ok(outcome);
     }
-    let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
-        Some(decision)
-    } else {
-        let event = EventBody::Approval {
-            prompt_id: request_id.clone(),
-            text: format!(
-                "Push commit {} from {} to {} / refs/heads/{}",
-                push.commit.0, route.name(), push.remote, push.branch,
-            ),
+    if requires_push_approval(turn.permission_mode) {
+        let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
+            Some(decision)
+        } else {
+            let event = EventBody::Approval {
+                prompt_id: request_id.clone(),
+                text: format!(
+                    "Push commit {} from {} to {} / refs/heads/{}",
+                    push.commit.0, route.name(), push.remote, push.branch,
+                ),
+            };
+            crate::desk::ask(server, turn, &request_id, event).await?
         };
-        crate::desk::ask(server, turn, &request_id, event).await?
-    };
-    if !matches!(decision, Some(EventBody::ApprovalDecided { approved: true, .. }))
-        || server.store.cancel_requested(turn)?
-    {
+        if !matches!(decision, Some(EventBody::ApprovalDecided { approved: true, .. })) {
+            return Ok(json!({"status":"declined"}));
+        }
+    }
+    if server.store.cancel_requested(turn)? {
         return Ok(json!({"status":"declined"}));
     }
 
@@ -139,6 +142,37 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
         worker_report: Some(WorkerReport::Push { outcome: value.clone() }),
     }])?;
     Ok(value)
+}
+
+fn requires_push_approval(mode: fuzukue_server_protocol::PermissionMode) -> bool {
+    mode != fuzukue_server_protocol::PermissionMode::AllowAll
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    use crate::store::Store;
+    use fuzukue_server_protocol::PermissionMode;
+
+    #[test]
+    fn push_approval_uses_the_permission_at_turn_start() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = Store::open(&temp.path().join("db"))?;
+        for (mode, expected) in [
+            (PermissionMode::AllowAll, false),
+            (PermissionMode::Confirm, true),
+            (PermissionMode::AcceptEdits, true),
+            (PermissionMode::Plan, true),
+        ] {
+            let thread = store.create("push")?.id;
+            store.set_permission_mode(&thread, mode)?;
+            store.admit(&thread, "request", "push")?;
+            let turn = store.active_turn(&thread)?.unwrap();
+            assert_eq!(requires_push_approval(turn.permission_mode), expected);
+            assert_eq!(turn.permission_mode, mode);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn call(
@@ -323,7 +357,7 @@ pub(crate) fn definitions() -> Vec<Value> {
     vec![
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
-        tool("push", "Request explicit user approval to push one full commit SHA through Toryo. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
+        tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly; other writable modes require user approval. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Text is a short title; put details in the spec using todo_set_spec. Normally delegate actionable TODO work directly with its ID in closes. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["text"], false),
         tool("todo_edit", "Edit a TODO title in this thread. Text is a short title; put details in the spec using todo_set_spec.", json!({"id":{"type":"integer"},"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["id","text"], false),

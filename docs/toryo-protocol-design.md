@@ -121,7 +121,7 @@ push はユーザーの approval card/decision 後に server が toryo へ送る
 
 `integration_checkout_branch` を設定した route は、登録ワークスペースのルートで checkout 中の指定ブランチだけを昇格先とする。job の base がその履歴にあり、ワークツリーが clean であることを検査し、隔離候補のテスト合格後に Git の fast-forward でブランチとワークツリーを更新する。`integration_branch` との併用はできない。Windows/WSL 自己更新の構成では、WSL の登録ブランチをこの方法で更新し、Windows Toryo にはリリースコーディネータが直接ビルドを投入する。
 
-front desk の `push` は workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。Git Watch の `push` も、server に接続できる場合は同じ承認経路に渡す。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
+front desk の `push` はターン開始時の権限が「すべて許可」なら直接実行し、それ以外の書き込み可能なモードでは workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。ユーザー起点のターンに限り、結果はどちらも記録する。Git Watch の `push` は別の承認経路を使う。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
 
 
 ## 会話モデルの選択
