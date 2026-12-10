@@ -35,7 +35,11 @@ try {
     cargo.exe build --locked --offline --release -p toryo-core --bins
     if ($LASTEXITCODE) { throw "Toryo build failed ($LASTEXITCODE)" }
     $executables = @('fuzukue-server.exe', 'fuzukue-client.exe', 'fuzukue-git-watch.exe', 'toryo.exe', 'toryo-server.exe')
-    if (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-launcher.rs' -PathType Leaf) {
+    if (Test-Path -LiteralPath 'crates/fuzukue-launcher/Cargo.toml' -PathType Leaf) {
+        cargo.exe build --locked --offline --release -p fuzukue-launcher
+        if ($LASTEXITCODE) { throw "Fuzukue launcher build failed ($LASTEXITCODE)" }
+        $executables += 'fuzukue-launcher.exe'
+    } elseif (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-launcher.rs' -PathType Leaf) {
         $executables += 'fuzukue-launcher.exe'
     }
     if ($ChannelBuild -and (Test-Path -LiteralPath 'crates/toryo-core/src/bin/fuzukue-updater.rs' -PathType Leaf)) {

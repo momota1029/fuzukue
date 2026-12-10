@@ -1095,6 +1095,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuzukue-launcher"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "windows",
+]
+
+[[package]]
 name = "fuzukue-memo-stats-example"
 version = "0.1.0"
 dependencies = [

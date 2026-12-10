@@ -83,7 +83,8 @@ try {
     }
     # Older promoted snapshots predate the enrollment kit.
     $launcherSource = Join-Path $source 'crates\toryo-core\src\bin\fuzukue-launcher.rs'
-    if (Test-Path -LiteralPath $launcherSource -PathType Leaf) {
+    if ((Test-Path -LiteralPath $launcherSource -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $source 'crates\fuzukue-launcher\Cargo.toml') -PathType Leaf)) {
         $launcher = Join-Path $package 'artifacts\server\windows-x64\fuzukue-launcher.exe'
         $bytes = [IO.File]::ReadAllBytes($launcher)
         if ([BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3c) + 0x5c) -ne 2) {

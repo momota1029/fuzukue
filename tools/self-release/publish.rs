@@ -162,9 +162,10 @@ fn package_for_platform(
     };
     let mut windows_enrollment = Vec::new();
     let has_enrollment = windows_launcher.is_some()
-        && source
-            .join("crates/toryo-core/src/bin/fuzukue-launcher.rs")
-            .is_file();
+        && (source.join("crates/fuzukue-launcher/Cargo.toml").is_file()
+            || source
+                .join("crates/toryo-core/src/bin/fuzukue-launcher.rs")
+                .is_file());
     let needs_updater = platform == WINDOWS_X64 && source.join(windows_updater::SOURCE).is_file();
     ensure!(
         !needs_updater || has_enrollment,

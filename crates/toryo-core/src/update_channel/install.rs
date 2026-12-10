@@ -274,6 +274,10 @@ pub(super) fn protocol(root: &Path, role: Role) -> Result<Protocol> {
 
 /// Check the configured signed channel while managed processes still hold their lease.
 pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
+    Ok(available_sequence(root, feed, name)?.is_some())
+}
+
+pub(super) fn available_sequence(root: &Path, feed: &Path, name: &str) -> Result<Option<u64>> {
     forbid_legacy_handoff(root)?;
     let state = load(root)?;
     ensure!(
@@ -282,18 +286,18 @@ pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
         state.channel
     );
     if let Some(transaction) = &state.transaction {
-        return Ok(matches!(transaction.kind, Change::Apply));
+        return Ok(matches!(transaction.kind, Change::Apply).then_some(state.sequence));
     }
     let channel = checked_channel(root, feed, name, &state)?;
     if state.held.as_ref() == Some(&channel.revision) {
-        return Ok(false);
+        return Ok(None);
     }
     if channel.sequence == state.sequence
         && ORDER
             .iter()
             .all(|role| state.current[role].revision == channel.revision)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let (release, _) = release::read_release(feed, &channel)?;
     check_known_revision(&state, &channel)?;
@@ -303,7 +307,7 @@ pub(super) fn check(root: &Path, feed: &Path, name: &str) -> Result<bool> {
         .map(|role| (role, version.clone()))
         .collect();
     plan(&state.current, &target, ORDER)?;
-    Ok(true)
+    Ok(Some(channel.sequence))
 }
 
 fn checked_channel(root: &Path, feed: &Path, name: &str, state: &State) -> Result<Channel> {
@@ -668,16 +672,18 @@ pub(super) fn start_windows(
     let powershell = PathBuf::from(std::env::var_os("SystemRoot").context("missing SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let updater = std::env::current_exe()?;
+    let mut startup = std::env::var_os("FUZUKUE_UPDATE_ON_START").is_some();
     loop {
         forbid_legacy_handoff(root)?;
         let state = load(root)?;
         let installed =
             installed(root, Role::Server, &state.current[&Role::Server]).join(WINDOWS_LAUNCHER);
-        let script = if installed.is_file() {
+        let script = if !startup && installed.is_file() {
             &installed
         } else {
             fallback
         };
+        startup = false;
         let status = Command::new(&powershell)
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .args([
@@ -982,6 +988,18 @@ mod tests {
             assert!(state.transaction.is_none());
             Ok(())
         }
+    }
+
+    #[test]
+    fn startup_sequence_requires_a_signed_offer_and_respects_rollback() -> Result<()> {
+        let fixture = RollbackFixture::new()?;
+        let available = || available_sequence(&fixture.root, &fixture.feed, CHANNEL);
+        assert_eq!(available()?, None);
+        fixture.offer(PRIOR, 5, false)?;
+        assert!(available().is_err());
+        fixture.offer(PRIOR, 5, true)?;
+        assert_eq!(available()?, Some(5));
+        Ok(())
     }
 
     #[test]

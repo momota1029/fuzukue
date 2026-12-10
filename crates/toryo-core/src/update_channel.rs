@@ -165,6 +165,12 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<()> {
             println!("{}", if available { "available" } else { "current" });
             Ok(())
         }
+        (Some("check-sequence"), 3) => {
+            if let Some(sequence) = install::available_sequence(path(0), path(1), string(2)?)? {
+                println!("{sequence}");
+            }
+            Ok(())
+        }
         #[cfg(windows)]
         (Some("start-windows"), 2..) => install::start_windows(path(0), path(1), &args[2..]),
         (Some("apply"), 3 | 5) => install::apply(path(0), path(1), string(2)?, peer(3)?),

@@ -200,11 +200,15 @@ impl LivePublication<'_> {
             "scripts/install-managed-windows.ps1",
         )?;
         let has_enrollment = has_launcher
-            && source_file(
+            && (source_file(
+                self.repository,
+                self.commit,
+                "crates/fuzukue-launcher/Cargo.toml",
+            )? || source_file(
                 self.repository,
                 self.commit,
                 "crates/toryo-core/src/bin/fuzukue-launcher.rs",
-            )?;
+            )?);
         ensure!(
             has_launcher == release.windows_launcher.is_some()
                 && release.windows_enrollment.len() == if has_enrollment { 2 } else { 0 },

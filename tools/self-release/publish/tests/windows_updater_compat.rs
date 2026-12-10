@@ -37,7 +37,7 @@ impl Packages {
         let public = root.join("public");
         for (file, bytes) in [
             (windows_updater::SOURCE, ""),
-            ("crates/toryo-core/src/bin/fuzukue-launcher.rs", ""),
+            ("crates/fuzukue-launcher/Cargo.toml", ""),
             ("scripts/install-managed-windows.ps1", ""),
             ("scripts/dogfood-windows.ps1", "exit 0"),
             ("crates/fuzukue/assets/app-icon/windows/fuzukue.ico", "icon"),

@@ -1477,6 +1477,16 @@ fn main() -> Result<()> {
     if let Some(flag) = args.next_if(client_push::update_command_requested) {
         return client_push::command(flag, args);
     }
+    #[cfg(windows)]
+    if std::env::var_os("FUZUKUE_STABLE_WINDOWS_LAUNCHER").is_some() {
+        use windows::{core::HSTRING, Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+
+        let id = include_str!("../../../fuzukue-launcher/AppUserModelID.txt").trim_ascii();
+        // SAFETY: The ID is a terminated string and lives through the call.
+        if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(id)) } {
+            eprintln!("Could not set the Fuzukue taskbar identity: {error}");
+        }
+    }
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     if let Some(flag) = args.next_if(|arg| arg == "--apply-update" || arg == "--update-status") {
         return update_operator::run(&flag.to_string_lossy(), args);

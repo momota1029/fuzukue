@@ -81,6 +81,7 @@ try {
             'FUZUKUE_DOGFOOD_TAILSCALE_LISTEN', 'FUZUKUE_DOGFOOD_OPERATOR_ADDRESS') {
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
+        $env:FUZUKUE_UPDATE_ON_START = if ($env:FUZUKUE_STABLE_WINDOWS_LAUNCHER) { '1' } else { $null }
         $env:FUZUKUE_CLIENT_STATE_DIR = Join-Path $root 'client-state'
         $env:FUZUKUE_WINDOWS_REPOSITORY = $windowsRepo
         $launchArgs = @('update', 'start-windows', $install, $supervisor, '-Root', $root,

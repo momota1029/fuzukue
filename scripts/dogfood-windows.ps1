@@ -511,9 +511,28 @@ if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
             throw 'A previous Dogfood child is still running. Use -Action Stop before starting again.'
         }
         if (Test-Path -LiteralPath $stopPath) { Remove-Item -LiteralPath $stopPath }
-        if (Test-Path -LiteralPath $remoteRequest) {
+        if ((Test-Path -LiteralPath $remoteRequest) -or (Test-Path -LiteralPath $startupFile)) {
             if (Test-Path -LiteralPath $startupFile) { Undo-SupervisedUpdate (Get-Json $startupFile) }
             Complete-RemoteUpdate 'interrupted'
+        }
+        if ($env:FUZUKUE_UPDATE_ON_START -eq '1' -and $SelfUpdateToryo -and !$KeepToryo) {
+            Remove-Item Env:FUZUKUE_UPDATE_ON_START
+            $check = Invoke-UpdateCommand $updateToryo @('update', 'check-sequence', $updateInstall, $updateFeed, $updateChannel)
+            $offered = @($check.Output -match '^\d+$')
+            if ($check.Succeeded -and $offered.Count -eq 1) {
+                $sequence = $offered[0]
+                [IO.File]::WriteAllText($startupFile, $sequence, $encoding)
+                $env:FUZUKUE_UPDATE_EXPECT_SEQUENCE = $sequence
+                try {
+                    $result = Invoke-SupervisedUpdate
+                } finally {
+                    Remove-Item Env:FUZUKUE_UPDATE_EXPECT_SEQUENCE -ErrorAction SilentlyContinue
+                }
+                if ($result -ne 'completed') {
+                    Undo-SupervisedUpdate ([uint64]$sequence)
+                    Complete-RemoteUpdate $result
+                }
+            }
         }
         $arguments = @(Get-ManagedLaunchArguments) + '-RemoteUpdateChild'
         if ($KeepToryo -and !(Start-IndependentToryo $arguments)) { return }

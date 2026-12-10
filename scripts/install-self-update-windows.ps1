@@ -10,6 +10,8 @@ param(
     [string]$Root,
     [string]$LegacyRoot = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs'),
+    [string]$StartupDirectory = [Environment]::GetFolderPath('Startup'),
+    [string]$LauncherExe,
     [ValidateRange(1024, 65535)][int]$Port = 49964,
     [switch]$LoopbackOnly,
     [switch]$NoLaunch,
@@ -79,7 +81,7 @@ This personal skill applies to this user's enrolled fuzukue installation. For an
 
     & '__GIT_BASH__' -lc "MSYS_NO_PATHCONV=1 '__GIT_WSL__' --distribution __DISTRO__ --user __USER__ --exec /usr/bin/bash __REPOSITORY__/scripts/self-update.sh --require-commit FULL_SHA --wait"
 
-Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. Run from a process that stays alive until --wait returns, such as a persistent terminal or a Windows scheduled task that waits for its child. If the launching process exits early, the Windows submitter receives stdin EOF and cancels its job. The desktop installation root is %LOCALAPPDATA%\fuzukue.
+Keep the Git Bash wrapper and MSYS_NO_PATHCONV setting. Run from a process that stays alive until --wait returns, such as a persistent terminal or a Windows scheduled task that waits for its child. If the launching process exits early, the Windows submitter receives stdin EOF and cancels its job. The desktop installation root is __INSTALL_ROOT__.
 
 The command submits paired release jobs to the native Windows and WSL Toryos. Each job builds a pinned Git snapshot of the requested commit from its enrolled checkout (__WINDOWS_REPOSITORY__ or __REPOSITORY__).
 
@@ -102,6 +104,7 @@ When the user asks how the update went, look up the run ID from this conversatio
 
 If no run ID appears in the conversation, omit RUN_ID to read the latest enrolled run. Report the actual result and job IDs. Tell the user to press __UPDATE_BUTTON__ when publication succeeds. Status never starts a new build. Run a build only in response to an explicit request to update fuzukue itself, and preserve the current desk permission mode.
 '@
+    $skill = $skill.Replace('__INSTALL_ROOT__', $root)
     $trigger = -join (0x66F4, 0x65B0, 0x3057, 0x3066 | ForEach-Object { [char]$_ })
     $updateButton = -join (0x518D, 0x8D77, 0x52D5, 0x3057, 0x3066, 0x66F4, 0x65B0 | ForEach-Object { [char]$_ })
     $skill = $skill.Replace('__GIT_BASH__', $gitBash.Replace('\', '/').Replace("'", "''")).Replace('__GIT_WSL__', $wslBashPath)
@@ -161,8 +164,6 @@ try {
         throw 'Initial publication requires -RequireCommit with the full lowercase SHA of origin main.'
     }
     $running = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $running.Dispose()
-    $running = $null
 
     $server = Join-Path $root 'server'
     $database = Join-Path $server 'conversations.sqlite3'
@@ -247,7 +248,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dogfood-windows.ps1') -Destination (Join-Path $root 'managed-dogfood-windows.ps1') -Force
     $feed = Join-Path $root 'update-feed'
     if ($needsBootstrap) {
+        $running.Dispose()
+        $running = $null
         & $launcher -Root $root -Bootstrap -SetupProfile $profileJson -RequireCommit $RequireCommit
+        $running = [IO.File]::Open((Join-Path $root 'self-update-session.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     }
     Write-SetupFile $config $profileJson
     Invoke-WslSetup install ''
@@ -286,20 +290,26 @@ try {
 
     Write-SelfUpdateSkills
 
-    $icon = Join-Path $bootstrapDir 'fuzukue.ico'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\crates\fuzukue\assets\app-icon\windows\fuzukue.ico') -Destination $icon -Force
+    if (!$LauncherExe) {
+        $manifest = Join-Path $PSScriptRoot '..\Cargo.toml'
+        $env:CARGO_TARGET_DIR = Join-Path $root 'release-work\cargo-target'
+        & cargo.exe build --manifest-path $manifest --locked --offline --release -p fuzukue-launcher
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot build the Windows launcher.' }
+        $LauncherExe = Join-Path $env:CARGO_TARGET_DIR 'release\fuzukue-launcher.exe'
+    }
+    $launcherExePath = Join-Path $bootstrapDir 'fuzukue-launcher.exe'
+    $launcherSource = (Resolve-Path -LiteralPath $LauncherExe).ProviderPath
+    if ($launcherSource -ne $launcherExePath) {
+        Copy-Item -LiteralPath $launcherSource -Destination $launcherExePath -Force
+    }
     $null = New-Item -ItemType Directory -Force -Path $ProgramsDirectory
     $linkPath = Join-Path $ProgramsDirectory 'Fuzukue Self Update.lnk'
-    $shell = New-Object -ComObject WScript.Shell
-    $link = $shell.CreateShortcut($linkPath)
-    $link.TargetPath = Join-Path $PSHOME 'powershell.exe'
-    $link.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Root "{1}"' -f $launcher, $root
-    $link.WorkingDirectory = $root
-    $link.IconLocation = "$icon,0"
-    $link.Description = 'Open the local Fuzukue self-update installation'
-    $link.Save()
+    . (Join-Path $PSScriptRoot 'register-self-update-shortcuts.ps1')
+    Register-SelfUpdateShortcuts $root $launcherExePath $linkPath $StartupDirectory
     Write-Output $linkPath
-    if (!$NoLaunch) { Start-Process -FilePath $linkPath }
+    $running.Dispose()
+    $running = $null
+    if (!$NoLaunch) { Start-Process -FilePath $launcherExePath }
 } finally {
     if ($running) { $running.Dispose() }
     $setupLock.Dispose()
