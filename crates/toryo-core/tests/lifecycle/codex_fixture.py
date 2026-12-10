@@ -117,7 +117,7 @@ for line in sys.stdin:
             acknowledged_tier = "default" if params["model"] == "fast-bad-echo" else expected_tier
             policy = {"type": "readOnly", "networkAccess": False}
             if sandbox == "workspace-write":
-                policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
+                policy = {"type": "workspaceWrite", "networkAccess": False, "writableRoots": params["config"]["sandbox_workspace_write"]["writable_roots"],
                           "excludeSlashTmp": True, "excludeTmpdirEnvVar": True}
             result(request, thread={"id": thread_id}, cwd=params["cwd"],
                    runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],

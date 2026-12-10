@@ -218,7 +218,16 @@ impl ClaudeAdapter {
             .await
             .map_err(start_failure)?;
         let mut extra_mcp_servers = serde_json::Map::new();
+        let target = run.cargo_target(command.grant.permissions.mode).map_err(state_failure)?;
+        let _cache = target.as_deref().map(|target| crate::build_cache::Use::open(target, false))
+            .transpose().map_err(|error| start_failure(error.to_string()))?;
         let mut extra_mcp_env = std::collections::BTreeMap::new();
+        if let Some(target) = &target {
+            let target = target.to_str().ok_or_else(|| start_failure("Cargo target must be Unicode".into()))?;
+            for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
+                extra_mcp_env.insert(name.into(), target.into());
+            }
+        }
         let mut tools = Vec::new();
         let mut approved = Vec::new();
         let (mcp, worker_name) = if let Some(scoped_tools) = &request.mcp_tools {

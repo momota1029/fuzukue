@@ -123,16 +123,24 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None)
+        self.execute(context, None, None)
     }
 
     fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
-        self.execute(context, Some(cache))
+        self.execute(context, Some(cache), None)
     }
+
+    fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
+        self.execute(context, Some(output), Some(target))
+    }
+    fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
+        self.execute(context, None, Some(target))
+    }
+
 }
 
 impl LinuxSandboxRunner {
-    fn execute(&self, context: RunContext<'_>, cache: Option<&Path>) -> RunOutcome {
+    fn execute(&self, context: RunContext<'_>, cache: Option<&Path>, target: Option<&Path>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
@@ -174,11 +182,34 @@ impl LinuxSandboxRunner {
                 command.args(["--setenv", "PATH", path]);
             }
             command.arg("--bind").arg(cache).arg("/build");
-            if let Ok(cargo) = std::fs::read_link(cache.join("cargo-home")) {
+            if let Some(target) = target {
+                command.arg("--bind").arg(target).arg("/build/target");
+            }
+            if context.command.placement == crate::Placement::ReleaseBuild {
+                // Never seed a release build from worker-writable registry sources.
+                let cargo = std::env::var_os("CARGO_HOME").map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")));
+                if let Some(cargo) = cargo {
+                    let home = Path::new("/tmp/cargo-home");
+                    command.arg("--dir").arg(home);
+                    for directory in ["registry", "git"] {
+                        command.arg("--ro-bind-try").arg(cargo.join(directory))
+                            .arg(home.join(directory));
+                    }
+                    command.args(["--setenv", "CARGO_HOME"]).arg(home);
+                }
+            } else if let Ok(cargo) = std::fs::read_link(cache.join("cargo-home")) {
                 command.arg("--bind").arg(cargo).arg("/cargo-home")
                     .args(["--setenv", "CARGO_HOME", "/cargo-home"]);
             }
             command.args(["--setenv", "XDG_CACHE_HOME", "/build/cache"]);
+        }
+        if cache.is_none() {
+            if let Some(target) = target {
+                command.arg("--bind").arg(target).arg("/build/target");
+            }
+        }
+        if cache.is_some() || target.is_some() {
             let latex = Path::new("/workspace").join(cwd).join(crate::build_copies::LATEX);
             for (name, value) in crate::build_copies::build_env(Path::new("/build/target"), &latex) {
                 command.args(["--setenv", name]).arg(value);

@@ -9,6 +9,7 @@ mod attachments;
 pub use attachments::AgentAttachment;
 mod backend;
 mod build_copies;
+pub mod build_cache;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod client;
 mod command_session;

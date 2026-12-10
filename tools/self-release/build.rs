@@ -416,7 +416,7 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
         repository: &config.repository,
         commit,
         platform: LINUX_X64,
-        placement: Placement::SharedBuild,
+        placement: Placement::ReleaseBuild,
         output,
         challenge,
         argv: ["/bin/bash", "-c", LINUX_BUILD, "release", commit]
@@ -430,10 +430,7 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
 const LINUX_BUILD: &str = r#"
 set -euo pipefail
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 TMPDIR=/tmp TMP=/tmp TEMP=/tmp
-mkdir -p -- "${CARGO_TARGET_DIR:?}"
-build_root=$(mktemp -d "${CARGO_TARGET_DIR:?}/release-build.XXXXXXXX")
-trap 'rm -rf -- "$build_root"' EXIT
-export CARGO_TARGET_DIR="$build_root"
+test -d "${CARGO_TARGET_DIR:?}"
 export FUZUKUE_CLIENT_BUILD_ID="$1"
 cargo build --locked --offline --release -p toryo-core --features developer-release --bin fuzukue-release
 /bin/bash scripts/build-update-linux.sh --source . "$1" release-output "$CARGO_TARGET_DIR/release/fuzukue-release"

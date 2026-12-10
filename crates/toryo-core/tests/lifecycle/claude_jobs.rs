@@ -872,7 +872,7 @@ async fn claude_job_live_mcp_and_integration_queue() {
 }
 
 #[tokio::test]
-async fn build_outputs_use_the_shared_area_and_disappear_after_promotion() {
+async fn build_outputs_keep_the_cargo_target_after_promotion() {
     exercise_build_copy_promotion(Arc::new(ProcessRunner)).await;
 }
 
@@ -908,10 +908,12 @@ async fn exercise_build_copy_promotion(runner: Arc<dyn Runner>) {
             self.runner.run(context)
         }
 
-        fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
-            let result = self.runner.run_shared(context, output);
+        fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
+            let result = self.runner.run_cached(context, output, target);
             if result == RunOutcome::Exit(0) {
-                for path in ["target", "project/node_modules", "project/.lake", "project/.toryo-latex"] {
+                assert_eq!(fs::read(target.join("output")).unwrap(), b"written by build\n");
+                assert!(!target.starts_with(output));
+                for path in ["project/node_modules", "project/.lake", "project/.toryo-latex"] {
                     assert_eq!(fs::read(output.join(path).join("output")).unwrap(), b"written by build\n");
                 }
                 self.observed.send(output.to_owned()).unwrap();

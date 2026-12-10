@@ -197,6 +197,11 @@ impl ToryoCore {
         let (staging, directory, version) =
             self.inner
                 .pin_input(&runtime.state, entry, snapshot, &command.cwd)?;
+        if command.placement == Placement::ReleaseBuild
+            && (command.mode != Mode::Writable || version.source != Source::GitCommit)
+        {
+            return Err(Error::Forbidden);
+        }
         let mut state = runtime.state.clone();
         let job = Job {
             id: JobId(state.allocate("job")),
@@ -625,7 +630,7 @@ impl Inner {
             return None;
         }
         let mut policy = execution.policy;
-        if *placement == Placement::ConfiguredBuild {
+        if *placement == Placement::ConfiguredBuild || cfg!(windows) && *placement == Placement::ReleaseBuild {
             let runner = execution.windows_test_runner?;
             if mode != Mode::Writable || runner.runner != WindowsTestRunner::Unelevated {
                 return None;
@@ -878,6 +883,8 @@ impl Inner {
             };
             if entry.job.placement.is_shared_build() {
                 self.run_shared(&entry.job.ws, context)
+            } else if mode == Mode::Writable {
+                self.run_worker(&entry.job.ws, context)
             } else {
                 self.runner.run(context)
             }

@@ -78,13 +78,36 @@ Linux の Toryo を更新する場合は停止後にセットアップ worktree 
 ```bash
 state="$HOME/.local/state/fuzukue-dogfood"
 mkdir -p "$state/tmp" "$state/bin"
+# Use the registered checkout path if this is a separate setup worktree.
+workspace="$HOME/fuzukue-dogfood"
+export FUZUKUE_WORKER_TARGET_DIR=$("$state/bin/toryo" cache worker-path "$state/toryo" "$workspace")
 TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp" \
-  FUZUKUE_WORKER_TARGET_DIR="$state/build-linux" \
   bash scripts/worker-cargo.sh build --locked -p toryo-core --bins
-cp "$state/build-linux/debug/"{toryo,toryo-server} "$state/bin/"
+cp "$FUZUKUE_WORKER_TARGET_DIR/debug/"{toryo,toryo-server} "$state/bin/"
 ```
 
 Windows では対象のソースを Windows ローカルドライブへ展開します。`build-dogfood-windows.ps1 -Source DIRECTORY` は専用ターゲットでサーバーと Git watcher、クライアント、Toryo の順にビルドし、5 本の実行ファイルを `bin` にコピーします。実行中に用意する場合は `-Destination "$root\bin-next"` を指定します。更新した `dogfood-windows.ps1`、`Start-Dogfood.cmd`、`Stop-Dogfood.cmd` を起動フォルダーに置くと、次の停止と起動で `bin-next` が `bin` になり、旧バイナリは `bin-previous-*` に残ります。
+
+## Cargo ビルドキャッシュ
+
+作業担当と構成済みテストの Cargo ターゲットは、各ホストの
+`toryo/build-cache/repo-<ワークスペースパスの SHA-256>/target` です。
+既存の WSL の Cargo レジストリキャッシュと同じワークスペース別の
+ディレクトリを使います。旧手順の `$state/build-linux` はセットアップ
+専用のターゲットでした。Toryo と Cargo を停止した状態で、新しい
+ターゲットがまだない場合は同じワークスペースの旧ターゲットを移動
+できます。確認スクリプトからも共用できます。
+
+自己更新構成の既定パスは次のとおりです。
+
+| ホスト | Toryo 管理ディレクトリ | 署名付きリリース用ターゲット |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Fuzukue-SelfUpdate\windows\toryo` | `%LOCALAPPDATA%\Fuzukue-SelfUpdate\release-work\cargo-target` |
+| WSL | `~/.local/state/fuzukue-self-update/toryo` | `~/.local/state/fuzukue-self-update/release-work/cargo-target` |
+
+新規 Windows インストールでルートが `%LOCALAPPDATA%\fuzukue` の場合も、同じ相対パスを使います。
+
+上限設定と手動削除の手順は [開発時の確認](development-checks.md#toryo-cargo-caches) を参照してください。
 
 Git 監視を使う起動では `dogfood-windows.ps1 -EnableGitWatch` を指定します。監視の設定と
 永続状態については [dot 監督の運用](dot-supervision.md#git-監視の設定) を参照してください。

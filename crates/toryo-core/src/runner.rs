@@ -127,6 +127,14 @@ pub trait Runner: Send + Sync + 'static {
         self.run(context)
     }
 
+    fn run_cached(&self, context: RunContext<'_>, output: &Path, _target: &Path) -> RunOutcome {
+        self.run_shared(context, output)
+    }
+
+    fn run_worker(&self, context: RunContext<'_>, _target: &Path) -> RunOutcome {
+        self.run(context)
+    }
+
     /// Idempotently confirm that this job and all descendants have stopped.
     /// The core calls the original runner by name when termination is uncertain.
     /// Success permits backend cleanup and leaves the job's recorded result intact.
@@ -168,18 +176,28 @@ impl Runner for ProcessRunner {
 
     #[cfg(unix)]
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None)
+        self.execute(context, None, None)
     }
 
     #[cfg(unix)]
     fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
-        self.execute(context, Some(cache))
+        self.execute(context, Some(cache), None)
     }
+
+    #[cfg(unix)]
+    fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
+        self.execute(context, Some(output), Some(target))
+    }
+    #[cfg(unix)]
+    fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
+        self.execute(context, None, Some(target))
+    }
+
 }
 
 #[cfg(unix)]
 impl ProcessRunner {
-    fn execute(&self, context: RunContext<'_>, output: Option<&Path>) -> RunOutcome {
+    fn execute(&self, context: RunContext<'_>, output: Option<&Path>, target: Option<&Path>) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
@@ -190,7 +208,7 @@ impl ProcessRunner {
                 return RunOutcome::StartFailed;
             }
         }
-        let Ok(mut child) = spawn(&context, output) else {
+        let Ok(mut child) = spawn(&context, output, target) else {
             return RunOutcome::StartFailed;
         };
         wait(
@@ -245,7 +263,7 @@ pub(crate) fn wait(
 }
 
 #[cfg(unix)]
-fn spawn(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<Child> {
+fn spawn(context: &RunContext<'_>, output: Option<&Path>, target: Option<&Path>) -> io::Result<Child> {
     fs::create_dir(context.scratch)?;
     let stdout = File::create_new(context.stdout)?;
     let stderr = File::create_new(context.stderr)?;
@@ -263,7 +281,9 @@ fn spawn(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
-    if let Some(output) = output {
+    if let Some(target) = target {
+        command.envs(crate::build_copies::build_env(target, &context.cwd.join(crate::build_copies::LATEX)));
+    } else if let Some(output) = output {
         command.envs(crate::build_copies::build_env(&output.join("target"), &context.cwd.join(crate::build_copies::LATEX)));
     }
     if let Some((note, _)) = context.interruption {

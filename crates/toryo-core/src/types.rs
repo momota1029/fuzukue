@@ -149,11 +149,13 @@ pub enum Placement {
     SharedBuild,
     /// Use the owner's explicitly configured unelevated Windows build runner.
     ConfiguredBuild,
+    /// Owner-only build of a pinned Git commit using the release cache.
+    ReleaseBuild,
 }
 
 impl Placement {
     pub(crate) fn is_shared_build(&self) -> bool {
-        matches!(self, Self::SharedBuild | Self::ConfiguredBuild)
+        matches!(self, Self::SharedBuild | Self::ConfiguredBuild | Self::ReleaseBuild)
     }
 }
 

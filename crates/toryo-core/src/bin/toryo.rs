@@ -24,6 +24,26 @@ async fn main() -> anyhow::Result<()> {
         println!("{}", fuzukue_server_protocol::update::BUILD_ID);
         return Ok(());
     }
+    if args.first().is_some_and(|arg| arg == "cache") {
+        use std::path::Path;
+        use toryo_core::build_cache;
+        match args.as_slice() {
+            [_, action, state, workspace] if action == "worker-path" => {
+                let workspace = Path::new(workspace).canonicalize()?;
+                let state = Path::new(state).canonicalize()?;
+                let target = build_cache::worker_root(&state, &workspace).join("target");
+                #[cfg(windows)]
+                let target = std::path::PathBuf::from(target.to_string_lossy().trim_start_matches(r"\\?\"));
+                println!("{}", target.display());
+            }
+            [_, action, kind, target] if action == "maintain" && (kind == "worker" || kind == "release") => {
+                build_cache::maintain(Path::new(target), kind == "release")?;
+            }
+            [_, action, target] if action == "clear" => build_cache::clear(Path::new(target))?,
+            _ => bail!("usage: toryo cache worker-path <management-dir> <workspace> | maintain <worker|release> <target-dir> | clear <target-dir>"),
+        }
+        return Ok(());
+    }
     if args.first().is_some_and(|arg| arg == "update") {
         if args.get(1).is_some_and(|arg| arg == "serve-feed") {
             return toryo_core::update_channel::serve_feed(&args[2..]).await;

@@ -79,6 +79,119 @@ impl Drop for Profile {
     }
 }
 
+/// Only the jobs for this workspace receive this filesystem capability SID.
+pub(super) struct CacheCapability(PSID);
+
+impl CacheCapability {
+    pub(super) fn open(target: &Path) -> io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        use windows_sys::Win32::Security::DeriveCapabilitySidsFromName;
+
+        let hash = Sha256::digest(target.as_os_str().as_encoded_bytes());
+        let name = wide(&OsString::from(format!("ToryoCargoCache{hash:x}")));
+        let (mut groups, mut capabilities) = (null_mut(), null_mut());
+        let (mut group_count, mut capability_count) = (0, 0);
+        // SAFETY: name is terminated and the API fills both allocated SID arrays.
+        if unsafe { DeriveCapabilitySidsFromName(name.as_ptr(), &mut groups, &mut group_count,
+            &mut capabilities, &mut capability_count) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut capability = None;
+        unsafe {
+            for index in 0..group_count as usize {
+                LocalFree((*groups.add(index)).cast());
+            }
+            for index in 0..capability_count as usize {
+                let sid = *capabilities.add(index);
+                if capability_count == 1 {
+                    capability = Some(Self(sid));
+                } else {
+                    LocalFree(sid.cast());
+                }
+            }
+            LocalFree(groups.cast());
+            LocalFree(capabilities.cast());
+        }
+        let capability = capability.ok_or_else(|| io::Error::other("missing cache capability SID"))?;
+        let marker = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            .open(target.with_extension("appcontainer-acl"))?;
+        marker.lock()?;
+        if marker.metadata()?.len() == 0 {
+            grant_cache_access(target, capability.sid())?;
+            marker.set_len(1)?;
+        }
+        Ok(capability)
+    }
+
+    pub(super) fn sid(&self) -> PSID {
+        self.0
+    }
+}
+
+impl Drop for CacheCapability {
+    fn drop(&mut self) {
+        // SAFETY: this SID was allocated by DeriveCapabilitySidsFromName.
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+fn grant_cache_access(target: &Path, sid: PSID) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
+        SE_FILE_OBJECT, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorSacl, DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    };
+
+    plain_directory(target)?;
+    let directory = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(target)?;
+    let handle = directory.as_raw_handle();
+    let mut descriptor = null_mut();
+    let mut acl = null_mut();
+    // SAFETY: the handle is live and ACL pointers borrow their security descriptor.
+    unsafe {
+        win32(GetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            null_mut(), null_mut(), &mut acl, null_mut(), &mut descriptor))?;
+        let mut entry = grant(sid, DELETE | FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE);
+        let mut updated = null_mut();
+        let merged = win32(SetEntriesInAclW(1, &mut entry, acl, &mut updated));
+        LocalFree(descriptor.cast());
+        merged?;
+        let applied = win32(SetSecurityInfo(handle, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            null_mut(), null_mut(), updated, null()));
+        LocalFree(updated.cast());
+        applied?;
+
+        // AppContainer processes run at low integrity. Inherit that label only
+        // within this target so the capability can write the cache's files.
+        let mut label = null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            windows_sys::core::w!("S:(ML;OICI;NW;;;LW)"), SDDL_REVISION_1, &mut label, null_mut()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut sacl = null_mut();
+        let applied = if GetSecurityDescriptorSacl(label, &mut present, &mut sacl, &mut defaulted) == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            win32(SetSecurityInfo(handle, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION,
+                null_mut(), null_mut(), null(), sacl))
+        };
+        LocalFree(label.cast());
+        applied
+    }
+}
+
 pub(crate) fn check_local_installation(root: &Path) -> io::Result<()> {
     use std::path::{Component, Prefix};
     use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};

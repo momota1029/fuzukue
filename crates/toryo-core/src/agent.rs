@@ -1098,6 +1098,16 @@ pub(crate) struct AgentCommand {
 }
 
 impl AgentRun<'_> {
+    fn cargo_target(&self, mode: Mode) -> Result<Option<std::path::PathBuf>, Error> {
+        if mode == Mode::ReadOnly {
+            return Ok(None);
+        }
+        let path = self.inner.worker_cache(&self.entry.job.ws)?.join("target");
+        #[cfg(windows)]
+        let path = crate::windows::native_path(&path);
+        Ok(Some(path))
+    }
+
     fn provider(&self) -> ModelProvider {
         self.entry.agent.as_ref().and_then(|agent| agent.selection.as_ref())
             .map_or(ModelProvider::Openai, |selection| selection.provider)

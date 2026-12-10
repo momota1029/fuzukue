@@ -459,7 +459,7 @@ async fn serve_request(
                     request,
                     Request::Push { .. }
                         | Request::ObserveCommit { .. }
-                        | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild, .. }, .. }
+                        | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild | crate::Placement::ReleaseBuild, .. }, .. }
                         | Request::ReadSavedFile { .. }
                         | Request::WriteDocument { .. }
                         | Request::RenameDocument { .. }

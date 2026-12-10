@@ -40,6 +40,7 @@ const TERMINATION_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) fn run(
     context: &RunContext<'_>,
     sid: PSID,
+    cache: Option<PSID>,
     exe: &Path,
     cwd: &Path,
     environment: &mut [u16],
@@ -47,26 +48,24 @@ pub(super) fn run(
     let job = Job::create()?;
     // Keep the capability SID and array alive through CreateProcessW and verification.
     let mut sid_storage = [0_u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<u32>())];
-    let mut outbound = SID_AND_ATTRIBUTES::default();
-    let mut security = SECURITY_CAPABILITIES {
-        AppContainerSid: sid,
-        ..Default::default()
-    };
+    let mut capabilities = Vec::new();
     if context.allow_network {
-        outbound.Sid = sid_storage.as_mut_ptr().cast();
-        outbound.Attributes = SE_GROUP_ENABLED as u32;
+        let sid = sid_storage.as_mut_ptr().cast();
         let mut len = size_of_val(&sid_storage) as u32;
         check(unsafe {
-            CreateWellKnownSid(
-                WinCapabilityInternetClientSid,
-                null_mut(),
-                outbound.Sid,
-                &mut len,
-            )
+            CreateWellKnownSid(WinCapabilityInternetClientSid, null_mut(), sid, &mut len)
         })?;
-        security.Capabilities = &mut outbound;
-        security.CapabilityCount = 1;
+        capabilities.push(SID_AND_ATTRIBUTES { Sid: sid, Attributes: SE_GROUP_ENABLED as u32 });
     }
+    if let Some(sid) = cache {
+        capabilities.push(SID_AND_ATTRIBUTES { Sid: sid, Attributes: SE_GROUP_ENABLED as u32 });
+    }
+    let security = SECURITY_CAPABILITIES {
+        AppContainerSid: sid,
+        Capabilities: if capabilities.is_empty() { null_mut() } else { capabilities.as_mut_ptr() },
+        CapabilityCount: capabilities.len() as u32,
+        ..Default::default()
+    };
     let stdin = inherited(&File::open("NUL")?)?;
     let stdout = inherited(
         &OpenOptions::new()
@@ -94,7 +93,7 @@ pub(super) fn run(
     )?;
 
     let handle = process.as_raw_handle();
-    if let Err(error) = verify(handle, &job, sid, outbound.Sid) {
+    if let Err(error) = verify(handle, &job, sid, &capabilities) {
         // The process is still suspended. Kill it directly as well, in case the
         // failed check was its membership in this particular Job.
         unsafe { TerminateProcess(handle, 1) };
@@ -128,7 +127,7 @@ pub(super) fn run(
     Ok(wait(context, &job, handle))
 }
 
-fn verify(process: HANDLE, job: &Job, sid: PSID, outbound: PSID) -> io::Result<()> {
+fn verify(process: HANDLE, job: &Job, sid: PSID, expected: &[SID_AND_ATTRIBUTES]) -> io::Result<()> {
     let mut in_job = 0;
     // SAFETY: handles are live, and in_job is writable for one BOOL.
     check(unsafe { IsProcessInJob(process, job.handle(), &mut in_job) })?;
@@ -149,14 +148,18 @@ fn verify(process: HANDLE, job: &Job, sid: PSID, outbound: PSID) -> io::Result<(
     let capability_info = token_information(token, TokenCapabilities)?;
     // TOKEN_GROUPS starts with a DWORD count, and only a nonempty list has a first entry.
     let count = unsafe { *capability_info.as_ptr().cast::<u32>() };
-    if outbound.is_null() && count == 0 {
-        return Ok(());
-    }
-    if !outbound.is_null() && count == 1 {
-        let capability = unsafe { (*capability_info.as_ptr().cast::<TOKEN_GROUPS>()).Groups[0] };
-        if capability.Attributes & SE_GROUP_ENABLED as u32 != 0
-            && unsafe { EqualSid(outbound, capability.Sid) } != 0
-        {
+    if count as usize == expected.len() {
+        if count == 0 {
+            return Ok(());
+        }
+        let groups = capability_info.as_ptr().cast::<TOKEN_GROUPS>();
+        let capabilities = unsafe {
+            std::slice::from_raw_parts(std::ptr::addr_of!((*groups).Groups).cast::<SID_AND_ATTRIBUTES>(), count as usize)
+        };
+        if expected.iter().all(|expected| capabilities.iter().any(|actual| {
+            actual.Attributes & SE_GROUP_ENABLED as u32 != 0
+                && unsafe { EqualSid(expected.Sid, actual.Sid) } != 0
+        })) {
             return Ok(());
         }
     }

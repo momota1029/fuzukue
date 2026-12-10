@@ -1,19 +1,9 @@
 use crate::store::JobEntry;
 use crate::*;
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "linux")]
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
-
-#[cfg(target_os = "linux")]
-fn cache_key(root: &Path) -> String {
-    format!(
-        "repo-{:x}",
-        Sha256::digest(root.as_os_str().as_encoded_bytes())
-    )
-}
 
 /// Owner-selected command, run from the repository root. Timeout is in milliseconds.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -80,23 +70,6 @@ impl Inner {
         None
     }
 
-    fn run_configured_test(
-        &self,
-        workspace: &WorkspaceId,
-        context: RunContext<'_>,
-        output: &Path,
-    ) -> RunOutcome {
-        #[cfg(windows)]
-        if let Some(tests) = self
-            .windows_tests
-            .as_ref()
-            .filter(|tests| tests.uses_codex())
-        {
-            return tests.run(context);
-        }
-        self.run_with_cache(workspace, context, output)
-    }
-
     pub(crate) fn run_shared(
         &self,
         workspace: &WorkspaceId,
@@ -117,22 +90,32 @@ impl Inner {
         if fs::create_dir(&output).is_err() {
             return RunOutcome::StartFailed;
         }
-        let result = if context.command.placement == Placement::ConfiguredBuild {
-            #[cfg(windows)]
-            {
-                self.windows_tests.as_ref()
-                    .filter(|tests| tests.capabilities(false).runner == WindowsTestRunner::Unelevated)
-                    .map_or(RunOutcome::StartFailed, |tests| tests.run(context))
-            }
-            #[cfg(not(windows))]
-            RunOutcome::StartFailed
-        } else {
-            self.run_with_cache(workspace, context, &output)
-        };
+        let result = self.run_with_cache(workspace, context, &output, false);
         if matches!(result, RunOutcome::Unknown { .. }) {
             copy.keep();
         }
         result
+    }
+
+    pub(crate) fn worker_cache(&self, workspace: &WorkspaceId) -> Result<std::path::PathBuf, Error> {
+        let runtime = self.lock()?;
+        let root = &runtime.state.workspaces.get(workspace)
+            .ok_or(Error::OutsideWorkspace)?.workspace.root;
+        Ok(build_cache::worker_root(&self.store.root, root))
+    }
+
+    pub(crate) fn run_worker(&self, workspace: &WorkspaceId, context: RunContext<'_>) -> RunOutcome {
+        let Ok(cache) = self.worker_cache(workspace) else {
+            return RunOutcome::StartFailed;
+        };
+        let target = cache.join("target");
+        match build_cache::Use::open(&target, false) {
+            Ok(_lease) => self.runner.run_worker(context, &target),
+            Err(error) => {
+                let _ = fs::write(context.stderr, format!("Could not open Cargo target: {error}\n"));
+                RunOutcome::StartFailed
+            }
+        }
     }
 
     fn run_with_cache(
@@ -140,32 +123,56 @@ impl Inner {
         workspace: &WorkspaceId,
         context: RunContext<'_>,
         output: &Path,
+        configured_test: bool,
     ) -> RunOutcome {
-        let root = match self.lock() {
-            Ok(runtime) => match runtime.state.workspaces.get(workspace) {
-                Some(entry) => entry.workspace.root.clone(),
-                None => return RunOutcome::StartFailed,
-            },
-            Err(_) => return RunOutcome::StartFailed,
+        let Ok(worker) = self.worker_cache(workspace) else {
+            return RunOutcome::StartFailed;
         };
-        #[cfg(target_os = "linux")]
+        if context.command.mode == Mode::ReadOnly {
+            return self.runner.run_shared(context, output);
+        }
+        let release = context.command.placement == Placement::ReleaseBuild;
+        let target = if release {
+            build_cache::release_target(&self.store.root)
+        } else {
+            worker.join("target")
+        };
+        let _lease = match build_cache::Use::open(&target, release) {
+            Ok(lease) => lease,
+            Err(error) => {
+                let _ = fs::write(context.stderr, format!("Could not open Cargo target: {error}\n"));
+                return RunOutcome::StartFailed;
+            }
+        };
+        #[cfg(windows)]
         {
-            let cache = self
-                .store
-                .root
-                .join("build-cache")
-                .join(cache_key(&root))
-                .join("cargo");
-            if fs::create_dir_all(&cache)
-                .and_then(|_| std::os::unix::fs::symlink(cache, output.join("cargo-home")))
+            let configured_build = release || context.command.placement == Placement::ConfiguredBuild;
+            if let Some(tests) = self.windows_tests.as_ref().filter(|tests| {
+                if configured_build {
+                    tests.capabilities(false).runner == WindowsTestRunner::Unelevated
+                } else {
+                    configured_test && tests.uses_codex()
+                }
+            }) {
+                return tests.run(context, &target);
+            }
+            if configured_build {
+                return RunOutcome::StartFailed;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = configured_test;
+        #[cfg(target_os = "linux")]
+        if !release {
+            let cargo = worker.join("cargo");
+            if fs::create_dir_all(&cargo)
+                .and_then(|_| std::os::unix::fs::symlink(cargo, output.join("cargo-home")))
                 .is_err()
             {
                 return RunOutcome::StartFailed;
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = root;
-        self.runner.run_shared(context, output)
+        self.runner.run_cached(context, output, &target)
     }
 
     pub(crate) fn test_tree(
@@ -214,7 +221,7 @@ impl Inner {
         let allow_network = allow_network && execution.policy.allow_network;
         let output = copy.path.join("output");
         fs::create_dir(&output)?;
-        let outcome = self.run_configured_test(
+        let outcome = self.run_with_cache(
             &entry.job.ws,
             RunContext {
                 job: &entry.job.id,
@@ -233,6 +240,7 @@ impl Inner {
                 stop,
             },
             &output,
+            true,
         );
         let windows_test_runner = self.windows_test_capabilities(allow_network);
         if matches!(outcome, RunOutcome::Unknown { .. }) {

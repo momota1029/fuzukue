@@ -34,7 +34,7 @@ impl WindowsTests {
         }
     }
 
-    pub(crate) fn run(&self, context: RunContext<'_>) -> RunOutcome {
+    pub(crate) fn run(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
@@ -78,14 +78,21 @@ impl WindowsTests {
                 WindowsTestRunner::Unelevated => "windows.sandbox=unelevated",
                 WindowsTestRunner::AppContainer => unreachable!("Codex test runner is disabled"),
             };
+            let target = super::native_path(target);
+            let writable_root = format!("permissions.toryo-build.filesystem.{}=\"write\"",
+                serde_json::json!(target));
             let mut args = vec![
                 "-c",
                 mode,
                 "-c",
                 "features.prefer_mxc=false",
+                "-c",
+                "permissions.toryo-build.extends=\":workspace\"",
+                "-c",
+                &writable_root,
                 "sandbox",
                 "-P",
-                ":workspace",
+                "toryo-build",
                 "--",
                 program,
             ];
@@ -122,7 +129,7 @@ impl WindowsTests {
             .collect();
             let latex = context.cwd.join(crate::build_copies::LATEX);
             fs::create_dir(&latex)?;
-            environment.extend(crate::build_copies::build_env(&super::native_path(&context.working_tree.join("target")), &super::native_path(&latex)));
+            environment.extend(crate::build_copies::build_env(&target, &super::native_path(&latex)));
             let temp = super::native_path(context.working_tree).into_os_string();
             environment.extend([("TEMP", temp.clone()), ("TMP", temp)]);
             launch::run_codex(

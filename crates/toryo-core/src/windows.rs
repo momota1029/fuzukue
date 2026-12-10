@@ -32,7 +32,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
 
-/// Windows AppContainer with a zero-capability token and a non-breakaway Job.
+/// Windows AppContainer with a scoped capability token and a non-breakaway Job.
 ///
 /// Executables can come from the staged tree, the Windows system directory, or
 /// an explicit path the token is already allowed to execute. The runner requires
@@ -68,11 +68,19 @@ impl Runner for WindowsAppContainerRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        run(&context, None).unwrap_or_else(sandbox_unavailable)
+        run(&context, None, None).unwrap_or_else(sandbox_unavailable)
     }
 
     fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
-        run(&context, Some(output)).unwrap_or_else(sandbox_unavailable)
+        run(&context, Some(output), None).unwrap_or_else(sandbox_unavailable)
+    }
+
+    fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
+        run(&context, Some(output), Some(target)).unwrap_or_else(sandbox_unavailable)
+    }
+
+    fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
+        run(&context, None, Some(target)).unwrap_or_else(sandbox_unavailable)
     }
 
     fn recover_job(&self, context: &JobRecoveryContext<'_>) -> Result<(), BackendError> {
@@ -92,7 +100,7 @@ fn controls(mode: Mode, allow_network: bool) -> Vec<ControlReport> {
             report("AppContainer network capabilities", Applied, if allow_network {
                 "The AppContainer receives the outbound internetClient capability. The command can send any data it can read to external destinations. Host firewall and AppContainer network rules still apply."
             } else {
-                "The AppContainer receives zero capabilities."
+                "The AppContainer receives zero capabilities for networking."
             }),
             report("Network and IPC coverage", Unverified, "The Windows probes denied local TCP loopback with socket error 10060. External traffic, other IPC, and host exemptions remain unverified."),
             report("Host filesystem coverage", Unverified, "The Windows probes denied access to the private credential file and ungranted host files they tested. The token can read files allowed by Windows and host ACLs, including any credential data stored there."),
@@ -126,7 +134,7 @@ fn report(control: &str, status: ControlStatus, reason: &str) -> ControlReport {
     }
 }
 
-fn run(context: &RunContext<'_>, shared: Option<&Path>) -> io::Result<RunOutcome> {
+fn run(context: &RunContext<'_>, shared: Option<&Path>, target: Option<&Path>) -> io::Result<RunOutcome> {
     if context.stop.reason().is_some() {
         return Ok(RunOutcome::Stopped { started: false });
     }
@@ -136,7 +144,7 @@ fn run(context: &RunContext<'_>, shared: Option<&Path>) -> io::Result<RunOutcome
     storage::create_private_directory(context.scratch, None)?;
     let name = profile_name(context.scratch);
     let profile = storage::Profile::create(&name)?;
-    let (result, output) = run_in_profile(context, &profile, &local, &system_root, &system, shared)
+    let (result, output) = run_in_profile(context, &profile, &local, &system_root, &system, shared, target)
         .unwrap_or_else(|error| (sandbox_unavailable(error), None));
     let started = match result {
         RunOutcome::Unknown { .. } => return Ok(result),
@@ -171,6 +179,7 @@ fn run_in_profile(
     system_root: &Path,
     system: &Path,
     shared: Option<&Path>,
+    target: Option<&Path>,
 ) -> io::Result<(RunOutcome, Option<(PathBuf, PathBuf)>)> {
     let profile_folder = profile.folder()?;
     let temp = profile_folder.join("Temp");
@@ -203,13 +212,18 @@ fn run_in_profile(
     // both TEMP and TMP were supplied without LOCALAPPDATA. Pass the launcher's
     // LOCALAPPDATA for Windows to redirect, and set both temp paths in the profile.
     let mut environment = environment(local, system_root, system, &temp);
-    if shared.is_some() && context.command.mode == Mode::Writable {
+    let target = target.filter(|_| context.command.mode == Mode::Writable);
+    let capability = target.map(storage::CacheCapability::open).transpose()?;
+    if (shared.is_some() || target.is_some()) && context.command.mode == Mode::Writable {
         let latex = cwd.join(crate::build_copies::LATEX);
-        fs::create_dir(&latex)?;
-        environment.extend(crate::build_copies::build_env(&native_path(&work.join("target")), &native_path(&latex)));
+        if shared.is_some() {
+            fs::create_dir(&latex)?;
+        }
+        let local_target = work.join("target");
+        environment.extend(crate::build_copies::build_env(&native_path(target.unwrap_or(&local_target)), &native_path(&latex)));
     }
     let mut environment = launch::environment_block(&environment);
-    let outcome = launch::run(context, profile.sid(), &executable, &cwd, &mut environment)?;
+    let outcome = launch::run(context, profile.sid(), capability.as_ref().map(storage::CacheCapability::sid), &executable, &cwd, &mut environment)?;
     let started = matches!(
         outcome,
         RunOutcome::Exit(_) | RunOutcome::TimedOut | RunOutcome::Stopped { started: true }

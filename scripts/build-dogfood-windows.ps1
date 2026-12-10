@@ -19,7 +19,7 @@ $env:TMP = $env:TEMP
 $env:TMPDIR = $env:TEMP
 $bin = [IO.Path]::GetFullPath($Destination)
 $null = New-Item -Force -ItemType Directory -Path $bin, $env:TEMP
-$env:CARGO_TARGET_DIR = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } else { Join-Path $root 'build-windows' }
+$env:CARGO_TARGET_DIR = if ($TargetDirectory) { [IO.Path]::GetFullPath($TargetDirectory) } elseif ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'build-windows' }
 $env:CARGO_INCREMENTAL = '0'
 $env:RUST_FONTCONFIG_DLOPEN = '1'
 

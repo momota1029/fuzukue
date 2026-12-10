@@ -54,7 +54,7 @@ impl CodexAdapter {
             let runtime = runtime().map_err(Error::AgentSettings)?;
             runtime.block_on(async {
                 let mut rpc =
-                    transport::Server::start(self, cwd, None, provider).map_err(Error::AgentSettings)?;
+                    transport::Server::start(self, cwd, None, provider, None).map_err(Error::AgentSettings)?;
                 let result = async {
                     rpc.initialize().await?;
                     if provider == ModelProvider::Openrouter {
@@ -199,6 +199,10 @@ impl CodexAdapter {
         if run.stop.reason().is_some() {
             return Err(Failure::Stopped);
         }
+        let target = run.cargo_target(command.grant.permissions.mode)
+            .map_err(|error| Failure::Startup(error.to_string()))?;
+        let _cache = target.as_deref().map(|target| crate::build_cache::Use::open(target, false))
+            .transpose().map_err(|error| Failure::Startup(error.to_string()))?;
         let recovery = run.conversation.filter(|_| thread.is_none());
         let mut resume = recovery.and_then(|source| {
             (source.selection.as_ref().is_some_and(|model| model.provider == run.provider()))
@@ -227,7 +231,7 @@ impl CodexAdapter {
                 .try_clone()
                 .map_err(|e| Failure::Startup(e.to_string()))?;
             let mut rpc =
-                transport::Server::start(self, cwd, Some(stderr), run.provider()).map_err(Failure::Startup)?;
+                transport::Server::start(self, cwd, Some(stderr), run.provider(), target.as_deref()).map_err(Failure::Startup)?;
             let result = execute_turn(
                 &mut rpc,
                 run,
@@ -240,6 +244,7 @@ impl CodexAdapter {
                 turn_started,
                 self.developer_instructions.as_deref(),
                 &disabled_mcp,
+                target.as_deref(),
             )
             .await;
             // Give Codex a chance to record interruption before stopping its process tree.
@@ -365,6 +370,7 @@ async fn execute_turn(
     turn_started: &mut bool,
     developer_instructions: Option<&str>,
     disabled_mcp: &serde_json::Map<String, Value>,
+    target: Option<&Path>,
 ) -> Result<JobEnd, Failure> {
     let test = run.entry.agent.as_ref().and_then(|a| a.shared_test.as_ref());
     let worker = crate::build_mcp::Server::bind(run, command, test)
@@ -409,7 +415,7 @@ async fn execute_turn(
             "model":model, "serviceTier":service_tier, "cwd":cwd, "runtimeWorkspaceRoots":[cwd],
             "approvalPolicy":approval, "approvalsReviewer":"user", "sandbox":sandbox,
             "config": {"mcp_servers": disabled_mcp, "sandbox_workspace_write": {
-                "writable_roots": [], "network_access": grant.allow_network,
+                "writable_roots": target.iter().collect::<Vec<_>>(), "network_access": grant.allow_network,
                 "exclude_tmpdir_env_var":true, "exclude_slash_tmp":true
             }}
         });
@@ -462,6 +468,7 @@ async fn execute_turn(
             cwd,
             command,
             &approval,
+            target,
         )?;
         let id = opened["thread"]["id"]
             .as_str()
@@ -607,6 +614,7 @@ fn verify_thread(
     cwd: &str,
     command: &AgentCommand,
     approval: &Value,
+    target: Option<&Path>,
 ) -> Result<(), String> {
     if opened["model"] != model {
         return Err(format!("Codex did not confirm model {model}"));
@@ -633,7 +641,10 @@ fn verify_thread(
                 && sandbox["excludeSlashTmp"] == true
                 && sandbox["writableRoots"]
                     .as_array()
-                    .is_some_and(|roots| roots.iter().all(|root| root == cwd))
+                    .is_some_and(|roots| {
+                        roots.iter().all(|root| root == cwd || target.is_some_and(|target| *root == json!(target)))
+                            && target.is_none_or(|target| roots.contains(&json!(target)))
+                    })
         }
     };
     if !sandbox_matches

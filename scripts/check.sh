@@ -35,10 +35,10 @@ run_check() {
 }
 
 cd -- "${BASH_SOURCE[0]%/*}/.."
-# Resolve a relative override once so the client uses the same target directory.
-if [[ -n ${CARGO_TARGET_DIR:-} && $CARGO_TARGET_DIR != /* ]]; then
-    export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
-fi
+# Resolve the target once so checks from member directories share it.
+export CARGO_TARGET_DIR
+CARGO_TARGET_DIR=$(bash scripts/worker-cargo.sh --target-path)
+export CARGO_BUILD_BUILD_DIR=$CARGO_TARGET_DIR
 
 server_tmp=/tmp
 client_env=(env TMPDIR=/tmp RUST_FONTCONFIG_DLOPEN=1)

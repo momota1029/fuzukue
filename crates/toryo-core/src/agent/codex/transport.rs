@@ -67,13 +67,14 @@ impl Server {
         cwd: &Path,
         stderr: Option<File>,
         provider: crate::ModelProvider,
+        target: Option<&Path>,
     ) -> Result<Self, String> {
-        Self::spawn(&adapter.executable, cwd, stderr, false, provider)
+        Self::spawn(&adapter.executable, cwd, stderr, false, provider, target)
     }
 
     /// Start the transport for a resident read-only desk.
     pub fn start_resident(executable: &std::ffi::OsStr, cwd: &Path) -> Result<Self, String> {
-        Self::spawn(executable, cwd, None, true, crate::ModelProvider::Openai)
+        Self::spawn(executable, cwd, None, true, crate::ModelProvider::Openai, None)
     }
 
     fn spawn(
@@ -82,6 +83,7 @@ impl Server {
         stderr: Option<File>,
         resident: bool,
         provider: crate::ModelProvider,
+        target: Option<&Path>,
     ) -> Result<Self, String> {
         let mut args = launch_args(provider);
         if resident {
@@ -149,6 +151,10 @@ impl Server {
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
         .collect();
+        if let Some(target) = target {
+            variables.extend(["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"]
+                .map(|name| (name, target.as_os_str().to_owned())));
+        }
         if provider == crate::ModelProvider::Openrouter {
             variables.retain(|(name, _)| *name != "OPENAI_API_KEY" && *name != "CODEX_API_KEY");
             if let Some(key) = std::env::var_os("OPENROUTER_API_KEY") {
@@ -435,7 +441,7 @@ mod windows_provider_tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let adapter = super::super::CodexAdapter::new(executable);
-            let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openrouter).unwrap();
+            let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openrouter, None).unwrap();
             assert_eq!(server.next().await.unwrap()["ready"], true);
             server.shutdown().await.unwrap();
         });

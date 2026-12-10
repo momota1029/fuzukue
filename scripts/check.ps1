@@ -32,10 +32,41 @@ function Invoke-Check {
 
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '..')
 $originalTarget = $env:CARGO_TARGET_DIR
+$originalBuildDir = $env:CARGO_BUILD_BUILD_DIR
 try {
-    if ($originalTarget) {
-        $env:CARGO_TARGET_DIR = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($originalTarget)
+    $target = if ($env:FUZUKUE_WORKER_TARGET_DIR) { $env:FUZUKUE_WORKER_TARGET_DIR } else { $originalTarget }
+    if (!$target) {
+        $repo = (Get-Location).ProviderPath
+        $gitDir = & git.exe rev-parse --path-format=absolute --git-common-dir 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Split-Path $gitDir -Leaf) -eq '.git') {
+            $repo = (Resolve-Path (Split-Path $gitDir -Parent)).ProviderPath
+        }
+        $managementDirs = if ($env:TORYO_MANAGEMENT_DIR) {
+            @($env:TORYO_MANAGEMENT_DIR)
+        } else {
+            @('Fuzukue-SelfUpdate', 'fuzukue', 'Fuzukue-Dogfood') | ForEach-Object {
+                Join-Path $env:LOCALAPPDATA "$_\windows\toryo"
+            }
+        }
+        # Windows Toryo hashes the canonical (verbatim) local workspace path.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('\\?\' + $repo))).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+        foreach ($management in $managementDirs) {
+            if (!(Test-Path -LiteralPath $management -PathType Container)) { continue }
+            $candidate = Join-Path $management ("build-cache\repo-$hash")
+            if ($env:TORYO_MANAGEMENT_DIR -or (Test-Path -LiteralPath $candidate -PathType Container)) {
+                $target = Join-Path $candidate 'target'
+                break
+            }
+        }
+        if (!$target) { $target = Join-Path $repo 'target\worker-shared' }
     }
+    $env:CARGO_TARGET_DIR = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($target)
+    $env:CARGO_BUILD_BUILD_DIR = $env:CARGO_TARGET_DIR
     if ($server) {
         Invoke-Check 'server tests' @('test', '--offline', '--locked', '-p', 'fuzukue-server')
     }
@@ -55,5 +86,6 @@ try {
     }
 } finally {
     $env:CARGO_TARGET_DIR = $originalTarget
+    $env:CARGO_BUILD_BUILD_DIR = $originalBuildDir
     Pop-Location
 }

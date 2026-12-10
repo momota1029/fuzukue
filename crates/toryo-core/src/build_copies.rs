@@ -499,11 +499,23 @@ fn available_space(_path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) fn build_env(target: &Path, latex: &Path) -> [(&'static str, std::ffi::OsString); 2] {
+pub(crate) fn build_env(target: &Path, latex: &Path) -> [(&'static str, std::ffi::OsString); 3] {
     [
         ("CARGO_TARGET_DIR", target.as_os_str().to_owned()),
+        ("CARGO_BUILD_BUILD_DIR", target.as_os_str().to_owned()),
         ("TORYO_LATEX_OUTPUT_DIR", latex.as_os_str().to_owned()),
     ]
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn cargo_environment_uses_the_shared_directory_for_artifacts_and_intermediates() {
+    let target = Path::new("cache/target");
+    let latex = Path::new("job/latex");
+    let env = build_env(target, latex);
+    assert_eq!(env[0], ("CARGO_TARGET_DIR", target.as_os_str().to_owned()));
+    assert_eq!(env[1], ("CARGO_BUILD_BUILD_DIR", target.as_os_str().to_owned()));
+    assert_eq!(env[2], ("TORYO_LATEX_OUTPUT_DIR", latex.as_os_str().to_owned()));
 }
 
 #[cfg(unix)]

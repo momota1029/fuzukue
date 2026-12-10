@@ -1408,8 +1408,7 @@ impl Update {
         let result = build.await;
         let root = self.root.clone();
         match tokio::task::spawn_blocking(move || build_cache::maintain(&root, false)).await {
-            Ok(Ok(true)) => self.log(Step::Build, "Cleared the self-update Cargo target at its storage limit\n"),
-            Ok(Ok(false)) => {}
+            Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(%error, "could not maintain the self-update Cargo target"),
             Err(error) => tracing::warn!(%error, "self-update Cargo target maintenance failed"),
         }

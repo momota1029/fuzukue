@@ -1,51 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Linked worktrees share the primary checkout's target by default.
-target=${FUZUKUE_WORKER_TARGET_DIR:-}
+target=${FUZUKUE_WORKER_TARGET_DIR:-${CARGO_TARGET_DIR:-}}
 if [[ -z $target ]]; then
-    git_dir=$(git rev-parse --path-format=absolute --git-common-dir)
-    if [[ ${git_dir##*/} != .git ]]; then
-        echo "worker-cargo needs a non-bare fuzukue checkout" >&2
-        exit 2
-    fi
+    git_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || :)
     repo=${git_dir%/.git}
-    target=$repo/target/worker-shared
+    if [[ -z $repo || $git_dir == "$repo" ]]; then
+        repo=$(cd -- "${BASH_SOURCE[0]%/*}/.." && pwd -P)
+    fi
+    if [[ $(uname -s) == Linux ]]; then
+        candidates=()
+        if [[ -n ${TORYO_MANAGEMENT_DIR:-} ]]; then
+            candidates+=("$TORYO_MANAGEMENT_DIR")
+        elif [[ -n ${XDG_STATE_HOME:-${HOME:-}} ]]; then
+            state=${XDG_STATE_HOME:-$HOME/.local/state}
+            candidates+=("$state/fuzukue-self-update/toryo" "$state/fuzukue-dogfood/toryo")
+        fi
+        for management in "${candidates[@]}"; do
+            [[ -d $management ]] || continue
+            key=$(realpath --zero -- "$repo" | tr -d '\000' | sha256sum)
+            candidate=$management/build-cache/repo-${key%% *}
+            # An explicit management root also works before Toryo starts.
+            if [[ -d $candidate || -n ${TORYO_MANAGEMENT_DIR:-} ]]; then
+                target=$candidate/target
+                break
+            fi
+        done
+    fi
+    target=${target:-$repo/target/worker-shared}
 fi
-if [[ -L $target || ( -z ${FUZUKUE_WORKER_TARGET_DIR:-} && -L $repo/target ) ]]; then
+if [[ $target != /* ]]; then
+    target=$PWD/$target
+fi
+if [[ -L $target ]]; then
     echo "worker-cargo needs a local target directory, without symlinks" >&2
     exit 2
 fi
-mkdir -p -- "$target"
-exec 9>"$target.lock"
-flock 9
-
-export CARGO_TARGET_DIR=$target
-export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
-export CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0
-
-budget_kib=$((20 * 1024 * 1024))
-reserve_kib=$((8 * 1024 * 1024))
-free_kib() {
-    LC_ALL=C df -Pk -- "$target" | awk 'NR == 2 {print $4}'
-}
-maintain_cache() {
-    local size free
-    size=$(du -skx -- "$target")
-    free=$(free_kib)
-    if (( ${size%%[[:space:]]*} > budget_kib || free < reserve_kib )); then
-        echo "Clearing the shared worker Cargo target at its storage limit" >&2
-        cargo clean --target-dir "$target"
-    fi
-}
-
-maintain_cache
-if (( $(free_kib) < reserve_kib )); then
-    echo "worker-cargo needs 8 GiB free on the target volume" >&2
-    exit 1
+if [[ ${1:-} == --target-path ]]; then
+    printf '%s\n' "$target"
+    exit 0
 fi
 
-status=0
-cargo "$@" || status=$?
-maintain_cache || echo "Could not maintain the shared worker Cargo target" >&2
-exit "$status"
+export CARGO_TARGET_DIR=$target CARGO_BUILD_BUILD_DIR=$target
+exec cargo "$@"

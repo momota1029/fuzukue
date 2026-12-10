@@ -323,16 +323,8 @@ client_features=headless-shot
 if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     client_bin=fuzukue-client
     client_features+=,fuzukue-client
-    if [[ -n ${FUZUKUE_WORKER_TARGET_DIR:-} ]]; then
-        client_target=$FUZUKUE_WORKER_TARGET_DIR
-    elif git_dir=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
-        client_target="${git_dir%/.git}/target/worker-shared"
-    else
-        # Toryo can provide a source snapshot and a separate build cache.
-        [[ ! -L $root/target ]] || { echo "shot.sh needs a local target directory." >&2; exit 2; }
-        client_target=${CARGO_TARGET_DIR:-$root/target/worker-shared}
-        export FUZUKUE_WORKER_TARGET_DIR="$client_target"
-    fi
+    client_target=$(cd "$root" && bash scripts/worker-cargo.sh --target-path)
+    export FUZUKUE_WORKER_TARGET_DIR="$client_target"
     RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
         bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
             --features "$client_features" --bin "$client_bin" >&2

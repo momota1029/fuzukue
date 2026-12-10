@@ -23,30 +23,13 @@ pub(super) fn build(
             .trim()
             .to_owned(),
     );
-    let release_tool = std::env::current_exe()?;
-    let cargo_target = format!("target/release-{challenge}");
+    let build = format!(
+        "& scripts/build-update-windows.ps1 -Source . -Revision {commit} \
+         -BuildRoot release-output -TargetDirectory $env:CARGO_TARGET_DIR -BuildJobs 2"
+    );
     let argv = [
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        "scripts/build-update-windows.ps1",
-        "-Source",
-        ".",
-        "-Revision",
-        commit,
-        "-BuildRoot",
-        "release-output",
-        "-TargetDirectory",
-        &cargo_target,
-        "-BuildJobs",
-        "2",
-        "-ReleaseTool",
-        release_tool
-            .to_str()
-            .context("The Windows release tool path must be Unicode")?,
+        "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-Command", &build,
     ];
     let job = BuildJob {
         endpoint,
@@ -55,7 +38,7 @@ pub(super) fn build(
         repository,
         commit,
         platform: WINDOWS_X64,
-        placement: Placement::ConfiguredBuild,
+        placement: Placement::ReleaseBuild,
         output,
         challenge,
         argv: argv.into_iter().map(str::to_owned).collect(),
