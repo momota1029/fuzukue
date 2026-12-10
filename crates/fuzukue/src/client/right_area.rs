@@ -199,10 +199,13 @@ impl Client {
         v_flex()
             .id("reference-materials")
             .h_full()
-            .overflow_y_scrollbar().id("reference-materials")
-            .gap_2()
-            .p_3()
-            .child(div().font_semibold().child(locale.text("fuzukue-client-references")))
+            .min_h_0()
+            .child(div().px_3().pt_3().font_semibold().child(locale.text("fuzukue-client-references")))
+            .child(v_flex()
+            .id("reference-materials-content")
+            .flex_1().min_h_0()
+            .overflow_y_scrollbar().id("reference-materials-content")
+            .gap_2().p_3().pt_2()
             .child(h_flex().justify_between().gap(crate::sizes::TARGET_GAP)
                 .child(div().text_xs().text_color(muted).child(locale.text("fuzukue-client-reference-folders")))
                 .child(touch_button("reference-add-folder")
@@ -269,7 +272,7 @@ impl Client {
                                 );
                             }))
                     }))
-            }))
+            })))
     }
 
     pub(super) fn minor_notice(

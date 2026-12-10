@@ -686,16 +686,19 @@ impl Client {
         let id = self.selected.as_ref()?;
         Some(
             v_flex()
-                .id("chat-settings-content")
                 .h_full()
-                .overflow_y_scrollbar().id("chat-settings-content")
-                .p_3()
-                .gap_3()
+                .min_h_0()
                 .child(
                     div()
+                        .px_3().pt_3()
                         .font_semibold()
                         .child(self.locale.text("chat-settings-title")),
                 )
+                .child(v_flex()
+                .id("chat-settings-content")
+                .flex_1().min_h_0()
+                .overflow_y_scrollbar().id("chat-settings-content")
+                .p_3().gap_3()
                 .children(self.permission_menu(id, cx))
                 .children(self.chat_role_models.clone())
                 .children(
@@ -703,7 +706,7 @@ impl Client {
                         .error
                         .as_ref()
                         .map(|error| div().text_color(cx.theme().danger).child(error.clone())),
-                ),
+                )),
         )
     }
 
