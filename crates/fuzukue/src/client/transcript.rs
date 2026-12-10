@@ -591,11 +591,11 @@ fn automatic_approvals_are_hidden_in_chat() {
 #[cfg(test)]
 #[test]
 fn delegation_updates_one_row_and_keeps_job_metadata() {
-    let mut transcript = Transcript { locale: Some(Locale::JAPANESE), ..Transcript::default() };
+    let mut transcript = Transcript { locale: Some(Locale::supported("en").unwrap()), ..Transcript::default() };
     for (cursor, status, title, model, label) in [
-        (1, "queued", Some("Review notes"), Some("queued-model"), "待機中"),
-        (2, "running", None, Some("actual-model"), "実行中"),
-        (3, "completed", None, None, "完了"),
+        (1, "queued", Some("Review notes"), Some("queued-model"), "Queued"),
+        (2, "running", None, Some("actual-model"), "Running"),
+        (3, "completed", None, None, "Completed"),
     ] {
         transcript.apply(Event {
             cursor,
@@ -609,7 +609,7 @@ fn delegation_updates_one_row_and_keeps_job_metadata() {
         });
         let expected_model = if cursor == 1 { "queued-model" } else { "actual-model" };
         assert_eq!(transcript.lines.len(), 1);
-        assert!(transcript.lines[0].text.starts_with("委託: "));
+        assert!(transcript.lines[0].text.starts_with("Delegated: "));
         assert!(transcript.lines[0].text.contains("Review notes"));
         assert!(transcript.lines[0].text.ends_with(&format!(" · {expected_model} · {label}")));
     }
