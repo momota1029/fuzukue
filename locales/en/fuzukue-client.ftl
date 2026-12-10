@@ -144,7 +144,6 @@ fuzukue-client-reference-folders = Saved folders
 fuzukue-client-reference-files = Registered workspace files
 fuzukue-client-references-loading = Loading references…
 fuzukue-client-progress = Progress
-fuzukue-client-history = History
 
 fuzukue-client-git-history = Git commits
 fuzukue-client-git-empty = No commits
@@ -271,3 +270,6 @@ fuzukue-client-integration-pending = Integration pending
 fuzukue-client-integration-integrated = Integrated
 fuzukue-client-integration-stopped = Integration stopped
 fuzukue-client-integration-retry = Retry integration
+fuzukue-client-status-todo = TODO { $doing }/{ $total }
+fuzukue-client-status-limit = · limit { $percent }%
+fuzukue-client-status-context = · context { $percent }%

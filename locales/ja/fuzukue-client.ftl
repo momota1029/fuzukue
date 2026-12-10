@@ -144,7 +144,6 @@ fuzukue-client-reference-folders = 保存したフォルダー
 fuzukue-client-reference-files = 作業環境の登録済みファイル
 fuzukue-client-references-loading = 参考資料を読み込み中…
 fuzukue-client-progress = 進捗
-fuzukue-client-history = 履歴
 
 fuzukue-client-git-history = Git コミット
 fuzukue-client-git-empty = コミットがありません
@@ -271,3 +270,6 @@ fuzukue-client-integration-pending = 取り込み待ち
 fuzukue-client-integration-integrated = 取り込み済み
 fuzukue-client-integration-stopped = 取り込み停止
 fuzukue-client-integration-retry = 取り込みをやり直す
+fuzukue-client-status-todo = TODO { $doing }/{ $total }
+fuzukue-client-status-limit = · 利用枠 { $percent }%
+fuzukue-client-status-context = · コンテキスト { $percent }%

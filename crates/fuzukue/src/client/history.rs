@@ -175,7 +175,8 @@ impl Client {
                                     touch_button("github-open-repository").ghost()
                                         .label(self.locale.text("workbench-open-on-github"))
                                         .on_click(move |_, _, cx| cx.open_url(&url))
-                                })),
+                                }))
+                            .child(self.close_right_area_button("git-history-close", cx)),
                     )
                     .when(
                         self.history.commits.is_empty() && !self.history.loading,

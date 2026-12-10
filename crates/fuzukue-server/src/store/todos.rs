@@ -247,7 +247,13 @@ impl Store {
             [thread],
             |row| Ok(serde_json::json!({"cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?})),
         ).optional()?;
-        Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk}))
+        let todo_counts = conn.query_row(
+            &format!("SELECT count(*) FILTER (WHERE todo.state = 'doing' OR {ACTIVE_JOB}), count(*)
+                      FROM thread_todos todo WHERE todo.thread_id = ?1 AND todo.state != 'done'"),
+            [thread],
+            |row| Ok(serde_json::json!({"doing": row.get::<_, i64>(0)?, "total": row.get::<_, i64>(1)?})),
+        )?;
+        Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk,"todo_counts":todo_counts}))
     }
 
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
@@ -349,6 +355,8 @@ mod tests {
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Work")?.id;
         db.admit(&thread, "go", "Work on TODOs")?;
+        let closed = db.todo_add(&thread, "Closed")?;
+        db.todo_state(&thread, closed, "done", Some("verified"))?;
         let first = db.todo_add(&thread, "Not started")?;
         let manual = db.todo_add(&thread, "Manual work")?;
         assert!(db.todo_state(&thread, manual, "doing", None).is_err());
@@ -378,6 +386,7 @@ mod tests {
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();
         assert_eq!(ids, [linked, related, first, manual]);
         assert_eq!(work["todos"][0]["spec"], "参考資料と照合する。");
+        assert_eq!(work["todo_counts"], serde_json::json!({"doing":2,"total":4}));
         Ok(())
     }
 

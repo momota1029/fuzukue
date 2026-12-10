@@ -1070,14 +1070,14 @@ impl Runner {
             "Ambiguous creation added a tab"
         );
         self.capture(cx, "chat-created-document-candidates.png")?;
-        self.click(cx, "inbox")?;
+        self.click_view_item(cx, "inbox")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds(&format!("inbox-generated-{}", support.id)).is_some());
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "dogfood-inbox-generated.png")?;
-        self.click(cx, "inbox")?;
+        self.click_view_item(cx, "inbox")?;
 
         self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "generated document explicitly closed", |view| {

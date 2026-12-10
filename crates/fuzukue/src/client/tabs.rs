@@ -27,7 +27,7 @@ use super::{
     document_paths::DocumentPaths,
     memo::MemoEditor,
     rich_document::Viewer,
-    unexpected, wire, Client,
+    unexpected, wire, Client, RightArea,
 };
 
 pub(super) const SIDEBAR_WIDTH: f32 = 245.;
@@ -591,6 +591,9 @@ impl Client {
 
     fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_search.visible = false;
+        if self.right_area == Some(RightArea::History) {
+            self.select_right_area(None, cx);
+        }
         self.active_tab = Some(index);
         let opening = self.tabs[index].opening.clone();
         match &opening.target {

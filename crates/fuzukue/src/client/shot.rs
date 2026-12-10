@@ -369,6 +369,7 @@ impl Runner {
         self.update(cx, |view, _, cx| {
             view.locale = fuzukue_i18n::Locale::supported("ja").expect("Japanese locale");
             let now = 10_000_000;
+            view.work_watch = None;
             view.set_open_work(serde_json::json!({
                 "server_now_ms":now,
                 "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
@@ -393,6 +394,10 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "fuzukue-client-work-closed.png")?;
+        self.click(cx, "chat-settings")?;
+        self.wait_visible(cx, "chat-settings-content").await?;
+        self.capture(cx, "fuzukue-client-status-settings.png")?;
+        self.key(cx, "escape")?;
         self.click(cx, "work-toggle")?;
         self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
@@ -402,11 +407,17 @@ impl Runner {
             let bounds = window.shot_element_bounds("retry-integration-job-stopped")
                 .context("Stopped job must show its retry button")?;
             ensure!(bounds.size.height >= px(44.), "Retry button must be at least 44 px tall");
+            let divider = window.shot_element_bounds("right-pane-divider").context("Missing right pane divider")?;
+            ensure!(divider.size.width >= px(12.));
+            for id in ["work-toggle", "work-close", "chat-settings"] {
+                let target = window.shot_element_bounds(id).with_context(|| format!("Missing {id}"))?;
+                ensure!(target.size.height >= px(44.) && target.size.width >= px(44.));
+            }
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "fuzukue-client-integration-stopped.png")?;
         self.verify_references(address, cx).await?;
-        self.click(cx, "inbox")?;
+        self.click_view_item(cx, "inbox")?;
         self.capture(cx, "fuzukue-client-inbox.png")?;
         self.update(cx, |view, _, cx| {
             view.document_error = Some("Fixture notice".into());
@@ -528,7 +539,7 @@ impl Runner {
             let title = window.shot_element_bounds("client-title-bar").context("Missing title bar")?;
             ensure!(menu.top() == title.top() && menu.bottom() == title.bottom());
             ensure!(history.top() == title.bottom(), "Unexpected gap above the conversation");
-            ensure!(window.shot_element_bounds("right-area-switch").is_some());
+            ensure!(window.shot_element_bounds("chat-status-row").is_some());
             Ok::<_, anyhow::Error>(())
         })??;
         self.click(cx, "menu-file")?;
@@ -893,6 +904,7 @@ impl Runner {
         self.capture(cx, "fuzukue-client-job-running.png")?;
         self.update(cx, |view, _, cx| {
             use fuzukue_server_protocol::{Event, EventBody, WorkerReport};
+            view.work_watch = None;
             view.set_open_work(serde_json::json!({
                 "todos": [{"id":1,"text":"Review notes","state":"doing"}],
                 "jobs": [{"id":"job-a7b1c83d","text":"Review the example\nCheck the references.","state":"running","workspace":"fixture","model":"fixture-model","todo_ids":[1]}]
@@ -1181,7 +1193,7 @@ impl Runner {
                 .and_then(|file| file.stored.as_ref())
                 .is_some_and(|file| file.name == "synthetic-notes.txt")
         }).await?;
-        self.click(cx, "inbox")?;
+        self.click_view_item(cx, "inbox")?;
         self.wait(cx, "inbox with both uploads", |view| view.drafts[&thread].attachments.inbox.len() == 2).await?;
         self.capture(cx, "attachments-inbox.png")?;
         let file = self.update(cx, |view, _, _| view.drafts[&thread].attachments.inbox[0].id.clone())?;
@@ -1191,7 +1203,7 @@ impl Runner {
         // The resident fixture echoes text, so both clipboard formats can be checked.
         const CODE: &str = "fn main() {}";
         const MARKDOWN: &str = "Example\n\n```rust\nfn main() {}\n```";
-        self.click(cx, "inbox")?;
+        self.click_view_item(cx, "inbox")?;
         let request = Request::PostMessage {
             thread_id: thread.clone(),
             client_request_id: "copy-fixture".into(),
@@ -1500,7 +1512,7 @@ impl Runner {
     }
 
     async fn history_baseline(&self, cx: &mut AsyncApp) -> Result<()> {
-        self.click(cx, "history-toggle")?;
+        self.click_view_item(cx, "history-toggle")?;
         self.wait(cx, "Git history response", |view| view.history.git.item_count() == 128).await?;
         self.capture(cx, "dogfood-history-latest.png")?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -1512,7 +1524,7 @@ impl Runner {
             }), cx);
         })?;
         self.wait(cx, "next Git history page", |view| view.history.git.item_count() == 256).await?;
-        self.click(cx, "history-toggle")?;
+        self.click_view_item(cx, "history-toggle")?;
         Ok(())
     }
 
@@ -1538,7 +1550,7 @@ impl Runner {
             historical.push(document.id);
         }
 
-        self.click(cx, "reference-toggle")?;
+        self.click_view_item(cx, "reference-toggle")?;
         self.wait(cx, "references roots and documents loaded", |view| {
             view.reference_roots.as_ref().is_some_and(Result::is_ok)
                 && !view.sidebar_search.loading
@@ -1577,6 +1589,12 @@ impl Runner {
                 "Unexpected visibility for {id}, expected {visible}");
             Ok(())
         })?
+    }
+
+    fn click_view_item(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-view")?;
+        self.click(cx, id)
     }
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {

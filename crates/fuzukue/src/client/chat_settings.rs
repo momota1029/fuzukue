@@ -24,7 +24,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use super::{Client, RightArea, permission_label, unexpected, wire::Connection};
+use super::{Client, permission_label, unexpected, wire::Connection};
 
 pub(super) struct ChatDefaultsPanel {
     locale: Locale,
@@ -682,11 +682,11 @@ async fn chat_image_limit(address: SocketAddr, thread_id: String) -> Result<Opti
 }
 
 impl Client {
-    pub(super) fn chat_settings_panel(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn chat_settings_panel(&self, height: gpui_kit::Pixels, cx: &Context<Self>) -> Option<impl IntoElement> {
         let id = self.selected.as_ref()?;
         Some(
             v_flex()
-                .h_full()
+                .max_h(height)
                 .min_h_0()
                 .child(
                     div()
@@ -724,22 +724,5 @@ impl Client {
                 });
             })
         });
-    }
-
-    pub(super) fn reset_chat_role_models(&mut self, cx: &mut Context<Self>) {
-        self.chat_role_models = self
-            .selected
-            .clone()
-            .map(|thread| RoleModels::open(self, Some(thread), cx));
-    }
-
-    pub(super) fn toggle_chat_settings(&mut self, cx: &mut Context<Self>) {
-        if self.right_area == Some(RightArea::ChatSettings) {
-            self.select_right_area(None, cx);
-            self.chat_role_models = None;
-        } else if self.selected.is_some() {
-            self.reset_chat_role_models(cx);
-            self.select_right_area(Some(RightArea::ChatSettings), cx);
-        }
     }
 }

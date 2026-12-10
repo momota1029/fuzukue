@@ -266,6 +266,19 @@ impl Client {
             MenuGroup::View => vec![
                 item("toggle-sidebar", "fuzukue-client-toggle-sidebar")
                     .on_click(self.menu_action(None, cx, |this, window, cx| { this.toggle_sidebar(window, cx); })),
+                item("reference-toggle", "fuzukue-client-references")
+                    .on_click(self.menu_action(None, cx, |this, _, cx| {
+                        this.toggle_right_area(RightArea::References, cx);
+                    })),
+                item("history-toggle", "fuzukue-client-git-history")
+                    .on_click(self.menu_action(None, cx, |this, _, cx| {
+                        this.toggle_right_area(RightArea::History, cx);
+                    })),
+                item("inbox", "fuzukue-client-inbox")
+                    .disabled(self.selected.is_none())
+                    .on_click(self.menu_action(None, cx, |this, _, cx| {
+                        this.toggle_right_area(RightArea::Inbox, cx);
+                    })),
                 item("global-settings", "fuzukue-client-global-settings")
                     .on_click(self.menu_action(None, cx, Client::global_settings)),
             ],

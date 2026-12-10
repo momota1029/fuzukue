@@ -154,13 +154,7 @@ impl Client {
                     .flex_1()
                     .child(self.locale.text("fuzukue-client-progress")),
             )
-            .child(
-                touch_button("work-close")
-                    .ghost()
-                    .icon(gpui_kit::component::IconName::Close)
-                    .accessibility_label(self.locale.text("fuzukue-client-close"))
-                    .on_click(cx.listener(|this, _, _, cx| this.select_right_area(None, cx))),
-            );
+            .child(self.close_right_area_button("work-close", cx));
         let body = v_flex()
             .id("work-scroll")
             .flex_1()
@@ -267,6 +261,22 @@ impl Client {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    pub(super) fn todo_counts(&self) -> (usize, usize) {
+        if let (Some(doing), Some(total)) = (
+            self.open_work["todo_counts"]["doing"].as_u64(),
+            self.open_work["todo_counts"]["total"].as_u64(),
+        ) {
+            return (doing as usize, total as usize);
+        }
+        self.work_todos().iter().fold((0, 0), |(doing, total), todo| {
+            match todo["state"].as_str() {
+                Some("doing") => (doing + 1, total + 1),
+                Some("done") => (doing, total),
+                _ => (doing, total + 1),
+            }
+        })
     }
 
     fn work_todos(&self) -> &[serde_json::Value] {

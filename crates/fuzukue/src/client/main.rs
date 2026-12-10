@@ -160,6 +160,7 @@ struct Client {
     work_clock: Option<working_status::ServerClock>,
     work_groups: std::rc::Rc<work_pane::WorkGroups>,
     right_area: Option<RightArea>,
+    right_pane: right_area::PaneWidth,
     history: history::History,
     notice: Option<(String, std::time::Instant)>,
     seen_notices: [Option<String>; 5],
@@ -240,6 +241,7 @@ impl Client {
             work_clock: None,
             work_groups: Default::default(),
             right_area: None,
+            right_pane: right_area::PaneWidth::load(),
             history: history::History::new(cx.weak_entity()),
             notice: None,
             seen_notices: Default::default(),
@@ -330,7 +332,8 @@ impl Client {
         self.watch = None;
         self.work_watch = None;
         self.set_open_work(serde_json::Value::Null);
-        if matches!(self.right_area, Some(RightArea::Inbox | RightArea::ChatSettings)) {
+        if matches!(self.right_area, Some(RightArea::Inbox)) {
+            self.right_pane.finish();
             self.right_area = None;
         }
         self.work_selection = None;
@@ -379,7 +382,7 @@ impl Client {
         self.set_open_work(serde_json::Value::Null);
         match self.right_area {
             Some(RightArea::Inbox) => self.refresh_inbox(&id, cx),
-            Some(RightArea::Progress) => self.right_area = None,
+            Some(RightArea::Progress) => self.select_right_area(None, cx),
             _ => {}
         }
         self.work_selection = None;
@@ -387,10 +390,8 @@ impl Client {
         self.work_overview.reset(0);
         self.chat_image_limit = None;
         self.load_chat_image_limit(cx);
-        if self.right_area == Some(RightArea::ChatSettings) {
-            self.reset_chat_role_models(cx);
-        }
-        self.work_watch = None;
+        self.chat_role_models = None;
+        self.watch_progress(cx);
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
@@ -619,8 +620,10 @@ impl Client {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
                                 view.update(cx, |this, cx| {
-                                    this.set_open_work(work);
-                                    cx.notify();
+                                    if this.selected_opening.as_ref() == Some(&work_tab) {
+                                        this.set_open_work(work);
+                                        cx.notify();
+                                    }
                                 })?;
                             }
                             response => return Err(unexpected(response)),
@@ -1345,6 +1348,7 @@ impl Client {
                                     ),
                             ),
                     )
+                    .child(self.chat_status_row(id, cx))
             }))
     }
 }
@@ -1355,24 +1359,30 @@ impl Render for Client {
         let sidebar_visible = self.sidebar.visible();
         let sidebar_width = self.sidebar.width(window);
         let foreground = cx.theme().foreground;
-        let content = self.search_panel(cx).or_else(|| self.active_memo(cx)).unwrap_or_else(|| match self.active_document() {
-            Some(Ok(viewer)) => {
-                if viewer.read(cx).horizontal_inset != sidebar_width {
-                    viewer.update(cx, |viewer, cx| {
-                        viewer.horizontal_inset = sidebar_width;
-                        cx.notify();
-                    });
+        let content = if let Some(search) = self.search_panel(cx) {
+            search
+        } else if self.right_area == Some(RightArea::History) {
+            self.history_panel(cx)
+        } else {
+            self.active_memo(cx).unwrap_or_else(|| match self.active_document() {
+                Some(Ok(viewer)) => {
+                    if viewer.read(cx).horizontal_inset != sidebar_width {
+                        viewer.update(cx, |viewer, cx| {
+                            viewer.horizontal_inset = sidebar_width;
+                            cx.notify();
+                        });
+                    }
+                    v_flex().size_full()
+                        .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
+                        .children(self.document_command(&viewer, cx))
+                        .into_any_element()
                 }
-                v_flex().size_full()
-                    .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
-                    .children(self.document_command(&viewer, cx))
-                    .into_any_element()
-            }
-            Some(Err(message)) => div().p_4().child(message).into_any_element(),
-            None => self.conversation(window, cx).into_any_element(),
-        });
+                Some(Err(message)) => div().p_4().child(message).into_any_element(),
+                None => self.conversation(window, cx).into_any_element(),
+            })
+        };
         let minor_notice = self.minor_notice(window, cx);
-        let right_area = self.right_area_content(window, cx);
+        let right_area = self.right_area_content(sidebar_width, window, cx);
         v_flex()
             .relative()
             .track_focus(&self.tab_focus)
@@ -1400,7 +1410,6 @@ impl Render for Client {
                         .child(content)),
             )
             .children(right_area)
-            .child(self.right_area_switch(cx))
             .children(sidebar_visible.then(|| self.sidebar_divider(sidebar_width, cx))))
             .children(self.tab_notice(cx))
             .children(minor_notice)

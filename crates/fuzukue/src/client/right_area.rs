@@ -1,22 +1,24 @@
 use crate::sizes::touch_button;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet};
 
+use fuzukue_i18n::FluentArgs;
 use fuzukue_server_protocol::{DocumentRoot, DocumentSummary, EditorTabTarget, Request, Response};
 use gpui_kit::{
     assets::IconName,
-    base::{Button as BaseButton, Disableable as _, Selectable as _, StyledExt as _},
+    base::{Button as BaseButton, Selectable as _, StyledExt as _},
     component::{
         button::ButtonVariants as _,
         h_flex,
-        v_flex, ActiveTheme as _,
+        v_flex, ActiveTheme as _, Icon,
     },
-    div,
+    canvas, div,
     prelude::*,
-    px, AnyElement, Context, Window,
+    px, AnyElement, Context, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window,
 };
 
 use super::Client;
@@ -27,89 +29,176 @@ pub(super) enum RightArea {
     Progress,
     History,
     Inbox,
-    ChatSettings,
+}
+
+const MIN_WIDTH: f32 = 220.;
+const MAX_WIDTH: f32 = 620.;
+const HANDLE_WIDTH: Pixels = px(16.);
+
+pub(super) struct PaneWidth {
+    preferred: f32,
+    drag: Option<(Pixels, Pixels)>,
+}
+
+impl PaneWidth {
+    pub(super) fn load() -> Self {
+        let preferred = std::fs::read(Self::path()).ok()
+            .and_then(|bytes| serde_json::from_slice::<f32>(&bytes).ok())
+            .filter(|width| width.is_finite())
+            .unwrap_or(340.)
+            .clamp(MIN_WIDTH, MAX_WIDTH);
+        Self { preferred, drag: None }
+    }
+
+    fn path() -> std::path::PathBuf {
+        super::client_state_dir().join("right-pane-width.json")
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        let path = Self::path();
+        let directory = super::client_state_dir();
+        std::fs::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(&serde_json::to_vec(&self.preferred)?)?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    fn resize(&mut self, x: Pixels, maximum: Pixels) {
+        if let Some((start_x, start_width)) = self.drag {
+            if x != start_x || px(self.preferred) <= maximum {
+                self.preferred = f32::from((start_width + start_x - x).min(maximum))
+                    .round().clamp(MIN_WIDTH, MAX_WIDTH);
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self) {
+        if self.drag.take().is_some() {
+            if let Err(error) = self.save() {
+                eprintln!("Could not save right pane width: {error:#}");
+            }
+        }
+    }
 }
 
 impl Client {
-    pub(super) fn right_area_switch(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        v_flex()
-            .id("right-area-switch")
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.background)
+    pub(super) fn chat_status_row(&self, thread: &str, cx: &Context<Self>) -> impl IntoElement {
+        let label = self.locale.text("fuzukue-client-progress");
+        let open = self.right_area == Some(RightArea::Progress);
+        let mut args = FluentArgs::new();
+        let (doing, total) = self.todo_counts();
+        args.set("doing", doing.to_string());
+        args.set("total", total.to_string());
+        let todo = self.locale.format("fuzukue-client-status-todo", &args);
+        h_flex()
+            .id("chat-status-row")
+            .w_full()
             .gap(crate::sizes::TARGET_GAP)
-            .p_1()
-            .children(
-                [
-                    (
-                        RightArea::References,
-                        "reference-toggle",
-                        IconName::BookOpen,
-                        include_bytes!("../../assets/icons/book-open.svg").as_slice(),
-                        "fuzukue-client-references",
-                    ),
-                    (
-                        RightArea::Progress,
-                        "work-toggle",
-                        IconName::LayoutList,
-                        include_bytes!("../../assets/icons/layout-list.svg").as_slice(),
-                        "fuzukue-client-progress",
-                    ),
-                    (
-                        RightArea::History,
-                        "history-toggle",
-                        IconName::GitBranch,
-                        include_bytes!("../../assets/icons/git-branch.svg").as_slice(),
-                        "fuzukue-client-history",
-                    ),
-                    (
-                        RightArea::Inbox,
-                        "inbox",
-                        IconName::Inbox,
-                        include_bytes!("../../assets/icons/inbox.svg").as_slice(),
-                        "fuzukue-client-inbox",
-                    ),
-                    (
-                        RightArea::ChatSettings,
-                        "chat-settings",
-                        IconName::Menu,
-                        include_bytes!("../../assets/icons/settings.svg").as_slice(),
-                        "chat-settings-title",
-                    ),
-                ]
-                .into_iter()
-                .map(|(area, id, icon, svg, key)| {
-                    let label = self.locale.text(key);
-                    touch_button(id)
-                        .ghost()
-                        .icon(gpui_kit::component::Icon::new(icon).data(svg))
-                        .selected(self.right_area == Some(area))
-                        .tooltip(label)
-                        .accessibility_label(label)
-                        .disabled(matches!(area, RightArea::Inbox | RightArea::ChatSettings) && self.selected.is_none())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if area == RightArea::ChatSettings {
-                                this.toggle_chat_settings(cx);
-                            } else {
-                                this.select_right_area((this.right_area != Some(area)).then_some(area), cx);
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(touch_button("work-toggle").ghost().selected(open)
+                .label(todo)
+                .tooltip(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_right_area(RightArea::Progress, cx);
+                })))
+            .child(h_flex().flex_1().min_w_0().gap_2().truncate()
+                .children(self.status_metric("rate_limit_remaining_percent", "fuzukue-client-status-limit"))
+                .children(self.status_metric("context_used_percent", "fuzukue-client-status-context")))
+            .child(gpui_kit::component::popover::Popover::new(format!("chat-settings-popover-{thread}"))
+                .anchor(gpui_kit::Anchor::BottomRight)
+                .trigger(touch_button("chat-settings").ghost()
+                    .icon(Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/settings.svg")))
+                    .tooltip(self.locale.text("chat-settings-title"))
+                    .accessibility_label(self.locale.text("chat-settings-title")))
+                .on_open_change({
+                    let view = cx.weak_entity();
+                    let thread = thread.to_owned();
+                    move |open, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.selected.as_deref() == Some(thread.as_str()) {
+                                this.chat_role_models = open.then(|| super::chat_settings::RoleModels::open(this, Some(thread.clone()), cx));
+                                cx.notify();
                             }
-                        }))
-                }),
-            )
+                        });
+                    }
+                })
+                .content({
+                    let view = cx.weak_entity();
+                    move |_, window, cx| {
+                        let width = (window.viewport_size().width - px(32.)).clamp(px(180.), px(380.));
+                        let height = window.viewport_size().height * 0.65;
+                        view.update(cx, |this, cx| {
+                            div().w(width).max_h(height)
+                                .children(this.chat_settings_panel(height, cx)).into_any_element()
+                        }).unwrap_or_else(|_| div().into_any_element())
+                    }
+                }))
+    }
+
+    // OpenWork can carry optional status metrics once the desk provides them.
+    fn status_metric(&self, field: &str, key: &str) -> Option<String> {
+        let percent = self.open_work["desk"][field].as_u64()?;
+        let mut args = FluentArgs::new();
+        args.set("percent", percent.to_string());
+        Some(self.locale.format(key, &args))
+    }
+
+    fn right_pane_divider(&self, width: Pixels, maximum: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let capture = canvas(|_, _, _| (), move |_, (), window, _| {
+            let moving = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture() {
+                    let _ = moving.update(cx, |this, cx| {
+                        if this.right_pane.drag.is_some() {
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                this.right_pane.resize(event.position.x, maximum);
+                            } else {
+                                this.right_pane.finish();
+                            }
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            });
+            let release = view.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    let _ = release.update(cx, |this, cx| {
+                        if this.right_pane.drag.is_some() {
+                            this.right_pane.resize(event.position.x, maximum);
+                            this.right_pane.finish();
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            });
+        }).absolute().size(px(0.));
+        let accent = cx.theme().ring;
+        div().id("right-pane-divider").absolute().left(px(0.)).top_0()
+            .w(HANDLE_WIDTH).h_full().cursor_col_resize().group("right-pane-divider")
+            .child(div().w(px(1.)).h_full()
+                .bg(if self.right_pane.drag.is_some() { accent } else { cx.theme().border })
+                .group_hover("right-pane-divider", move |style| style.bg(accent)))
+            .child(capture)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _, cx| {
+                this.right_pane.drag = Some((event.position.x, width));
+                cx.notify();
+                cx.stop_propagation();
+            }))
+    }
+
+    pub(super) fn toggle_right_area(&mut self, area: RightArea, cx: &mut Context<Self>) {
+        self.select_right_area((self.right_area != Some(area)).then_some(area), cx);
     }
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
+        self.right_pane.finish();
         self.right_area = area;
-        if area == Some(RightArea::Progress) {
-            if self.work_watch.is_none() {
-                self.watch_progress(cx);
-            }
-        } else {
-            self.work_watch = None;
-        }
         self.load_history_for_right_area(cx);
         match area {
             Some(RightArea::References) => {
@@ -153,34 +242,45 @@ impl Client {
 
     pub(super) fn right_area_content(
         &mut self,
+        sidebar_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let area = self.right_area?;
-        let (border, background) = {
-            let theme = cx.theme();
-            (theme.border, theme.background)
-        };
+        let available = window.viewport_size().width - sidebar_width;
+        let maximum = (available - px(240.)).max(available * 0.45).min(px(MAX_WIDTH));
+        let width = px(self.right_pane.preferred).min(maximum);
+        let background = cx.theme().background;
         let panel = match area {
             RightArea::Progress => self.render_work_pane(window, cx).into_any_element(),
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
-            RightArea::History => self.history_panel(cx),
+            RightArea::History => return None,
             RightArea::References => self.references_panel(cx).into_any_element(),
-            RightArea::ChatSettings => self.chat_settings_panel(cx)?.into_any_element(),
         };
         Some(
-            div()
+            v_flex()
                 .id("right-area-content")
+                .relative()
                 .flex_none()
-                .w((window.viewport_size().width * 0.37).min(px(340.)))
+                .w(width)
                 .h_full()
                 .min_h_0()
-                .border_l_1()
-                .border_color(border)
                 .bg(background)
-                .child(panel)
+                .pl(HANDLE_WIDTH)
+                .children((area != RightArea::Progress).then(|| {
+                    h_flex().justify_end().px_2()
+                        .child(self.close_right_area_button("right-pane-close", cx))
+                }))
+                .child(div().flex_1().min_h_0().child(panel))
+                .child(self.right_pane_divider(width, maximum, cx))
                 .into_any_element(),
         )
+    }
+
+    pub(super) fn close_right_area_button(&self, id: &'static str, cx: &Context<Self>) -> gpui_kit::component::button::Button {
+        let label = self.locale.text("fuzukue-client-close");
+        touch_button(id).ghost().icon(IconName::Close).accessibility_label(label).tooltip(label)
+            .on_click(cx.listener(|this, _, _, cx| this.select_right_area(None, cx)))
     }
 
     fn references_panel(&self, cx: &Context<Self>) -> impl IntoElement {

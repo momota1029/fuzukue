@@ -179,7 +179,7 @@ impl Client {
     fn right_area_needs_history(&self) -> bool {
         matches!(
             self.right_area,
-            Some(RightArea::History | RightArea::Inbox | RightArea::Progress)
+            Some(RightArea::Inbox | RightArea::Progress)
         )
     }
 
