@@ -559,6 +559,21 @@ fn replay_preserves_prompt_and_job_progress_without_duplicates() {
     });
     assert!(transcript.pending.is_none());
     assert_eq!(transcript.lines.last().unwrap().text, "yes");
+    transcript.apply(Event {
+        cursor: 7,
+        body: EventBody::ResultLinked {
+            toryo_host: "host".into(),
+            job_id: "job".into(),
+            result_id: "fixture-result".into(),
+        },
+    });
+    transcript.apply(Event {
+        cursor: 8,
+        body: EventBody::TurnFinished { outcome: "completed".into() },
+    });
+    assert!(!transcript.active);
+    assert!(transcript.pending.is_none());
+    assert_eq!(transcript.lines.last().unwrap().result_id.as_deref(), Some("fixture-result"));
 }
 
 #[cfg(test)]

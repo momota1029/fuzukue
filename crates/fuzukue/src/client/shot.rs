@@ -891,7 +891,8 @@ impl Runner {
                     .is_some_and(|t| t.pending.is_some())
         })
         .await?;
-        self.click(cx, "cancel")?;
+        // With an empty composer, the send button stops the turn even while a question is pending.
+        self.click(cx, "send")?;
         self.wait(cx, "cancelled job", |view| {
             view.selected.as_deref() == Some(&cancelled)
                 && view.transcript.as_ref().is_some_and(|t| !t.active && t.pending.is_none()
@@ -1006,10 +1007,21 @@ impl Runner {
         }
         self.click(cx, "title-settings")?;
         for role in roles {
-            self.wait_visible(cx, &format!("global-model-{role}-model")).await?;
-            self.assert_visible(cx, &format!("global-model-{role}-effort"), true)?;
+            let model = format!("global-model-{role}-model");
+            let effort = format!("global-model-{role}-effort");
+            // Model choices load asynchronously and the dialog keeps its scroll
+            // position, so wait until each role can be scrolled into view.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while let Err(error) = self.scroll_settings_to(cx, &[&model, &effort]) {
+                ensure!(std::time::Instant::now() < deadline, error);
+                smol::Timer::after(Duration::from_millis(50)).await;
+            }
+            self.assert_visible(cx, &model, true)?;
+            self.assert_visible(cx, &effort, true)?;
         }
+        self.scroll_settings_to(cx, &["global-model-front-model"])?;
         self.capture(cx, "fuzukue-client-global-models.png")?;
+        self.scroll_settings_to(cx, &["global-model-heavy-model"])?;
         self.choose_model_option(cx, "global-model-heavy-model", 1).await?;
         self.wait_role_model(cx, None, "heavy", "fixture-consult", None).await?;
         self.key(cx, "escape")?;
@@ -1025,9 +1037,12 @@ impl Runner {
         self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
         self.wait_role_model(cx, Some(&delegated), "front", "fixture-consult", Some("high")).await?;
         for role in ["light", "heavy", "consult", "bulk"] {
+            // The chat settings popover scrolls when the window is short.
+            self.scroll_area_to(cx, "chat-settings-content", &[&format!("chat-model-{role}-model")])?;
             self.assert_visible(cx, &format!("chat-model-{role}-model"), true)?;
             self.assert_visible(cx, &format!("chat-model-{role}-effort"), false)?;
         }
+        self.scroll_area_to(cx, "chat-settings-content", &["chat-model-front-model"])?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
         self.capture(cx, "dogfood-chat-model.png")?;
         ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,
@@ -1577,6 +1592,42 @@ impl Runner {
         }
         self.capture(cx, "fuzukue-client-references.png")?;
         Ok(())
+    }
+
+    /// Scrolls the global settings dialog from the top until every id is fully visible.
+    fn scroll_settings_to(&self, cx: &mut AsyncApp, ids: &[&str]) -> Result<()> {
+        self.scroll_area_to(cx, "global-settings-content", ids)
+    }
+
+    /// Scrolls a scroll area from the top until every id is fully visible.
+    fn scroll_area_to(&self, cx: &mut AsyncApp, area_id: &str, ids: &[&str]) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+            window.draw(cx).clear(cx);
+            let area = window
+                .shot_element_bounds(area_id)
+                .with_context(|| format!("Missing scroll area {area_id}"))?;
+            let position = area.center();
+            let scroll = |window: &mut Window, cx: &mut gpui_kit::App, delta: f32| {
+                window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                    position,
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(delta))),
+                    ..Default::default()
+                }), cx);
+                window.draw(cx).clear(cx);
+            };
+            scroll(window, cx, 10000.);
+            for _ in 0..40 {
+                if ids.iter().all(|id| window.shot_element_bounds(id).is_some_and(|bounds| {
+                    bounds.size.height >= crate::sizes::TOUCH_TARGET
+                        && bounds.top() >= area.top()
+                        && bounds.bottom() <= area.bottom()
+                })) {
+                    return Ok(());
+                }
+                scroll(window, cx, -60.);
+            }
+            bail!("Could not scroll {area_id} to {ids:?}: area {area:?}, found {:?}", ids.iter().map(|id| window.shot_element_bounds(id)).collect::<Vec<_>>())
+        })?
     }
 
     async fn wait_visible(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {

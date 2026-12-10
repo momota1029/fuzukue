@@ -1244,7 +1244,9 @@ impl Client {
                     ready && (has_text || !files.is_empty())
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
+                let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active)
+                    // While a question is pending, typed text answers it; an empty composer still stops the turn.
+                    && !(answering && has_text);
                 let send_disabled = if stopping {
                     self.stream_error.is_some() || draft.action_pending
                 } else {
