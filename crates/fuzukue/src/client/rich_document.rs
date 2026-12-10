@@ -102,7 +102,7 @@ enum Origin {
 
 pub(super) struct Viewer {
     path: PathBuf,
-    horizontal_inset: Pixels,
+    pub(super) horizontal_inset: Pixels,
     workspace: Option<Workspace>,
     remote: Option<remote::Remote>,
     read_only: bool,

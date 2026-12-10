@@ -141,6 +141,7 @@ struct Client {
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
     sidebar_search: sidebar::Search,
+    sidebar: sidebar::Sidebar,
     sound_setting: Entity<alerts::SoundSetting>,
     _alert_watch: Task<()>,
     _update_watch: Task<()>,
@@ -205,6 +206,7 @@ impl Client {
             launcher: None,
             locale,
             sidebar_search,
+            sidebar: sidebar::Sidebar::load(),
             sound_setting: cx.new(|_| alerts::SoundSetting::load(client_state_dir().join("sounds-muted"))),
             _alert_watch: alerts::watch(address, window, cx),
             _update_watch: client_push::watch(address, window, cx),
@@ -1348,12 +1350,23 @@ impl Client {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sidebar.update_viewport(window);
+        let sidebar_visible = self.sidebar.visible();
+        let sidebar_width = self.sidebar.width(window);
         let foreground = cx.theme().foreground;
         let content = self.search_panel(cx).or_else(|| self.active_memo(cx)).unwrap_or_else(|| match self.active_document() {
-            Some(Ok(viewer)) => v_flex().size_full()
-                .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
-                .children(self.document_command(&viewer, cx))
-                .into_any_element(),
+            Some(Ok(viewer)) => {
+                if viewer.read(cx).horizontal_inset != sidebar_width {
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.horizontal_inset = sidebar_width;
+                        cx.notify();
+                    });
+                }
+                v_flex().size_full()
+                    .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
+                    .children(self.document_command(&viewer, cx))
+                    .into_any_element()
+            }
             Some(Err(message)) => div().p_4().child(message).into_any_element(),
             None => self.conversation(window, cx).into_any_element(),
         });
@@ -1372,8 +1385,8 @@ impl Render for Client {
             }))
             .child(self.title_bar(window, cx))
             .children(self.main_menu_bar(cx))
-            .child(h_flex().flex_1().min_h_0().w_full()
-            .child(self.sidebar(cx))
+            .child(h_flex().relative().flex_1().min_h_0().w_full()
+            .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
             .child(
                 v_flex()
                     .flex_1()
@@ -1387,7 +1400,8 @@ impl Render for Client {
                         .child(content)),
             )
             .children(right_area)
-            .child(self.right_area_switch(cx)))
+            .child(self.right_area_switch(cx))
+            .children(sidebar_visible.then(|| self.sidebar_divider(sidebar_width, cx))))
             .children(self.tab_notice(cx))
             .children(minor_notice)
             .children(self.client_update_popup(cx))

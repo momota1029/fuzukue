@@ -115,6 +115,12 @@ impl Client {
                         cx.notify();
                         // The focused popover may also need to handle Escape.
                     }
+                    if mods.control && mods.number_of_modifiers() == 1 && key.key == "b"
+                        && this.close_request.is_none()
+                    {
+                        this.toggle_sidebar(window, cx);
+                        return true;
+                    }
                     if command && !mods.shift && this.close_request.is_none() {
                         match key.key.as_str() {
                             "k" => {

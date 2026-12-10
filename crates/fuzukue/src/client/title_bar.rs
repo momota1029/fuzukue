@@ -34,7 +34,7 @@ impl Client {
             .child(h_flex().h_full().gap(crate::sizes::TARGET_GAP).occlude()
                 .child(title_icon(
                     "title-main-menu",
-                    self.locale.text("fuzukue-client-menu"),
+                    self.locale.text("menu-button"),
                     Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/menu.svg")),
                 )
                 .selected(self.main_menu_open)
@@ -42,6 +42,13 @@ impl Client {
                     this.main_menu_open = !this.main_menu_open;
                     cx.notify();
                 })))
+                .child(title_icon(
+                    "title-toggle-sidebar",
+                    self.locale.text("fuzukue-client-toggle-sidebar"),
+                    Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/panels-top-left.svg")),
+                )
+                .selected(self.sidebar.visible())
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))))
                 .child(self.title_add(cx)))
             .child(title_drag_region(window, cx))
             .child(h_flex().h_full().gap(TARGET_GAP).occlude()
@@ -67,14 +74,77 @@ impl Client {
 
     pub(super) fn main_menu_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         self.main_menu_open.then(|| {
-            div()
+            let locale = self.locale;
+            let menu = h_flex()
                 .id("main-menu-bar")
-                .h(px(28.))
+                .w_full()
                 .flex_none()
+                .flex_wrap()
+                .gap(TARGET_GAP)
+                .px(TARGET_GAP)
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .bg(cx.theme().sidebar)
+                .bg(cx.theme().sidebar);
+            #[cfg(windows)]
+            let menu = menu.children(
+                self.launcher.as_ref().filter(|_| {
+                    cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_none()
+                        && super::remote_enrollment::configured().is_none()
+                }).map(|_| {
+                    touch_button("choose-client-connection")
+                        .ghost()
+                        .label(locale.text("fuzukue-client-choose-connection"))
+                        .disabled(self.tabs.iter().any(|tab| tab.is_saving(cx) || tab.has_unsaved_changes(cx)))
+                        .on_click(self.main_menu_action(cx, |this, window, cx| {
+                            if let Some(launcher) = &this.launcher {
+                                let _ = launcher.update(cx, |launcher, cx| launcher.choose_connection(window, cx));
+                            }
+                        }))
+                }),
+            );
+            let menu = menu
+                .child(
+                    touch_button("add-folder")
+                        .ghost()
+                        .label(locale.text("fuzukue-client-add-folder"))
+                        .on_click(self.main_menu_action(cx, |this, window, cx| {
+                            this.pick_reference_folder(window, cx);
+                        })),
+                )
+                .child(
+                    touch_button("add-server-connection")
+                        .ghost()
+                        .label(locale.text("fuzukue-client-add-server-connection"))
+                        .on_click(self.main_menu_action(cx, |this, window, cx| {
+                            this.connection_dialog(window, cx);
+                        })),
+                );
+            #[cfg(windows)]
+            let menu = menu.children(cx.try_global::<super::enrollment_commands::NativeEnrollment>().map(|_| {
+                touch_button("send-client-key")
+                    .ghost()
+                    .label(locale.text("fuzukue-client-send-key"))
+                    .on_click(self.main_menu_action(cx, |this, window, cx| {
+                        this.send_key_dialog(window, cx);
+                    }))
+            }));
+            menu
         })
+    }
+
+    fn main_menu_action(
+        &self,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Client, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+        let view = cx.weak_entity();
+        move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.main_menu_open = false;
+                cx.notify();
+                action(this, window, cx);
+            });
+        }
     }
 
     fn title_add(&self, cx: &Context<Self>) -> Popover {
@@ -117,53 +187,20 @@ impl Client {
         &self, popup: &WeakEntity<PopoverState>, cx: &Context<Self>,
     ) -> impl IntoElement {
         let locale = self.locale;
-        let menu = v_flex().id("title-add-menu").w(px(238.)).gap(crate::sizes::TARGET_GAP);
-        #[cfg(windows)]
-        let menu = menu.children(cx.try_global::<super::enrollment_commands::NativeEnrollment>().map(|_| {
-            touch_button("send-client-key")
-                .ghost()
-                .label(locale.text("fuzukue-client-send-key"))
-                .on_click(self.add_action(popup, cx, |this, window, cx| {
-                    this.send_key_dialog(window, cx);
-                }))
-        }));
-        #[cfg(windows)]
-        let menu = menu.children(
-            self.launcher.as_ref().filter(|_| {
-                cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_none()
-                    && super::remote_enrollment::configured().is_none()
-            }).map(|_| {
-                touch_button("choose-client-connection")
-                    .ghost()
-                    .label(locale.text("fuzukue-client-choose-connection"))
-                    .disabled(self.tabs.iter().any(|tab| tab.is_saving(cx) || tab.has_unsaved_changes(cx)))
-                    .on_click(self.add_action(popup, cx, |this, window, cx| {
-                        if let Some(launcher) = &this.launcher {
-                            let _ = launcher.update(cx, |launcher, cx| launcher.choose_connection(window, cx));
-                        }
-                    }))
-            }),
-        );
-        menu.child(
-                touch_button("add-folder")
-                    .ghost()
-                    .label(locale.text("fuzukue-client-add-folder"))
-                    .on_click(self.add_action(popup, cx, |this, window, cx| {
-                        this.pick_reference_folder(window, cx);
-                    })),
-            )
+        v_flex().id("title-add-menu").w(px(238.)).gap(TARGET_GAP)
             .child(
-                touch_button("add-server-connection")
+                touch_button("new-thread")
                     .ghost()
-                    .label(locale.text("fuzukue-client-add-server-connection"))
+                    .label(locale.text("fuzukue-client-new-thread"))
+                    .disabled(!self.tabs_available())
                     .on_click(self.add_action(popup, cx, |this, window, cx| {
-                        this.connection_dialog(window, cx);
+                        this.create_thread(window, cx);
                     })),
             )
             .child(
                 touch_button("new-memo")
                     .ghost()
-                    .label(locale.text("fuzukue-client-new-memo"))
+                    .label(locale.text("fuzukue-client-new-file"))
                     .disabled(!self.tabs_available())
                     .on_click(self.add_action(popup, cx, |this, window, cx| {
                         this.create_memo(window, cx);
@@ -175,15 +212,6 @@ impl Client {
                     .label(locale.text("fuzukue-client-open-file"))
                     .on_click(self.add_action(popup, cx, |this, window, cx| {
                         this.pick_document(window, cx);
-                    })),
-            )
-            .child(
-                touch_button("new-thread")
-                    .ghost()
-                    .label(locale.text("fuzukue-client-new-thread"))
-                    .disabled(!self.tabs_available())
-                    .on_click(self.add_action(popup, cx, |this, window, cx| {
-                        this.create_thread(window, cx);
                     })),
             )
     }

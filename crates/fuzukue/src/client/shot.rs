@@ -178,6 +178,19 @@ impl Runner {
             window.close_dialog(cx);
         })?;
         self.click(cx, "title-add")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            let chat = bounds("new-thread")?;
+            let file = bounds("new-memo")?;
+            let open = bounds("open-file")?;
+            ensure!(chat.bottom() <= file.top() && file.bottom() <= open.top());
+            ensure!([chat, file, open].iter().all(|item| item.size.height >= crate::sizes::TOUCH_TARGET));
+            Ok::<_, anyhow::Error>(())
+        })??;
+        for id in ["choose-client-connection", "add-folder", "add-server-connection", "send-client-key"] {
+            self.assert_visible(cx, id, false)?;
+        }
         self.capture(cx, "dogfood-title-add-menu.png")?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "title-add-menu", false)?;
@@ -200,13 +213,21 @@ impl Runner {
             use gpui_kit::component::WindowExt as _;
             window.has_active_dialog(cx)
         })?);
-        self.click(cx, "title-add")?;
+        self.click(cx, "title-main-menu")?;
         self.assert_visible(cx, "add-development-environment", false)?;
-        self.assert_visible(cx, "add-server-connection", true)?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let folder = window.shot_element_bounds("add-folder").context("Missing Add folder")?;
+            let server = window.shot_element_bounds("add-server-connection").context("Missing Add server connection")?;
+            ensure!(folder.right() <= server.left());
+            ensure!([folder, server].iter().all(|item| item.size.height >= crate::sizes::TOUCH_TARGET));
+            Ok::<_, anyhow::Error>(())
+        })??;
         let connection_profile = tempfile::tempdir()?;
         let connection_file = connection_profile.path().join(super::connections::FILE_NAME);
         self.update(cx, |view, _, _| view.connection_file = connection_file.clone())?;
         self.click(cx, "add-server-connection")?;
+        self.assert_visible(cx, "main-menu-bar", false)?;
         self.click(cx, "connection-name")?;
         self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("Fixture server".into())))?;
         self.key(cx, "ctrl-v")?;
@@ -405,6 +426,17 @@ impl Runner {
         self.assert_visible(cx, "sidebar-new-memo", false)?;
         self.assert_visible(cx, "sidebar-search", false)?;
         self.assert_visible(cx, "client-title-bar", true)?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            let menu = bounds("title-main-menu")?;
+            let sidebar = bounds("title-toggle-sidebar")?;
+            let add = bounds("title-add")?;
+            ensure!(menu.right() <= sidebar.left() && sidebar.right() <= add.left());
+            ensure!(sidebar.size.width >= crate::sizes::TOUCH_TARGET);
+            ensure!(sidebar.size.height >= crate::sizes::TOUCH_TARGET);
+            Ok::<_, anyhow::Error>(())
+        })??;
         self.click(cx, "title-main-menu")?;
         self.assert_visible(cx, "main-menu-bar", true)?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -420,6 +452,14 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "dogfood-menu-tabs-visible.png")?;
+        self.click(cx, "title-toggle-sidebar")?;
+        self.assert_visible(cx, "open-tabs", false)?;
+        self.assert_visible(cx, "main-menu-bar", true)?;
+        self.assert_visible(cx, "title-toggle-sidebar", true)?;
+        self.capture(cx, "dogfood-menu-tabs-hidden.png")?;
+        self.key(cx, "ctrl-b")?;
+        self.assert_visible(cx, "open-tabs", true)?;
+        self.assert_visible(cx, "main-menu-bar", true)?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "main-menu-bar", false)?;
         self.click(cx, "tab-menu-1")?;

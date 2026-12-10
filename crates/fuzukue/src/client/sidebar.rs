@@ -1,4 +1,4 @@
-use crate::sizes::touch_button;
+use crate::sizes::{TOUCH_TARGET, touch_button};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use fuzukue_i18n::Locale;
@@ -12,9 +12,10 @@ use gpui_kit::{
         popover::Popover,
         v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     },
-    div,
+    canvas, div,
     prelude::*,
-    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, Window,
+    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
 };
 
 use super::{
@@ -29,6 +30,163 @@ const FILE: &[u8] = include_bytes!("../../assets/icons/file-pen-line.svg");
 const PIN: &[u8] = include_bytes!("../../assets/icons/pin.svg");
 const CLOSE: &[u8] = include_bytes!("../../assets/icons/x.svg");
 const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
+
+const MIN_WIDTH: f32 = 180.;
+const MAX_WIDTH: f32 = 480.;
+const NARROW_WINDOW: Pixels = px(700.);
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Preferences {
+    width: f32,
+    hidden: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { width: SIDEBAR_WIDTH, hidden: false }
+    }
+}
+
+pub(super) struct Sidebar {
+    preferences: Preferences,
+    narrow: bool,
+    // A manual reopen lasts until the window crosses the breakpoint again.
+    opened_on_narrow: bool,
+    drag: Option<(Pixels, Pixels)>,
+}
+
+impl Sidebar {
+    pub(super) fn load() -> Self {
+        let mut preferences: Preferences = std::fs::read(Self::path()).ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        preferences.width = preferences.width.clamp(MIN_WIDTH, MAX_WIDTH);
+        Self { preferences, narrow: false, opened_on_narrow: false, drag: None }
+    }
+
+    fn path() -> std::path::PathBuf {
+        super::client_state_dir().join("sidebar.json")
+    }
+
+    fn save(&self) {
+        use std::io::Write as _;
+
+        let result = (|| -> anyhow::Result<()> {
+            let path = Self::path();
+            let parent = path.parent().expect("sidebar state directory");
+            std::fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(&serde_json::to_vec(&self.preferences)?)?;
+            file.persist(path)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Could not save sidebar settings: {error:#}");
+        }
+    }
+
+    pub(super) fn update_viewport(&mut self, window: &Window) {
+        let narrow = window.viewport_size().width < NARROW_WINDOW;
+        if narrow != self.narrow {
+            self.narrow = narrow;
+            self.opened_on_narrow = false;
+            if self.drag.take().is_some() {
+                self.save();
+            }
+        }
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        !self.preferences.hidden && (!self.narrow || self.opened_on_narrow)
+    }
+
+    pub(super) fn width(&self, window: &Window) -> Pixels {
+        if self.visible() {
+            px(self.preferences.width).min((window.viewport_size().width - px(160.)).max(px(MIN_WIDTH)))
+        } else {
+            px(0.)
+        }
+    }
+
+    fn move_divider(&mut self, x: Pixels) {
+        if let Some((start_x, start_width)) = self.drag {
+            self.preferences.width = f32::from(start_width + x - start_x).round().clamp(MIN_WIDTH, MAX_WIDTH);
+        }
+    }
+}
+
+impl Client {
+    pub(super) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sidebar.update_viewport(window);
+        self.sidebar.preferences.hidden = self.sidebar.visible();
+        self.sidebar.opened_on_narrow = !self.sidebar.preferences.hidden;
+        self.sidebar.drag = None;
+        self.sidebar.save();
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let capture = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moving = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = moving.update(cx, |this, cx| {
+                            if this.sidebar.drag.is_some() {
+                                if event.pressed_button == Some(MouseButton::Left) {
+                                    this.sidebar.move_divider(event.position.x);
+                                } else {
+                                    this.sidebar.drag = None;
+                                    this.sidebar.save();
+                                }
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+                let release = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        let _ = release.update(cx, |this, cx| {
+                            if this.sidebar.drag.is_some() {
+                                this.sidebar.move_divider(event.position.x);
+                                this.sidebar.drag = None;
+                                this.sidebar.save();
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+            },
+        ).absolute().size(px(0.));
+
+        let accent = cx.theme().ring;
+        let line = if self.sidebar.drag.is_some() { accent } else { cx.theme().border };
+        div()
+            .id("sidebar-divider")
+            .absolute()
+            .left(width - TOUCH_TARGET / 2.)
+            .top_0()
+            .w(TOUCH_TARGET)
+            .h_full()
+            .cursor_col_resize()
+            .occlude()
+            .group("sidebar-divider")
+            .child(div().ml(TOUCH_TARGET / 2. - px(1.)).w(px(1.)).h_full().bg(line)
+                .group_hover("sidebar-divider", move |style| style.bg(accent)))
+            .child(capture)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.sidebar.drag = Some((event.position.x, width));
+                cx.notify();
+                cx.stop_propagation();
+            }))
+    }
+}
 
 pub(super) struct Search {
     pub(super) visible: bool,
@@ -313,17 +471,15 @@ impl Client {
         )
     }
 
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sidebar = theme.sidebar;
-        let border = theme.border;
         v_flex()
-            .w(px(SIDEBAR_WIDTH))
+            .w(width)
             .flex_none()
             .h_full()
             .bg(sidebar)
-            .border_r_1()
-            .border_color(border)
+            .pr(TOUCH_TARGET / 2.)
             .child(
                 v_flex()
                     .id("open-tabs")
