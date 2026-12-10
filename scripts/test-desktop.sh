@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the Linux desktop suite in fresh processes so GPUI dispatchers cannot
 # accumulate across the entire suite.
+# Use scripts/check.sh --client for the client binary's compile-only check.
 set -euo pipefail
 
 repo=$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")

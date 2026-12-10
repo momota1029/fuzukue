@@ -25,6 +25,8 @@ $env:RUST_FONTCONFIG_DLOPEN = '1'
 
 Push-Location -LiteralPath $Source
 try {
+    # Run scripts/check.ps1 for development checks. TODO: Invoke it here for
+    # channel builds once the extra debug build and test cost is measured.
     cargo.exe build --locked --offline --release -p fuzukue-server -p fuzukue-git-watch
     if ($LASTEXITCODE) { throw "fuzukue-server or fuzukue-git-watch build failed ($LASTEXITCODE)" }
     # The release profile compiles and embeds the Windows shaders using the SDK.

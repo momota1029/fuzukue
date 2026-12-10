@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(git rev-parse --show-toplevel)
+case "$(uname -s)" in
+    Linux) exec bash "$repo/scripts/check.sh" ;;
+    Darwin) exec bash "$repo/scripts/check-macos.sh" ;;
+    MINGW*|MSYS*|CYGWIN*) exec powershell.exe -NoProfile -File "$repo/scripts/check.ps1" ;;
+    *) printf 'No pre-push check for this OS.\n' >&2; exit 1 ;;
+esac

@@ -53,6 +53,8 @@ else
     trap 'result=$?; if (( result == 0 )); then rm -rf -- "$source"; else echo "Build source retained at $source" >&2; fi' EXIT
     git -C "$repo" archive "$revision" | tar -x -C "$source"
 fi
+# TODO: Run bash "$source/scripts/check.sh" here once the build sandbox
+# supports the server test harness and the cold debug build cost is measured.
 cargo build --locked --offline --release --manifest-path "$source/Cargo.toml" \
     -p fuzukue-server -p fuzukue-git-watch -p toryo-core --bins
 cargo build --locked --offline --release --manifest-path "$source/crates/fuzukue/Cargo.toml" \

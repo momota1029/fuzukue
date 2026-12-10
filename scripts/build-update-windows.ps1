@@ -38,6 +38,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Cannot extract the promoted revision.' }
     }
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
+    # The dogfood builder initializes the native toolchain and builds the release binaries.
     & (Join-Path $Source 'scripts\build-dogfood-windows.ps1') -Root $root -Source $Source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
     # Use the archived source's packager when it introduces the updater carrier.
     # An orchestrator may still have passed an older release tool.
