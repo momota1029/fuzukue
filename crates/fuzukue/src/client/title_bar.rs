@@ -47,7 +47,6 @@ impl Client {
                     self.locale.text("fuzukue-client-toggle-sidebar"),
                     Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/panels-top-left.svg")),
                 )
-                .selected(self.sidebar.visible())
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))))
                 .child(self.title_add(cx)))
             .child(title_drag_region(window, cx))

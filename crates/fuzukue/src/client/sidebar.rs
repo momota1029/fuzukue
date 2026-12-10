@@ -479,7 +479,6 @@ impl Client {
             .flex_none()
             .h_full()
             .bg(sidebar)
-            .pr(TOUCH_TARGET / 2.)
             .child(
                 v_flex()
                     .id("open-tabs")
@@ -598,6 +597,9 @@ impl Client {
             .gap(crate::sizes::TARGET_GAP)
             .w_full()
             .flex_none()
+            // The row background reaches the divider, but its controls stay
+            // clear of the divider's touch grab area.
+            .pr(TOUCH_TARGET / 2.)
             .when(active, |row| row.bg(selected))
             .when(!active, |row| row.hover(move |style| style.bg(hover)))
             .child(
