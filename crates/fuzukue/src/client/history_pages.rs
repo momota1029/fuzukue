@@ -1,19 +1,10 @@
-use crate::sizes::touch_button;
-
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Result};
 use fuzukue_server_protocol::{
     negotiation, EditorTab, Event, EventBody, Request, Response, Thread, ThreadPage,
 };
-use gpui_kit::{
-    base::Disableable as _,
-    component::{
-        button::ButtonVariants as _,
-    },
-    prelude::*,
-    px, AnyElement, Context, FollowMode, Window,
-};
+use gpui_kit::{px, Context, FollowMode, Window};
 
 use super::{wire, Client, RightArea, Transcript};
 
@@ -136,7 +127,6 @@ impl Client {
     pub(super) fn reset_history_pages(&mut self) {
         self.paged_history = None;
         self.history_page_task = None;
-        self.history_page_error = None;
     }
 
     pub(super) fn install_history_page(
@@ -204,7 +194,6 @@ impl Client {
         let id = history.thread.id.clone();
         let opening = opening.clone();
         let address = self.address;
-        self.history_page_error = None;
         let entire_prefix = entire_prefix || self.right_area_needs_history();
         self.history_page_task = Some(cx.spawn(async move |view, cx| {
             let result = async {
@@ -228,12 +217,12 @@ impl Client {
                 this.history_page_task = None;
                 match result {
                     Ok(page) => {
-                        this.prepend_history(page, cx);
+                        this.prepend_history(page);
                         if !entire_prefix {
                             this.load_history_for_right_area(cx);
                         }
                     }
-                    Err(error) => this.history_page_error = Some(error.to_string()),
+                    Err(error) => eprintln!("Failed to load conversation history: {error:#}"),
                 }
                 cx.notify();
             });
@@ -241,7 +230,7 @@ impl Client {
         cx.notify();
     }
 
-    fn prepend_history(&mut self, page: ThreadPage, cx: &mut Context<Self>) {
+    fn prepend_history(&mut self, page: ThreadPage) {
         let history = self.paged_history.as_mut().expect("pending history page");
         let is_complete = page.older.is_none();
         history.prepend(page);
@@ -290,28 +279,6 @@ impl Client {
             }
         }
         self.transcript = Some(transcript);
-        self.load_transcript_images(0, cx);
-    }
-
-    pub(super) fn older_history_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.paged_history.as_ref()?;
-        let loading = self.history_page_task.is_some();
-        let key = if loading {
-            "fuzukue-client-loading-older-history"
-        } else if self.history_page_error.is_some() {
-            "fuzukue-client-retry-older-history"
-        } else {
-            "fuzukue-client-load-older-history"
-        };
-        let mut button = touch_button("load-older-history")
-            .ghost()
-            .label(self.locale.text(key))
-            .disabled(loading)
-            .on_click(cx.listener(|this, _, _, cx| this.load_older_history(false, cx)));
-        if let Some(error) = &self.history_page_error {
-            button = button.tooltip(error.clone());
-        }
-        Some(button.into_any_element())
     }
 }
 

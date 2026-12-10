@@ -153,7 +153,6 @@ struct Client {
     scroll: ListState,
     paged_history: Option<history_pages::PagedHistory>,
     history_page_task: Option<Task<()>>,
-    history_page_error: Option<String>,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
@@ -191,11 +190,9 @@ impl Client {
         let scroll = ListState::new(0, ListAlignment::Top, px(160.));
         let view = cx.weak_entity();
         scroll.set_scroll_handler(move |event, _, cx| {
-            if !event.is_following_tail && event.visible_range.start <= 4 {
+            if !event.is_following_tail && event.visible_range.start == 0 {
                 let _ = view.update(cx, |this, cx| {
-                    if this.history_page_error.is_none() {
-                        this.load_older_history(false, cx);
-                    }
+                    this.load_older_history(false, cx);
                 });
             }
         });
@@ -235,7 +232,6 @@ impl Client {
             scroll,
             paged_history: None,
             history_page_task: None,
-            history_page_error: None,
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
@@ -392,29 +388,7 @@ impl Client {
         if self.right_area == Some(RightArea::ChatSettings) {
             self.reset_chat_role_models(cx);
         }
-        let work_id = id.clone();
-        let work_tab = opening.clone();
-        self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
-            loop {
-                let result: Result<()> = async {
-                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork { tab: work_tab.clone(), thread_id: work_id.clone() }).await?;
-                    loop {
-                        match stream.receive().await? {
-                            Response::OpenWork { thread_id, work } if thread_id == work_id => {
-                                view.update_in(cx, |this, _, cx| {
-                                    this.set_open_work(work);
-                                    cx.notify();
-                                })?;
-                            }
-                            response => return Err(unexpected(response)),
-                        }
-                    }
-                }.await;
-                if result.is_err() {
-                    smol::Timer::after(Duration::from_secs(2)).await;
-                }
-            }
-        }));
+        self.work_watch = None;
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = None;
@@ -528,7 +502,7 @@ impl Client {
                                         this.confirm_post(&id, client_request_id, window, cx);
                                     }
                                     this.queue_created_document(&opening, &id, &event);
-                                    this.apply_transcript_event(event.clone(), cx);
+                                    this.apply_transcript_event(event.clone());
                                     if boundary {
                                         this.load_chat_image_limit(cx);
                                     }
@@ -630,6 +604,34 @@ impl Client {
         self.display_snapshot(opening, thread, &[], window, cx);
     }
 
+    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+        let (Some(work_id), Some(work_tab)) = (self.selected.clone(), self.selected_opening.clone()) else {
+            return;
+        };
+        let address = self.address;
+        self.work_watch = Some(cx.spawn(async move |view, cx| {
+            loop {
+                let result: Result<()> = async {
+                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork { tab: work_tab.clone(), thread_id: work_id.clone() }).await?;
+                    loop {
+                        match stream.receive().await? {
+                            Response::OpenWork { thread_id, work } if thread_id == work_id => {
+                                view.update(cx, |this, cx| {
+                                    this.set_open_work(work);
+                                    cx.notify();
+                                })?;
+                            }
+                            response => return Err(unexpected(response)),
+                        }
+                    }
+                }.await;
+                if result.is_err() {
+                    smol::Timer::after(Duration::from_secs(2)).await;
+                }
+            }
+        }));
+    }
+
     fn display_snapshot(
         &mut self, opening: &EditorTab, thread: &Thread, context: &[Event],
         window: &mut Window, cx: &mut Context<Self>,
@@ -649,16 +651,13 @@ impl Client {
         self.open_queued_documents(window, cx);
         self.scroll.reset_with_uniform_height(self.transcript.as_ref().unwrap().lines.len(), px(72.));
         self.scroll.set_follow_mode(FollowMode::Tail);
-        self.load_transcript_images(0, cx);
         self.stream_error = None;
         cx.notify();
     }
 
-    fn apply_transcript_event(&mut self, event: Event, cx: &mut Context<Self>) {
+    fn apply_transcript_event(&mut self, event: Event) {
         let Some(transcript) = &mut self.transcript else { return };
         let previous = transcript.lines.len();
-        let has_attachments = matches!(&event.body, EventBody::UserMessage { attachments, .. }
-            if attachments.iter().any(|file| file.is_image()));
         if let Some(history) = self.paged_history.as_mut() {
             if event.cursor > transcript.cursor {
                 history.push(event.clone());
@@ -674,9 +673,6 @@ impl Client {
         }
         if let Some(row) = transcript.changed_row.filter(|row| *row < previous) {
             self.scroll.remeasure_items(row..row + 1);
-        }
-        if has_attachments {
-            self.load_transcript_images(previous, cx);
         }
     }
 
@@ -1023,6 +1019,10 @@ impl Client {
         if transcript.hidden_replies.contains(&index) {
             return div().h_0().into_any_element();
         }
+        if line.attachments.iter().any(|file| file.is_image() && !self.attachment_images.contains_key(&file.id)) {
+            let files = line.attachments.clone();
+            cx.defer_in(window, move |this, _, cx| this.load_transcript_images(files, cx));
+        }
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let danger = theme.danger;
@@ -1116,7 +1116,6 @@ impl Client {
         };
         div().id(format!("conversation-row-{index}")).w_full().min_w_0()
             .child(v_flex().w_full().min_w_0().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6()
-                .when(index == 0, |item| item.pt_5())
                 .pb_5().child(row))
             .into_any_element()
     }
@@ -1169,6 +1168,7 @@ impl Client {
             .w_full()
             .min_w_0()
             .min_h_0()
+            .pt_5()
             .child(
                 list(self.scroll.clone(), cx.processor(|this, index, window, cx| {
                     this.conversation_row(index, window, cx)
@@ -1187,7 +1187,6 @@ impl Client {
             .min_w_0()
             .h_full()
             .bg(background)
-            .children(self.older_history_control(cx))
             .child(transcript)
             .children(status.map(|text| {
                 div().id("chat-status").w_full().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6().pb_2()

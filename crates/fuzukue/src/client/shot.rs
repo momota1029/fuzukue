@@ -1326,7 +1326,7 @@ impl Runner {
                             document_edit: None,
                         },
                     };
-                    view.apply_transcript_event(event, cx);
+                    view.apply_transcript_event(event);
                     cx.notify();
                 });
                 window.draw(cx).clear(cx);
@@ -1382,7 +1382,7 @@ impl Runner {
                     attachments: Vec::new(),
                     regenerates: None,
                 },
-            }, cx);
+            });
             cx.notify();
         })?;
         cx.update_window(self.handle, |_, window, cx| {

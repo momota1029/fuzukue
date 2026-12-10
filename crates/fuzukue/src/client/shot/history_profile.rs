@@ -6,7 +6,7 @@ use std::{
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{EditorTabTarget, Request, Response};
 use gpui_kit::{
-    point, px, AppContext as _, AsyncApp, ListOffset, PlatformInput, ScrollDelta, ScrollEvent,
+    point, px, AppContext as _, AsyncApp, ListOffset, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
 };
 
 use super::{wire, Runner};
@@ -123,7 +123,7 @@ impl Runner {
     async fn verify_prepend(&self, rows: usize, total: usize, cx: &mut AsyncApp) -> Result<()> {
         self.update(cx, |view, _, _| {
             view.scroll.scroll_to(ListOffset {
-                item_ix: 3,
+                item_ix: 1,
                 offset_in_item: px(0.),
             });
         })?;
@@ -136,7 +136,9 @@ impl Runner {
             window.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {
                     position,
-                    delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(1000.))),
+                    source: ScrollSource::Touch,
+                    touch_phase: TouchPhase::Moved,
                     ..Default::default()
                 }),
                 cx,
@@ -168,7 +170,10 @@ impl Runner {
                 top.offset_in_item == inset,
                 "Older page moved the viewport within the row"
             );
-            ensure!(t.lines.len() == rows * 2, "Expected exactly one older page");
+            ensure!(
+                t.lines.len() > rows && t.lines.len() < total,
+                "Expected a partial history after one swipe"
+            );
             Ok(())
         })??;
         self.update(cx, |view, _, _| {

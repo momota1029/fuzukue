@@ -103,6 +103,13 @@ impl Client {
 
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
         self.right_area = area;
+        if area == Some(RightArea::Progress) {
+            if self.work_watch.is_none() {
+                self.watch_progress(cx);
+            }
+        } else {
+            self.work_watch = None;
+        }
         self.load_history_for_right_area(cx);
         match area {
             Some(RightArea::References) => {

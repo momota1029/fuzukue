@@ -16,6 +16,8 @@ const NEW_MAIN_DOCUMENT: &str = "json_extract(new.body, '$.type') = 'document_cr
     AND json_extract(new.body, '$.main_document_id') IS NOT NULL";
 pub(super) const SCHEMA_VERSION: u32 = 16;
 const PAGE_EVENTS: i64 = 96;
+const LATEST_PAGE_EVENTS: i64 = 24;
+const LATEST_PAGE_BODY_BYTES: i64 = 32 * 1024;
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&format!(
@@ -71,7 +73,11 @@ impl Store {
     ) -> Result<Option<ThreadPage>> {
         self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let page = thread_page(&tx, id, before, pending_request)?;
+            let page = thread_page(
+                &tx, id, before, pending_request,
+                if before.is_none() { LATEST_PAGE_EVENTS } else { PAGE_EVENTS },
+                before.is_none().then_some(LATEST_PAGE_BODY_BYTES),
+            )?;
             tx.commit()?;
             Ok(page)
         })
@@ -83,6 +89,8 @@ fn thread_page(
     id: &str,
     before: Option<u64>,
     pending_request: Option<&str>,
+    event_limit: i64,
+    body_budget: Option<i64>,
 ) -> Result<Option<ThreadPage>> {
     let Some(thread) = thread_snapshot(conn, id)? else {
         return Ok(None);
@@ -98,7 +106,7 @@ fn thread_page(
              SELECT cursor FROM events WHERE thread_id = ?1 AND cursor <= ?2
              ORDER BY cursor DESC LIMIT ?3
          )",
-        params![id, through, PAGE_EVENTS],
+        params![id, through, event_limit],
         |row| row.get(0),
     )?;
     let mut page = ThreadPage {
@@ -111,7 +119,7 @@ fn thread_page(
     let Some(target) = target else {
         return Ok(Some(page));
     };
-    let start: i64 = conn
+    let mut start: i64 = conn
         .prepare_cached(&format!(
             "SELECT cursor FROM events WHERE thread_id = ?1 AND cursor <= ?2 AND ({TURN_START})
          ORDER BY cursor DESC LIMIT 1",
@@ -119,6 +127,30 @@ fn thread_page(
         .query_row(params![id, target], |row| row.get(0))
         .optional()?
         .unwrap_or(0);
+    if let Some(budget) = body_budget {
+        // Keep a replayable suffix of whole turns. Always include the latest turn,
+        // even if its visible messages exceed the soft byte budget.
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT cursor, length(CAST(body AS BLOB)), ({TURN_START}) IS TRUE
+             FROM events WHERE thread_id = ?1 AND cursor >= ?2 AND cursor <= ?3
+             ORDER BY cursor DESC",
+        ))?;
+        let mut rows = stmt.query(params![id, start, through])?;
+        let mut bytes = 0;
+        let mut boundary = None;
+        while let Some(row) = rows.next()? {
+            bytes += row.get::<_, i64>(1)?;
+            if bytes > budget {
+                if let Some(cursor) = boundary {
+                    start = cursor;
+                    break;
+                }
+            }
+            if row.get::<_, bool>(2)? {
+                boundary = Some(row.get::<_, i64>(0)?);
+            }
+        }
+    }
     let mut stmt = conn.prepare_cached(
         "SELECT cursor, body FROM events WHERE thread_id = ?1 AND cursor >= ?2 AND cursor <= ?3
          ORDER BY cursor",
@@ -236,6 +268,62 @@ mod tests {
     }
 
     #[test]
+    fn tab_switch_payload_stays_small_with_long_chat_and_worker_instructions() -> Result<()> {
+        use fuzukue_server_protocol::Response;
+        use std::time::Instant;
+
+        let store = Store::open(Path::new(":memory:"))?;
+        let id = store.create("Release planning")?.id;
+        let instruction = format!(
+            "Review the deployment plan\n{}",
+            "Preserve rollback options and capture validation results. ".repeat(1000)
+        );
+        for number in 0..300 {
+            complete_turn(&store, &id, number)?;
+            if number == 296 {
+                assert!(matches!(
+                    store.admit(&id, "long-message", &instruction)?,
+                    Admission::New(_)
+                ));
+                let turn = store.active_turn(&id)?.unwrap();
+                store.delegate(
+                    &id,
+                    "project",
+                    &serde_json::json!({"instruction": instruction}),
+                    2,
+                )?;
+                store.checkpoint(
+                    &turn,
+                    None,
+                    None,
+                    &[EventBody::TurnFinished {
+                        outcome: "completed".into(),
+                    }],
+                )?;
+            }
+        }
+
+        let started = Instant::now();
+        let previous_page = store.read(|conn| thread_page(conn, &id, None, None, PAGE_EVENTS, None))?.unwrap();
+        let before = serde_json::to_vec(&Response::ThreadPage { page: previous_page })?.len()
+            + serde_json::to_vec(&Response::OpenWork { thread_id: id.clone(), work: store.open_work(&id)? })?.len();
+        let before_time = started.elapsed();
+        let started = Instant::now();
+        let page = store.thread_page(&id, None, None)?.unwrap();
+        let older = page.older.unwrap();
+        assert_eq!(page.thread.events.last().unwrap().cursor, store.last_cursor(&id)?.unwrap());
+        let after = serde_json::to_vec(&Response::ThreadPage { page })?.len();
+        eprintln!("Tab switch history and work JSON: {before} -> {after} bytes ({before_time:?} -> {:?})", started.elapsed());
+        assert!(before > 100 * 1024, "fixture yielded only {before} bytes");
+        assert!(after < 8 * 1024 && after < before / 10, "switch yielded {after} bytes");
+        let previous = store.thread_page(&id, Some(older), None)?.unwrap();
+        assert!(previous.thread.events.iter().any(|event| matches!(
+            &event.body, EventBody::UserMessage { text, .. } if text == &instruction
+        )));
+        Ok(())
+    }
+
+    #[test]
     fn history_pages_migrate_v15_and_keep_turns_and_cursor_identity() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("conversations.sqlite3");
@@ -304,7 +392,7 @@ mod tests {
         );
         let latest = store.thread_page(&id, None, Some("request-0"))?.unwrap();
         assert_eq!(latest.confirmed_post.as_deref(), Some("request-0"));
-        assert_eq!(latest.thread.events.len(), 96);
+        assert_eq!(latest.thread.events.len(), LATEST_PAGE_EVENTS as usize);
         assert_eq!(latest.thread.events.last().unwrap().cursor, 302);
         assert_eq!(latest.unopened_documents, [2]);
         store.write(|tx| {

@@ -783,8 +783,8 @@ async fn protocol_history_pages_preserve_legacy_snapshot_and_resume_after_live_a
     let Response::ThreadPage { page } = serde_json::from_value(reply(&mut client).await?)? else {
         panic!("Missing initial history page");
     };
-    assert_eq!(page.older, Some(25));
-    assert_eq!(page.thread.events.len(), 96);
+    assert_eq!(page.older, Some(97));
+    assert_eq!(page.thread.events.len(), 24);
     assert_eq!(page.thread.events.last().unwrap().cursor, 120);
 
     request(&mut client, serde_json::to_value(Request::OpenEditorTab {
@@ -814,8 +814,8 @@ async fn protocol_history_pages_preserve_legacy_snapshot_and_resume_after_live_a
         panic!("Missing older page");
     };
     assert!(page.older.is_none());
-    assert_eq!(page.thread.events.len(), 24);
-    assert_eq!(page.thread.events.last().unwrap().cursor, 24);
+    assert_eq!(page.thread.events.len(), 96);
+    assert_eq!(page.thread.events.last().unwrap().cursor, 96);
 
     let mut resumed = connect(server.clone()).await?;
     hello(&mut resumed, offer).await?;

@@ -348,18 +348,15 @@ impl Client {
         .detach();
     }
 
-    pub(super) fn load_transcript_images(&mut self, first_row: usize, cx: &mut Context<Self>) {
-        let files = self
-            .transcript
-            .iter()
-            .flat_map(|transcript| transcript.lines.iter().skip(first_row))
-            .flat_map(|line| &line.attachments)
+    pub(super) fn load_transcript_images(&mut self, files: Vec<Attachment>, cx: &mut Context<Self>) {
+        let files = files
+            .into_iter()
             .filter(|file| file.is_image())
             .filter_map(|file| {
                 use std::collections::hash_map::Entry;
                 if let Entry::Vacant(entry) = self.attachment_images.entry(file.id.clone()) {
                     entry.insert(None);
-                    Some(file.clone())
+                    Some(file)
                 } else {
                     None
                 }

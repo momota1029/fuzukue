@@ -68,7 +68,7 @@ impl Runner {
         self.update(cx, |view, _, cx| {
             for body in events {
                 let cursor = view.transcript.as_ref().expect("open conversation").cursor + 1;
-                view.apply_transcript_event(Event { cursor, body }, cx);
+                view.apply_transcript_event(Event { cursor, body });
             }
             cx.notify();
         })
