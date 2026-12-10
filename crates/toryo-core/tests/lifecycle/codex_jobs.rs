@@ -1313,9 +1313,18 @@ async fn negotiated_agent_replay_and_request_receipt_survive_core_restart() {
     core.shutdown().unwrap();
     drop(core);
 
+    let management = temp.path().join("management");
+    // Aborted connection tasks and the dispatcher can still hold the core.
+    // Keep the runtime free to finish dropping the connection tasks.
+    let store = management.clone();
+    tokio::task::spawn_blocking(move || super::wait_for_store_release(&store).unlock())
+        .await
+        .unwrap()
+        .unwrap();
+
     let (sender, _receiver) = mpsc::channel();
     let core = ToryoCore::with_codex_adapter(
-        temp.path().join("management"), Arc::new(CopyBackend), Arc::new(Controlled(sender)),
+        management, Arc::new(CopyBackend), Arc::new(Controlled(sender)),
         retention, fixture(temp.path()),
     ).unwrap();
     let mut server = LocalServer::bind(core.clone(), owner()).unwrap();

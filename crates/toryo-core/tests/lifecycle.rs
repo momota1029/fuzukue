@@ -124,6 +124,12 @@ fn with_backend(
     backend: Arc<dyn WorkspaceBackend>,
     retention: Retention,
 ) -> (ToryoCore, mpsc::Receiver<Started>) {
+    // Reopening a store races with background tasks and with child processes
+    // that were forked by concurrent tests while the old core's lock fd was
+    // open. Wait for the lock instead of failing the reopen.
+    if path.join("core.lock").exists() {
+        wait_for_store_release(path).unlock().unwrap();
+    }
     let (send, receive) = mpsc::channel();
     let core =
         ToryoCore::with_components(path, backend, Arc::new(Controlled(send)), retention).unwrap();
@@ -199,7 +205,7 @@ fn wait_for_store_release(management: &Path) -> fs::File {
     until(|| match lock.try_lock() {
         Ok(()) => Some(()),
         Err(fs::TryLockError::WouldBlock) => None,
-        Err(error) => panic!("could not lock the saved-job fixture: {error}"),
+        Err(error) => panic!("could not lock the store at {}: {error}", management.display()),
     });
     lock
 }
@@ -353,7 +359,8 @@ fn legacy_workspace_slots_load_and_resized_slots_survive_restart() {
     drop(old);
 
     // A scheduled dispatch can briefly hold the core after the resize returns.
-    drop(wait_for_store_release(&management));
+    // Unlock explicitly because a concurrent fork can still hold a copy of the fd.
+    wait_for_store_release(&management).unlock().unwrap();
     let (reopened, _) = core(&management);
     assert_eq!(reopened.get_workspace(&owner(), &ws).unwrap().settings.slots, desired);
     assert_eq!(reopened.list_slots(&owner(), &ws).unwrap(), resized);
