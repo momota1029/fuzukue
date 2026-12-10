@@ -1627,7 +1627,7 @@ async fn integration_updates_only_the_enrolled_checkout_with_the_configured_auth
 }
 
 #[tokio::test]
-async fn integration_refuses_to_overwrite_an_untracked_file_in_the_enrolled_checkout() {
+async fn stopped_integration_retries_without_overwriting_an_untracked_file() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("workspace");
     let management = temp.path().join("management");
@@ -1664,6 +1664,30 @@ async fn integration_refuses_to_overwrite_an_untracked_file_in_the_enrolled_chec
     assert_eq!(git_text(&root, &["rev-parse", "main"]), original);
     assert_eq!(fs::read_to_string(&untracked).unwrap(), "local file");
     assert_eq!(git_text(&root, &["status", "--porcelain"]), "?? candidate.txt");
+    let first_stop = blocked.events.last().unwrap().cursor;
+    assert_eq!(
+        core.retry_integration(&owner(), &job, first_stop, first_stop).unwrap().state,
+        IntegrationState::Pending
+    );
+    let blocked_again = wait_for_integration(&core, &job, &config, |report| {
+        report.state == IntegrationState::NeedsUser && report.events.last().unwrap().cursor > first_stop
+    }).await;
+    let second_stop = blocked_again.events.last().unwrap();
+    assert_eq!(second_stop.outcome.as_deref(), Some("needs_user"));
+    assert_eq!(fs::read_to_string(&untracked).unwrap(), "local file");
+
+    fs::remove_file(&untracked).unwrap();
+    let retry = core.retry_integration(&owner(), &job, second_stop.cursor, second_stop.cursor).unwrap();
+    assert_eq!(retry.state, IntegrationState::Pending);
+    assert_eq!(retry.id, blocked.id);
+    let promoted = wait_for_integration(&core, &job, &config, |report| {
+        report.state == IntegrationState::Promoted
+    }).await;
+    assert_eq!(fs::read_to_string(&untracked).unwrap(), "worker change");
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), original);
+    let replay = core.retry_integration(&owner(), &job, second_stop.cursor, 0).unwrap();
+    assert_eq!(replay, promoted);
+    assert!(builds.try_recv().is_err());
     core.shutdown().unwrap();
 }
 
@@ -1761,6 +1785,17 @@ async fn exercise_managed_integration(test_result: RunOutcome, expected: Integra
     let duplicate = core.integration(&owner(), &job, config.clone(), terminal.cursor).unwrap();
     assert_eq!(duplicate.id, done.id);
     assert!(duplicate.events.is_empty());
+    if expected == IntegrationState::TestsFailed {
+        let queued = core.retry_integration(&owner(), &job, terminal.cursor, terminal.cursor).unwrap();
+        assert_eq!(queued.state, IntegrationState::Pending);
+        let rerun = builds.recv_timeout(WAIT).unwrap();
+        assert_eq!(rerun.input, "external change");
+        rerun.finish.send(RunOutcome::Exit(0)).unwrap();
+        let retried = wait_for_integration(&core, &job, &config, |report| {
+            report.state == IntegrationState::Promoted
+        }).await;
+        assert_eq!(retried.events.last().unwrap().attempt, 3);
+    }
     core.shutdown().unwrap();
     drop(core);
 

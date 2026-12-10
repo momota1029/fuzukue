@@ -262,3 +262,8 @@ fuzukue-client-elapsed-minutes = { $minutes }分
 fuzukue-client-elapsed-hours-minutes = { $hours }時間{ $minutes }分
 fuzukue-client-elapsed-approval = 承認待ち · { $duration }
 fuzukue-client-elapsed-completed = { $duration }で完了
+
+fuzukue-client-integration-pending = 取り込み待ち
+fuzukue-client-integration-integrated = 取り込み済み
+fuzukue-client-integration-stopped = 取り込み停止
+fuzukue-client-integration-retry = 取り込みをやり直す

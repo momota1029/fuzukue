@@ -2,8 +2,9 @@ use crate::sizes::{STATUS_GAP, touch_button};
 use std::time::Duration;
 
 use fuzukue_i18n::{FluentArgs, Locale};
-use fuzukue_server_protocol::WorkActivity;
+use fuzukue_server_protocol::{Request, WorkActivity};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::{
     component::{
         button::ButtonVariants as _,
@@ -79,7 +80,10 @@ fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> WorkGr
     let mut linked = vec![Vec::new(); todos.len()];
     let mut standalone = Vec::new();
     for (index, job) in jobs.iter().enumerate() {
-        if !is_active_job(job) && !(job["state"] == "completed" && job["completed_duration_ms"].is_i64()) {
+        if !is_active_job(job)
+            && job["integration"]["status"].as_str().is_none()
+            && !(job["state"] == "completed" && job["completed_duration_ms"].is_i64())
+        {
             continue;
         }
         let mut has_parent = false;
@@ -377,6 +381,45 @@ impl Client {
             .id(format!("work-item-{index}"))
     }
 
+    fn work_integration(&self, job: &serde_json::Value, cx: &Context<Self>) -> Option<Div> {
+        let integration = &job["integration"];
+        let status = integration["status"].as_str()?;
+        let label = match status {
+            "pending" => "fuzukue-client-integration-pending",
+            "integrated" => "fuzukue-client-integration-integrated",
+            "stopped" => "fuzukue-client-integration-stopped",
+            _ => return None,
+        };
+        let theme = cx.theme();
+        let mut section = v_flex().min_w_0().gap_1()
+            .child(div().text_sm().child(self.locale.text(label)));
+        if status != "stopped" {
+            return Some(section);
+        }
+        if let Some(reason) = integration["reason"].as_str() {
+            section = section.child(div().whitespace_normal().text_sm()
+                .text_color(theme.muted_foreground).child(reason.to_owned()));
+        }
+        if let (Some(thread_id), Some(job_id), Some(stopped_at)) =
+            (&self.selected, job["id"].as_str(), integration["after"].as_u64())
+        {
+            let request = Request::RetryIntegration {
+                thread_id: thread_id.clone(), job_id: job_id.to_owned(), stopped_at,
+            };
+            let thread = thread_id.clone();
+            section = section.child(
+                touch_button(format!("retry-integration-{job_id}"))
+                    .ghost().self_start()
+                    .label(self.locale.text("fuzukue-client-integration-retry"))
+                    .disabled(self.stream_error.is_some() || self.drafts[thread_id].action_pending)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.action(thread.clone(), request.clone(), None, window, cx);
+                    })),
+            );
+        }
+        Some(section)
+    }
+
     fn work_item(
         &self,
         title: &str,
@@ -438,6 +481,7 @@ impl Client {
                     .children(jobs.iter().filter_map(|&index| self.work_status(
                         &self.work_jobs()[index], format!("{button}-status-{index}"), total > 0, window, cx,
                     )))
+                    .children(jobs.iter().filter_map(|&index| self.work_integration(&self.work_jobs()[index], cx)))
                     .when(!models.is_empty(), |text| {
                         text.child(div().truncate().text_xs().text_color(muted)
                             .child(models.join(" · ")))

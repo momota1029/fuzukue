@@ -262,3 +262,8 @@ fuzukue-client-elapsed-minutes = { $minutes }m
 fuzukue-client-elapsed-hours-minutes = { $hours }h { $minutes }m
 fuzukue-client-elapsed-approval = Needs approval · { $duration }
 fuzukue-client-elapsed-completed = Completed in { $duration }
+
+fuzukue-client-integration-pending = Integration pending
+fuzukue-client-integration-integrated = Integrated
+fuzukue-client-integration-stopped = Integration stopped
+fuzukue-client-integration-retry = Retry integration

@@ -333,6 +333,16 @@ impl Transcript {
                         }
                     }
                     Some(WorkerReport::FileEdits { .. } | WorkerReport::AllowedCommand { .. }) => {}
+                    Some(WorkerReport::Integration { event, .. }) if matches!(
+                        event.outcome.as_deref(), Some("promoted" | "needs_user" | "conflict" | "tests_failed")
+                    ) => {
+                        let label = self.locale().text(if event.outcome.as_deref() == Some("promoted") {
+                            "fuzukue-client-integration-integrated"
+                        } else {
+                            "fuzukue-client-integration-stopped"
+                        });
+                        self.push(Role::Status, format!("{label} · {}", event.summary));
+                    }
                     Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
                         self.desk_progress.activity = Some(text.clone());
                         self.progress = Some(text);

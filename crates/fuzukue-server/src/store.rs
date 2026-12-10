@@ -22,7 +22,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 21;
+const SCHEMA_VERSION: u32 = 22;
 
 pub struct Store(Mutex<Connection>);
 
@@ -341,6 +341,7 @@ impl Store {
                 "CREATE INDEX IF NOT EXISTS timed_worker_completions ON worker_jobs(thread_id)
                  WHERE outcome = 'completed' AND completed_duration_ms IS NOT NULL;",
             )?;
+            jobs::migrate_integration_status(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;

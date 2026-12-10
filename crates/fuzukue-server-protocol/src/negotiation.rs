@@ -8,6 +8,7 @@ pub const CURRENT: u32 = 3;
 pub const CLIENT_PUSH_UPDATE: &str = "client_push_update";
 pub const MANAGED_UPDATE: &str = "managed_update";
 pub const DURABLE_REPLAY: &str = "durable_replay";
+pub const INTEGRATION_RETRY: &str = "integration_retry";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";

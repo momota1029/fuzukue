@@ -294,7 +294,7 @@ async fn serve_connection(
     if !authorized {
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
-    let local = Hello::local(&[negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE]);
+    let local = Hello::local(&[negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE, negotiation::INTEGRATION_RETRY]);
     // Version 1 reads the authentication tag and ignores extra greeting fields.
     send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;
 

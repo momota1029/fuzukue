@@ -198,10 +198,74 @@ impl ToryoCore {
             (item, ws, entry)
         };
         if item.report.state == IntegrationState::Promoted {
-            self.cleanup_bundle(&ws, &self.inner.store.job(&entry), &item)?;
+            let _ = self.cleanup_bundle(&ws, &self.inner.store.job(&entry), &item);
         }
         self.kick_integration(actor, &item.workspace)?;
         Ok(item.report_after(after))
+    }
+
+    /// Retry the stopped receipt at the supplied cursor. Replaying a request
+    /// returns its events without scheduling another attempt.
+    pub fn retry_integration(
+        &self,
+        actor: &ActorId,
+        job: &JobId,
+        stopped_at: u64,
+        after: u64,
+    ) -> Result<IntegrationReport, Error> {
+        let (workspace, report) = {
+            let mut rt = self.inner.lock()?;
+            let entry = rt.state.job(actor, job)?.clone();
+            let ws = rt.state.workspace(actor, &entry.job.ws)?.clone();
+            let mut item = rt.state.integrations.values()
+                .find(|item| item.job == *job)
+                .cloned()
+                .ok_or(Error::NotFound)?;
+            let stopped = item.report.events.iter().any(|event| {
+                event.cursor == stopped_at && matches!(
+                    event.outcome.as_deref(), Some("needs_user" | "conflict" | "tests_failed")
+                )
+            });
+            if !stopped {
+                return Err(Error::RequestConflict);
+            }
+            if item.report.events.last().is_some_and(|event| event.cursor == stopped_at) {
+                if rt.shutting_down {
+                    return Err(Error::Unavailable);
+                }
+                if item.report.bundle.is_none() {
+                    item.report.bundle = git::verify(&ws.workspace.root, &ws.identity)
+                        .and_then(|_| self.inner.store.published(&entry))
+                        .and_then(|git| {
+                            let base = entry.job.input.base_commit.clone().ok_or(Error::NotFound)?;
+                            save_bundle(&ws.workspace.root, &self.inner.store.job(&entry), git, base)
+                        }).ok();
+                }
+                // Failed tests also have a log, but their trial cannot be reused.
+                if item.report.state == IntegrationState::TestsFailed {
+                    item.trial = None;
+                }
+                item.report.state = IntegrationState::Pending;
+                item.event("queued", None, "Result queued for another integration attempt.");
+                if item.report.bundle.is_none() {
+                    item.finish(
+                        IntegrationState::NeedsUser, "needs_user",
+                        "Result bundle, base, or job ref could not be verified.",
+                    );
+                } else if !valid_config(&ws.workspace.root, &item.config) {
+                    item.finish(
+                        IntegrationState::NeedsUser, "needs_user",
+                        "An explicit test and valid integration settings are required.",
+                    );
+                }
+                let mut state = rt.state.clone();
+                state.integrations.insert(item.report.id.clone(), item.clone());
+                self.inner.commit(&mut rt, state)?;
+            }
+            (item.workspace.clone(), item.report_after(after))
+        };
+        self.kick_integration(actor, &workspace)?;
+        Ok(report)
     }
 
     pub(crate) fn kick_integration(
@@ -245,7 +309,7 @@ impl ToryoCore {
                     Err(error) if stop.reason().is_none() && error != Error::WorkspaceClosed
                         && item.report.state == IntegrationState::Pending =>
                     {
-                        item.finish(IntegrationState::NeedsUser, "needs_user", "Integration could not be completed. Check the repository and trial logs.");
+                        item.finish(IntegrationState::NeedsUser, "needs_user", &format!("Integration could not be completed: {error}."));
                         let _ = core.save_integration(&item);
                     }
                     _ => {}
@@ -255,7 +319,7 @@ impl ToryoCore {
             let terminal = if let Ok(mut rt) = core.inner.runtime.lock() {
                 rt.integrating.remove(&worker_key);
                 core.inner.notify_changed();
-                rt.state.integrations[&item.report.id].report.state != IntegrationState::Pending
+                item.report.state != IntegrationState::Pending
             } else {
                 false
             };
@@ -490,9 +554,18 @@ impl ToryoCore {
             if tip(root, reference)? != trial.base {
                 return Err(Error::StaleVersion);
             }
-            checked(git::command(root).args([
+            let merge = git::command(root).args([
                 "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", &trial.candidate.0,
-            ]))?;
+            ]).output()?;
+            if !merge.status.success() {
+                drop(rt);
+                item.finish(
+                    IntegrationState::NeedsUser,
+                    "needs_user",
+                    "Git could not fast-forward the workspace checkout to the tested candidate.",
+                );
+                return self.save_integration(item);
+            }
             if tip(root, reference)? != trial.candidate {
                 return Err(Error::StaleVersion);
             }

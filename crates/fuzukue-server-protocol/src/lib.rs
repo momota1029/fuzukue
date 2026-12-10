@@ -323,6 +323,7 @@ pub struct RunningWorkUnavailable {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    RetryIntegration { thread_id: String, job_id: String, stopped_at: u64 },
     RunningWorkChallenge,
     RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
     GetChatDefaults,

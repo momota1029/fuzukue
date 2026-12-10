@@ -109,6 +109,7 @@ pub(crate) struct JobStatus {
     instruction: String,
     status: String,
     prompts: Vec<WorkerPrompt>,
+    integration: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -125,6 +126,49 @@ pub(super) fn migrate_drafts(tx: &Transaction<'_>) -> Result<()> {
              start_origin INTEGER
          );
          PRAGMA user_version = 15;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn integration_view(encoded: &str) -> serde_json::Result<Value> {
+    let state: Value = serde_json::from_str(encoded)?;
+    Ok(serde_json::json!({
+        "status": state["status"].as_str().filter(|status| !status.is_empty()).unwrap_or("pending"),
+        "reason": state["reason"], "after": state["after"],
+    }))
+}
+
+pub(super) fn migrate_integration_status(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "WITH receipts AS (
+             SELECT thread_id, json_extract(body, '$.worker_report.job_id') AS job_id,
+                    json_extract(body, '$.worker_report.event') AS receipt,
+                    row_number() OVER (
+                        PARTITION BY thread_id, json_extract(body, '$.worker_report.job_id')
+                        ORDER BY cursor DESC
+                    ) AS latest
+             FROM events
+             WHERE json_extract(body, '$.worker_report.kind') = 'integration'
+               AND json_extract(body, '$.worker_report.event.outcome')
+                   IN ('promoted', 'needs_user', 'conflict', 'tests_failed')
+         )
+         UPDATE worker_jobs AS job
+         SET remote = json_object(
+             'host', json_extract(link.body, '$.toryo_host'),
+             'job', json_extract(link.body, '$.job_id'),
+             'reported_outcome', 'succeeded',
+             'integration', json_object(
+                 'status', CASE json_extract(receipt, '$.outcome')
+                     WHEN 'promoted' THEN 'integrated' ELSE 'stopped' END,
+                 'reason', json_extract(receipt, '$.summary'),
+                 'after', json_extract(receipt, '$.cursor')
+             )
+         )
+         FROM receipts, events AS link
+         WHERE job.id = receipts.job_id AND job.thread_id = receipts.thread_id AND latest = 1
+           AND job.outcome IS NOT NULL AND job.remote IS NULL
+           AND link.thread_id = job.thread_id AND json_extract(link.body, '$.type') = 'result_linked'
+           AND json_extract(link.body, '$.result_id') = job.id;",
     )?;
     Ok(())
 }
@@ -193,7 +237,7 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, workspace, json_extract(spec, '$.instruction'),
                         coalesce(outcome, CASE WHEN EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL) THEN 'draft' WHEN cancelled THEN 'cancelling'
-                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END)
+                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END), json_extract(remote, '$.integration')
                  FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
                  ORDER BY rowid DESC",
             )?;
@@ -201,15 +245,78 @@ impl Store {
                 "SELECT id, kind, text FROM worker_prompts WHERE job_id = ?1 AND closed = 0 ORDER BY rowid",
             )?;
             let rows = stmt.query_map(params![thread, id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get::<_, Option<String>>(4)?))
             })?;
             rows.map(|row| {
-                let (job_id, workspace, instruction, status) = row?;
+                let (job_id, workspace, instruction, status, integration) = row?;
                 let prompts = prompts.query_map([&job_id], |row| {
                     Ok(WorkerPrompt { prompt_id: row.get(0)?, kind: row.get(1)?, text: row.get(2)? })
                 })?.collect::<rusqlite::Result<_>>()?;
-                Ok(JobStatus { job_id, workspace, instruction, status, prompts })
+                Ok(JobStatus { job_id, workspace, instruction, status, prompts,
+                    integration: integration.as_deref().map(integration_view).transpose()?,
+                })
             }).collect()
+        })
+    }
+
+    pub(crate) fn queue_integration_retry(
+        &self, thread: &str, job: &str, expected: Option<u64>,
+    ) -> Result<Action> {
+        self.write(|tx| {
+            let Some((remote, outcome)) = tx.query_row(
+                "SELECT remote, outcome FROM worker_jobs WHERE thread_id = ?1 AND id = ?2",
+                params![thread, job],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+            ).optional()? else {
+                return Ok(Action::Missing);
+            };
+            let Some(remote) = remote.filter(|_| outcome.is_some()) else {
+                return Ok(Action::Conflict);
+            };
+            let mut remote: Value = serde_json::from_str(&remote)?;
+            let integration = &mut remote["integration"];
+            if integration["status"] != "stopped"
+                || integration["after"].as_u64().is_none_or(|cursor| expected.is_some_and(|expected| cursor != expected))
+            {
+                return Ok(Action::Conflict);
+            }
+            integration["status"] = "pending".into();
+            integration["reason"] = Value::Null;
+            let cursor = append(tx, thread, &EventBody::Progress {
+                text: "Toryo integration retry queued.".into(), worker_report: None,
+            })?;
+            remote["integration_retry"] = true.into();
+            remote["integration_retry_cursor"] = cursor.into();
+            tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1", params![job, remote.to_string()])?;
+            Ok(Action::Accepted(cursor.try_into()?))
+        })
+    }
+
+    pub(crate) fn finish_integration_retry(
+        &self, job: &WorkerJob, checkpoint: &Value,
+        event: Option<&fuzukue_server_protocol::IntegrationEvent>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let retry_cursor = checkpoint["integration_retry_cursor"].as_i64().context("Missing retry cursor")?;
+            let changed = tx.execute(
+                "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1
+                 AND json_extract(remote, '$.integration_retry') = 1
+                 AND json_extract(remote, '$.integration_retry_cursor') = ?3",
+                params![job.id, checkpoint.to_string(), retry_cursor],
+            )?;
+            if changed == 0 {
+                return Ok(());
+            }
+            let status = checkpoint["integration"]["status"].as_str().context("Missing integration status")?;
+            let reason = checkpoint["integration"]["reason"].as_str().context("Missing integration reason")?;
+            let worker_report = event.map(|event| fuzukue_server_protocol::WorkerReport::Integration {
+                job_id: job.id.clone(), event: event.clone(),
+            });
+            append(tx, &job.thread_id, &EventBody::Progress { text: reason.into(), worker_report })?;
+            notify(
+                tx, job, &format!("integration-retry-{retry_cursor}"), &format!("integration_{status}"),
+                reason, None, &[], checkpoint["reported_outcome"].as_str(),
+            )
         })
     }
 
@@ -219,7 +326,8 @@ impl Store {
                 "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote
                  FROM worker_jobs job LEFT JOIN worker_job_drafts d ON d.job_id = job.id
                  JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = coalesce(d.start_origin, job.origin)
-                 WHERE job.outcome IS NULL AND (d.job_id IS NULL OR d.start_origin IS NOT NULL)",
+                 WHERE (job.outcome IS NULL OR json_extract(job.remote, '$.integration_retry') = 1)
+                   AND (d.job_id IS NULL OR d.start_origin IS NOT NULL)",
             )?;
             let rows = stmt.query_map([], |row| Ok(WorkerJob {
                 id: row.get(0)?, thread_id: row.get(1)?, origin: row.get(2)?,
@@ -432,7 +540,14 @@ impl Store {
                 .and_then(|remote| remote["overview"]["started_at_ms"].as_i64())
                 .map(|started| crate::jobs::overview::now_ms().saturating_sub(started).max(0));
             let Some(user_cancelled) = tx.query_row(
-                "UPDATE worker_jobs SET outcome = ?2, remote = NULL, completed_duration_ms = ?3
+                "UPDATE worker_jobs SET outcome = ?2, completed_duration_ms = ?3,
+                 remote = CASE WHEN json_extract(remote, '$.integration.status') IN ('integrated', 'stopped')
+                     THEN json_object('host', json_extract(remote, '$.host'),
+                         'job', json_extract(remote, '$.job'),
+                         'reported_outcome', json_extract(remote, '$.reported_outcome'),
+                         'integration', json_remove(json_extract(remote, '$.integration'),
+                             '$.config', '$.report', '$.outcome', '$.legacy_failure'))
+                     ELSE NULL END
                  WHERE id = ?1 AND outcome IS NULL RETURNING cancelled",
                 params![job.id, status, completed_duration_ms],
                 |row| row.get::<_, bool>(0),
@@ -660,6 +775,63 @@ mod tests {
             )?;
             Ok(serde_json::from_str(&text)?)
         })
+    }
+
+    #[test]
+    fn stopped_integration_backfills_and_retry_survives_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Integration")?.id;
+        db.admit(&thread, "save", "Save work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction":"save"}), 4)?;
+        let job = db.active_workers()?.pop().unwrap();
+        let receipt = fuzukue_server_protocol::IntegrationEvent {
+            kind: "integration.outcome".into(), event_id: "promotion-3".into(),
+            cursor: 3, integration_id: "promotion".into(), job_id: "remote-job".into(),
+            attempt: 1, outcome: Some("needs_user".into()), summary: "Dirty checkout".into(),
+            base: None, candidate: None, result: None, test_log: None, bundle_id: None,
+        };
+        db.checkpoint_worker(&job, None, &[EventBody::Progress {
+            text: receipt.summary.clone(),
+            worker_report: Some(fuzukue_server_protocol::WorkerReport::Integration {
+                job_id: id.clone(), event: receipt,
+            }),
+        }])?;
+        db.finish_worker(&job, "failed", "Dirty checkout", Some(("host", "remote-job")), None, None)?;
+        db.write(|tx| {
+            migrate_integration_status(tx)?;
+            Ok(())
+        })?;
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][0]["integration"]["status"], "stopped");
+        assert_eq!(work["jobs"][0]["integration"]["reason"], "Dirty checkout");
+        assert_eq!(db.queue_integration_retry(&thread, &id, Some(2))?, Action::Conflict);
+        let Action::Accepted(cursor) = db.queue_integration_retry(&thread, &id, Some(3))? else {
+            panic!("Expected queued retry");
+        };
+        assert_eq!(db.queue_integration_retry(&thread, &id, None)?, Action::Conflict);
+        drop(db);
+
+        let db = Store::open(&path)?;
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["integration"]["status"], "pending");
+        let job = db.active_workers()?.pop().unwrap();
+        let mut checkpoint: Value = serde_json::from_str(job.remote.as_deref().unwrap())?;
+        assert_eq!(checkpoint["job"], "remote-job");
+        checkpoint["integration_retry"] = false.into();
+        checkpoint["integration"] = json!({"status":"integrated", "after":7, "reason":"Promoted"});
+        db.finish_integration_retry(&job, &checkpoint, None)?;
+        db.finish_integration_retry(&job, &checkpoint, None)?;
+        assert!(db.active_workers()?.is_empty());
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["integration"]["status"], "integrated");
+        assert_eq!(db.queue_integration_retry(&thread, &id, None)?, Action::Conflict);
+        let key = format!("\0worker:integration-retry-{cursor}");
+        let notice: String = db.read(|conn| Ok(conn.query_row(
+            "SELECT text FROM external_events WHERE thread_id = ?1 AND event_key = ?2",
+            params![thread, key], |row| row.get(0),
+        )?))?;
+        assert_eq!(serde_json::from_str::<Value>(&notice)?["status"], "integration_integrated");
+        Ok(())
     }
 
     #[test]

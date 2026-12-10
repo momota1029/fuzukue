@@ -323,6 +323,15 @@ pub(crate) fn call(
             server.announce_changes();
             Ok(json!({"prompt_id":prompt_id, "accepted":true}))
         }
+        "retry_integration" => {
+            let JobId { job_id } = serde_json::from_value(args)?;
+            ensure!(
+                matches!(store.queue_integration_retry(thread, &job_id, None)?, crate::store::Action::Accepted(_)),
+                "No stopped integration for this job in this thread"
+            );
+            server.announce_changes();
+            Ok(json!({"job_id":job_id, "queued":true}))
+        }
         "cancel_job" => {
             let JobId { job_id } = serde_json::from_value(args)?;
             store.cancel_worker(thread, &job_id)?;
@@ -355,6 +364,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         })
     };
     vec![
+        tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause.", json!({"job_id":string}), &["job_id"], false),
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
         tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly; other writable modes require user approval. Use only in a user-initiated turn for a requested push.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),

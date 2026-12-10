@@ -1230,6 +1230,11 @@ impl Server {
                 let action = self.store.answer(&thread_id, &prompt_id, &text)?;
                 action_response(thread_id, action)
             }
+            Request::RetryIntegration { thread_id, job_id, stopped_at } => {
+                let action = self.store.queue_integration_retry(&thread_id, &job_id, Some(stopped_at))?;
+                self.announce_changes();
+                action_response(thread_id, action)
+            }
             Request::Cancel { thread_id } => {
                 let action = self.store.cancel(&thread_id)?;
                 action_response(thread_id, action)

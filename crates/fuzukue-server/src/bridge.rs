@@ -3,7 +3,7 @@
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
-    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, INTEGRATION_QUEUE, UPDATE_REQUIRED,
+    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,11 +18,11 @@ const MAX_FRAME: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
-pub(crate) struct MissingIntegrationCapability;
+pub(crate) struct MissingIntegrationCapability(pub &'static str);
 
 impl fmt::Display for MissingIntegrationCapability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("This Toryo does not support the integration queue or approved push")
+        write!(f, "This Toryo does not support {}", self.0)
     }
 }
 
@@ -85,7 +85,7 @@ impl Session {
         mut writer: impl AsyncWrite + Unpin + Send + 'static,
         child: Option<Child>,
         frame: &[u8],
-        require_integration: bool,
+        required_capability: Option<&'static str>,
     ) -> Result<Self> {
         let mut output = BufReader::new(Box::new(reader) as Box<dyn AsyncRead + Unpin + Send>);
         let greeting = read(&mut output).await?;
@@ -94,9 +94,9 @@ impl Session {
             "Expected Toryo authentication greeting"
         );
         let mut durable_replay = false;
-        let mut integration = false;
+        let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE]);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY]);
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -115,10 +115,10 @@ impl Session {
                 "Invalid Toryo handshake"
             );
             durable_replay = ack.supports(DURABLE_REPLAY);
-            integration = ack.supports(INTEGRATION_QUEUE);
+            capability_available = required_capability.is_none_or(|capability| ack.supports(capability));
         }
-        if require_integration && !integration {
-            return Err(MissingIntegrationCapability.into());
+        if let Some(capability) = required_capability.filter(|_| !capability_available) {
+            return Err(MissingIntegrationCapability(capability).into());
         }
         writer.write_all(frame).await?;
         writer.flush().await?;
@@ -232,7 +232,11 @@ impl Toryo {
             from_file.trim_start_matches('\u{feff}').trim()
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
-        let require_integration = matches!(call["op"].as_str(), Some("integration" | "push"));
+        let required_capability = match call["op"].as_str() {
+            Some("integration" | "push") => Some(INTEGRATION_QUEUE),
+            Some("retry_integration") => Some(INTEGRATION_RETRY),
+            _ => None,
+        };
         let request = match scope {
             "agent" => json!({"op":"agent", "owner_key":key, "call":call}),
             _ => json!({"op":"owner_command", "owner_key":key, "command":call}),
@@ -255,7 +259,7 @@ impl Toryo {
                         &toryo_core::local::discover_pipe(std::path::Path::new(endpoint))?
                     ).await?;
                     let (reader, writer) = tokio::io::split(stream);
-                    Session::start(reader, writer, None, &frame, require_integration).await
+                    Session::start(reader, writer, None, &frame, required_capability).await
                 }
                 EnvironmentConnection::Wsl { distro, user, socket } => {
                     let mut command = Command::new("wsl.exe");
@@ -263,7 +267,7 @@ impl Toryo {
                         &self.bridge, "--bridge", socket]);
                     #[cfg(windows)]
                     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                    start_bridge(command, &frame, require_integration).await
+                    start_bridge(command, &frame, required_capability).await
                 }
                 EnvironmentConnection::Address { address, socket } => {
                     // SSH verifies the host and encrypts the owner authentication frame.
@@ -273,7 +277,7 @@ impl Toryo {
                         "--", address, &format!("toryo-server --bridge {socket}")]);
                     #[cfg(windows)]
                     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-                    start_bridge(command, &frame, require_integration).await
+                    start_bridge(command, &frame, required_capability).await
                 }
             };
         }
@@ -283,7 +287,7 @@ impl Toryo {
             use toryo_core::local::{connect_pipe, discover_pipe};
             let path = discover_pipe(directory)?;
             let (reader, writer) = tokio::io::split(connect_pipe(&path).await?);
-            return Session::start(reader, writer, None, &frame, require_integration).await;
+            return Session::start(reader, writer, None, &frame, required_capability).await;
         }
 
         #[cfg(windows)]
@@ -304,11 +308,11 @@ impl Toryo {
         #[cfg(not(windows))]
         let mut command = Command::new(&self.bridge);
         command.args(["--bridge", &self.socket]);
-        start_bridge(command, &frame, require_integration).await
+        start_bridge(command, &frame, required_capability).await
     }
 }
 
-async fn start_bridge(mut command: Command, frame: &[u8], require_integration: bool) -> Result<Session> {
+async fn start_bridge(mut command: Command, frame: &[u8], required_capability: Option<&'static str>) -> Result<Session> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -318,7 +322,7 @@ async fn start_bridge(mut command: Command, frame: &[u8], require_integration: b
         .context("Start the Toryo bridge")?;
     let output = child.stdout.take().expect("piped stdout");
     let input = child.stdin.take().expect("piped stdin");
-    Session::start(output, input, Some(child), frame, require_integration).await
+    Session::start(output, input, Some(child), frame, required_capability).await
 }
 
 #[cfg(test)]
@@ -336,7 +340,7 @@ mod tests {
             assert_eq!(peer.read_line(&mut request).await?, 0);
             Ok::<_, std::io::Error>(())
         });
-        let result = Session::start(input, output, None, b"{\"op\":\"push\"}\n", true).await;
+        let result = Session::start(input, output, None, b"{\"op\":\"push\"}\n", Some(INTEGRATION_QUEUE)).await;
         assert!(matches!(result, Err(error) if error.is::<MissingIntegrationCapability>()));
         timeout(Duration::from_secs(3), previous).await???;
         Ok(())
@@ -365,7 +369,7 @@ mod tests {
             output,
             None,
             b"{\"op\":\"status\",\"job\":\"fixture\"}\n",
-            false,
+            None,
         )
         .await?;
         session.acknowledge(1).await?;

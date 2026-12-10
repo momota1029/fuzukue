@@ -161,7 +161,8 @@ impl Store {
                 UNION
                 SELECT id FROM (
                     SELECT id FROM worker_jobs WHERE thread_id = ?1
-                      AND outcome = 'completed' AND completed_duration_ms IS NOT NULL
+                      AND ((outcome = 'completed' AND completed_duration_ms IS NOT NULL)
+                        OR json_type(remote, '$.integration.status') = 'text')
                     ORDER BY rowid DESC LIMIT 50
                 )
              )
@@ -202,7 +203,7 @@ impl Store {
                     json_extract(job.remote, '$.overview.started_at_ms'),
                     (SELECT min(prompt.opened_at_ms) FROM worker_prompts prompt
                      WHERE prompt.job_id = job.id AND NOT prompt.closed AND prompt.kind = 'approval'),
-                    job.completed_duration_ms
+                    job.completed_duration_ms, json_extract(job.remote, '$.integration')
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              ORDER BY job.rowid",
@@ -233,6 +234,11 @@ impl Store {
                 if let Some(value) = r.get::<_, Option<i64>>(column)? {
                     job[field] = value.into();
                 }
+            }
+            if let Some(value) = r.get::<_, Option<String>>(12)? {
+                job["integration"] = super::jobs::integration_view(&value).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(err))
+                })?;
             }
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
