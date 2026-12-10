@@ -129,7 +129,12 @@ impl Connection {
             });
         let mut line = serde_json::to_vec(legacy.as_ref().unwrap_or(request))?;
         line.push(b'\n');
-        bounded(self.stream.get_mut().write_all(&line)).await??;
+        let stream = self.stream.get_mut();
+        bounded(async {
+            stream.write_all(&line).await?;
+            stream.flush().await
+        })
+        .await??;
         Ok(())
     }
 

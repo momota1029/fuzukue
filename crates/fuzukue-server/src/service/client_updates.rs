@@ -1,4 +1,5 @@
-use super::{AsyncRead, AsyncReadExt as _, AsyncWrite, Result, error, send};
+use super::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, Result, error, send};
+use anyhow::{Context as _, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use fuzukue_server_protocol::{
     Response,
@@ -9,6 +10,17 @@ use serde::Deserialize;
 use std::{io::Read as _, path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{mpsc, watch};
 use toryo_core::update_channel::ClientRelease;
+
+pub(super) const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn send_download(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Result<()> {
+    tokio::time::timeout(WRITE_TIMEOUT, async {
+        send(output, response).await?;
+        output.flush().await?;
+        Ok(())
+    })
+    .await?
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +129,7 @@ impl Updates {
                 release.sequence() == sequence && release.offer(platform).is_some()
             });
         let Some(release) = release else {
-            return send(
+            return send_download(
                 output,
                 error(
                     "client_update_unavailable",
@@ -127,7 +139,7 @@ impl Updates {
             .await;
         };
 
-        send(
+        send_download(
             output,
             Response::ClientUpdateMetadata {
                 metadata: release.metadata.clone(),
@@ -137,27 +149,31 @@ impl Updates {
         let (sender, mut chunks) = mpsc::channel(2);
         let reader = tokio::task::spawn_blocking(move || -> Result<()> {
             let (file, size) = release.open_client(platform)?;
-            let mut file = file.take(size + 1);
+            let mut file = file.take(size.saturating_add(1));
+            let mut remaining = size;
             let mut bytes = vec![0; 64 * 1024];
             loop {
-                let count = file.read(&mut bytes)?;
-                if count == 0
-                    || sender
-                        .blocking_send(STANDARD.encode(&bytes[..count]))
-                        .is_err()
-                {
+                let count = file.read(&mut bytes).context("Reading the client artifact")?;
+                if count == 0 {
+                    ensure!(remaining == 0, "The client artifact ended before its signed size");
+                    return Ok(());
+                }
+                remaining = remaining
+                    .checked_sub(count as u64)
+                    .context("The client artifact exceeds its signed size")?;
+                if sender.blocking_send(STANDARD.encode(&bytes[..count])).is_err() {
                     return Ok(());
                 }
             }
         });
         while let Some(data) = chunks.recv().await {
-            send(output, Response::ClientUpdateChunk { data }).await?;
+            send_download(output, Response::ClientUpdateChunk { data }).await?;
         }
-        match reader.await? {
-            Ok(()) => send(output, Response::ClientUpdateComplete).await,
+        match reader.await.context("The client artifact reader stopped").and_then(|result| result) {
+            Ok(()) => send_download(output, Response::ClientUpdateComplete).await,
             Err(err) => {
                 eprintln!("fuzukue-server client artifact: {err:#}");
-                send(
+                send_download(
                     output,
                     error(
                         "client_update_unavailable",

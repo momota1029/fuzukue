@@ -22,7 +22,7 @@ use ring::{rand::SystemRandom, signature::Ed25519KeyPair};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
     net::{TcpSocket, TcpStream},
     time::{interval, sleep, timeout},
 };
@@ -255,12 +255,12 @@ impl RemoteAuth {
         Ok((stream, id, peer, address))
     }
 
-    async fn authenticate_peer(
+    pub(crate) async fn authenticate_peer<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        socket: TcpStream,
+        socket: S,
         peer: &Peer,
         revalidate: impl std::future::Future<Output = Result<bool>>,
-    ) -> Result<(TlsStream<TcpStream>, Id)> {
+    ) -> Result<(TlsStream<S>, Id)> {
         let mut stream = self.acceptor.accept(socket).await?;
         let Authentication::Identify(id) = read_frame(&mut stream).await? else {
             bail!("Expected an enrollment key ID");
@@ -918,7 +918,7 @@ pub(crate) mod tests {
         (auth, settings, seed)
     }
 
-    fn fixture(root: &Path) -> (RemoteAuth, Settings, Peer, Key) {
+    pub(crate) fn fixture(root: &Path) -> (RemoteAuth, Settings, Peer, Key) {
         let registry = Registry(root.to_owned());
         registry.initialize().unwrap();
         let peer = Peer {

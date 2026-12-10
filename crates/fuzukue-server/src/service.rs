@@ -359,11 +359,15 @@ impl Server {
                                 fuzukue_server_protocol::enrollment::IO_TIMEOUT,
                                 auth.authenticate(socket),
                             ).await??;
-                            let (input, output) = tokio::io::split(stream);
-                            tokio::select! {
+                            let (input, mut output) = tokio::io::split(stream);
+                            let result = tokio::select! {
                                 result = auth.expires(id, peer, address) => result,
-                                result = server.client_with_shutdown(input, output, &requests, false, Some((&auth, id))) => result,
-                            }
+                                result = server.client_with_shutdown(input, &mut output, &requests, false, Some((&auth, id))) => result,
+                            };
+                            let closed = tokio::time::timeout(client_updates::WRITE_TIMEOUT, output.shutdown()).await;
+                            result?;
+                            closed??;
+                            Ok(())
                         });
                     }
                 }
@@ -567,7 +571,6 @@ impl Server {
                 | Request::WatchOpenWork { .. } | Request::Subscribe { .. }
                 | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
                 | Request::WatchConversationAlerts | Request::WatchClientUpdates { .. }
-                | Request::FetchClientUpdate { .. }
                 | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::WatchFile { .. }))
             {
                 // A long-lived read stream must not prevent the server from draining.
@@ -633,7 +636,12 @@ impl Server {
                     return self.client_updates.subscribe(client, &mut input, &mut output).await;
                 }
                 Ok(Request::FetchClientUpdate { platform, sequence }) if client_push => {
-                    return self.client_updates.send_artifact(platform, sequence, &mut output).await;
+                    // Keep the request guard through the final frame and TLS close.
+                    let result = self.client_updates.send_artifact(platform, sequence, &mut output).await;
+                    let closed = tokio::time::timeout(client_updates::WRITE_TIMEOUT, output.shutdown()).await;
+                    result?;
+                    closed??;
+                    return Ok(());
                 }
                 Ok(Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }) => {
                     send(&mut output, error("unsupported_capability", "Negotiate client_push_update before requesting it")).await?;

@@ -571,21 +571,30 @@ async fn title_updates_are_delivered_without_a_conversation_alert() -> Result<()
 }
 
 #[tokio::test]
-async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
+async fn client_update_push_catchup_and_signed_tls_download() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use fuzukue_server_protocol::{
+        enrollment::tls,
         signed_update::{hash, Artifact, Channel, Protocol, Release, Role, SignedChannel, LINUX_X64, ORDER, SCHEMA, WINDOWS_LAUNCHER, WINDOWS_X64},
         update::ClientIdentity,
     };
     use ring::signature::{Ed25519KeyPair, KeyPair as _};
     use std::fs;
 
+    async fn connect(server: Arc<Server>) -> Result<BufReader<tokio::io::DuplexStream>> {
+        let (client, stream) = tokio::io::duplex(4096);
+        let (input, output) = tokio::io::split(stream);
+        tokio::spawn(async move { server.client(input, output).await.unwrap() });
+        Ok(BufReader::new(client))
+    }
+
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);
     let feed = home.path().join("feed");
     let revision = "b".repeat(40);
     let root = feed.join("releases").join(&revision);
-    let platform_bytes = |platform| if platform == WINDOWS_X64 { b"windows".as_slice() } else { b"linux".as_slice() };
+    let windows_bytes = vec![0x5a; 160 * 1024];
+    let platform_bytes = |platform| if platform == WINDOWS_X64 { windows_bytes.as_slice() } else { b"linux".as_slice() };
     let mut release = Release {
         schema: SCHEMA,
         revision: revision.clone(),
@@ -682,30 +691,61 @@ async fn client_update_push_catchup_and_signed_tcp_download() -> Result<()> {
     request(&mut v2, json!({"op":"list_threads"})).await?;
     assert_eq!(reply(&mut v2).await?["type"], "threads");
 
-    let mut download = connect(server).await?;
-    hello(&mut download, Hello::local(&[negotiation::CLIENT_PUSH_UPDATE])).await?;
-    request(&mut download, serde_json::to_value(Request::FetchClientUpdate { platform: WINDOWS_X64, sequence: 8 })?).await?;
-    let Response::ClientUpdateMetadata { metadata } = serde_json::from_value(reply(&mut download).await?)? else {
-        panic!("Missing signed metadata");
-    };
-    assert!(metadata.verify("dogfood", &[0; 32]).unwrap_err().to_string().contains("invalid channel signature"));
-    let mut tampered = metadata.clone();
-    tampered.release.push(' ');
-    assert!(tampered.verify("dogfood", key.public_key().as_ref()).unwrap_err().to_string().contains("manifest SHA-256 mismatch"));
-    let (_, release) = metadata.verify("dogfood", key.public_key().as_ref())?;
-    let artifact = release.client_artifact(WINDOWS_X64).unwrap();
-    let mut bytes = Vec::new();
-    loop {
-        match serde_json::from_value(reply(&mut download).await?)? {
-            Response::ClientUpdateChunk { data } => bytes.extend(STANDARD.decode(data)?),
-            Response::ClientUpdateComplete => break,
-            response => panic!("Unexpected download response: {response:?}"),
-        }
+    let artifact_path = release.client_artifact(WINDOWS_X64).unwrap().path(&root);
+    for truncated in [false, true] {
+        let expected = if truncated {
+            let prefix = &windows_bytes[..96 * 1024];
+            fs::write(&artifact_path, prefix)?;
+            prefix
+        } else {
+            windows_bytes.as_slice()
+        };
+        let enrollment = tempfile::tempdir()?;
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (auth, settings, peer, seed) = remote_enrollment::tests::fixture(enrollment.path());
+        let serve = async {
+            let (stream, id) = auth.authenticate_peer(server_io, &peer, async { Ok(true) }).await?;
+            let (input, output) = tokio::io::split(stream);
+            server.client_with_shutdown(input, output, &RwLock::new(false), false, Some((&auth, id))).await
+        };
+        let fetch = async {
+            let stream = tls::authenticate(client_io, &settings, &seed).await?;
+            let mut download = BufReader::new(stream);
+            hello(&mut download, Hello::local(&[negotiation::CLIENT_PUSH_UPDATE])).await?;
+            request(&mut download, serde_json::to_value(Request::FetchClientUpdate { platform: WINDOWS_X64, sequence: 8 })?).await?;
+            let Response::ClientUpdateMetadata { metadata } = serde_json::from_value(reply(&mut download).await?)? else {
+                panic!("Missing signed metadata");
+            };
+            assert!(metadata.verify("dogfood", &[0; 32]).unwrap_err().to_string().contains("invalid channel signature"));
+            let mut tampered = metadata.clone();
+            tampered.release.push(' ');
+            assert!(tampered.verify("dogfood", key.public_key().as_ref()).unwrap_err().to_string().contains("manifest SHA-256 mismatch"));
+            let (_, release) = metadata.verify("dogfood", key.public_key().as_ref())?;
+            let artifact = release.client_artifact(WINDOWS_X64).unwrap();
+            let mut bytes = Vec::new();
+            loop {
+                match serde_json::from_value(reply(&mut download).await?)? {
+                    Response::ClientUpdateChunk { data } => bytes.extend(STANDARD.decode(data)?),
+                    Response::ClientUpdateComplete if !truncated => break,
+                    Response::Error { code, message } if truncated => {
+                        assert_eq!(code, "client_update_unavailable");
+                        assert!(message.contains("client artifact"));
+                        break;
+                    }
+                    response => panic!("Unexpected download response: {response:?}"),
+                }
+            }
+            assert_eq!(bytes, expected);
+            assert_eq!(download.read(&mut [0]).await?, 0, "Expected a clean TLS close");
+            if !truncated {
+                artifact.copy_verified(bytes.as_slice(), std::io::sink())?;
+                bytes[0] ^= 1;
+                assert!(artifact.copy_verified(bytes.as_slice(), std::io::sink()).unwrap_err().to_string().contains("SHA-256 mismatch"));
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        timeout(Duration::from_secs(8), async { tokio::try_join!(serve, fetch) }).await??;
     }
-    artifact.copy_verified(bytes.as_slice(), std::io::sink())?;
-    assert_eq!(bytes, b"windows");
-    bytes[0] ^= 1;
-    assert!(artifact.copy_verified(bytes.as_slice(), std::io::sink()).unwrap_err().to_string().contains("SHA-256 mismatch"));
     watcher.abort();
     Ok(())
 }

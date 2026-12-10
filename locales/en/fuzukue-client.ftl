@@ -247,6 +247,7 @@ fuzukue-client-connection-save = Save
 fuzukue-client-update-available = Client update available
 fuzukue-client-update-version = Sequence { $sequence } · { $revision }
 fuzukue-client-update-apply = Restart and update
+fuzukue-client-update-retry = Retry update
 fuzukue-client-update-waiting = Waiting for running jobs before restarting
 fuzukue-client-update-dismiss = Dismiss
 fuzukue-client-update-downloading = Downloading and verifying the client update…

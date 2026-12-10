@@ -32,6 +32,7 @@ mod install;
 pub(super) struct Panel {
     offer: Option<ClientUpdate>,
     dismissed: Option<u64>,
+    failed_sequence: Option<u64>,
     busy: bool,
     managed: bool,
     pub(super) error: Option<String>,
@@ -183,6 +184,7 @@ impl Client {
                     }
                     Err(error) => {
                         client.client_update.busy = false;
+                        client.client_update.failed_sequence = Some(sequence);
                         client.client_update.error = Some(format!("{error:#}"));
                         cx.notify();
                     }
@@ -219,6 +221,7 @@ impl Client {
             })
         });
         let apply = !panel.busy && panel.error.is_none() && offer.is_some();
+        let retry = offer.is_some_and(|update| panel.failed_sequence == Some(update.sequence));
         let controls = h_flex()
             .justify_end()
             .gap_2()
@@ -236,7 +239,11 @@ impl Client {
                 row.child(
                     touch_button("client-update-apply")
                         .primary()
-                        .label(self.locale.text("fuzukue-client-update-apply"))
+                        .label(self.locale.text(if retry {
+                            "fuzukue-client-update-retry"
+                        } else {
+                            "fuzukue-client-update-apply"
+                        }))
                         .on_click(cx.listener(|client, _, window, cx| {
                             client.restart_to_update(window, cx)
                         })),
@@ -452,6 +459,13 @@ mod tests {
             },
         )?;
         assert_eq!(panel.visible_offer().unwrap().sequence, 8);
+        panel.failed_sequence = Some(8);
+        panel.error = Some("artifact transfer failed".into());
+        panel.dismiss();
+        panel.receive(&client, Response::ClientUpdatesReady { update: Some(notice(8)) })?;
+        assert!(panel.error.is_none());
+        assert_eq!(panel.visible_offer().unwrap().sequence, 8);
+        assert_eq!(panel.failed_sequence, Some(8));
         panel.dismiss();
         for update in [
             notice(7),
