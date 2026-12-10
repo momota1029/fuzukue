@@ -31,11 +31,11 @@ param(
     [string]$FrontModel,
     [ValidateRange(1024, 65535)]
     [int]$Port = 49964,
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'),
+    [string]$Root,
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
-    [string]$WslState = "/home/$WslUser/.local/state/fuzukue-dogfood",
+    [string]$WslState,
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
-    [string]$WslScript = "/home/$WslUser/fuzukue-dogfood-setup/scripts/dogfood-wsl.sh",
+    [string]$WslScript,
     [ValidatePattern('^/[A-Za-z0-9/._-]+$')]
     [string]$WslWorkspace,
     [string]$WindowsRepository = $env:FUZUKUE_WINDOWS_REPOSITORY,
@@ -56,6 +56,20 @@ if ($Action -eq 'Start' -and $DeskAdapter -eq 'claude' -and !$env:FUZUKUE_SERVER
         $onPath = Get-Command claude.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if (!$onPath) { throw "Claude Code was not found. Set FUZUKUE_SERVER_CLAUDE to its executable path." }
         $env:FUZUKUE_SERVER_CLAUDE = $onPath.Source
+    }
+}
+$legacyRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
+if (!$WslState -and $Root -eq $legacyRoot) { $WslState = "/home/$WslUser/.local/state/fuzukue-dogfood" }
+if (!$Root -or !$WslState) {
+    . (Join-Path $PSScriptRoot 'self-update-state.ps1')
+    if (!$Root) { $Root = Resolve-SelfUpdateRoot }
+    if (!$WslState) { $WslState = Resolve-SelfUpdateWslState $Distro $WslUser }
+}
+if (!$WslScript) {
+    $WslScript = if ($Root -eq $legacyRoot) {
+        "/home/$WslUser/fuzukue-dogfood-setup/scripts/dogfood-wsl.sh"
+    } else {
+        "$WslState/update-bootstrap/dogfood-wsl.sh"
     }
 }
 $root = [IO.Path]::GetFullPath($root)
@@ -93,8 +107,7 @@ if ($env:FUZUKUE_UPDATE_WSL_FEED) {
     $updateWslArgs += @('--update-feed', $updateFeed)
 }
 
-$defaultRoot = Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood'
-$approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $defaultRoot)
+$approveIsolation = $ApproveWindowsIsolation -or (!$WindowsReadOnly -and $root -eq $legacyRoot)
 $bin = Join-Path $root 'bin'
 $toryoBin = if ($env:FUZUKUE_UPDATE_TORYO_DIR) { $env:FUZUKUE_UPDATE_TORYO_DIR } else { $bin }
 $serverBin = if ($env:FUZUKUE_UPDATE_SERVER_DIR) { $env:FUZUKUE_UPDATE_SERVER_DIR } else { $bin }
@@ -624,7 +637,7 @@ $linuxHome = "/home/$WslUser"
 $wslShare = "\\wsl.localhost\$Distro" + $WslState.Replace('/', '\')
 $wslCache = Join-Path $root 'wsl-route.json'
 $wslArgs = @('--distribution', $Distro, '--user', $WslUser, '--cd', $linuxHome, '--exec', 'bash', $WslScript)
-if ($WslState -ne "$linuxHome/.local/state/fuzukue-dogfood") { $wslArgs += @('--state', $WslState) }
+$wslArgs += @('--state', $WslState)
 if ($WslWorkspace) { $wslArgs += @('--workspace', $WslWorkspace) }
 if ($WslLocalWorkspace) { $wslArgs += '--local-workspace' }
 if ($WslClientAddress) { $wslArgs += @('--client', $WslClientAddress) }

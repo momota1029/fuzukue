@@ -117,6 +117,7 @@ case "$action" in
         install -m 700 "$repo/scripts/dogfood-wsl.sh" "$state/update-bootstrap/dogfood-wsl.sh"
         write_enrollment
 
+        install -m 600 "$repo/scripts/self-update-state.sh" "$state/update-bootstrap/self-update-state.sh"
         windows_bootstrap="$windows_root/update-bootstrap"
         windows_revision=
         if [[ -f $windows_bootstrap/revision ]]; then

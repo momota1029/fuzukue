@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)][string]$Root,
+    [string]$Root,
     [switch]$Bootstrap,
     [string]$SetupProfile,
     [ValidatePattern('^[0-9a-f]{40}$')]
@@ -7,6 +7,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$Root) {
+    . (Join-Path $PSScriptRoot 'self-update-state.ps1')
+    $Root = Resolve-SelfUpdateRoot
+}
 $root = [IO.Path]::GetFullPath($Root)
 $install = Join-Path $root 'update-install'
 try {

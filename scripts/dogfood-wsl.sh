@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-state="$HOME/.local/state/fuzukue-dogfood"
+state=
 repo="$HOME/fuzukue-dogfood"
 update_feed=${FUZUKUE_UPDATE_FEED:-}
 client_address=
@@ -20,6 +20,10 @@ while [[ ${1:-} == --* ]]; do
     esac
     shift 2
 done
+if [[ -z $state ]]; then
+    source "$(dirname -- "${BASH_SOURCE[0]}")/self-update-state.sh"
+    state=$(resolve_self_update_state)
+fi
 update_root="$state/update-install"
 updater="$state/update-bootstrap/toryo"
 local_feed="$state/update-feed"
