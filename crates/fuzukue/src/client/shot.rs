@@ -404,6 +404,22 @@ impl Runner {
         self.capture(cx, "fuzukue-client-open-work.png")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds("work-scroll")
+                .context("Missing work overview")?.center();
+            window.dispatch_event(PlatformInput::MouseMove(gpui_kit::MouseMoveEvent { position, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position, delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-10000.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let viewport = window.shot_element_bounds("work-scroll").context("Missing work overview")?;
+            let card = window.shot_element_bounds("work-item-6").context("Missing stopped job card")?;
+            ensure!(card.top() >= viewport.top() && card.bottom() <= viewport.bottom(),
+                "Stopped job card must be fully visible");
             let bounds = window.shot_element_bounds("retry-integration-job-stopped")
                 .context("Stopped job must show its retry button")?;
             ensure!(bounds.size.height >= px(44.), "Retry button must be at least 44 px tall");
