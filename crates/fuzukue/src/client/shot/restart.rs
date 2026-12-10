@@ -503,6 +503,12 @@ impl Runner {
     }
 
     async fn get_fixture_result(&self, thread: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.wait(cx, "restored fixture result link", |view| {
+            view.selected.as_deref() == Some(thread)
+                && view.transcript.as_ref().is_some_and(|transcript| {
+                    transcript.lines.iter().any(|line| line.result_id.as_deref() == Some("fixture-result"))
+                })
+        }).await?;
         let index = self
             .update(cx, |view, _, _| {
                 view.transcript.as_ref().and_then(|transcript| {

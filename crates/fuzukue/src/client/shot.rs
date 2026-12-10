@@ -799,22 +799,20 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.click(cx, "send")?;
-        self.wait(cx, "answered question", |view| {
-            view.transcript
-                .as_ref()
-                .is_some_and(|t| !t.active && t.pending.is_none())
+        self.wait(cx, "answered question and fixture result link", |view| {
+            view.selected.as_deref() == Some(&pending)
+                && view.transcript.as_ref().is_some_and(|t| {
+                    !t.active && t.pending.is_none()
+                        && t.lines.iter().any(|line| line.result_id.as_deref() == Some("fixture-result"))
+                })
         })
         .await?;
 
         let result_index = self.update(cx, |view, _, _| {
             view.transcript
                 .as_ref()
-                .unwrap()
-                .lines
-                .iter()
-                .position(|line| line.result_id.as_deref() == Some("fixture-result"))
-                .unwrap()
-        })?;
+                .and_then(|t| t.lines.iter().position(|line| line.result_id.as_deref() == Some("fixture-result")))
+        })?.context("Answered question transcript lost its fixture result link")?;
         self.click(cx, &format!("result-{result_index}"))?;
         self.wait(cx, "result content", |view| {
             view.results
@@ -843,12 +841,8 @@ impl Runner {
         let result_index = self.update(cx, |view, _, _| {
             view.transcript
                 .as_ref()
-                .unwrap()
-                .lines
-                .iter()
-                .position(|line| line.result_id.as_deref() == Some("missing-result"))
-                .unwrap()
-        })?;
+                .and_then(|t| t.lines.iter().position(|line| line.result_id.as_deref() == Some("missing-result")))
+        })?.context("Missing-result transcript lost its result link")?;
         self.click(cx, &format!("result-{result_index}"))?;
         self.wait(cx, "result not found", |view| {
             view.results
@@ -876,9 +870,9 @@ impl Runner {
         self.capture(cx, "fuzukue-client-approval.png")?;
         self.click(cx, "decline")?;
         self.wait(cx, "declined approval", |view| {
-            view.transcript
-                .as_ref()
-                .is_some_and(|t| !t.active && t.pending.is_none())
+            view.selected.as_deref() == Some(&approval)
+                && view.transcript.as_ref().is_some_and(|t| !t.active && t.pending.is_none()
+                    && t.lines.iter().any(|line| line.text == "denied"))
         })
         .await?;
 
@@ -899,9 +893,9 @@ impl Runner {
         .await?;
         self.click(cx, "cancel")?;
         self.wait(cx, "cancelled job", |view| {
-            view.transcript
-                .as_ref()
-                .is_some_and(|t| !t.active && t.pending.is_none())
+            view.selected.as_deref() == Some(&cancelled)
+                && view.transcript.as_ref().is_some_and(|t| !t.active && t.pending.is_none()
+                    && t.lines.iter().any(|line| line.text == "Cancelled"))
         })
         .await?;
         let delegated = seed(address, "Delegated review", "Review the example").await?;
