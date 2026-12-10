@@ -14,6 +14,8 @@ pub struct PushCommand {
     pub branch: String,
     pub commit: CommitId,
     pub force: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_local_tip: bool,
 }
 
 impl PushCommand {
@@ -143,6 +145,10 @@ fn outcome(command: &PushCommand, status: &str, reason: Option<&str>) -> PushOut
 fn execute(root: &Path, command: &PushCommand) -> Result<PushOutcome, Error> {
     let mut result = outcome(command, "rejected", None);
     let reference = &result.remote_ref;
+    if command.require_local_tip && !is_local_tip(&command.commit, tip(root, reference).ok().as_ref()) {
+        result.reason = Some("Requested commit must equal the current local branch tip.".into());
+        return Ok(result);
+    }
     if checked(git::command(root).args(["check-ref-format", reference])).is_err()
         || tip(root, reference)
             .and_then(|head| {
@@ -208,6 +214,10 @@ fn execute(root: &Path, command: &PushCommand) -> Result<PushOutcome, Error> {
     Ok(result)
 }
 
+fn is_local_tip(commit: &CommitId, tip: Option<&CommitId>) -> bool {
+    tip.is_some_and(|tip| tip.0.eq_ignore_ascii_case(&commit.0))
+}
+
 fn remote_tip(root: &Path, url: &str, reference: &str) -> Result<Option<CommitId>, Error> {
     let output = checked(git::command(root).env("GIT_TERMINAL_PROMPT", "0").args([
         "ls-remote",
@@ -226,6 +236,14 @@ fn remote_tip(root: &Path, url: &str, reference: &str) -> Result<Option<CommitId
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_tip_guard_requires_an_exact_existing_tip() {
+        let commit = CommitId("a".repeat(40));
+        assert!(is_local_tip(&commit, Some(&CommitId("A".repeat(40)))));
+        assert!(!is_local_tip(&commit, Some(&CommitId("b".repeat(40)))));
+        assert!(!is_local_tip(&commit, None));
+    }
 
     #[test]
     fn approved_push_rejects_an_unreachable_commit_and_replays_after_restart() {
@@ -258,6 +276,7 @@ mod tests {
             branch: "main".into(),
             commit: CommitId("abc1".repeat(10)),
             force: false,
+            require_local_tip: false,
         };
         let outcome = core.approved_push(&actor, command.clone()).unwrap();
         assert_eq!(outcome.status, "rejected");
