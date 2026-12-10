@@ -11,7 +11,6 @@ esac
 repo=$(git -C "$script_dir" rev-parse --show-toplevel)
 enrolled="$repo/target/self-update"
 config="$enrolled/dogfood.toml"
-tool="$enrolled/bin/fuzukue-release"
 runs="$enrolled/runs"
 
 print_run() {
@@ -45,25 +44,43 @@ if [[ ${1:-} == --status ]]; then
     exit
 fi
 
+coordinator_matches() {
+    local executable=$1
+    [[ $("$executable" publication-policy 2>/dev/null) == "$policy" &&
+       $("$executable" build-id 2>/dev/null) == "$revision" ]]
+}
+
 ensure_coordinator() {
+    local revision=$1 policy=remote-main-paired-build-v1
+    tool="$enrolled/bin/fuzukue-release.$revision"
     export PATH="$HOME/.cargo/bin:$PATH"
     mkdir -p "$enrolled/tmp" || return
     export TMPDIR="$enrolled/tmp" TMP="$enrolled/tmp" TEMP="$enrolled/tmp" CARGO_BUILD_JOBS=2
     ulimit -n "$(ulimit -Hn)" || return
-    local policy=remote-main-paired-build-v1
-    if [[ $("$tool" publication-policy 2>/dev/null) == "$policy" ]]; then return; fi
+    if coordinator_matches "$tool"; then return; fi
     (
         flock 7 || exit
-        if [[ $("$tool" publication-policy 2>/dev/null) == "$policy" ]]; then exit; fi
-        local target="$enrolled/coordinator-target" source revision
-        revision=$(git -C "$repo" rev-parse --verify 'HEAD^{commit}') || exit
+        if coordinator_matches "$tool"; then exit; fi
+        local target="$enrolled/coordinator-target" source remote
+        remote=$(GIT_TERMINAL_PROMPT=0 git -C "$repo" ls-remote --exit-code origin refs/heads/main) || exit
+        if [[ $remote != "$revision"$'\trefs/heads/main' ]]; then
+            echo "Requested SHA $revision does not match origin main ($remote)." >&2
+            exit 1
+        fi
+        if ! GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" cat-file -e "$revision^{commit}"; then
+            GIT_TERMINAL_PROMPT=0 git -C "$repo" fetch --no-tags --no-write-fetch-head \
+                --no-recurse-submodules origin "$revision" || exit
+        fi
         source=$(mktemp -d "$enrolled/tmp/coordinator.XXXXXXXX") || exit
         trap 'rm -rf -- "$source"' EXIT
         GIT_NO_REPLACE_OBJECTS=1 git -C "$repo" archive "$revision" | tar -x -C "$source" || exit
         FUZUKUE_CLIENT_BUILD_ID="$revision" cargo build --manifest-path "$source/Cargo.toml" --target-dir "$target" \
             --locked --offline --release -p toryo-core --features developer-release \
             --bin fuzukue-release || exit
-        [[ $("$target/release/fuzukue-release" publication-policy) == "$policy" ]] || exit 1
+        if ! coordinator_matches "$target/release/fuzukue-release"; then
+            echo "Built coordinator has an unexpected policy or build ID for $revision." >&2
+            exit 1
+        fi
         install -D -m 700 "$target/release/fuzukue-release" "$source/fuzukue-release" || exit
         mkdir -p -- "$(dirname -- "$tool")" || exit
         mv -T -- "$source/fuzukue-release" "$tool"
@@ -71,7 +88,7 @@ ensure_coordinator() {
 }
 
 run_build() {
-    ensure_coordinator || return
+    ensure_coordinator "$1" || return
     "$tool" build "$config" "$@"
 }
 
@@ -116,7 +133,7 @@ if [[ ! -f $config ]]; then
     echo 'Set up self-update with scripts/install-self-update-windows.ps1 first.' >&2
     exit 1
 fi
-ensure_coordinator
+ensure_coordinator "${selection[0]}"
 # The enrollment remains authoritative for both hosts until the offline move.
 if grep -Eiq '/(fuzukue-self-update)(/|")' "$config"; then
     echo 'Using legacy self-update state paths. See docs/self-update-reenrollment.md for the offline migration.' >&2

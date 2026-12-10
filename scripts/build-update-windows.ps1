@@ -40,10 +40,10 @@ try {
     $env:FUZUKUE_CLIENT_BUILD_ID = $commit
     # The dogfood builder initializes the native toolchain and builds the release binaries.
     & (Join-Path $Source 'scripts\build-dogfood-windows.ps1') -Root $root -Source $Source -Destination $bin -ChannelBuild -TargetDirectory $TargetDirectory
-    # Use the archived source's packager when it introduces the updater carrier.
-    # An orchestrator may still have passed an older release tool.
+    # Snapshot jobs own their package format. Older submitters may still pass
+    # their installed executable as -ReleaseTool.
     $updaterSource = Join-Path $Source 'crates\toryo-core\src\bin\fuzukue-updater.rs'
-    if (!$ReleaseTool -or (Test-Path -LiteralPath $updaterSource -PathType Leaf)) {
+    if ($fromArchive -or !$ReleaseTool -or (Test-Path -LiteralPath $updaterSource -PathType Leaf)) {
         & cargo.exe build --locked --offline --release --manifest-path (Join-Path $Source 'Cargo.toml') -p toryo-core --features developer-release --bin fuzukue-release
         if ($LASTEXITCODE -ne 0) { throw 'Cannot build the development release tool.' }
         $ReleaseTool = Join-Path $env:CARGO_TARGET_DIR 'release\fuzukue-release.exe'

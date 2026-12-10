@@ -448,6 +448,41 @@ pub(super) fn git(repo: &Path) -> Command {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn coordinator_cache_rejects_stale_builds_with_the_same_policy() {
+        let script = include_str!("../../scripts/self-update.sh");
+        // Exercise the cache predicate without entering the live update script.
+        let (_, predicate) = script.split_once("coordinator_matches() {\n").unwrap();
+        let (predicate, _) = predicate.split_once("\n}\n").unwrap();
+        let script = format!(
+            "set -eu\ncoordinator_matches() {{\n{predicate}\n}}\n{}",
+            r#"
+policy=remote-main-paired-build-v1
+revision=47b8f18984e67445b44bf64e45d867707ecf992c
+fake_coordinator() {
+    case "$1" in
+        publication-policy) printf '%s\n' "$installed_policy" ;;
+        build-id) printf '%s\n' "$installed_revision" ;;
+    esac
+}
+installed_policy=$policy
+installed_revision=94ced553677093ecb4ae2e551d6fb6864c865b51
+if coordinator_matches fake_coordinator; then exit 1; fi
+installed_revision=$revision
+coordinator_matches fake_coordinator
+installed_policy=outdated
+if coordinator_matches fake_coordinator; then exit 1; fi
+"#
+        );
+        let output = Command::new("bash").args(["-c", &script]).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     fn git_output(repo: &Path, args: &[&str]) -> String {
         let output = git(repo).args(args).output().unwrap();
         assert!(

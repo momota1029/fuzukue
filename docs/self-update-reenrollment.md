@@ -40,3 +40,5 @@ To reverse the migration, close Fuzukue and all workers again. Run `bash scripts
 ## Publish an update
 
 From the configured WSL checkout, pass the full current tip of `origin/main` to `scripts/self-update.sh --require-commit FULL_SHA --wait`. Verify it with `git ls-remote origin refs/heads/main`. Run from a terminal or scheduled task that stays alive until the command exits. If the launcher exits early, the Windows submitter can see stdin EOF and cancel its job. Use `scripts/self-update.sh --status RUN_ID` to check the release from another process.
+
+To recover from a publish failure after the Windows launcher moved to its own crate, integrate and push the coordinator refresh fix to `main`, update the configured WSL checkout to that tip, and retry with the new full SHA. The first run for that SHA builds and caches its WSL coordinator automatically. The enrolled Windows submitter can dispatch the job with the existing paired publication policy, and the Windows job builds its packager from the selected snapshot. Existing enrollments need no installer rerun or manual bootstrap replacement.
