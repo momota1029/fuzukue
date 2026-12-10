@@ -1,4 +1,4 @@
-use crate::sizes::{CONTROL_HEIGHT, TARGET_GAP, TOUCH_TARGET, touch_button};
+use crate::sizes::{CONTROL_HEIGHT, TARGET_GAP, touch_button};
 
 use fuzukue_server_protocol::{ReferenceFolder, Request, Response};
 use gpui_kit::{
@@ -306,7 +306,7 @@ impl Client {
                                 .overflow_y_scroll()
                                 .track_scroll(&scroll)
                                 .gap_3()
-                                .pr(TOUCH_TARGET + TARGET_GAP)
+                                .pr(Scrollbar::width() + TARGET_GAP)
                                 .child(defaults.clone())
                                 .child(div().font_semibold().child(locale.text("fuzukue-client-model-defaults")))
                                 .child(models.clone())
@@ -387,18 +387,7 @@ impl Client {
                                 ),
                         )
                         .child(
-                            Scrollbar::vertical(&scroll)
-                                .mode(ScrollbarMode::Always)
-                                .styles(|styles| {
-                                    styles
-                                        .track(|track| track.width(TOUCH_TARGET))
-                                        .thumb(|thumb| {
-                                            thumb
-                                                .width(TOUCH_TARGET - TARGET_GAP)
-                                                .inset(px(0.))
-                                                .min_length(TOUCH_TARGET)
-                                        })
-                                }),
+                            Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always),
                         ),
                 )
         });
