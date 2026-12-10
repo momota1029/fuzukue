@@ -280,7 +280,8 @@ impl Runner {
         self.capture(cx, "resident-server-settings-on.png")?;
         self.click(cx, "resident-server")?;
         self.capture(cx, "dogfood-chat-defaults.png")?;
-        cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+        let scroll_to_sounds = |cx: &mut AsyncApp| -> Result<()> { cx.update_window(self.handle, |_, window, cx| -> Result<()> {
+            window.draw(cx).clear(cx);
             let position = window
                 .shot_element_bounds("global-settings-content")
                 .context("Missing settings scroll area")?
@@ -289,9 +290,21 @@ impl Runner {
                 position,
                 ..Default::default()
             }), cx);
+            // Playback feedback can change the dialog height and scroll position.
+            // Start at the top so the same search also works after that reflow.
+            window.dispatch_event(PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position,
+                delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(10000.))),
+                ..Default::default()
+            }), cx);
+            window.draw(cx).clear(cx);
             for _ in 0..12 {
-                if window.shot_element_bounds("notification-sounds").is_some()
-                    && window.shot_element_bounds("test-notification-sound").is_some()
+                if ["notification-sounds", "test-notification-sound"].iter().all(|id| {
+                    window.shot_element_bounds(id).is_some_and(|bounds| {
+                        bounds.size.width >= crate::sizes::TOUCH_TARGET
+                            && bounds.size.height >= crate::sizes::TOUCH_TARGET
+                    })
+                })
                 {
                     return Ok(());
                 }
@@ -303,7 +316,8 @@ impl Runner {
                 window.draw(cx).clear(cx);
             }
             bail!("Could not scroll to the sound settings")
-        })??;
+        })? };
+        scroll_to_sounds(cx)?;
         let sounds_enabled = self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)?;
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? != sounds_enabled);
@@ -313,6 +327,7 @@ impl Runner {
             matches!(view.sound_setting.read(cx).playback, Some(super::alerts::Playback::Failed(_)))
         })?);
         self.capture(cx, "notification-sound-test.png")?;
+        scroll_to_sounds(cx)?;
         self.click(cx, "notification-sounds")?;
         ensure!(self.update(cx, |view, _, cx| view.sound_setting.read(cx).enabled)? == sounds_enabled);
         self.capture(cx, "dogfood-global-settings.png")?;
