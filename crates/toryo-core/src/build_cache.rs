@@ -217,6 +217,16 @@ fn remove_entry(path: &Path) -> io::Result<()> {
     }
 }
 
+// Explicitly unlock before closing: a concurrent fork can temporarily retain
+// the same open-file description and otherwise keep its flock alive after drop.
+struct CargoLock(File);
+
+impl Drop for CargoLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn maintain_locked(target: &Path, limit: u64, clear: bool) -> io::Result<()> {
     // Current Cargo locks the build and artifact directories. Keep their lock
     // files in place across pruning so waiting processes keep the same inode.
@@ -224,7 +234,7 @@ fn maintain_locked(target: &Path, limit: u64, clear: bool) -> io::Result<()> {
     for name in CARGO_LOCKS {
         let file = lock_file(&target.join(name))?;
         match file.try_lock() {
-            Ok(()) => locks.push(file),
+            Ok(()) => locks.push(CargoLock(file)),
             Err(TryLockError::WouldBlock) if !clear => return Ok(()),
             Err(TryLockError::WouldBlock) => {
                 return Err(io::Error::other("Cargo is using this cache"))
@@ -239,7 +249,7 @@ fn maintain_locked(target: &Path, limit: u64, clear: bool) -> io::Result<()> {
     for profile in &data.profiles {
         let file = lock_file(&profile.join(".cargo-lock"))?;
         match file.try_lock() {
-            Ok(()) => locks.push(file),
+            Ok(()) => locks.push(CargoLock(file)),
             Err(TryLockError::WouldBlock) if !clear => return Ok(()),
             Err(TryLockError::WouldBlock) => {
                 return Err(io::Error::other("Cargo is using this cache"))
@@ -403,10 +413,6 @@ mod tests {
         );
     }
 
-    // Child processes briefly inherit open lock files between fork and exec,
-    // so a concurrent spawn can make GC skip a run. Keep these tests apart.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn write(path: &Path, contents: &[u8], age: u64) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
@@ -419,9 +425,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "flaky when run alongside tests that spawn processes; see TODO #90"]
     fn prunes_incremental_then_other_toolchains_then_oldest_units_then_wipes() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path();
         let profile = target.join("debug");
@@ -463,7 +467,6 @@ mod tests {
 
     #[test]
     fn stable_dependency_is_fresh_across_job_paths() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let dependency = root.join("dependency");
@@ -515,7 +518,6 @@ cache-probe-dependency = { path = "../../dependency" }
 
     #[test]
     fn gc_skips_an_active_cargo_lock() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let directory = tempfile::tempdir().unwrap();
         let target = &directory.path().join("target");
         write(&target.join("data"), b"artifact", 1);
@@ -526,5 +528,22 @@ cache-probe-dependency = { path = "../../dependency" }
         lock.unlock().unwrap();
         clear(target).unwrap();
         assert!(!target.join("data").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_lock_drop_unlocks_inherited_descriptor() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lock");
+        let file = lock_file(&path).unwrap();
+        file.lock().unwrap();
+        // A duplicated descriptor shares the open-file description, as it
+        // would in a child between fork and exec.
+        let inherited = file.try_clone().unwrap();
+        drop(CargoLock(file));
+        let other = lock_file(&path).unwrap();
+        other.try_lock().unwrap();
+        other.unlock().unwrap();
+        drop(inherited);
     }
 }
