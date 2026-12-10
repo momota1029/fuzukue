@@ -51,7 +51,87 @@ fn build_job<'a>(
         output,
         challenge: "test-release",
         argv: vec!["sleep".into(), "120".into()],
+        legacy_build: None,
     }
+}
+
+#[tokio::test]
+async fn release_job_retries_legacy_placement_after_wire_rejection() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    for (platform, placement) in [
+        (LINUX_X64, Placement::SharedBuild),
+        (WINDOWS_X64, Placement::ConfiguredBuild),
+    ] {
+        let root = tempfile::tempdir()?;
+        // Keep the socket path short even when the runner sets a long TMPDIR.
+        let socket_dir = tempfile::tempdir_in(".")?;
+        let socket = Path::new(socket_dir.path().file_name().context("missing socket directory")?)
+            .join("toryo.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let ticket = root.path().join("ticket.json");
+        let output = root.path().join("package");
+        let workspace = WorkspaceId("release-workspace".into());
+        let snapshot = SnapshotId("pinned-commit".into());
+        let mut job = build_job(
+            Endpoint::Unix(socket), "key", workspace.clone(), root.path(), "commit", &output,
+        );
+        job.platform = platform;
+        job.legacy_build = Some((placement.clone(), vec!["legacy-build".into()]));
+        write_json(&ticket, &OwnedJobRequest::Submit {
+            request: RequestId("original".into()),
+            workspace: workspace.clone(),
+            snapshot: snapshot.clone(),
+            command: Command {
+                argv: vec!["release-build".into()],
+                cwd: PathBuf::new(),
+                mode: Mode::Writable,
+                placement: Placement::ReleaseBuild,
+                timeout: 1_000,
+            },
+        })?;
+
+        let id = JobId("legacy-job".into());
+        let endpoint = async {
+            for (expected, reply) in [
+                (Placement::ReleaseBuild, Response::Error(Error::InvalidInput)),
+                (placement, Response::JobOwned(id.clone())),
+            ] {
+                let (mut stream, _) = listener.accept().await?;
+                stream.write_all(b"{\"type\":\"authenticated\"}\n").await?;
+                let mut frame = Vec::new();
+                BufReader::new(&mut stream).read_until(b'\n', &mut frame).await?;
+                let Request::OwnJob { target, .. } = serde_json::from_slice(&frame)? else {
+                    bail!("expected an ownership request");
+                };
+                let saved: OwnedJobRequest = read_json(&ticket)?;
+                assert_eq!(serde_json::to_value(&target)?, serde_json::to_value(saved)?);
+                let OwnedJobRequest::Submit { request, workspace: ws, snapshot: input, command } = target else {
+                    bail!("expected a submit request");
+                };
+                assert_eq!(ws, workspace);
+                assert_eq!(input, snapshot);
+                assert_eq!(command.placement, expected);
+                if expected == Placement::ReleaseBuild {
+                    assert_eq!(request.0, "original");
+                } else {
+                    assert_ne!(request.0, "original");
+                    assert_eq!(command.argv, ["legacy-build"]);
+                }
+                let mut frame = serde_json::to_vec(&reply)?;
+                frame.push(b'\n');
+                stream.write_all(&frame).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (owned, ()) = tokio::time::timeout(WAIT, async {
+            tokio::try_join!(job.acquire(&ticket), endpoint)
+        }).await??;
+        assert_eq!(owned.id, id);
+        assert_eq!(read_json::<JobId>(&ticket)?, id);
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -409,6 +409,12 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
             .trim()
             .to_owned(),
     );
+    let argv = |cache| {
+        ["/bin/bash", "-c", LINUX_BUILD, "release", commit, cache]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
     let job = BuildJob {
         endpoint: Endpoint::Unix(config.wsl_state.join("socket")),
         owner_key: owner_key.trim(),
@@ -419,10 +425,8 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
         placement: Placement::ReleaseBuild,
         output,
         challenge,
-        argv: ["/bin/bash", "-c", LINUX_BUILD, "release", commit]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+        argv: argv("release"),
+        legacy_build: Some((Placement::SharedBuild, argv("legacy"))),
     };
     job.run().await
 }
@@ -430,6 +434,12 @@ async fn submit_linux(config: &Config, commit: &str, output: &Path, challenge: &
 const LINUX_BUILD: &str = r#"
 set -euo pipefail
 export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 TMPDIR=/tmp TMP=/tmp TEMP=/tmp
+if [[ "${2:-release}" == legacy ]]; then
+    mkdir -p -- "${CARGO_TARGET_DIR:?}"
+    build_root=$(mktemp -d "${CARGO_TARGET_DIR}/release-build.XXXXXXXX")
+    trap 'rm -rf -- "$build_root"' EXIT
+    export CARGO_TARGET_DIR="$build_root"
+fi
 test -d "${CARGO_TARGET_DIR:?}"
 export FUZUKUE_CLIENT_BUILD_ID="$1"
 cargo build --locked --offline --release -p toryo-core --features developer-release --bin fuzukue-release

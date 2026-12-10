@@ -27,10 +27,13 @@ pub(super) fn build(
         "& scripts/build-update-windows.ps1 -Source . -Revision {commit} \
          -BuildRoot release-output -TargetDirectory $env:CARGO_TARGET_DIR -BuildJobs 2"
     );
-    let argv = [
+    let argv: Vec<_> = [
         "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
         "-Command", &build,
-    ];
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let job = BuildJob {
         endpoint,
         owner_key: owner_key.trim(),
@@ -41,7 +44,8 @@ pub(super) fn build(
         placement: Placement::ReleaseBuild,
         output,
         challenge,
-        argv: argv.into_iter().map(str::to_owned).collect(),
+        legacy_build: Some((Placement::ConfiguredBuild, argv.clone())),
+        argv,
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

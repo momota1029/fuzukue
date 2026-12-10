@@ -26,6 +26,7 @@ pub(super) struct BuildJob<'a> {
     pub output: &'a Path,
     pub challenge: &'a str,
     pub argv: Vec<String>,
+    pub legacy_build: Option<(Placement, Vec<String>)>,
 }
 
 impl BuildJob<'_> {
@@ -182,21 +183,38 @@ impl BuildJob<'_> {
     }
 
     async fn acquire(&self, ticket: &Path) -> Result<OwnedJob> {
-        let target = self.prepare(ticket).await?;
+        let mut target = self.prepare(ticket).await?;
         let pending = matches!(target, OwnedJobRequest::Submit { .. });
-        let owned = self
+        let mut owned = self
             .endpoint
-            .own_job(self.owner_key, target, SNAPSHOT_TIMEOUT)
+            .own_job(self.owner_key, target.clone(), SNAPSHOT_TIMEOUT)
             .await;
-        // Toryo checks the request ID before pinning the snapshot. These errors
-        // therefore confirm that an expired or changed observation was unaccepted.
+        if let (
+            Some(Error::InvalidInput),
+            OwnedJobRequest::Submit { request, command, .. },
+            Some((placement, argv)),
+        ) = (ownership_error(&owned), &mut target, &self.legacy_build)
+        {
+            if command.placement == Placement::ReleaseBuild {
+                // The server rejected the submit. Persist the replacement before
+                // sending it so recovery can replay the exact legacy request.
+                *request = self.release_request_id();
+                command.placement = placement.clone();
+                command.argv.clone_from(argv);
+                write_json(ticket, &target)?;
+                println!(
+                    "Retrying the Toryo {} release job with {placement:?}",
+                    self.platform.name()
+                );
+                owned = self.endpoint.own_job(self.owner_key, target, SNAPSHOT_TIMEOUT).await;
+            }
+        }
+        // Invalid input is rejected before acceptance. For snapshot errors,
+        // Toryo checks the request ID before trying to pin the snapshot.
         if pending
             && matches!(
-                owned
-                    .as_ref()
-                    .err()
-                    .and_then(|error| error.downcast_ref::<Error>()),
-                Some(Error::StaleVersion | Error::VersionExpired)
+                ownership_error(&owned),
+                Some(Error::StaleVersion | Error::VersionExpired | Error::InvalidInput)
             )
         {
             fs::remove_file(ticket)?;
@@ -207,6 +225,14 @@ impl BuildJob<'_> {
             write_json(ticket, &owned.id)?;
         }
         Ok(owned)
+    }
+
+    fn release_request_id(&self) -> RequestId {
+        RequestId(format!(
+            "release-{}-{:032x}",
+            self.commit,
+            rand::random::<u128>()
+        ))
     }
 
     async fn prepare(&self, ticket: &Path) -> Result<OwnedJobRequest> {
@@ -254,7 +280,7 @@ impl BuildJob<'_> {
             "Toryo {platform} observed a different commit"
         );
         let target = OwnedJobRequest::Submit {
-            request: RequestId(format!("release-{commit}-{:032x}", rand::random::<u128>())),
+            request: self.release_request_id(),
             workspace: self.workspace.clone(),
             snapshot: observed.id,
             command: Command {
@@ -316,6 +342,10 @@ impl BuildJob<'_> {
         output.sync_all()?;
         Ok(())
     }
+}
+
+fn ownership_error(owned: &Result<OwnedJob>) -> Option<&Error> {
+    owned.as_ref().err()?.downcast_ref()
 }
 
 fn is_commit_input(input: &crate::Version, commit: &str) -> bool {
