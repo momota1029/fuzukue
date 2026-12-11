@@ -373,7 +373,7 @@ impl Connection {
         }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let result = follow(&mut events, turn, &|| Ok(false), None, remaining).await;
+        let result = follow(&mut events, turn, &|| Ok(false), None, remaining, &mut Default::default()).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }
@@ -421,8 +421,11 @@ impl Connection {
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
-        let result = follow(&mut events, turn, &cancelled, Some(&approval), TURN_TIMEOUT).await;
+        let mut usage = ContextUsage::default();
+        let result = follow(&mut events, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
         if let Ok(Some(output)) = result {
+            server.store.set_desk_context_usage(&desk_turn.thread_id, usage.percent())?;
+            server.announce_changes();
             return Ok(Some(output));
         }
 
@@ -441,7 +444,7 @@ impl Connection {
                 return Err(error);
             }
         }
-        follow(&mut events, turn, &|| Ok(false), None, RPC_TIMEOUT)
+        follow(&mut events, turn, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
             .await
             .context("Codex did not finish its interrupted desk turn")?;
         result
@@ -563,12 +566,25 @@ fn approval_policy(mode: PermissionMode) -> Value {
     }.native_policy()
 }
 
+#[derive(Default)]
+struct ContextUsage {
+    tokens: Option<u64>,
+    window: Option<u64>,
+}
+
+impl ContextUsage {
+    fn percent(&self) -> Option<u8> {
+        super::context_percent(self.tokens?, self.window?)
+    }
+}
+
 async fn follow(
     events: &mut mpsc::UnboundedReceiver<Value>,
     turn: &str,
     cancelled: &impl Fn() -> Result<bool>,
     approval: Option<&McpApproval<'_>>,
     budget: Duration,
+    usage: &mut ContextUsage,
 ) -> Result<Option<String>> {
     let mut deadline = TokioInstant::now() + budget;
     let mut tick = interval(Duration::from_millis(100));
@@ -599,6 +615,17 @@ async fn follow(
                     }
                     deadline += started.elapsed();
                 }
+            }
+            Some("thread/tokenUsage/updated") if params["turnId"].is_null() || params["turnId"] == turn => {
+                let update = &params["tokenUsage"];
+                let last = &update["last"];
+                let tokens = last["totalTokens"].as_u64().or_else(|| {
+                    last["inputTokens"].as_u64().map(|input| {
+                        input.saturating_add(last["outputTokens"].as_u64().unwrap_or(0))
+                    })
+                });
+                usage.tokens = tokens.or(usage.tokens);
+                usage.window = update["modelContextWindow"].as_u64().or(usage.window);
             }
             Some("turn/completed") if params["turn"]["id"] == turn => {
                 return match params["turn"]["status"].as_str() {
@@ -705,7 +732,7 @@ async fn dispatch(
                 let frame = frame.map_err(|_| anyhow::anyhow!("Codex app-server stream closed"))?;
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed") {
+                    if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 // A desk may be persisting deltas or waiting on an approval.

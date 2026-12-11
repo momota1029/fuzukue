@@ -271,5 +271,4 @@ fuzukue-client-integration-integrated = Integrated
 fuzukue-client-integration-stopped = Integration stopped
 fuzukue-client-integration-retry = Retry integration
 fuzukue-client-status-todo = TODO { $doing }/{ $total }
-fuzukue-client-status-limit = · limit { $percent }%
-fuzukue-client-status-context = · context { $percent }%
+fuzukue-client-status-context = context { $percent }%

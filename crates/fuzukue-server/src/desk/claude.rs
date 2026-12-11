@@ -166,11 +166,11 @@ pub(super) async fn reply(
                 content.extend(images);
                 process.send_content(&Value::Array(content)).await.map_err(|error| anyhow!(error))?;
             }
-            follow(server, turn, &mut process).await
+            follow(server, turn, &mut process, model).await
         }
         .await;
         match result {
-            Ok(Outcome::Finished { session, model: actual_model, output }) => {
+            Ok(Outcome::Finished { session, model: actual_model, output, context_used_percent }) => {
                 process.finish().await.map_err(|error| anyhow!(error))?;
                 server.store.set_conversation(
                     &turn.thread_id,
@@ -182,6 +182,8 @@ pub(super) async fn reply(
                         effort: effort.map(str::to_owned),
                     },
                 )?;
+                server.store.set_desk_context_usage(&turn.thread_id, context_used_percent)?;
+                server.announce_changes();
                 return Ok(Some(output));
             }
             Ok(Outcome::ResumeMissing) if launch.resume.is_some() => {
@@ -200,17 +202,39 @@ pub(super) async fn reply(
 }
 
 enum Outcome {
-    Finished { session: String, model: Option<String>, output: String },
+    Finished { session: String, model: Option<String>, output: String, context_used_percent: Option<u8> },
     Cancelled,
     ResumeMissing,
 }
 
-async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Result<Outcome> {
+fn used_tokens(usage: &Value) -> Option<u64> {
+    ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]
+        .into_iter()
+        .filter_map(|key| usage[key].as_u64())
+        .reduce(u64::saturating_add)
+}
+
+fn context_window(model: &str, requested_model: &str, reported: Option<u64>) -> u64 {
+    reported.filter(|window| *window > 0).unwrap_or_else(|| {
+        if [model, requested_model].iter().any(|name| name.ends_with("[1m]")) {
+            return 1_000_000;
+        }
+        let million_token_models = ["claude-sonnet-5-5"];
+        if million_token_models.iter().any(|prefix| model.starts_with(prefix)) {
+            1_000_000
+        } else {
+            200_000
+        }
+    })
+}
+
+async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, requested_model: &str) -> Result<Outcome> {
     let deadline = sleep(Duration::from_secs(300));
     tokio::pin!(deadline);
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut seen_tools = HashSet::new();
+    let mut latest_tokens = None;
     let mut session = None;
     let mut model = None;
     let mut replace_preview = true;
@@ -258,8 +282,13 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
             }
             (Some("assistant"), _) => {
                 if frame["parent_tool_use_id"].is_null() {
-                    if let Some(actual) = frame["message"]["model"].as_str().filter(|id| !id.starts_with('<')) {
-                        model = Some(actual.to_owned());
+                    let message = &frame["message"];
+                    let actual = message["model"].as_str();
+                    if !actual.is_some_and(|id| id.starts_with('<')) {
+                        if let Some(actual) = actual {
+                            model = Some(actual.to_owned());
+                        }
+                        latest_tokens = used_tokens(&message["usage"]).or(latest_tokens);
                     }
                 }
                 for block in frame["message"]["content"].as_array().into_iter().flatten() {
@@ -281,7 +310,20 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess) -> Re
             (Some("result"), Some("success")) if frame["is_error"] != true => {
                 let session = session.context("Claude Code omitted its desk session ID")?;
                 let output = frame["result"].as_str().unwrap_or_default();
+                let model_name = model.as_deref().unwrap_or(requested_model);
+                let reported_window = ["model_usage_since_last_result", "modelUsage"].into_iter()
+                    .find_map(|key| frame[key][model_name]["contextWindow"].as_u64().filter(|window| *window > 0));
+                // The result aggregates all requests in a turn, including tool loops.
+                let tokens = latest_tokens.or_else(|| {
+                    (frame["num_turns"].as_u64().unwrap_or(1) <= 1)
+                        .then(|| used_tokens(&frame["usage"]))
+                        .flatten()
+                });
+                let context_used_percent = tokens.and_then(|tokens| {
+                    super::context_percent(tokens, context_window(model_name, requested_model, reported_window))
+                });
                 return Ok(Outcome::Finished {
+                    context_used_percent,
                     session,
                     model,
                     output: if output.trim().is_empty() { preview } else { output.to_owned() },
@@ -327,4 +369,21 @@ async fn handle_request(server: &Server, turn: &Turn, process: &mut ClaudeProces
         "type":"control_response",
         "response":{"subtype":"success", "request_id":id,"response":response},
     })).await.map_err(|error| anyhow!(error))
+}
+
+#[cfg(test)]
+#[test]
+fn context_usage_counts_cached_input_and_uses_reported_window() {
+    let usage = json!({
+        "input_tokens": 10_000,
+        "cache_read_input_tokens": 20_000,
+        "cache_creation_input_tokens": 8_000,
+        "output_tokens": 2_000,
+    });
+    let tokens = used_tokens(&usage).unwrap();
+    assert_eq!(tokens, 40_000);
+    assert_eq!(used_tokens(&Value::Null), None);
+    assert_eq!(super::context_percent(tokens, context_window("claude", "claude", None)), Some(20));
+    assert_eq!(context_window("claude", "sonnet[1m]", None), 1_000_000);
+    assert_eq!(context_window("claude", "sonnet[1m]", Some(250_000)), 250_000);
 }

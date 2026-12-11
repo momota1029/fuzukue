@@ -295,6 +295,10 @@ impl Store {
         tx.execute_batch("CREATE TABLE IF NOT EXISTS conversation_models (
               thread_id TEXT PRIMARY KEY REFERENCES threads(id), model TEXT NOT NULL
           );
+          CREATE TABLE IF NOT EXISTS desk_context_usage (
+              thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+              percent INTEGER NOT NULL
+          );
           CREATE TABLE IF NOT EXISTS reference_folders (
               toryo_id TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(toryo_id, path)
           );")?;
@@ -553,6 +557,21 @@ impl Store {
                     },
                 )
                 .optional()?)
+        })
+    }
+
+    pub(crate) fn set_desk_context_usage(&self, thread: &str, percent: Option<u8>) -> Result<()> {
+        self.write(|tx| {
+            if let Some(percent) = percent {
+                tx.execute(
+                    "INSERT INTO desk_context_usage (thread_id, percent) VALUES (?1, ?2)
+                     ON CONFLICT(thread_id) DO UPDATE SET percent = excluded.percent",
+                    params![thread, percent],
+                )?;
+            } else {
+                tx.execute("DELETE FROM desk_context_usage WHERE thread_id = ?1", [thread])?;
+            }
+            Ok(())
         })
     }
 

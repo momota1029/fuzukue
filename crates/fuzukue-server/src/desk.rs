@@ -2,6 +2,24 @@
 
 mod claude;
 mod codex;
+
+fn context_percent(tokens: u64, window: u64) -> Option<u8> {
+    if window == 0 {
+        return None;
+    }
+    let window = u128::from(window);
+    Some(((u128::from(tokens) * 100 + window / 2) / window).min(100) as u8)
+}
+
+#[cfg(test)]
+#[test]
+fn context_percentage_rounds_and_caps() {
+    assert_eq!(context_percent(39_500, 200_000), Some(20));
+    assert_eq!(context_percent(0, 200_000), Some(0));
+    assert_eq!(context_percent(u64::MAX, u64::MAX), Some(100));
+    assert_eq!(context_percent(201_000, 200_000), Some(100));
+    assert_eq!(context_percent(1, 0), None);
+}
 pub(crate) mod memory;
 pub(crate) mod source;
 

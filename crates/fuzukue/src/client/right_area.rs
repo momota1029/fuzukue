@@ -91,21 +91,26 @@ impl Client {
         args.set("doing", doing.to_string());
         args.set("total", total.to_string());
         let todo = self.locale.format("fuzukue-client-status-todo", &args);
+        let context = self.open_work["context_used_percent"].as_u64().map(|percent| {
+            args.set("percent", percent.to_string());
+            div().truncate()
+                .text_color(if percent > 80 { cx.theme().warning } else { cx.theme().muted_foreground })
+                .child(self.locale.format("fuzukue-client-status-context", &args))
+        });
         h_flex()
             .id("chat-status-row")
             .w_full()
             .gap(crate::sizes::TARGET_GAP)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(touch_button("work-toggle").ghost().selected(open)
-                .label(todo)
-                .tooltip(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_right_area(RightArea::Progress, cx);
-                })))
-            .child(h_flex().flex_1().min_w_0().gap_2().truncate()
-                .children(self.status_metric("rate_limit_remaining_percent", "fuzukue-client-status-limit"))
-                .children(self.status_metric("context_used_percent", "fuzukue-client-status-context")))
+            .child(h_flex().flex_1().min_w_0().gap(crate::sizes::TARGET_GAP)
+                .child(touch_button("work-toggle").ghost().selected(open)
+                    .label(todo)
+                    .tooltip(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_right_area(RightArea::Progress, cx);
+                    })))
+                .children(context))
             .child(gpui_kit::component::popover::Popover::new(format!("chat-settings-popover-{thread}"))
                 .anchor(gpui_kit::Anchor::BottomRight)
                 .trigger(touch_button("chat-settings").ghost()
@@ -135,14 +140,6 @@ impl Client {
                         }).unwrap_or_else(|_| div().into_any_element())
                     }
                 }))
-    }
-
-    // OpenWork can carry optional status metrics once the desk provides them.
-    fn status_metric(&self, field: &str, key: &str) -> Option<String> {
-        let percent = self.open_work["desk"][field].as_u64()?;
-        let mut args = FluentArgs::new();
-        args.set("percent", percent.to_string());
-        Some(self.locale.format(key, &args))
     }
 
     fn right_pane_divider(&self, width: Pixels, maximum: Pixels, cx: &Context<Self>) -> impl IntoElement {

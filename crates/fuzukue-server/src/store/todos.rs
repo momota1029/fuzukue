@@ -253,7 +253,16 @@ impl Store {
             [thread],
             |row| Ok(serde_json::json!({"doing": row.get::<_, i64>(0)?, "total": row.get::<_, i64>(1)?})),
         )?;
-        Ok(serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk,"todo_counts":todo_counts}))
+        let mut work = serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk,"todo_counts":todo_counts});
+        let percent: Option<u8> = conn.query_row(
+            "SELECT percent FROM desk_context_usage WHERE thread_id = ?1",
+            [thread],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(percent) = percent {
+            work["context_used_percent"] = percent.into();
+        }
+        Ok(work)
     }
 
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
@@ -348,6 +357,34 @@ fn set_state(tx: &Transaction<'_>, thread: &str, id: i64, state: &str, evidence:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_work_context_usage_round_trips_for_an_idle_thread() -> Result<()> {
+        use fuzukue_server_protocol::Response;
+
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Context")?.id;
+        let other = db.create("Other")?.id;
+        db.set_desk_context_usage(&thread, Some(20))?;
+
+        let work = db.open_work(&thread)?;
+        assert!(work["desk"].is_null());
+        let encoded = serde_json::to_string(&Response::OpenWork {
+            thread_id: thread.clone(),
+            work,
+        })?;
+        let Response::OpenWork { thread_id, work } = serde_json::from_str(&encoded)? else {
+            panic!("expected OpenWork");
+        };
+        assert_eq!(thread_id, thread);
+        assert_eq!(work["context_used_percent"], 20);
+        assert!(db.open_work(&other)?.get("context_used_percent").is_none());
+
+        db.set_desk_context_usage(&thread, None)?;
+        assert!(db.open_work(&thread)?.get("context_used_percent").is_none());
+        Ok(())
+    }
 
     #[test]
     fn open_work_prioritizes_doing_todos_with_active_jobs() -> Result<()> {
