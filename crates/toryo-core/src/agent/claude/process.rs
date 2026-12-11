@@ -23,9 +23,30 @@ pub struct ClaudeProcess {
 }
 
 impl ClaudeProcess {
+    /// Build a Claude command with the login location used by both probes and turns.
+    pub fn command(executable: &OsStr) -> std::process::Command {
+        #[cfg(windows)]
+        let native = (executable == OsStr::new("claude"))
+            .then(std::env::home_dir)
+            .flatten()
+            .map(|home| home.join(r".local\bin\claude.exe"))
+            .filter(|path| path.is_file());
+        #[cfg(windows)]
+        let executable = native.as_deref().map(Path::as_os_str).unwrap_or(executable);
+        let mut command = std::process::Command::new(executable);
+        #[cfg(not(target_os = "macos"))]
+        if let Some(dir) = config_directory(
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::home_dir().as_deref(),
+        ) {
+            command.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        command
+    }
+
     /// Launch with the user's native authentication and the specified CLI options.
     pub fn start(executable: &OsStr, cwd: &Path, launch: &ClaudeLaunch) -> Result<Self, String> {
-        let mut command = std::process::Command::new(executable);
+        let mut command = Self::command(executable);
         launch.apply(&mut command).map_err(|_| "invalid Claude launch options")?;
         command.current_dir(cwd);
         #[cfg(unix)]
@@ -46,10 +67,9 @@ impl ClaudeProcess {
             let mut environment: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> =
                 std::env::vars_os().collect();
             for (name, value) in command.get_envs() {
+                environment.retain(|key, _| !key.eq_ignore_ascii_case(name));
                 if let Some(value) = value {
                     environment.insert(name.to_owned(), value.to_owned());
-                } else {
-                    environment.remove(name);
                 }
             }
             let environment: Vec<_> = environment.into_iter().map(|(name, value)| {
@@ -187,6 +207,28 @@ impl ClaudeProcess {
         }
         Ok(())
     }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn config_directory(
+    override_dir: Option<std::ffi::OsString>,
+    home: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.is_empty()) {
+        return Some(dir.into());
+    }
+    home.filter(|home| home.is_absolute()).map(|home| home.join(".claude"))
+}
+
+#[test]
+fn claude_config_defaults_to_the_user_profile_and_honors_an_override() {
+    let profile = tempfile::tempdir().unwrap();
+    let home = profile.path();
+    assert_eq!(config_directory(None, Some(home)), Some(home.join(".claude")));
+    assert_eq!(config_directory(Some("".into()), Some(home)), Some(home.join(".claude")));
+    let custom = home.join("claude-custom");
+    assert_eq!(config_directory(Some(custom.clone().into()), Some(home)), Some(custom));
+    assert_eq!(config_directory(None, Some(Path::new("relative-home"))), None);
 }
 
 #[cfg(unix)]

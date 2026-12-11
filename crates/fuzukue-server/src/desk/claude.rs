@@ -20,7 +20,7 @@ fn executable() -> OsString {
 
 pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
     let executable = executable();
-    let signed_in = tokio::process::Command::new(&executable)
+    let signed_in = tokio::process::Command::from(ClaudeProcess::command(&executable))
         .args(["auth", "status"])
         .current_dir(home)
         .stdin(Stdio::null())
