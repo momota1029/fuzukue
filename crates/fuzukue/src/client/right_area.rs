@@ -271,7 +271,7 @@ impl Client {
                 .bg(background)
                 .pl(HANDLE_WIDTH)
                 .children((area != RightArea::Progress).then(|| {
-                    h_flex().justify_end().px_2()
+                    h_flex().justify_end()
                         .child(self.close_right_area_button("right-pane-close", cx))
                 }))
                 .child(div().flex_1().min_h_0().child(panel))

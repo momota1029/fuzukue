@@ -170,14 +170,14 @@ impl Client {
         div()
             .id("sidebar-divider")
             .absolute()
-            .left(width - TOUCH_TARGET / 2.)
+            .left(width)
             .top_0()
             .w(TOUCH_TARGET)
             .h_full()
             .cursor_col_resize()
             .occlude()
             .group("sidebar-divider")
-            .child(div().ml(TOUCH_TARGET / 2. - px(1.)).w(px(1.)).h_full().bg(line)
+            .child(div().w(px(1.)).h_full().bg(line)
                 .group_hover("sidebar-divider", move |style| style.bg(accent)))
             .child(capture)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -597,9 +597,6 @@ impl Client {
             .gap(crate::sizes::TARGET_GAP)
             .w_full()
             .flex_none()
-            // The row background reaches the divider, but its controls stay
-            // clear of the divider's touch grab area.
-            .pr(TOUCH_TARGET / 2.)
             .when(active, |row| row.bg(selected))
             .when(!active, |row| row.hover(move |style| style.bg(hover)))
             .child(

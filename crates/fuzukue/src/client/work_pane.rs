@@ -144,7 +144,7 @@ impl Client {
     pub(super) fn render_work_pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (background, border) = (cx.theme().background, cx.theme().border);
         let header = h_flex()
-            .p_2()
+            .pl_2().py_2()
             .gap_2()
             .border_b_1()
             .border_color(border)
