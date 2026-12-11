@@ -1,7 +1,7 @@
 use crate::sizes::touch_button;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
-use std::io::Write as _;
+use std::{io::Write as _, path::Path};
 use std::time::{Duration, Instant};
 
 use std::collections::{HashMap, HashSet};
@@ -42,7 +42,11 @@ pub(super) struct PaneWidth {
 
 impl PaneWidth {
     pub(super) fn load() -> Self {
-        let preferred = std::fs::read(Self::path()).ok()
+        Self::load_from(&Self::path())
+    }
+
+    fn load_from(path: &Path) -> Self {
+        let preferred = std::fs::read(path).ok()
             .and_then(|bytes| serde_json::from_slice::<f32>(&bytes).ok())
             .filter(|width| width.is_finite())
             .unwrap_or(340.)
@@ -54,10 +58,9 @@ impl PaneWidth {
         super::client_state_dir().join("right-pane-width.json")
     }
 
-    fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path();
-        let directory = super::client_state_dir();
-        std::fs::create_dir_all(&directory)?;
+    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        let directory = path.parent().expect("pane settings directory");
+        std::fs::create_dir_all(directory)?;
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         file.write_all(&serde_json::to_vec(&self.preferred)?)?;
         file.persist(path)?;
@@ -75,11 +78,24 @@ impl PaneWidth {
 
     pub(super) fn finish(&mut self) {
         if self.drag.take().is_some() {
-            if let Err(error) = self.save() {
+            if let Err(error) = self.save_to(&Self::path()) {
                 eprintln!("Could not save right pane width: {error:#}");
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn preferred_width_survives_reload() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let path = profile.path().join("client/right-pane-width.json");
+    let mut width = PaneWidth::load_from(&path);
+    assert_eq!(width.preferred, 340.);
+    width.preferred = 480.;
+    width.save_to(&path)?;
+    assert_eq!(PaneWidth::load_from(&path).preferred, 480.);
+    Ok(())
 }
 
 impl Client {

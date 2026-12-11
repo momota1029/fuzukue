@@ -18,6 +18,7 @@ mod i18n;
 #[allow(dead_code)]
 mod test_app;
 mod alerts;
+mod appearance;
 mod client_push;
 mod attachments;
 mod chat_reply;
@@ -1547,11 +1548,11 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     let (address, local, failure) = if let Some(root) = &native_root {
         ensure!(address.is_none(), "Choose either a local installation or a remote address");
+        if client_profile().is_none() {
+            std::env::set_var("FUZUKUE_CLIENT_STATE_DIR", root.join("client-profile"));
+        }
         match toryo_core::update_channel::handoff::NativeClient::start(root) {
             Ok(local) => {
-                if client_profile().is_none() {
-                    std::env::set_var("FUZUKUE_CLIENT_STATE_DIR", root.join("client-profile"));
-                }
                 (Some(local.address()), Some(local), None)
             }
             Err(error) => (None, None, Some(format!("{error:#}"))),
@@ -1585,6 +1586,7 @@ fn main() -> Result<()> {
                 }).detach();
             }
             gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                appearance::restore(window, cx);
                 cx.new(|cx| connections::Launcher::with_startup_error(
                     client_state_dir().join(connections::FILE_NAME), address, document, failure, choose_connection, window, cx,
                 ))

@@ -67,6 +67,7 @@ pub(super) fn run(
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             let (handle, view) = gpui_kit::open_window(window_options(cx), cx, |window, cx| {
+                super::appearance::restore(window, cx);
                 let startup = if rename == Some(true) { None } else { document.clone() };
                 cx.new(|cx| Client::new(address, startup, window, cx))
             })

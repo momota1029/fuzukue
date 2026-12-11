@@ -888,7 +888,18 @@ approval_mode = "approve"
     }
     # The managed installer can still launch a server that predates the endpoint sidecar.
     $legacyConfig = $config -replace '(?m)^environment_policy_from_project = (true|false)\r?\n', ''
-    [IO.File]::WriteAllText((Join-Path $serverHome 'config.toml'), $legacyConfig, $encoding)
+    $serverConfig = Join-Path $serverHome 'config.toml'
+    # Carry forward values written by releases that saved UI defaults in config.toml.
+    # The generated config places all root keys before the first table.
+    if (Test-Path -LiteralPath $serverConfig -PathType Leaf) {
+        $oldRootKeys = ([IO.File]::ReadAllText($serverConfig) -split '(?m)^\s*\[', 2)[0]
+        $chatDefaults = [regex]::Matches($oldRootKeys,
+            '(?m)^[ \t]*(?:default_permission_mode|max_active_jobs_per_thread|toryo_slots_per_workspace)[ \t]*=[^\r\n]*')
+        if ($chatDefaults.Count -gt 0) {
+            $legacyConfig = ($chatDefaults.Value -join "`n") + "`n" + $legacyConfig
+        }
+    }
+    [IO.File]::WriteAllText($serverConfig, $legacyConfig, $encoding)
     $env:FUZUKUE_ENVIRONMENT_ROUTES = $environmentRoutes
     $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
     if ($Tailscale -and $LoopbackWithTailscale) {

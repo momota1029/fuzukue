@@ -10,7 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         popover::{Popover, PopoverState},
-        v_flex, ActiveTheme as _, Icon, Theme, ThemeMode, WindowExt as _,
+        v_flex, ActiveTheme as _, Icon, WindowExt as _,
     },
     div,
     prelude::*,
@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use super::{
+    appearance::{self, Appearance},
     connections::ConnectionForm,
     document_browser::{document_roots, DocumentBrowser},
     unexpected, wire, Client, RightArea,
@@ -489,7 +490,7 @@ impl Client {
                                                 .ghost()
                                                 .label(locale.text("fuzukue-client-theme-light"))
                                                 .on_click(|_, window, cx| {
-                                                    Theme::change(ThemeMode::Light, Some(window), cx)
+                                                    appearance::select(Appearance::Light, window, cx)
                                                 }),
                                         )
                                         .child(
@@ -497,7 +498,7 @@ impl Client {
                                                 .ghost()
                                                 .label(locale.text("fuzukue-client-theme-dark"))
                                                 .on_click(|_, window, cx| {
-                                                    Theme::change(ThemeMode::Dark, Some(window), cx)
+                                                    appearance::select(Appearance::Dark, window, cx)
                                                 }),
                                         ),
                                 )

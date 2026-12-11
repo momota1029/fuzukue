@@ -3,7 +3,7 @@ use serde_json::json;
 use tokio::{net::TcpStream, time::timeout};
 
 #[tokio::test]
-async fn chat_defaults_apply_to_new_chats_and_round_trip_through_config() -> Result<()> {
+async fn chat_defaults_survive_regenerated_config_and_apply_to_new_chats() -> Result<()> {
     use fuzukue_server_protocol::{ChatDefaults, PermissionMode};
 
     let home = tempfile::tempdir()?;
@@ -23,6 +23,7 @@ socket = "/toryo.sock"
 owner_key_file = "owner-key"
 "#,
     )?;
+    let generated_config = std::fs::read_to_string(&config_path)?;
     let server = Arc::new(fixture(home.path())?);
     let (client_stream, server_stream) = tokio::io::duplex(4096);
     let (input, output) = tokio::io::split(server_stream);
@@ -60,12 +61,16 @@ owner_key_file = "owner-key"
     };
     assert_eq!(reply(&mut io).await?["settings"], json!(updated));
     assert_eq!(server.settings.chat_defaults(), updated);
+    assert_eq!(std::fs::read_to_string(&config_path)?, generated_config);
+    // The Windows supervisor regenerates this file when it launches a release.
+    let next_config = generated_config.replace("front = \"fixture\"", "front = \"next-release\"");
+    std::fs::write(&config_path, &next_config)?;
     assert_eq!(
         Settings::load_with_routes(home.path(), None)?.chat_defaults(),
         updated
     );
-    let saved_config = std::fs::read_to_string(&config_path)?;
-    assert!(saved_config.contains("# Keep the owner settings."));
+    let preferences = home.path().join("chat-defaults.toml");
+    let saved_defaults = std::fs::read_to_string(&preferences)?;
 
     request(
         &mut io,
@@ -77,7 +82,8 @@ owner_key_file = "owner-key"
         request(&mut io, json!({"op":"set_chat_defaults", "toryo_slots_per_workspace":slots})).await?;
         assert_eq!(reply(&mut io).await?["code"], "invalid_request");
     }
-    assert_eq!(std::fs::read_to_string(&config_path)?, saved_config);
+    assert_eq!(std::fs::read_to_string(&preferences)?, saved_defaults);
+    assert_eq!(std::fs::read_to_string(&config_path)?, next_config);
     assert_eq!(server.settings.chat_defaults(), updated);
 
     request(&mut io, json!({"op":"create_thread", "title":"New"})).await?;
@@ -495,8 +501,12 @@ async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()
     assert!(server.store.active_turn(&first)?.is_some());
 
     let reopened = fixture(home.path())?;
-    assert!(reopened.store.role_model(None, ModelRole::Light)?.is_some());
-    assert!(reopened.store.role_model(Some(&first), ModelRole::Light)?.is_some());
+    assert_eq!(reopened.resolve_role_model(&second, ModelRole::Light)?, changed);
+    assert_eq!(
+        json!(reopened.resolve_role_model(&first, ModelRole::Light)?),
+        *light
+    );
+    assert_eq!(reopened.resolve_role_model(&first, ModelRole::Front)?, changed_front);
     assert!(reopened.store.role_model(Some(&second), ModelRole::Light)?.is_none());
     Ok(())
 }

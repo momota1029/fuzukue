@@ -46,6 +46,25 @@ pub struct Settings {
     chat_defaults_override: std::sync::RwLock<Option<ChatDefaults>>,
 }
 
+const CHAT_DEFAULTS_FILE: &str = "chat-defaults.toml";
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedChatDefaults {
+    default_permission_mode: Option<PermissionMode>,
+    max_active_jobs_per_thread: Option<u32>,
+    toryo_slots_per_workspace: Option<u32>,
+}
+
+fn read_chat_defaults(home: &Path) -> Result<toml_edit::DocumentMut> {
+    let path = home.join(CHAT_DEFAULTS_FILE);
+    match fs::read_to_string(&path) {
+        Ok(text) => text.parse().with_context(|| format!("Parse {}", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(error) => Err(error).with_context(|| format!("Read {}", path.display())),
+    }
+}
+
 fn default_active_jobs() -> u32 {
     DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD
 }
@@ -194,6 +213,23 @@ impl Settings {
             TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&settings.toryo_slots_per_workspace),
             "toryo_slots_per_workspace must be between 1 and 8"
         );
+        let saved: SavedChatDefaults = toml::from_str(&read_chat_defaults(home)?.to_string())
+            .context("Invalid saved chat defaults")?;
+        let mut defaults = settings.configured_chat_defaults();
+        if let Some(mode) = saved.default_permission_mode {
+            defaults.default_permission_mode = mode;
+        }
+        if let Some(limit) = saved.max_active_jobs_per_thread {
+            ensure!(fuzukue_server_protocol::ACTIVE_JOB_LIMIT_RANGE.contains(&limit),
+                "The active job limit must be between 1 and 16");
+            defaults.max_active_jobs_per_thread = limit;
+        }
+        if let Some(slots) = saved.toryo_slots_per_workspace {
+            ensure!(TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&slots),
+                "toryo_slots_per_workspace must be between 1 and 8");
+            defaults.toryo_slots_per_workspace = slots;
+        }
+        *settings.chat_defaults_override.get_mut().unwrap() = Some(defaults);
         let route_home = if let Some(path) = endpoints {
             let routes: EnvironmentRoutes = toml::from_str(&fs::read_to_string(path)
                 .with_context(|| format!("Read Toryo endpoints from {}", path.display()))?)?;
@@ -279,15 +315,14 @@ impl Settings {
         workspace_slots: Option<u32>,
     ) -> Result<ChatDefaults> {
         use io::Write as _;
-        use toml_edit::{DocumentMut, value};
+        use toml_edit::value;
 
         let mut current = self.chat_defaults_override.write().unwrap();
         let mut next = current.unwrap_or_else(|| self.configured_chat_defaults());
         if permission.is_none() && job_limit.is_none() && workspace_slots.is_none() {
             return Ok(next);
         }
-        let path = home.join("config.toml");
-        let mut document: DocumentMut = fs::read_to_string(&path)?.parse()?;
+        let mut document = read_chat_defaults(home)?;
         if let Some(mode) = permission {
             let serialized = toml::Value::try_from(mode)?;
             let name = serialized
@@ -315,11 +350,9 @@ impl Settings {
         }
 
         let mut file = tempfile::NamedTempFile::new_in(home)?;
-        file.as_file()
-            .set_permissions(fs::metadata(&path)?.permissions())?;
         file.write_all(document.to_string().as_bytes())?;
         file.as_file().sync_all()?;
-        file.persist(path)?;
+        file.persist(home.join(CHAT_DEFAULTS_FILE))?;
         *current = Some(next);
         if workspace_slots.is_some() {
             self.workspace_slots_changed.notify_one();
