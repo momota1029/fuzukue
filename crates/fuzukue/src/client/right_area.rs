@@ -10,7 +10,7 @@ use fuzukue_i18n::FluentArgs;
 use fuzukue_server_protocol::{DocumentRoot, DocumentSummary, EditorTabTarget, Request, Response};
 use gpui_kit::{
     assets::IconName,
-    base::{Button as BaseButton, Selectable as _, StyledExt as _},
+    base::{Button as BaseButton, StyledExt as _},
     component::{
         button::ButtonVariants as _,
         h_flex,
@@ -84,8 +84,6 @@ impl PaneWidth {
 
 impl Client {
     pub(super) fn chat_status_row(&self, thread: &str, cx: &Context<Self>) -> impl IntoElement {
-        let label = self.locale.text("fuzukue-client-progress");
-        let open = self.right_area == Some(RightArea::Progress);
         let mut args = FluentArgs::new();
         let (doing, total) = self.todo_counts();
         args.set("doing", doing.to_string());
@@ -103,13 +101,8 @@ impl Client {
             .gap(crate::sizes::TARGET_GAP)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
+            .child(div().child(todo))
             .child(h_flex().flex_1().min_w_0().gap(crate::sizes::TARGET_GAP)
-                .child(touch_button("work-toggle").ghost().selected(open)
-                    .label(todo)
-                    .tooltip(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_right_area(RightArea::Progress, cx);
-                    })))
                 .children(context))
             .child(gpui_kit::component::popover::Popover::new(format!("chat-settings-popover-{thread}"))
                 .anchor(gpui_kit::Anchor::BottomRight)
@@ -140,6 +133,19 @@ impl Client {
                         }).unwrap_or_else(|_| div().into_any_element())
                     }
                 }))
+    }
+
+    pub(super) fn right_rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        let label = self.locale.text("fuzukue-client-progress");
+        v_flex().child(touch_button("progress-rail").ghost()
+            .icon(Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/chart-no-axes-column.svg")))
+            .tooltip(label)
+            .accessibility_label(label)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.right_area != Some(RightArea::Progress) {
+                    this.show_work(None, cx);
+                }
+            })))
     }
 
     fn right_pane_divider(&self, width: Pixels, maximum: Pixels, cx: &Context<Self>) -> impl IntoElement {

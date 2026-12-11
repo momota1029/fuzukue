@@ -1409,6 +1409,7 @@ impl Render for Client {
                         .child(content)),
             )
             .children(right_area)
+            .child(self.right_rail(cx))
             .children(sidebar_visible.then(|| self.sidebar_divider(sidebar_width, cx))))
             .children(self.tab_notice(cx))
             .children(minor_notice)

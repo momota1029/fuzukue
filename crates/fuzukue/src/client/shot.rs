@@ -398,7 +398,7 @@ impl Runner {
         self.wait_visible(cx, "chat-settings-content").await?;
         self.capture(cx, "fuzukue-client-status-settings.png")?;
         self.key(cx, "escape")?;
-        self.click(cx, "work-toggle")?;
+        self.click(cx, "progress-rail")?;
         self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
@@ -425,7 +425,7 @@ impl Runner {
             ensure!(bounds.size.height >= px(44.), "Retry button must be at least 44 px tall");
             let divider = window.shot_element_bounds("right-pane-divider").context("Missing right pane divider")?;
             ensure!(divider.size.width >= px(12.));
-            for id in ["work-toggle", "work-close", "chat-settings"] {
+            for id in ["progress-rail", "work-close", "chat-settings"] {
                 let target = window.shot_element_bounds(id).with_context(|| format!("Missing {id}"))?;
                 ensure!(target.size.height >= px(44.) && target.size.width >= px(44.));
             }
@@ -447,7 +447,9 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.update(cx, |view, _, cx| { view.document_error = None; cx.notify(); })?;
-        self.click(cx, "work-toggle")?;
+        self.click(cx, "progress-rail")?;
+        ensure!(self.update(cx, |view, _, _| view.right_area == Some(super::RightArea::Progress))?,
+            "Progress rail must switch the right pane to progress");
         let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
         self.update(cx, |view, _, cx| {
             view.set_open_work(serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>() }));
@@ -932,7 +934,7 @@ impl Runner {
             transcript.cursor = cursor;
             cx.notify();
         })?;
-        self.click(cx, "work-toggle")?;
+        self.click(cx, "progress-rail")?;
         self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -1071,9 +1073,9 @@ impl Runner {
         self.click(cx, "chat-settings")?;
         self.assert_visible(cx, "chat-settings-content", false)?;
         self.click(cx, "chat-settings")?;
-        self.click(cx, "work-toggle")?;
+        self.click(cx, "progress-rail")?;
         self.assert_visible(cx, "chat-settings-content", false)?;
-        self.click(cx, "work-toggle")?;
+        self.click(cx, "work-close")?;
         self.click(cx, "title-add")?;
         self.click(cx, "new-memo")?;
         self.wait(cx, "new memo opened", |view| view.active_tab
