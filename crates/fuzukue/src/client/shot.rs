@@ -1137,8 +1137,8 @@ impl Runner {
             "the failed attachment could not be removed");
 
         let mut png = Cursor::new(Vec::new());
-        let image = image::RgbImage::from_fn(1200, 1800, |x, y| {
-            if (x as i32 - 600).pow(2) + (y as i32 - 900).pow(2) <= 420 * 420 {
+        let image = image::RgbImage::from_fn(785, 1600, |x, y| {
+            if (x as i32 - 392).pow(2) + (y as i32 - 800).pow(2) <= 300 * 300 {
                 image::Rgb([250, 211, 87])
             } else {
                 image::Rgb([46, 84, 158])
@@ -1154,10 +1154,15 @@ impl Runner {
         }).await?;
         smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-composer.png")?;
+        self.update(cx, |view, window, cx| {
+            view.drafts[&thread].input.update(cx, |input, cx| {
+                input.set_value("画像を確認してね", window, cx);
+            });
+        })?;
         self.click(cx, "send")?;
-        if let Err(error) = self.wait(cx, "image-only message", |view| {
+        if let Err(error) = self.wait(cx, "image message", |view| {
             view.transcript.as_ref().is_some_and(|transcript| !transcript.active &&
-                transcript.lines.iter().any(|line| line.text.is_empty() && line.attachments.len() == 1)
+                transcript.lines.iter().any(|line| line.text == "画像を確認してね" && line.attachments.len() == 1)
                 && transcript.lines.iter().any(|line| line.text == "Attachments received."))
         }).await {
             let history = wire::command(address, &Request::GetThread { thread_id: thread.clone() }).await;
@@ -1193,7 +1198,9 @@ impl Runner {
             let reply = window.shot_element_bounds(&format!("conversation-reply-{reply_index}"))
                 .context("Missing reply text bounds")?;
             ensure!(image.size.height > px(0.) && image.size.height <= px(320.));
-            ensure!((image.size.width.as_f32() - image.size.height.as_f32() * 2. / 3.).abs() <= 1.);
+            ensure!(image.size.width <= px(320.));
+            ensure!((image.size.width.as_f32() - image.size.height.as_f32() * 785. / 1600.).abs() <= 1.);
+            ensure!(user.size.height <= px(450.), "image message row is too tall: {:?}", user.size);
             ensure!(image.left() >= user.left() && image.right() <= user.right());
             ensure!(image.bottom() <= user.bottom() && user.bottom() <= reply.top());
             ensure!(reply.left() >= user.left() && reply.right() <= user.right());

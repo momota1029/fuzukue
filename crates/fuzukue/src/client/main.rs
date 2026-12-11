@@ -1039,9 +1039,6 @@ impl Client {
                     v_flex().gap_2().min_w_0().max_w(relative(0.82)).px_4().py_3().bg(bubble),
                     rems(0.75),
                 )
-                .when(line.attachments.iter().any(|file| file.is_image()), |bubble| {
-                    bubble.w(relative(0.82))
-                })
                 .when(!text.is_empty(), |bubble| bubble.child(text))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))

@@ -43,7 +43,7 @@ pub(super) struct TranscriptImage {
 }
 
 fn transcript_image_width(width: u32, height: u32) -> f32 {
-    (width as f32).min(320. * (width as f32 / height as f32))
+    (width as f32).min(320.).min(320. * (width as f32 / height as f32))
 }
 
 pub(super) struct PendingFile {
@@ -443,8 +443,8 @@ impl Client {
                     div()
                         .id(format!("message-attachment-image-{}", file.id))
                         .relative()
-                        .w_full()
-                        .max_w(px(transcript_image_width(image.width, image.height)))
+                        .w(px(transcript_image_width(image.width, image.height)))
+                        .max_w_full()
                         .aspect_ratio(image.width as f32 / image.height as f32)
                         .rounded_sm()
                         .overflow_hidden()
@@ -963,7 +963,7 @@ mod tests {
     fn transcript_image_width_preserves_native_size_and_caps_height() {
         assert_eq!(transcript_image_width(64, 32), 64.);
         assert_eq!(transcript_image_width(600, 1200), 160.);
-        assert_eq!(transcript_image_width(1200, 600), 640.);
+        assert_eq!(transcript_image_width(1200, 600), 320.);
     }
 
     #[test]
