@@ -16,12 +16,16 @@ param(
     [switch]$LoopbackOnly,
     [switch]$NoLaunch,
     [switch]$MigrateRootOnly,
+    [switch]$BootstrapRelease,
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$RequireCommit,
     [string]$WindowsRepository = (Join-Path $env:USERPROFILE 'fuzukue')
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BootstrapRelease -and (!$RequireCommit -or $MigrateRootOnly)) {
+    throw '-BootstrapRelease requires -RequireCommit and cannot be used with -MigrateRootOnly.'
+}
 $encoding = [Text.UTF8Encoding]::new($false)
 if ($MigrateRootOnly) {
     & (Join-Path $PSScriptRoot 'migrate-state-root.ps1') -Repository $Repository -ProgramsDirectory $ProgramsDirectory
@@ -158,7 +162,8 @@ try {
     } elseif (Test-Path -LiteralPath (Join-Path $root 'update-install\state.json')) {
         throw 'This directory already contains a managed installation.'
     }
-    $needsBootstrap = !(Test-Path -LiteralPath (Join-Path $root 'update-feed\channels\dogfood\manifest.json') -PathType Leaf) -or
+    $needsBootstrap = $BootstrapRelease -or
+        !(Test-Path -LiteralPath (Join-Path $root 'update-feed\channels\dogfood\manifest.json') -PathType Leaf) -or
         ($previous -and !$previous.windows_repository)
     if ($needsBootstrap -and !$RequireCommit) {
         throw 'Initial publication requires -RequireCommit with the full lowercase SHA of origin main.'

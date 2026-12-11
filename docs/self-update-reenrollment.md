@@ -42,3 +42,13 @@ To reverse the migration, close Fuzukue and all workers again. Run `bash scripts
 From the configured WSL checkout, pass the full current tip of `origin/main` to `scripts/self-update.sh --require-commit FULL_SHA --wait`. Verify it with `git ls-remote origin refs/heads/main`. Run from a terminal or scheduled task that stays alive until the command exits. If the launcher exits early, the Windows submitter can see stdin EOF and cancel its job. Use `scripts/self-update.sh --status RUN_ID` to check the release from another process.
 
 To recover from a publish failure after the Windows launcher moved to its own crate, integrate and push the coordinator refresh fix to `main`, update the configured WSL checkout to that tip, and retry with the new full SHA. The first run for that SHA builds and caches its WSL coordinator automatically. The enrolled Windows submitter can dispatch the job with the existing paired publication policy, and the Windows job builds its packager from the selected snapshot. Existing enrollments need no installer rerun or manual bootstrap replacement.
+
+### Recover from a quoted Windows cache path error
+
+If the installed Windows Toryo fails with `filesystem path … must be absolute` and the path contains literal quotes, close Fuzukue and wait for both Toryo workers to stop. Update the Windows and WSL checkouts to the fixed revision on `origin/main`. From the updated Windows checkout, run the installer with the existing enrollment settings and the full SHA of that revision.
+
+```powershell
+& "$env:USERPROFILE\fuzukue\scripts\install-self-update-windows.ps1" -BootstrapRelease -RequireCommit FULL_SHA -NoLaunch
+```
+
+The installer builds the bootstrap tools from the selected revision and uses temporary Toryo workers to publish through the existing signed release pipeline. On the next launch, the managed installation can apply that release.

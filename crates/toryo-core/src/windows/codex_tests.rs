@@ -79,8 +79,7 @@ impl WindowsTests {
                 WindowsTestRunner::AppContainer => unreachable!("Codex test runner is disabled"),
             };
             let target = super::native_path(target);
-            let writable_root = format!("permissions.toryo-build.filesystem.{}=\"write\"",
-                serde_json::json!(target));
+            let writable_root = crate::codex_build_permissions::writable_target(&target)?;
             let mut args = vec![
                 "-c",
                 mode,
