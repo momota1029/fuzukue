@@ -575,6 +575,7 @@ impl RoleModels {
             .accessibility_label(field.to_owned())
             .disabled(self.pending || options.iter().all(|(_, selected, _)| *selected))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                menu = menu.scrollable(true);
                 for (index, (label, checked, selection)) in options.iter().enumerate() {
                     let option_id = format!("{id}-option-{index}");
                     let label = label.clone();
