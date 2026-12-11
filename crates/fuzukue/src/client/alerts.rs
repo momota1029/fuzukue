@@ -81,6 +81,9 @@ impl SoundSetting {
                     }
                     Err(error) => Playback::Failed(format!("canberra-gtk-play: {error}")),
                 };
+                if let Playback::Failed(error) = &playback {
+                    eprintln!("Notification sound playback failed: {error}");
+                }
                 let _ = setting.update(cx, |setting, cx| {
                     setting.playback = Some(playback);
                     cx.notify();
@@ -97,12 +100,16 @@ impl SoundSetting {
                 Ok(()) => Playback::Requested,
                 Err(error) => Playback::Failed(format!("MessageBeep: {error}")),
             });
+            if let Some(Playback::Failed(error)) = &self.playback {
+                eprintln!("Notification sound playback failed: {error}");
+            }
         }
         #[cfg(target_os = "macos")]
         {
             if !objc2_app_kit::NSSound::soundNamed(&objc2_foundation::NSString::from_str("Glass"))
                 .is_some_and(|sound| sound.play())
             {
+                eprintln!("Notification sound playback failed: could not play Glass; requesting system bell");
                 window.play_system_bell();
             }
             self.playback = Some(Playback::Requested);
@@ -151,7 +158,7 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
                         Response::ConversationAlert => view.update_in(cx, |client, window, cx| {
                             client.sound_setting.update(cx, |setting, cx| {
                                 setting.event_count += 1;
-                                if setting.enabled {
+                                if should_play_alert(setting.enabled) {
                                     setting.play(window, cx);
                                 }
                                 cx.notify();
@@ -172,6 +179,9 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
             if result.is_ok() {
                 break;
             }
+            if let Err(error) = &result {
+                eprintln!("Notification sound event watcher failed: {error:#}");
+            }
             let _ = view.update(cx, |client, cx| client.sound_setting.update(cx, |setting, cx| {
                 setting.watch_status = WatchStatus::Reconnecting;
                 cx.notify();
@@ -179,6 +189,17 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
             smol::Timer::after(Duration::from_secs(2)).await;
         }
     })
+}
+
+fn should_play_alert(enabled: bool) -> bool {
+    enabled
+}
+
+#[cfg(test)]
+#[test]
+fn conversation_alert_respects_sound_setting() {
+    assert!(should_play_alert(true));
+    assert!(!should_play_alert(false));
 }
 
 #[cfg(test)]

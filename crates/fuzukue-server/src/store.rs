@@ -737,6 +737,8 @@ impl Store {
                      AND (json_extract(body, '$.type') = 'approval'
                          OR (json_extract(body, '$.type') = 'turn_finished'
                              AND json_extract(body, '$.outcome') = 'completed')
+                         OR (json_extract(body, '$.type') = 'worker_status'
+                             AND json_extract(body, '$.status') = 'completed')
                          OR (json_extract(body, '$.type') = 'worker_prompt'
                              AND json_extract(body, '$.kind') = 'approval'))
                  )",

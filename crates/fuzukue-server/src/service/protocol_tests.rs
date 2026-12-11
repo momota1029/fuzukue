@@ -539,8 +539,20 @@ async fn conversation_alerts_follow_live_completion_and_approvals_across_threads
     server.checkpoint(&second_turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
     assert_eq!(reply(&mut io).await?["type"], "conversation_alert");
 
+    server.checkpoint(&first_turn, None, None, &[EventBody::WorkerStatus {
+        job_id: "job".into(), workspace: "workspace".into(), status: "completed".into(),
+        title: None, model: None,
+    }])?;
+    assert_eq!(reply(&mut io).await?["type"], "conversation_alert");
+
     let before_progress = server.store.conversation_event_tail()?;
-    server.checkpoint(&first_turn, None, None, &[EventBody::Progress { text: "Still waiting".into(), worker_report: None }])?;
+    server.checkpoint(&first_turn, None, None, &[
+        EventBody::Progress { text: "Still waiting".into(), worker_report: None },
+        EventBody::WorkerStatus {
+            job_id: "job".into(), workspace: "workspace".into(), status: "running".into(),
+            title: None, model: None,
+        },
+    ])?;
     assert!(!server.store.has_conversation_alert(before_progress, server.store.conversation_event_tail()?)?);
     Ok(())
 }
