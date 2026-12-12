@@ -10,32 +10,51 @@ The defaults use `$env:USERPROFILE\fuzukue` for Windows builds and `~/fuzukue` f
 
 ## Move the existing Windows and WSL state directories
 
-Update both checkouts to the revision containing these scripts. Close Fuzukue on both hosts and wait for the desk, Toryo workers, and release jobs to finish. If the WSL user service is running, stop it with `systemctl --user stop fuzukue.service`. Keep Fuzukue closed until both steps finish.
+Update both checkouts to the revision containing these scripts. Wait for desk work and self-update jobs to finish. If the resident server is enabled in Fuzukue’s global settings, turn it off, then close Fuzukue on both hosts. If you also run the WSL user service, stop it with `systemctl --user stop fuzukue.service`. Keep Fuzukue closed until both moves finish.
 
-1. In a normal Windows PowerShell, review the Windows move and apply it.
+1. Preview the Windows move in a normal Windows PowerShell.
 
    ```powershell
    & "$env:USERPROFILE\fuzukue\scripts\migrate-state-root.ps1" -DryRun
-   & "$env:USERPROFILE\fuzukue\scripts\migrate-state-root.ps1"
    ```
 
-   The Windows step moves `%LOCALAPPDATA%\Fuzukue-SelfUpdate` to `%LOCALAPPDATA%\fuzukue` and updates matching Start Menu shortcuts, scheduled task actions, Run entries, and enrolled paths. It archives the previous ordinary Windows installation as `fuzukue.retired-<UTC timestamp>` and deactivates its launch registrations. The installer's `-MigrateRootOnly` option invokes the same Windows step.
+   The preview lists the rename, path rewrites on both hosts, and changes to matching shortcuts, scheduled tasks, and Run entries. If the ordinary Windows install already occupies `%LOCALAPPDATA%\fuzukue`, the move archives it as `fuzukue.retired-<UTC timestamp>` and deactivates its launch registrations.
 
-2. In the enrolled WSL distribution, review the WSL move and apply it.
+2. Preview the WSL move in the enrolled distribution.
 
    ```bash
    cd ~/fuzukue
    bash scripts/migrate-state-root.sh --dry-run
+   ```
+
+   If `~/.local/state/fuzukue` is absent, the script renames the legacy directory. If it already contains server state, the script moves each top-level entry from `~/.local/state/fuzukue-self-update` into it with same-filesystem renames. The preview and apply refuse top-level name collisions.
+
+3. Apply the Windows move in PowerShell.
+
+   ```powershell
+   & "$env:USERPROFILE\fuzukue\scripts\migrate-state-root.ps1"
+   ```
+
+4. Apply the WSL move from `~/fuzukue`.
+
+   ```bash
    bash scripts/migrate-state-root.sh
    ```
 
-   If `~/.local/state/fuzukue` is absent, the script renames the legacy directory. If it already contains server state, the script moves each top-level entry from `~/.local/state/fuzukue-self-update` into it. Both dry-run and apply list and refuse all top-level name collisions. The apply step rewrites embedded paths in the moved state and enrolled configuration, then writes `.self-update-state` in the destination.
+After both commands succeed, launch Fuzukue from the Start Menu. The journals are `%LOCALAPPDATA%\fuzukue.root-migration` and `~/.local/state/fuzukue.wsl-root-migration`. Keep them until you have verified the new installation.
 
-While the legacy directory exists, the default WSL resolver continues to use it until the destination has `.self-update-state`. The Windows resolver recognizes the destination by its installed `self-update.json` profile.
+To roll back, close Fuzukue and stop the workers again. Back up any changes made after migration because rollback restores the original versions of rewritten files. If the WSL journal exists, roll back WSL first.
 
-After both commands succeed, launch Fuzukue from the Start Menu. The Windows journal is `%LOCALAPPDATA%\fuzukue.root-migration`. The WSL journal is `~/.local/state/fuzukue.wsl-root-migration`. Retain both until the new installation has been verified.
+```bash
+cd ~/fuzukue
+bash scripts/migrate-state-root.sh --rollback
+```
 
-To reverse the migration, close Fuzukue and all workers again. Run `bash scripts/migrate-state-root.sh --rollback` in the WSL checkout if the WSL step created a journal, then run `& "$env:USERPROFILE\fuzukue\scripts\migrate-state-root.ps1" -Rollback` in Windows PowerShell. For a WSL merge, rollback removes the marker, moves the journaled entries back, and preserves pre-existing destination entries. Keep a copy of any edits made since the migration before restoring files.
+Then roll back Windows in PowerShell.
+
+```powershell
+& "$env:USERPROFILE\fuzukue\scripts\migrate-state-root.ps1" -Rollback
+```
 
 ## Publish an update
 

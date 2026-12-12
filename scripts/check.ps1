@@ -44,9 +44,9 @@ try {
         $managementDirs = if ($env:TORYO_MANAGEMENT_DIR) {
             @($env:TORYO_MANAGEMENT_DIR)
         } else {
-            @('Fuzukue-SelfUpdate', 'fuzukue', 'Fuzukue-Dogfood') | ForEach-Object {
-                Join-Path $env:LOCALAPPDATA "$_\windows\toryo"
-            }
+            . (Join-Path $PSScriptRoot 'self-update-state.ps1')
+            Join-Path (Resolve-SelfUpdateRoot) 'windows\toryo'
+            Join-Path $env:LOCALAPPDATA 'Fuzukue-Dogfood\windows\toryo'
         }
         # Windows Toryo hashes the canonical (verbatim) local workspace path.
         $sha = [Security.Cryptography.SHA256]::Create()

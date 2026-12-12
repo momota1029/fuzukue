@@ -13,6 +13,8 @@ import tempfile
 
 
 MARKER = ".self-update-state"
+SKIP_DIRECTORIES = {".git", "build-cache", "release-work", "target", "tmp", "update-feed", "versions", "work"}
+CONFIG_SUFFIXES = {".cmd", ".conf", ".json", ".ps1", ".service", ".sh", ".toml"}
 
 
 def present(path):
@@ -37,23 +39,28 @@ def replace_root(content, old, new):
 
 def candidates(root, repo, config):
     yield from (repo / "target/self-update").glob("*.toml")
-    yield from (config / "fuzukue").glob("*.toml")
-    yield from (config / "systemd/user").glob("fuzukue*.service")
-    yield from (config / "systemd/user").glob("fuzukue*.service.d/*.conf")
+    yield from config_files(config / "fuzukue")
+    units = config / "systemd/user"
+    yield from units.glob("fuzukue*.service")
+    yield from units.glob("fuzukue*.service.d/*.conf")
+    yield from units.glob("*.wants/fuzukue*.service")
+    yield from config_files(root)
+
+
+def config_files(root):
     for directory, folders, files in os.walk(root):
         for name in folders:
             path = Path(directory) / name
             if path.is_symlink():
                 yield path
         # Build trees and job checkouts can contain arbitrary source and binaries.
-        folders[:] = [name for name in folders if name not in {
-            "work", "target", ".git", "release-work", "versions", "tmp", "build-cache",
-        } and not (Path(directory) / name).is_symlink()]
+        folders[:] = [name for name in folders if name not in SKIP_DIRECTORIES
+                      and not (Path(directory) / name).is_symlink()]
         for name in files:
             path = Path(directory) / name
-            if path.is_symlink() or path.suffix in {".json", ".toml", ".conf", ".service"} or name in {
-                "update-feed-source", "environment-management", "workspace-repository",
-            }:
+            if (path.is_symlink() or path.suffix in CONFIG_SUFFIXES or name in {
+                    "update-feed-source", "environment-management", "workspace-repository",
+            } or (name == "SKILL.md" and "skills" in path.relative_to(root).parts)):
                 yield path
 
 
@@ -72,7 +79,7 @@ def write(path, content):
             replacement.symlink_to(os.fsdecode(content))
         else:
             replacement.write_bytes(content)
-            shutil.copymode(path, replacement)
+            shutil.copystat(path, replacement)
         replacement.replace(path)
     if read(path) != content:
         raise RuntimeError(f"Verification failed for {path}")
@@ -90,12 +97,37 @@ def assert_closed(locks, roots, enrollment):
         if name in {"fuzukue", "secretaire"} or name.startswith(("fuzukue-", "toryo")):
             raise RuntimeError(f"Close Fuzukue and Toryo before migrating (PID {proc.name}).")
     paths = [root / "worker.lock" for root in roots]
+    for root in roots:
+        paths.extend(root.glob("toryo*/core.lock"))
+        paths.extend(root.glob("toryo-workspaces/*/core.lock"))
     paths.extend([enrollment / "enrollment.lock", enrollment / "coordinator.lock",
                   enrollment / "runs/dispatch.lock"])
     paths.extend((enrollment / "runs").glob("*/active.lock"))
     for path in paths:
         if path.is_file():
-            fcntl.flock(locks.enter_context(path.open("rb")), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(locks.enter_context(path.open("rb")), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError(f"Close Fuzukue and Toryo before migrating ({path}).") from error
+
+
+def lock_parent(locks, parent):
+    # Lock the parent inode without creating a file in the state tree.
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    locks.callback(os.close, fd)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def save_journal(journal, plan, changes):
+    staging = Path(tempfile.mkdtemp(prefix=f".{journal.name}-", dir=journal.parent))
+    try:
+        for index, (original, _) in enumerate(changes.values()):
+            (staging / str(index)).write_bytes(original)
+        (staging / "plan.json").write_text(json.dumps(plan))
+        staging.rename(journal)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
 
 
 def main():
@@ -113,12 +145,8 @@ def main():
     enrollment = args.repository / "target/self-update"
 
     with ExitStack() as locks:
-        if not args.dry_run:
-            # Lock the parent inode without creating a file in the state tree.
-            fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-            locks.callback(os.close, fd)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            assert_closed(locks, (old, new) if args.rollback else (old,), enrollment)
+        lock_parent(locks, parent)
+        assert_closed(locks, (old, new), enrollment)
 
         if args.rollback:
             plan = json.loads((journal / "plan.json").read_text())
@@ -165,7 +193,10 @@ def main():
         if collisions:
             raise RuntimeError("State root name collisions: " + ", ".join(sorted(collisions)))
         changes = {}
-        for path in sorted(set(candidates(old, args.repository.resolve(), config))):
+        paths = set(candidates(old, args.repository.resolve(), config))
+        if merge:
+            paths.update(config_files(new))
+        for path in sorted(paths):
             original = read(path)
             updated = replace_root(original, old, new)
             if updated != original:
@@ -185,14 +216,11 @@ def main():
         if args.dry_run:
             return
 
-        journal.mkdir(mode=0o700)
-        for index, (original, _) in enumerate(changes.values()):
-            (journal / str(index)).write_bytes(original)
         entries = [str(path) for path in changes]
-        (journal / "plan.json").write_text(json.dumps({
+        save_journal(journal, {
             "merge": merge, "names": names, "rewrites": entries,
             "source_mode": stat.S_IMODE(old.stat().st_mode),
-        }))
+        }, changes)
         try:
             if merge:
                 for name in names:
@@ -202,6 +230,8 @@ def main():
                     (old / name).rename(destination)
                 old.rmdir()
             else:
+                if present(new):
+                    raise RuntimeError(f"State root name collision: {new}")
                 old.rename(new)
             for path, (_, updated) in changes.items():
                 destination = new / path.relative_to(old) if path.is_relative_to(old) else path

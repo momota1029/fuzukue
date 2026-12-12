@@ -102,8 +102,10 @@ Windows では対象のソースを Windows ローカルドライブへ展開し
 
 | ホスト | Toryo 管理ディレクトリ | 署名付きリリース用ターゲット |
 | --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\Fuzukue-SelfUpdate\windows\toryo` | `%LOCALAPPDATA%\Fuzukue-SelfUpdate\release-work\cargo-target` |
-| WSL | `~/.local/state/fuzukue-self-update/toryo` | `~/.local/state/fuzukue-self-update/release-work/cargo-target` |
+| Windows | `%LOCALAPPDATA%\fuzukue\windows\toryo` | `%LOCALAPPDATA%\fuzukue\release-work\cargo-target` |
+| WSL | `~/.local/state/fuzukue/toryo` | `~/.local/state/fuzukue/release-work/cargo-target` |
+
+既存の自己更新環境は[オフライン移行](self-update-reenrollment.md#move-the-existing-windows-and-wsl-state-directories)まで従来の場所を使います。
 
 新規 Windows インストールでルートが `%LOCALAPPDATA%\fuzukue` の場合も、同じ相対パスを使います。
 

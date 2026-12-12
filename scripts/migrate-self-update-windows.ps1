@@ -19,6 +19,21 @@ function Convert-InstallRoot([string]$Value, [string]$OldRoot, [string]$NewRoot)
     }, 'IgnoreCase')
 }
 
+function Convert-EncodedInstallRoot([string]$Value, [string]$OldRoot, [string]$NewRoot) {
+    # Toryo stores Windows PathBufs as UTF-16 arrays, including verbatim local paths.
+    $upper = $OldRoot.ToUpperInvariant()
+    $lower = $OldRoot.ToLowerInvariant()
+    $units = for ($i = 0; $i -lt $OldRoot.Length; $i++) {
+        if ($OldRoot[$i] -eq '\') { '92' }
+        elseif ($upper[$i] -cne $lower[$i]) { '(?:{0}|{1})' -f [int]$upper[$i], [int]$lower[$i] }
+        else { [int]$OldRoot[$i] }
+    }
+    $prefix = $units -join ',\s*'
+    $replacement = ($NewRoot.ToCharArray() | ForEach-Object { [int]$_ }) -join ','
+    $pattern = "(\[\s*(?:92,\s*92,\s*63,\s*92,\s*)?)$prefix(?=\s*(?:\]|,\s*(?:92|47)\b))"
+    [regex]::Replace($Value, $pattern, ('${1}' + $replacement))
+}
+
 function Test-InstallReference([string[]]$Values, [string[]]$Roots) {
     foreach ($path in $Roots) {
         $pattern = (Get-RootPattern $path) + '(?=$|[\\/\s"'';,])'
@@ -31,8 +46,8 @@ function Test-InstallReference([string[]]$Values, [string[]]$Roots) {
 
 function Assert-SelfUpdateClosed([string[]]$Roots) {
     foreach ($process in (Get-CimInstance Win32_Process)) {
-        if ($process.Name -match '^(?:fuzukue(?:-[^.]+)?|toryo(?:-server)?|secretaire)\.exe$' -or
-            ($process.Name -match '^(toryo(?:-server)?|powershell|pwsh|wscript|cscript)\.exe$' -and
+        if ($process.Name -match '^(?:fuzukue(?:-[^.]+)?|toryo(?:-[^.]+)?|secretaire)\.exe$' -or
+            ($process.Name -match '^(powershell|pwsh|wscript|cscript)\.exe$' -and
                 $process.ProcessId -ne $PID -and
                 (Test-InstallReference @($process.ExecutablePath, $process.CommandLine) $Roots))) {
             throw "Close Fuzukue and wait for its workers to stop before migrating (PID $($process.ProcessId))."
@@ -51,6 +66,7 @@ function Assert-SelfUpdateClosed([string[]]$Roots) {
 
 function Convert-MigrationPaths([string]$Value, [string]$OldRoot, [string]$Root) {
     $Value = Convert-InstallRoot $Value $OldRoot $Root
+    $Value = Convert-InstallRoot $Value ('%LOCALAPPDATA%\' + (Split-Path -Leaf $OldRoot)) ('%LOCALAPPDATA%\' + (Split-Path -Leaf $Root))
     if ($oldWslState) {
         $Value = Convert-InstallRoot $Value $oldWslState $newWslState
         $Value = Convert-InstallRoot $Value $oldWslState.Replace('/', '\') $newWslState.Replace('/', '\')
@@ -58,7 +74,7 @@ function Convert-MigrationPaths([string]$Value, [string]$OldRoot, [string]$Root)
     return $Value
 }
 
-function Update-RootFiles([string]$Root, [string]$OldRoot, [string]$Journal, [switch]$DryRun) {
+function Update-RootFiles([string]$Root, [string]$OldRoot, [string]$Journal, [string]$Destination = $Root, [switch]$DryRun) {
     $directories = @($Root)
     while ($directories.Count) {
         $directory = $directories[0]
@@ -66,22 +82,23 @@ function Update-RootFiles([string]$Root, [string]$OldRoot, [string]$Journal, [sw
         foreach ($item in (Get-ChildItem -LiteralPath $directory -Force)) {
             if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($item.PSIsContainer) {
-                if ($item.Name -notin 'work', 'target', '.git', 'versions', 'tmp', 'build-cache', 'root-migration') {
+                if ($item.Name -notin 'work', 'target', '.git', 'versions', 'tmp', 'build-cache', 'release-work', 'update-feed') {
                     $directories += $item.FullName
                 }
                 continue
             }
-            if ($item.Extension -notin '.json', '.toml', '.conf', '.ps1', '.cmd', '.bat' -and
-                $item.Name -ne 'update-feed-source') { continue }
+            if ($item.Extension -notin '.json', '.toml', '.conf', '.ps1', '.cmd', '.bat', '.sh', '.vbs' -and
+                $item.Name -notin 'update-feed-source', 'environment-management', 'workspace-repository' -and
+                ($item.Name -ne 'SKILL.md' -or $directory -notmatch '[\\/]skills[\\/]')) { continue }
             $path = $item.FullName
-            $original = [IO.File]::ReadAllText($path)
-            $destination = if ($DryRun) { $journalDestination } else { $Root }
+            $reader = [IO.StreamReader]::new($path, [Text.UTF8Encoding]::new($false), $true)
+            try {
+                $original = $reader.ReadToEnd()
+                $fileEncoding = $reader.CurrentEncoding
+            } finally { $reader.Dispose() }
             $updated = Convert-MigrationPaths $original $OldRoot $destination
             if ($item.Extension -eq '.json') {
-                # Native Toryo stores Windows paths as UTF-16 code units.
-                $units = (($OldRoot.ToCharArray() | ForEach-Object { [int]$_ }) -join ',\s*')
-                $replacement = (($destination.ToCharArray() | ForEach-Object { [int]$_ }) -join ',')
-                $updated = $updated -replace "(\[\s*)$units(?=\s*(?:\]|,\s*92\b))", ('${1}' + $replacement)
+                $updated = Convert-EncodedInstallRoot $updated $OldRoot $destination
             }
             if ($updated -ceq $original) { continue }
             Write-Host "Rewrite $path"
@@ -90,7 +107,7 @@ function Update-RootFiles([string]$Root, [string]$OldRoot, [string]$Journal, [sw
             $backup = Join-Path (Join-Path $Journal 'files') $relative
             $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $backup))
             if (![IO.File]::Exists($backup)) { [IO.File]::Copy($path, $backup) }
-            Write-SetupFile $path $updated
+            Write-SetupFile $path $updated $fileEncoding
             if ([IO.File]::ReadAllText($path) -cne $updated) { throw "Verification failed for $path." }
         }
     }
@@ -152,7 +169,6 @@ function Get-RootRegistrationPlan([string]$OldRoot, [string[]]$RetiredRoots, [st
 
 function Update-RootRegistrations($Entries, [string]$OldRoot, [string]$Root) {
     $shell = New-Object -ComObject WScript.Shell
-    $newVariableRoot = '%LOCALAPPDATA%\' + (Split-Path -Leaf $Root)
     foreach ($entry in $Entries) {
         switch ($entry.kind) {
             'shortcut' {
@@ -160,7 +176,7 @@ function Update-RootRegistrations($Entries, [string]$OldRoot, [string]$Root) {
                     $link = $shell.CreateShortcut($entry.path)
                     foreach ($property in 'TargetPath', 'Arguments', 'WorkingDirectory', 'IconLocation') {
                         $previousValue = $link.$property
-                        $value = Convert-InstallRoot (Convert-MigrationPaths $previousValue $OldRoot $Root) $oldVariableRoot $newVariableRoot
+                        $value = Convert-MigrationPaths $previousValue $OldRoot $Root
                         if ($value -cne $previousValue) { $link.$property = $value }
                     }
                     $link.Save()
@@ -176,7 +192,7 @@ function Update-RootRegistrations($Entries, [string]$OldRoot, [string]$Root) {
                     foreach ($action in $task.Actions) {
                         foreach ($property in 'Execute', 'Arguments', 'WorkingDirectory') {
                             if (!$action.PSObject.Properties[$property] -or !$action.$property) { continue }
-                            $value = Convert-InstallRoot (Convert-MigrationPaths $action.$property $OldRoot $Root) $oldVariableRoot $newVariableRoot
+                            $value = Convert-MigrationPaths $action.$property $OldRoot $Root
                             if ($value -cne $action.$property) {
                                 $action.$property = $value
                                 $changed = $true
@@ -191,7 +207,6 @@ function Update-RootRegistrations($Entries, [string]$OldRoot, [string]$Root) {
             'run' {
                 if ($entry.relocate) {
                     $value = Convert-MigrationPaths $entry.value $OldRoot $Root
-                    $value = Convert-InstallRoot $value $oldVariableRoot $newVariableRoot
                     $null = New-ItemProperty -LiteralPath $entry.path -Name $entry.name -Value $value -PropertyType $entry.valueKind -Force
                 } elseif ((Get-Item -LiteralPath $entry.path).GetValueNames() -contains $entry.name) {
                     Remove-ItemProperty -LiteralPath $entry.path -Name $entry.name
@@ -216,6 +231,7 @@ function Invoke-SelfUpdateRootMigration([string]$Root, [string]$Programs, [switc
     $planPath = Join-Path $journal 'plan.json'
     $done = Join-Path $journal 'complete'
     if ([IO.File]::Exists($done)) {
+        Assert-SelfUpdateClosed @($old, $Root)
         if ([IO.Directory]::Exists($old) -or ![IO.File]::Exists((Join-Path $Root 'self-update.json'))) {
             throw "The migrated roots no longer match $journal. Review the migration record before continuing."
         }
@@ -260,12 +276,21 @@ function Invoke-SelfUpdateRootMigration([string]$Root, [string]$Programs, [switc
         $old.Replace('\', '/'), $Root.Replace('\', '/'))
     $oldWslState = "/home/$($installedProfile.user)/.local/state/fuzukue-self-update"
     $newWslState = "/home/$($installedProfile.user)/.local/state/fuzukue"
+    if ([IO.File]::Exists($planPath)) {
+        $plan = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json
+        if (!$plan.wsl -or $plan.source -ne $old -or $plan.destination -ne $Root) {
+            throw "Unexpected migration plan at $journal."
+        }
+        $wslMigration = @($plan.wsl)
+    }
     if ($DryRun) {
-        if ([IO.Directory]::Exists($Root)) { Write-Host "Retire $Root to $Root.retired-<timestamp>" }
-        Write-Host "Rename $old -> $Root"
-        $journalDestination = $Root
-        Update-RootFiles $source $old $journal -DryRun
-        foreach ($entry in (Get-RootRegistrationPlan $old $retiredRoots $journal $Programs -DryRun)) {
+        if ($source -eq $old) {
+            if ([IO.Directory]::Exists($Root)) { Write-Host "Retire $Root to $Root.retired-<timestamp>" }
+            Write-Host "Rename $old -> $Root"
+        }
+        Update-RootFiles $source $old $journal -Destination $Root -DryRun
+        $registrations = if ($plan) { $plan.registrations } else { Get-RootRegistrationPlan $old $retiredRoots $journal $Programs -DryRun }
+        foreach ($entry in $registrations) {
             $operation = if ($entry.relocate) { 'Rewrite' } else { 'Retire' }
             Write-Host "$operation $($entry.kind) $($entry.path) $($entry.name)"
         }
@@ -274,13 +299,10 @@ function Invoke-SelfUpdateRootMigration([string]$Root, [string]$Programs, [switc
         Write-Host "Save rollback journal $journal"
         return $true
     }
-    if (![IO.File]::Exists($planPath)) { & wsl.exe @wslMigration check } else { $global:LASTEXITCODE = 0 }
+    & wsl.exe @wslMigration check
     if ($LASTEXITCODE -ne 0) { throw 'WSL migration preflight failed. Close Fuzukue and wait for any self-update jobs to finish.' }
 
-    if ([IO.File]::Exists($planPath)) {
-        $plan = [IO.File]::ReadAllText($planPath) | ConvertFrom-Json
-        if ($plan.wsl) { $wslMigration = @($plan.wsl) }
-    } else {
+    if (!$plan) {
         $null = [IO.Directory]::CreateDirectory($journal)
         $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')
         $plan = @{
@@ -297,6 +319,7 @@ function Invoke-SelfUpdateRootMigration([string]$Root, [string]$Programs, [switc
     if ($LASTEXITCODE -ne 0) { throw "WSL path migration failed. Rerun the installer to resume using $journal." }
     Assert-SelfUpdateClosed @($old, $Root)
     Update-RootRegistrations $plan.registrations $old $Root
+    Assert-SelfUpdateClosed @($old, $Root)
     $remaining = @(Get-RootRegistrationPlan $old @() $journal $Programs -DryRun)
     if ($remaining.Count) { throw "Legacy registrations remain. Inspect $journal and retry or roll back." }
 

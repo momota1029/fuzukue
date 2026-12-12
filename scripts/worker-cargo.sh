@@ -13,8 +13,13 @@ if [[ -z $target ]]; then
         if [[ -n ${TORYO_MANAGEMENT_DIR:-} ]]; then
             candidates+=("$TORYO_MANAGEMENT_DIR")
         elif [[ -n ${XDG_STATE_HOME:-${HOME:-}} ]]; then
-            state=${XDG_STATE_HOME:-$HOME/.local/state}
-            candidates+=("$state/fuzukue-self-update/toryo" "$state/fuzukue-dogfood/toryo")
+            state_parent=${XDG_STATE_HOME:-$HOME/.local/state}
+            source "${BASH_SOURCE[0]%/*}/self-update-state.sh"
+            state=$(resolve_self_update_state "$state_parent")
+            if [[ -s $state/environment-management ]]; then
+                candidates+=("$(<"$state/environment-management")")
+            fi
+            candidates+=("$state/toryo" "$state_parent/fuzukue-dogfood/toryo")
         fi
         for management in "${candidates[@]}"; do
             [[ -d $management ]] || continue

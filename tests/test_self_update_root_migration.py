@@ -38,7 +38,8 @@ class SelfUpdateRootMigrationTest(unittest.TestCase):
                 return subprocess.run(
                     ["bash", SCRIPT, fixture / "repo", fixture / "state",
                      old, new, action, *args],
-                    env={**os.environ, "PATH": f"{fixture}:{os.environ['PATH']}"},
+                    env={**os.environ, "PATH": f"{fixture}:{os.environ['PATH']}",
+                         "XDG_CONFIG_HOME": str(fixture / "config")},
                     text=True, capture_output=True,
                 )
 
@@ -47,9 +48,16 @@ class SelfUpdateRootMigrationTest(unittest.TestCase):
                 blocked = migrate("check")
                 self.assertNotEqual(blocked.returncode, 0)
                 self.assertIn("Close Fuzukue", blocked.stderr)
+                self.assertNotEqual(migrate("dry-run").returncode, 0)
             checked = migrate("check")
             self.assertEqual(checked.returncode, 0, checked.stderr)
             self.assertEqual(config.read_text(), original)
+            preview = migrate("dry-run")
+            self.assertEqual(preview.returncode, 0, preview.stderr)
+            self.assertIn(f"Rewrite {config}", preview.stdout)
+            self.assertIn(f"Rewrite {source}", preview.stdout)
+            self.assertEqual(config.read_text(), original)
+            self.assertEqual(source.read_text(), old + "/update-feed\n")
 
             for _ in range(2):
                 result = migrate("apply", stamp)

@@ -1,6 +1,6 @@
 param(
     [string]$Bootstrap = (Join-Path $PSScriptRoot 'toryo.exe'),
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Fuzukue'),
+    [string]$Root = (Join-Path $env:LOCALAPPDATA 'fuzukue'),
     [string]$StartupDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup),
     [string]$ProgramsDirectory = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs),
     [switch]$AutoStart,

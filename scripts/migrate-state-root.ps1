@@ -11,9 +11,9 @@ $root = Join-Path $env:LOCALAPPDATA 'fuzukue'
 $old = Get-SelfUpdateSourceRoot $root
 $journal = "$root.root-migration"
 
-function Write-SetupFile([string]$Path, [string]$Content) {
+function Write-SetupFile([string]$Path, [string]$Content, [Text.Encoding]$Encoding = [Text.UTF8Encoding]::new($false)) {
     $temporary = "$Path.migration-pending"
-    [IO.File]::WriteAllText($temporary, $Content, [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($temporary, $Content, $Encoding)
     if ([IO.File]::Exists($Path)) {
         [IO.File]::Replace($temporary, $Path, [NullString]::Value)
     } else {
@@ -38,6 +38,12 @@ try {
     $plan = [IO.File]::ReadAllText((Join-Path $journal 'plan.json')) | ConvertFrom-Json
     if (!$plan.wsl -or $plan.source -ne $old -or $plan.destination -ne $root) {
         throw "Unexpected migration plan at $journal."
+    }
+    $sourceExists = [IO.Directory]::Exists($old)
+    $destinationExists = [IO.Directory]::Exists($root)
+    $retiredExists = [IO.Directory]::Exists($plan.retired)
+    if ((!$sourceExists -and !$destinationExists) -or ($sourceExists -and $destinationExists -and $retiredExists)) {
+        throw "The migration directories no longer match $journal. Resolve the collision before rolling back."
     }
     $wsl = @($plan.wsl)
     & wsl.exe @wsl rollback $plan.stamp
@@ -75,7 +81,10 @@ try {
             [IO.File]::Copy($backup.FullName, (Join-Path $old $backup.FullName.Substring($files.Length + 1)), $true)
         }
     }
-    if ([IO.Directory]::Exists($plan.retired)) { [IO.Directory]::Move($plan.retired, $root) }
+    if ($retiredExists) { [IO.Directory]::Move($plan.retired, $root) }
+    if (![IO.File]::Exists((Join-Path $old 'self-update.json'))) {
+        throw "Rollback verification failed. Inspect $journal."
+    }
     Remove-Item -LiteralPath $journal -Recurse
     Write-Host "Restored $old"
 } finally {
