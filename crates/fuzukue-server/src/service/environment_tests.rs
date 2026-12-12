@@ -38,6 +38,10 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     let project = root.join("arbitrary folder");
     fs::create_dir(&project)?;
     fs::write(project.join("source.txt"), "original")?;
+    let paper = project.join("paper.tex");
+    let original_tex = "\\begin{document}\n\\[a^2 + b^2 = c^2\\]\n\\end{document}\n";
+    let edited_tex = original_tex.replace("a^2 + b^2 = c^2", "x^2 + y^2 = z^2");
+    fs::write(&paper, original_tex)?;
 
     #[cfg(unix)]
     let core = {
@@ -101,6 +105,32 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         "working_directory":absolute(&project), "query":"original",
     })).await?;
     assert!(search["text"].as_str().is_some_and(|text| text.contains("source.txt:1:original")));
+
+    let entry = entries.iter().find(|entry| entry.name == "paper.tex").context("Missing TeX file")?;
+    let document_id = entry.document_id.clone().context("Missing TeX document ID")?;
+    assert!(fuzukue_server_protocol::is_environment_path(&entry.relative_path));
+    let single_file = server.document_request(Request::ListEnvironmentFiles {
+        toryo_id: "fixture-os".into(), path: entry.relative_path.clone(),
+    }).await;
+    assert!(matches!(single_file, Response::FileEntries { entries, .. }
+        if entries.as_slice() == std::slice::from_ref(entry)));
+    let Response::DocumentRead { snapshot, .. } = server.document_request(Request::ReadDocument {
+        document_id: document_id.clone(),
+    }).await else { anyhow::bail!("Could not read the environment TeX document"); };
+    assert_eq!(snapshot.text, original_tex);
+    let write = Request::WriteDocument {
+        document_id: document_id.clone(), operation_id: "save-tex".into(),
+        expected_revision: snapshot.revision, text: edited_tex.clone(),
+    };
+    let receipt = server.document_request(write.clone()).await;
+    let edited_revision = DocumentSnapshot::new(edited_tex.clone()).revision;
+    assert!(matches!(&receipt, Response::DocumentWrite {
+        document_id: id, operation_id, outcome: DocumentWriteOutcome::Saved { revision, concurrent_save: None },
+    } if id == &document_id && operation_id == "save-tex" && revision == &edited_revision), "{receipt:?}");
+    assert_eq!(fs::read_to_string(&paper)?, edited_tex);
+    assert!(matches!(server.document_request(write).await, Response::DocumentWrite {
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+    } if current_revision == edited_revision));
 
     // Opt-in probe of the checkout specified by the operator. It only reads Cargo.toml.
     if let Some(path) = std::env::var_os("FUZUKUE_TEST_ENVIRONMENT_DIRECTORY") {

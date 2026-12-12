@@ -1078,20 +1078,6 @@ impl Render for Viewer {
                         .ok();
                 });
             })
-            .when(self.is_tex() && self.workspace.is_some(), |root| {
-                root.on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    let key = &event.keystroke;
-                    if key.key.eq_ignore_ascii_case("s")
-                        && (key.modifiers.control || key.modifiers.platform)
-                        && key.modifiers.number_of_modifiers() == 1
-                        && this.source_is_dirty(cx)
-                    {
-                        this.save_source(window, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
-                }))
-            })
             .flex()
             .flex_col()
             .size_full()

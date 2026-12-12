@@ -120,6 +120,20 @@ impl Client {
                         this.toggle_sidebar(window, cx);
                         return true;
                     }
+                    if key.key.eq_ignore_ascii_case("s")
+                        && (mods.control || mods.platform)
+                        && mods.number_of_modifiers() == 1
+                        && this.close_request.is_none()
+                        && !this.files_panes.main_active
+                    {
+                        if let Some(Ok(viewer)) = this.active_document() {
+                            if viewer.update(cx, |viewer, cx| viewer.save_focused_tex_source(window, cx)) {
+                                this.record_active_tab_use(cx);
+                                window.prevent_default();
+                                return true;
+                            }
+                        }
+                    }
                     if command && !mods.shift && this.close_request.is_none() {
                         match key.key.as_str() {
                             "k" => {

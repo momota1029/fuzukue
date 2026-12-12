@@ -212,7 +212,12 @@ impl Viewer {
             } else {
                 remote.latest = None;
                 remote.revision = Some(snapshot.revision);
-                let fragment = remote.fragment.take();
+                // Reader anchors are consumed by the jump. Line references keep selecting
+                // the same excerpt when the original is rendered or refreshed.
+                let path = &remote.file.locator.relative_path;
+                let fragment = remote.fragment.take_if(|fragment| {
+                    fuzukue_view::parse_file_ref(&format!("{path}#{fragment}")).1.is_none()
+                });
                 self.replace_source(snapshot.text, window, cx);
                 if self.document.reader().is_some() {
                     if let Some(fragment) = fragment.filter(|fragment| !fragment.is_empty()) {

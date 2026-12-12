@@ -338,7 +338,22 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(super) fn save_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_focused_tex_source(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_tex()
+            || !self.edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
+            || !self.source_is_dirty(cx)
+        {
+            return false;
+        }
+        self.save_source(window, cx);
+        true
+    }
+
+    fn save_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving() || window.has_marked_text(cx) {
             return;
         }

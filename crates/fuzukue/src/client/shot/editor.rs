@@ -383,6 +383,10 @@ impl Runner {
         let edited = "\\[\nx^2 + y^2 = z^2\n\\]";
         let saved = PAPER.replace(&before, edited);
         self.paste_editor(cx, edited)?;
+        self.wait_editor(cx, "the edited TeX draft", |viewer, cx| {
+            viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved
+        })
+        .await?;
         ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER, "TeX draft reached disk before save");
         self.key(cx, "ctrl-s")?;
         self.wait_editor(cx, "TeX save receipt", |viewer, cx| {
