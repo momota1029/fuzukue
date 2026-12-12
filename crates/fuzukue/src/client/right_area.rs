@@ -108,6 +108,7 @@ impl Client {
         let context = self.open_work["context_used_percent"].as_u64().map(|percent| {
             args.set("percent", percent.to_string());
             div().id("chat-status-context").min_w_0().flex_shrink(1.).px(px(6.)).truncate()
+                .when(percent > 80, |d| d.text_color(cx.theme().warning))
                 .child(self.locale.format("fuzukue-client-status-context", &args))
         });
         h_flex()
