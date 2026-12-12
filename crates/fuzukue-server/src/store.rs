@@ -11,6 +11,7 @@ use fuzukue_server_protocol::{
 
 mod attachments;
 mod history_pages;
+mod github;
 pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
@@ -306,6 +307,7 @@ impl Store {
             history_pages::migrate(&tx)?;
         }
         if version < SCHEMA_VERSION {
+            github::migrate(&tx)?;
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_conversations') WHERE name = 'resumable')",
                 [],
@@ -826,21 +828,7 @@ impl Store {
             if title(tx, thread)?.is_none() {
                 return Ok(ExternalEventAdmission::Missing);
             }
-            tx.execute(
-                "INSERT INTO external_events (thread_id, event_key, text) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(thread_id, event_key) DO NOTHING",
-                params![thread, key, text],
-            )?;
-            let same_text = tx.query_row(
-                "SELECT text = ?3 FROM external_events WHERE thread_id = ?1 AND event_key = ?2",
-                params![thread, key, text],
-                |row| row.get::<_, bool>(0),
-            )?;
-            Ok(if same_text {
-                ExternalEventAdmission::Accepted
-            } else {
-                ExternalEventAdmission::Conflict
-            })
+            enqueue_external_event(tx, thread, key, text)
         })
     }
 
@@ -849,14 +837,14 @@ impl Store {
             let mut admitted = false;
             loop {
                 let next = tx.query_row(
-                    "SELECT id, thread_id, text, worker FROM external_events AS event
+                    "SELECT id, thread_id, text, worker, event_key FROM external_events AS event
                      WHERE delivered = 0 AND NOT EXISTS (
                          SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0
                      ) ORDER BY id LIMIT 1",
                     [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?, row.get::<_, String>(4)?)),
                 ).optional()?;
-                let Some((id, thread, text, worker)) = next else {
+                let Some((id, thread, text, worker, key)) = next else {
                     return Ok(admitted);
                 };
                 if worker {
@@ -864,9 +852,12 @@ impl Store {
                     let cursor = append(tx, &thread, &body)?;
                     record_turn(tx, &thread, cursor, &format!("worker:{id}"), &text)?;
                 } else {
-                    let request: String = tx.query_row(
-                        "SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0),
-                    )?;
+                    let request = if key.starts_with(crate::github::COMMENT_EVENT_KEY) {
+                        tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [&thread])?;
+                        format!("{}{id}", fuzukue_server_protocol::GITHUB_COMMENT_REQUEST_PREFIX)
+                    } else {
+                        tx.query_row("SELECT 'external:' || lower(hex(randomblob(16)))", [], |row| row.get(0))?
+                    };
                     anyhow::ensure!(
                         matches!(admit(tx, &thread, &request, &text)?, Admission::New(_)),
                         "Could not admit external event"
@@ -1148,6 +1139,19 @@ fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
 
 fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
     admit_message(tx, id, request, text, &[])
+}
+
+fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &str) -> Result<ExternalEventAdmission> {
+    tx.execute(
+        "INSERT INTO external_events (thread_id, event_key, text) VALUES (?1, ?2, ?3)
+         ON CONFLICT(thread_id, event_key) DO NOTHING",
+        params![thread, key, text],
+    )?;
+    let same_text = tx.query_row(
+        "SELECT text = ?3 FROM external_events WHERE thread_id = ?1 AND event_key = ?2",
+        params![thread, key, text], |row| row.get::<_, bool>(0),
+    )?;
+    Ok(if same_text { ExternalEventAdmission::Accepted } else { ExternalEventAdmission::Conflict })
 }
 
 fn admit_message(

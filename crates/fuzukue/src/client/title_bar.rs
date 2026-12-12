@@ -14,7 +14,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Anchor, App, Bounds, Context, Decorations, Entity, MouseButton, MouseDownEvent, Pixels, Role, ScrollHandle, WeakEntity, Window, WindowControlArea,
+    px, App, Bounds, Context, Decorations, Entity, MouseButton, MouseDownEvent, Pixels, Role, ScrollHandle, WeakEntity, Window, WindowControlArea,
 };
 
 use super::{
@@ -157,7 +157,7 @@ impl Client {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
                 .children(self.rate_limit_indicator(window, cx))
-                .child(self.github_account())
+                .child(self.github_account(cx))
                 .child(title_icon(
                     "title-settings",
                     self.locale.text("fuzukue-client-global-settings"),
@@ -313,27 +313,6 @@ impl Client {
                 let popup = cx.weak_entity();
                 view.update(cx, |this, cx| this.title_add_menu(&popup, cx).into_any_element())
                     .unwrap_or_else(|_| div().into_any_element())
-            })
-    }
-
-    fn github_account(&self) -> Popover {
-        let locale = self.locale;
-        Popover::new("title-github-account")
-            .anchor(Anchor::TopRight)
-            .trigger(title_icon(
-                "title-github",
-                locale.text("fuzukue-client-github-account"),
-                Icon::default().path("icons/github.svg"),
-            ).rounded_full())
-            .content(move |_, _, cx| {
-                v_flex().id("github-account-menu").w(px(240.)).gap_2()
-                    .child(div().text_sm().font_semibold().child(locale.text("fuzukue-client-github-account")))
-                    .child(touch_button("github-profile-settings").ghost()
-                        .label(locale.text("fuzukue-client-github-profile-settings"))
-                        .on_click(cx.listener(|menu, _, window, cx| {
-                            menu.dismiss(window, cx);
-                            cx.open_url("https://github.com/settings/profile");
-                        })))
             })
     }
 

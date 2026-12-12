@@ -1,3 +1,5 @@
+mod fixture_github;
+
 use fuzukue_server::service::FixtureEditorTabs;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -77,6 +79,9 @@ fn fixture_role_models(s: &State, thread: Option<&str>, discover: bool) -> R {
 }
 
 fn handle(s: &mut State, q: Q) -> R {
+    if let Some(response) = fixture_github::handle(&q) {
+        return response;
+    }
     match q {
         Q::GetRateLimits => R::RateLimits { providers: s.rate_limits.clone() },
         Q::GetChatDefaults => R::ChatDefaults { settings: s.chat_defaults },

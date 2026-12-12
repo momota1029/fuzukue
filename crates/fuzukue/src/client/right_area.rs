@@ -214,6 +214,7 @@ impl Client {
     pub(super) fn select_right_area(&mut self, area: Option<RightArea>, cx: &mut Context<Self>) {
         self.right_pane.finish();
         self.right_area = area;
+        self.watch_github_inbox(cx);
         self.load_history_for_right_area(cx);
         match area {
             Some(RightArea::References) => {

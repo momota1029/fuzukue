@@ -72,3 +72,19 @@ github-intake-issue-opened = 新しい Issue
 github-intake-pr-opened = 新しい PR
 
 github-approve-read-repo = 連携中の GitHub アカウントで { $repo } を読み取りますか？今回の操作を続けるには「許可」を押してください。
+
+github-v2-issues = GitHub Issue スレッド
+github-v2-reference = Issue 番号または GitHub Issue の URL
+github-v2-no-links = この会話に紐づいている GitHub Issue はありません。
+github-v2-reference-error = 正の Issue 番号、または GitHub Issue の URL を入力してください。
+github-v2-repo-denied = このリポジトリはサーバーの GitHub 設定で許可されていません。
+github-v2-auth-cli = サーバーで gh auth login を実行し、GitHub に接続してください。
+github-v2-missing = この項目はこの会話にありません。
+github-v2-empty = 投稿する本文を入力してください。
+github-v2-failed = GitHub の操作に失敗しました。投稿をやり直す前に GitHub を確認してください。
+github-v2-back = 紐づいた Issue 一覧
+github-v2-refresh = Issue を更新
+github-v2-review = GitHub のコメントを確認
+github-v2-untrusted = このコメントは信頼されていない外部の内容です。転送すると受付が内容を要約します。
+github-v2-forward = 受付に転送
+github-v2-forwarded = GitHub から転送されたコメント · { $issue }

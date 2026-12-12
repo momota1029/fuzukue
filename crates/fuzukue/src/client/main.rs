@@ -32,6 +32,7 @@ mod document_content;
 mod document_paths;
 mod document_rename;
 mod files_tab;
+mod github;
 mod memo;
 mod replay;
 mod rich_document;
@@ -153,6 +154,7 @@ struct Client {
     _rate_limit_watch: Task<()>,
     rate_limit_reset: Option<Task<()>>,
     rate_limits: Vec<fuzukue_server_protocol::rate_limits::RateLimits>,
+    github: github::GitHubUi,
     main_menu_open: bool,
     main_menu_group: Option<title_bar::MenuGroup>,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
@@ -220,6 +222,7 @@ impl Client {
             _rate_limit_watch: rate_limits::watch(address, cx),
             rate_limit_reset: None,
             rate_limits: Vec::new(),
+            github: Default::default(),
             main_menu_open: false,
             main_menu_group: None,
             reference_folders: Vec::new(),
@@ -270,6 +273,7 @@ impl Client {
             opened_attachments: Vec::new(),
         };
         client.start_draft_session(document, window, cx);
+        client.refresh_github_account(cx);
         client
     }
 

@@ -2,6 +2,7 @@ mod chat_diagrams;
 mod document_rename;
 mod editor;
 mod files;
+mod github;
 mod history_profile;
 mod restart;
 mod tabs;
@@ -544,6 +545,7 @@ impl Runner {
         self.verify_references(address, cx).await?;
         self.click_view_item(cx, "inbox")?;
         self.capture(cx, "fuzukue-client-inbox.png")?;
+        self.verify_github(cx).await?;
         self.update(cx, |view, _, cx| {
             view.document_error = Some("Fixture notice".into());
             cx.notify();

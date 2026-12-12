@@ -1,6 +1,7 @@
 mod attachments;
 mod bridge;
 mod desk;
+mod github;
 mod jobs;
 mod model_roles;
 pub mod service;

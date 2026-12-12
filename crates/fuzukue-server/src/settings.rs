@@ -26,6 +26,8 @@ pub struct Settings {
     #[serde(default)]
     pub desk: DeskSettings,
     #[serde(default)]
+    pub(crate) github: crate::github::Settings,
+    #[serde(default)]
     toryo: ToryoRoutes,
     default_workspace: Option<String>,
     #[serde(skip)]
@@ -215,6 +217,7 @@ impl Settings {
             &fs::read_to_string(&path).with_context(|| format!("Read {}", path.display()))?,
         )
         .context("Invalid fuzukue-server configuration")?;
+        settings.github.validate()?;
         ensure!(
             TORYO_SLOTS_PER_WORKSPACE_RANGE.contains(&settings.toryo_slots_per_workspace),
             "toryo_slots_per_workspace must be between 1 and 8"

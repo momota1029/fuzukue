@@ -316,6 +316,17 @@ impl Server {
         }
         let server = Arc::clone(&self);
         connections.spawn(async move {
+            let mut clock = interval(Duration::from_secs(120));
+            clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                clock.tick().await;
+                if let Err(error) = crate::github::poll(&server).await {
+                    eprintln!("fuzukue-server GitHub inbox: {error:#}");
+                }
+            }
+        });
+        let server = Arc::clone(&self);
+        connections.spawn(async move {
             let mut retention = interval(Duration::from_secs(60));
             retention.set_missed_tick_behavior(MissedTickBehavior::Skip);
             loop {
@@ -852,6 +863,15 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(request @ (Request::GitHubStatus | Request::CreateGitHubReport { .. }
+                    | Request::ListGitHubIssues { .. } | Request::LinkGitHubIssue { .. } | Request::UnlinkGitHubIssue { .. }
+                    | Request::GetGitHubIssue { .. } | Request::ReplyToGitHubIssue { .. }
+                    | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. })) => {
+                    let response = crate::github::request(self, request).await.unwrap_or_else(|_| {
+                        error("github_error", "The GitHub operation failed")
+                    });
+                    send(&mut output, response).await?;
+                }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
@@ -1210,7 +1230,8 @@ impl Server {
                 action_response(thread_id, action)
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
-                if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty() {
+                if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty()
+                    || idempotency_key.starts_with(crate::github::COMMENT_EVENT_KEY) {
                     return Ok(error("invalid_request", "An idempotency key and event text are required"));
                 }
                 match self.store.enqueue_external_event(&thread_id, &idempotency_key, &text)? {
@@ -1283,6 +1304,11 @@ impl Server {
             | Request::AppendAttachment { .. } | Request::FinishAttachment
             | Request::ReadAttachment { .. } | Request::RemoveAttachment { .. } => {
                 unreachable!("handled by client")
+            }
+            Request::GitHubStatus | Request::CreateGitHubReport { .. } | Request::ListGitHubIssues { .. }
+            | Request::LinkGitHubIssue { .. } | Request::UnlinkGitHubIssue { .. } | Request::GetGitHubIssue { .. }
+            | Request::ReplyToGitHubIssue { .. } | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. } => {
+                unreachable!("handled by the GitHub request handler")
             }
         };
         if matches!(

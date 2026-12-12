@@ -15,6 +15,8 @@
 フォルダーにある UTF-8 テキストをプレビューします。メインペインを
 `files-main.png` に、両方のペインを開いた状態を `files-right.png` に保存します。
 
+同じコマンドは、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。
+
 論文の閲覧レイアウトは `bash scripts/shot.sh --rich-document-reader <出力先>` で確認できます。架空の文書を使い、目次からの移動、折りたたみと参照位置の復元、狭幅の目次、ファイルが書き換わらないことを検証します。日本語の操作文言は `FUZUKUE_HARNESS_LANG=ja` で表示できます。
 
 複数の閲覧文書の初期表示は `bash scripts/shot.sh --rich-document-reader-corpus <文書ディレクトリ> <出力先>` で確認できます。ディレクトリ直下の Markdown を通常のリーダーで開き、1440 × 900 と 420 × 900 の PNG を文書ごとに保存します。画像は文書からの相対パスで参照します。

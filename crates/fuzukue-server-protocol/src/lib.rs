@@ -14,6 +14,8 @@ pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocum
 mod document_merge;
 pub use document_edit::*;
 pub use document_merge::preview_document_edit;
+mod github;
+pub use github::*;
 
 /// Maximum raw bytes in one attachment transfer frame.
 pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
@@ -335,6 +337,15 @@ pub struct RunningWorkUnavailable {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     GetRateLimits,
+    GitHubStatus,
+    CreateGitHubReport { account_id: u64, repo: String, title: String, body: String },
+    ListGitHubIssues { thread_id: String },
+    LinkGitHubIssue { thread_id: String, reference: String },
+    UnlinkGitHubIssue { thread_id: String, link: GitHubIssueLink },
+    GetGitHubIssue { thread_id: String, link: GitHubIssueLink },
+    ReplyToGitHubIssue { thread_id: String, link: GitHubIssueLink, account_id: u64, body: String },
+    ListGitHubInbox { thread_id: String },
+    ForwardGitHubComment { thread_id: String, comment_id: u64 },
     RetryIntegration { thread_id: String, job_id: String, stopped_at: u64 },
     RunningWorkChallenge,
     RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
@@ -911,6 +922,12 @@ pub enum EventBody {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     RateLimits { providers: Vec<rate_limits::RateLimits> },
+    GitHubStatus { account: Option<GitHubAccount>, report_repo: String },
+    GitHubReportCreated { issue: GitHubIssueLink },
+    GitHubReplyPosted { comment: GitHubComment },
+    GitHubIssues { links: Vec<GitHubIssueLink> },
+    GitHubIssue { issue: GitHubIssue, comments: Vec<GitHubComment>, account: GitHubAccount },
+    GitHubInbox { items: Vec<GitHubInboxItem> },
     RunningWorkChallenge { nonce: [u8; 32] },
     RunningWorkStatus { report: RunningWorkReport },
     ConversationAlertsReady,

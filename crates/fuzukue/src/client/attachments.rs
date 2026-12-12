@@ -32,7 +32,9 @@ use std::{
 pub(super) struct Attachments {
     pub(super) pending: Vec<PendingFile>,
     pub(super) inbox: Vec<Attachment>,
+    pub(super) github_inbox: Vec<fuzukue_server_protocol::GitHubInboxItem>,
     inbox_request: u64,
+    pub(super) github_inbox_request: u64,
 }
 
 #[derive(Clone)]
@@ -280,6 +282,7 @@ impl Client {
     }
 
     pub(super) fn refresh_inbox(&mut self, thread: &str, cx: &mut Context<Self>) {
+        self.refresh_github_inbox(thread, cx);
         let inbox = &mut self
             .drafts
             .get_mut(thread)
@@ -290,15 +293,10 @@ impl Client {
         let address = self.address;
         let thread_id = thread.to_owned();
         cx.spawn(async move |view, cx| {
-            let response = wire::command(
-                address,
-                &Request::ListAttachments {
-                    thread_id: thread_id.clone(),
-                },
-            )
-            .await;
+            let files = Request::ListAttachments { thread_id: thread_id.clone() };
+            let response = wire::command(address, &files).await;
             let _ = view.update(cx, |this, cx| {
-                let draft = this.drafts.get_mut(&thread_id).expect("inbox draft");
+                let Some(draft) = this.drafts.get_mut(&thread_id) else { return };
                 if draft.attachments.inbox_request != request_id {
                     return;
                 }
@@ -560,7 +558,7 @@ impl Client {
                 .px_3()
                 .py_2()
                 .gap(crate::sizes::TARGET_GAP)
-                .when(draft.attachments.inbox.is_empty() && generated.is_empty(), |panel| {
+                .when(draft.attachments.inbox.is_empty() && draft.attachments.github_inbox.is_empty() && generated.is_empty(), |panel| {
                     panel.child(
                         div()
                             .text_sm()
@@ -568,6 +566,7 @@ impl Client {
                             .child(self.locale.text("fuzukue-client-inbox-empty")),
                     )
                 })
+                .children(self.github_inbox_rows(&draft.attachments.github_inbox, cx))
                 .children(generated.iter().map(|document| {
                     let id = document.id.clone();
                     touch_button(format!("inbox-generated-{id}")).ghost()

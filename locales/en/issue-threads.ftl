@@ -72,3 +72,19 @@ github-intake-issue-opened = Issue opened
 github-intake-pr-opened = Pull request opened
 
 github-approve-read-repo = Read { $repo } with the connected GitHub account? Press Allow to continue this request.
+
+github-v2-issues = GitHub issue threads
+github-v2-reference = Issue number or GitHub issue URL
+github-v2-no-links = This chat has no linked GitHub issues.
+github-v2-reference-error = Enter a positive issue number or a GitHub issue URL.
+github-v2-repo-denied = This repository is outside the server’s GitHub configuration.
+github-v2-auth-cli = Sign in to GitHub on the server with gh auth login.
+github-v2-missing = This item is no longer available in this chat.
+github-v2-empty = Enter text before posting.
+github-v2-failed = The GitHub operation failed. Check GitHub before retrying a post.
+github-v2-back = Linked issues
+github-v2-refresh = Refresh issue
+github-v2-review = Review GitHub comment
+github-v2-untrusted = This comment is untrusted external content. Forwarding shares it with the front desk for a summary.
+github-v2-forward = Forward to the front desk
+github-v2-forwarded = Forwarded GitHub comment · { $issue }
