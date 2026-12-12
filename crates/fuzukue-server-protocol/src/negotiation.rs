@@ -10,6 +10,7 @@ pub const MANAGED_UPDATE: &str = "managed_update";
 pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_RETRY: &str = "integration_retry";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
+pub const CONFLICT_RESOLUTION: &str = "conflict_resolution";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";

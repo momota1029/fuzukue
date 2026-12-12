@@ -94,6 +94,38 @@ fn staged_root(root: &Path) -> PathBuf {
 }
 
 impl ToryoCore {
+    pub(crate) fn stage_generated_attachment(
+        &self,
+        id: &str,
+        name: &str,
+        mut command: std::process::Command,
+    ) -> Result<AgentAttachment, Error> {
+        if !valid_id(id) {
+            return Err(Error::InvalidInput);
+        }
+        let dir = staged_root(&self.inner.store.root);
+        fs::create_dir_all(&dir)?;
+        let file = tempfile::NamedTempFile::new_in(&dir)?;
+        command.stdout(file.reopen()?).stderr(std::process::Stdio::null());
+        if !command.status()?.success() {
+            return Err(Error::Unavailable);
+        }
+        let size = file.as_file().metadata()?.len();
+        if size > MAX_SIZE {
+            return Err(Error::InvalidInput);
+        }
+        file.as_file().sync_all()?;
+        let _runtime = self.inner.lock()?;
+        prune_staging(&dir, self.inner.retention.requests);
+        file.persist(dir.join(id)).map_err(|error| error.error)?;
+        Ok(AgentAttachment {
+            id: id.into(),
+            name: name.into(),
+            media_type: "text/plain".into(),
+            size,
+        })
+    }
+
     /// Accept a bounded, replayable chunk over the authenticated local agent route.
     pub(crate) fn stage_agent_attachment(
         &self,

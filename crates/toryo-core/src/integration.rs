@@ -51,6 +51,16 @@ pub struct IntegrationReport {
     pub events: Vec<IntegrationEvent>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ConflictResolution {
+    pub version: Version,
+    pub config: IntegrationConfig,
+    pub bundle: ResultBundle,
+    pub target: String,
+    pub history: String,
+    pub patch: AgentAttachment,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Integration {
     pub(crate) workspace: WorkspaceId,
@@ -141,6 +151,98 @@ impl ToryoCore {
         after: u64,
     ) -> Result<IntegrationReport, Error> {
         self.integration_receipt(actor, job, None, after)
+    }
+
+    pub(crate) fn prepare_conflict_resolution(
+        &self,
+        actor: &ActorId,
+        job: &JobId,
+        attachment_id: &str,
+    ) -> Result<ConflictResolution, Error> {
+        let (item, ws) = {
+            let rt = self.inner.lock()?;
+            let entry = rt.state.job(actor, job)?;
+            let ws = rt.state.workspace(actor, &entry.job.ws)?.clone();
+            let item = rt.state.integrations.values()
+                .find(|item| item.job == *job && item.report.state == IntegrationState::Conflict)
+                .cloned().ok_or(Error::NotFound)?;
+            (item, ws)
+        };
+        let root = &ws.workspace.root;
+        git::verify(root, &ws.identity)?;
+        let bundle = item.report.bundle.ok_or(Error::NotFound)?;
+        if tip(root, &bundle.git.reference)? != bundle.git.commit {
+            return Err(Error::StaleVersion);
+        }
+        let target = integration_target(&item.config);
+        let head = tip(root, &target)?;
+        let range = format!("{}..{}", bundle.base.0, head.0);
+        let log = checked(git::read_command(root).args([
+            "log", "--format=%H %s", "--max-count=257", &range, "--",
+        ]))?;
+        let history = String::from_utf8_lossy(&log.stdout);
+        let mut end = history.split_inclusive('\n').take(256).map(str::len).sum::<usize>();
+        if end > 64 * 1024 {
+            end = history[..history.floor_char_boundary(64 * 1024)].rfind('\n').map_or(0, |i| i + 1);
+        }
+        let mut history = if end < history.len() {
+            format!("{}[Remaining commits omitted from the instruction.]\n", &history[..end])
+        } else {
+            history.into_owned()
+        };
+        if history.is_empty() {
+            history.push_str("(none)");
+        }
+        let version = self.observe_commit(actor, &item.workspace, &head)?;
+        let mut diff = git::read_command(root);
+        diff.args(["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv",
+            "--no-color", "--src-prefix=a/", "--dst-prefix=b/", &bundle.base.0, &bundle.git.commit.0, "--"]);
+        let patch = self.stage_generated_attachment(attachment_id, "original-result.patch", diff)?;
+        Ok(ConflictResolution { version, config: item.config, bundle, target, history, patch })
+    }
+
+    pub(crate) fn reconcile_conflict_resolution(
+        &self,
+        actor: &ActorId,
+        original: &JobId,
+        resolution: &JobId,
+        after: u64,
+    ) -> Result<IntegrationReport, Error> {
+        {
+            let rt = self.inner.lock()?;
+            let original_job = rt.state.job(actor, original)?;
+            let resolution_job = rt.state.job(actor, resolution)?;
+            if original == resolution || original_job.job.ws != resolution_job.job.ws {
+                return Err(Error::InvalidInput);
+            }
+            let ws = rt.state.workspace(actor, &original_job.job.ws)?;
+            let item = |job: &JobId| rt.state.integrations.values()
+                .find(|item| item.job == *job).ok_or(Error::NotFound);
+            let original_item = item(original)?;
+            let resolved = item(resolution)?;
+            if original_item.report.state != IntegrationState::Promoted {
+                if original_item.report.state == IntegrationState::Pending {
+                    return Err(Error::Pending);
+                }
+                if original_item.config != resolved.config
+                    || resolved.report.state != IntegrationState::Promoted
+                    || !original_item.report.events.iter().any(|event| event.outcome.as_deref() == Some("conflict"))
+                {
+                    return Err(Error::InvalidInput);
+                }
+                let commit = &resolved.trial.as_ref().ok_or(Error::NotFound)?.candidate;
+                let root = &ws.workspace.root;
+                git::verify(root, &ws.identity)?;
+                let head = tip(root, &integration_target(&original_item.config))?;
+                let bundle = original_item.report.bundle.as_ref().ok_or(Error::NotFound)?;
+                if !is_ancestor(root, commit, &head)? || is_ancestor(root, commit, &bundle.base)? {
+                    return Err(Error::StaleVersion);
+                }
+                let marker = format!("refs/toryo/manual-integrations/{}", original.0);
+                checked(git::command(root).args(["update-ref", "--no-deref", &marker, &commit.0]))?;
+            }
+        }
+        self.integration_status(actor, original, after)
     }
 
     fn integration_receipt(
@@ -307,8 +409,7 @@ impl ToryoCore {
         if git::verify(root, &ws.identity).is_err() {
             return Ok(());
         }
-        let target = item.config.checkout_branch.as_ref()
-            .map_or_else(|| MAIN.to_owned(), |branch| format!("refs/heads/{branch}"));
+        let target = integration_target(&item.config);
         let Ok(head) = tip(root, &target) else {
             return Ok(());
         };
@@ -737,6 +838,11 @@ impl ToryoCore {
         let _runtime = self.inner.lock()?;
         cleanup(ws, directory, item)
     }
+}
+
+fn integration_target(config: &IntegrationConfig) -> String {
+    config.checkout_branch.as_ref()
+        .map_or_else(|| MAIN.to_owned(), |branch| format!("refs/heads/{branch}"))
 }
 
 fn valid_config(root: &Path, config: &IntegrationConfig) -> bool {

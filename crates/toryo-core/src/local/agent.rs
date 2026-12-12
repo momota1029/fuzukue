@@ -26,6 +26,8 @@ pub enum AgentCall {
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
     IntegrationStatus { job: JobId, after: u64 },
+    PrepareConflictResolution { job: JobId, attachment_id: String },
+    ReconcileConflictResolution { original: JobId, resolution: JobId, after: u64 },
     RetryIntegration { job: JobId, stopped_at: u64, after: u64 },
     Integration { job: JobId, config: crate::IntegrationConfig, #[serde(default)] after: u64 },
     GitHistory { workspace: crate::WorkspaceId, skip: usize, head: Option<String> },
@@ -177,6 +179,14 @@ pub(super) async fn serve(
             .call(move |core, actor| core.agent_git_result(actor, &job))
             .await
             .map(Response::GitResult),
+        AgentCall::PrepareConflictResolution { job, attachment_id } => session
+            .call(move |core, actor| core.prepare_conflict_resolution(actor, &job, &attachment_id))
+            .await
+            .map(Response::ConflictResolution),
+        AgentCall::ReconcileConflictResolution { original, resolution, after } => session
+            .call(move |core, actor| core.reconcile_conflict_resolution(actor, &original, &resolution, after))
+            .await
+            .map(Response::Integration),
         AgentCall::IntegrationStatus { job, after } => session
             .call(move |core, actor| core.integration_status(actor, &job, after))
             .await

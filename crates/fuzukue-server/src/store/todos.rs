@@ -203,7 +203,7 @@ impl Store {
                     json_extract(job.remote, '$.overview.started_at_ms'),
                     (SELECT min(prompt.opened_at_ms) FROM worker_prompts prompt
                      WHERE prompt.job_id = job.id AND NOT prompt.closed AND prompt.kind = 'approval'),
-                    job.completed_duration_ms, json_extract(job.remote, '$.integration')
+                    job.completed_duration_ms, json_extract(job.remote, '$.integration'), job.resolves_job
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              WHERE json_extract(job.remote, '$.integration.status') IS NOT 'integrated'
@@ -241,6 +241,9 @@ impl Store {
                 job["integration"] = super::jobs::integration_view(&value).map_err(|err| {
                     rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(err))
                 })?;
+            }
+            if let Some(original) = r.get::<_, Option<String>>(13)? {
+                job["resolves_job"] = original.into();
             }
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;

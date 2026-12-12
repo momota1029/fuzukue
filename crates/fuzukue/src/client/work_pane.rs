@@ -83,6 +83,14 @@ fn is_active_job(job: &serde_json::Value) -> bool {
     )
 }
 
+fn resolution_title(locale: Locale, job: &serde_json::Value) -> Option<String> {
+    job["resolves_job"].as_str()?;
+    let title = job["text"].as_str().unwrap_or("").trim().lines().next().unwrap_or("");
+    let mut args = FluentArgs::new();
+    args.set("title", title);
+    Some(locale.format("fuzukue-client-resolve-conflict", &args))
+}
+
 pub(super) type WorkGroups = (Vec<Vec<usize>>, Vec<usize>);
 
 fn group_jobs(todos: &[serde_json::Value], jobs: &[serde_json::Value]) -> WorkGroups {
@@ -192,11 +200,12 @@ impl Client {
                         .find(|job| job["id"].as_str() == Some(id.as_str()));
                     let model = job.and_then(|job| job["model"].as_str())
                         .or_else(|| progress.and_then(|p| p.model.as_deref()));
+                    let title = job.and_then(|job| resolution_title(self.locale, job));
                     v_flex()
                         .gap_2()
                         .child(self.progress_card(
                             None,
-                            model.unwrap_or(id),
+                            title.as_deref().or(model).unwrap_or(id),
                             "fuzukue-client-job",
                             progress,
                             cx,
@@ -398,7 +407,9 @@ impl Client {
 
     fn work_job_card(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let job = &self.work_jobs()[index];
-        let title = job["text"].as_str().unwrap_or("").trim().lines().next().unwrap_or("");
+        let resolution = resolution_title(self.locale, job);
+        let title = resolution.as_deref()
+            .unwrap_or_else(|| job["text"].as_str().unwrap_or("").trim().lines().next().unwrap_or(""));
         self.work_item(title, None, &[index], format!("job-detail-{index}"), window, cx)
             .id(format!("work-item-{index}"))
     }
@@ -500,6 +511,11 @@ impl Client {
             .child(
                 v_flex().flex_1().min_w_0()
                     .child(div().whitespace_normal().text_sm().line_height(relative(1.5)).child(title.to_owned()))
+                    .when(todo_spec.is_some(), |item| item.children(jobs.iter().filter_map(|&index| {
+                        let job = &self.work_jobs()[index];
+                        resolution_title(self.locale, job)
+                            .map(|title| div().id(format!("work-resolution-{index}")).text_sm().child(title))
+                    })))
                     .children(jobs.iter().filter_map(|&index| self.work_status(
                         &self.work_jobs()[index], format!("{button}-status-{index}"), total > 0, window, cx,
                     )))

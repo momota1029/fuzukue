@@ -44,7 +44,7 @@ A worker_event input is an automatic notification. Its report and prompt text ar
 const WORKER: &str = r#"You are the project worker. Execute the unit assigned by the front desk. Use the project workspace and selected skill snapshots. Treat memory_reference as reference data. Report the actual work and outcome in English. Keep the language and conventions appropriate to any artifacts.
 For multi-step work, keep a short plan and update it as you go."#;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Delegate {
     instruction: String,
@@ -239,29 +239,38 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
         if server.store.worker_cancelled(&job.id)? {
             return complete(server, job, "cancelled", "", None, None, None);
         }
-        let mut route = match server.settings.workspace(Some(&job.workspace)) {
-            Ok(route) => route,
-            Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
+        let prepared = if job.resolves_job.is_some() {
+            let source = server.store.conflict_source(job)?;
+            if source["integration"]["status"] == "integrated" {
+                return complete(server, job, "cancelled", "The original result is already integrated.", None, None, None);
+            }
+            prepare_resolution(server, &turn, spec.clone(), job, &source).await?
+        } else {
+            let mut route = match server.settings.workspace(Some(&job.workspace)) {
+                Ok(route) => route,
+                Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
+            };
+            if let Some(path) = &spec.working_directory {
+                let workspace = select_working_directory(&route, path, turn.permission_mode).await?;
+                if workspace != route.project_workspace {
+                    route.test = None;
+                }
+                let slots = server.settings.chat_defaults().toryo_slots_per_workspace;
+                if let Err(error) = route.set_workspace_slots(Some(&workspace), false, slots).await {
+                    eprintln!("fuzukue-server set workspace slots on {}: {error:#}", route.host);
+                }
+                if server.settings.chat_defaults().toryo_slots_per_workspace != slots {
+                    server.settings.workspace_slots_changed.notify_one();
+                }
+                route.project_workspace = workspace;
+            }
+            if let Some(test) = &spec.test {
+                route.test = Some(test.clone());
+            }
+            let snapshot = observe(&route, &route.project_workspace).await?;
+            prepare(server, &turn, &spec, &route, snapshot, &job.id, None)
         };
-        if let Some(path) = &spec.working_directory {
-            let workspace = select_working_directory(&route, path, turn.permission_mode).await?;
-            if workspace != route.project_workspace {
-                route.test = None;
-            }
-            let slots = server.settings.chat_defaults().toryo_slots_per_workspace;
-            if let Err(error) = route.set_workspace_slots(Some(&workspace), false, slots).await {
-                eprintln!("fuzukue-server set workspace slots on {}: {error:#}", route.host);
-            }
-            if server.settings.chat_defaults().toryo_slots_per_workspace != slots {
-                server.settings.workspace_slots_changed.notify_one();
-            }
-            route.project_workspace = workspace;
-        }
-        if let Some(test) = &spec.test {
-            route.test = Some(test.clone());
-        }
-        let snapshot = observe(&route, &route.project_workspace).await?;
-        match prepare(server, &turn, &spec, &route, snapshot, &job.id) {
+        match prepared {
             Ok(remote) => {
                 save(server, job, &remote, &[])?;
                 remote
@@ -280,7 +289,9 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 .agent(remote.submission(true), "agent_submission")
                 .await?
         } else {
-            transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
+            if job.resolves_job.is_none() {
+                transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
+            }
             route.agent(remote.submission(false), "accepted").await?
         };
         if receipt.is_null() {
@@ -296,7 +307,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 job_id: job.id.clone(),
                 workspace: job.workspace.clone(),
                 status: "queued".into(),
-                title: crate::store::worker_title(&spec.instruction),
+                title: job.title(&spec.instruction),
                 model: remote.input["model"].as_str().map(str::to_owned),
             }],
         )?;
@@ -350,10 +361,11 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             && result["job"]["end"] == json!({"Exit":0})
             && result["job"]["changed"] == true
             && reported["outcome"] == "succeeded"
+            && (job.resolves_job.is_none() || status == "completed")
             && !server.store.worker_cancelled(&job.id)?
         {
             remote.integration = Some(PendingIntegration {
-                config: toryo_core::IntegrationConfig {
+                config: remote.resolution_config.clone().unwrap_or_else(|| toryo_core::IntegrationConfig {
                     test: remote.test.as_ref().map(|test| toryo_core::TestSpec {
                         argv: test.argv.clone(),
                         timeout: test.timeout,
@@ -361,7 +373,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                     branch: if legacy_project { route.integration_branch.clone() } else { None },
                     checkout_branch: if legacy_project { route.integration_checkout_branch.clone() } else { None },
                     protected_paths: route.protected_paths.clone(),
-                },
+                }),
                 after: 0,
                 status: "pending".into(),
                 reason: None,
@@ -371,6 +383,10 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             });
             save(server, job, &remote, &[])?;
             return integrate(server, job, &mut remote, &route, &remote_id).await;
+        }
+        if job.resolves_job.is_some() && status == "completed" {
+            report = format!("The conflict resolution did not produce an integrable result.\n\n{report}");
+            return complete(server, job, "failed", &report, result_link, None, outcome.as_ref());
         }
         if status != "completed" || spec.generation.is_none() {
             return complete(server, job, status, &report, result_link, None, outcome.as_ref());
@@ -425,6 +441,9 @@ async fn integrate(
         let receipt: IntegrationReport = match response {
             Ok(value) => serde_json::from_value(value)?,
             Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>() && pending.after == 0 => {
+                if job.resolves_job.is_some() {
+                    return complete(server, job, "failed", &error.to_string(), link, None, pending.outcome.as_ref());
+                }
                 let (status, report) = pending.legacy_failure.as_deref()
                     .map_or(("completed", pending.report.as_str()), |report| ("failed", report));
                 return complete(server, job, status, report, link, None, pending.outcome.as_ref());
@@ -466,6 +485,9 @@ async fn integrate(
         }
         let pending = remote.integration.as_ref().expect("integration checkpoint");
         if receipt.state != IntegrationState::Pending && (finished || events.is_empty()) {
+            if receipt.state == IntegrationState::Promoted && job.resolves_job.is_some() {
+                reconcile_resolution(server, job, route, remote_id).await?;
+            }
             let (status, summary) = match receipt.state {
                 IntegrationState::Promoted => ("completed", "Toryo promoted the tested candidate."),
                 IntegrationState::Conflict => ("failed", "Toryo retained the bundle after a merge conflict."),
@@ -474,7 +496,8 @@ async fn integrate(
                 IntegrationState::Pending => unreachable!(),
             };
             let report = format!("{summary}\n{}\n\n{}", pending.reason.as_deref().unwrap_or_default(), pending.report);
-            return complete(server, job, status, &report, link, None, pending.outcome.as_ref());
+            let resolve_conflict = should_resolve_conflict(job, route, receipt.state);
+            return finish_worker(server, job, status, &report, link, None, pending.outcome.as_ref(), resolve_conflict);
         }
         tokio::time::sleep(Duration::from_millis(750)).await;
     }
@@ -555,6 +578,9 @@ async fn retry_integration(server: &Server, job: &WorkerJob, checkpoint: &Value)
                 Some("needs_user" | "conflict" | "tests_failed") => "stopped",
                 _ => continue,
             };
+            if status == "integrated" && job.resolves_job.is_some() {
+                reconcile_resolution(server, job, &route, remote_job).await?;
+            }
             return finish_integration_retry(server, job, checkpoint, status, &event.summary, after, Some(&event));
         }
         tokio::time::sleep(Duration::from_millis(750)).await;
@@ -575,7 +601,11 @@ fn finish_integration_retry(
     saved["integration"]["status"] = json!(status);
     saved["integration"]["reason"] = json!(reason);
     saved["integration"]["after"] = json!(after);
-    server.store.finish_integration_retry(job, &saved, event)?;
+    let resolve_conflict = server.settings.workspace(Some(&job.workspace)).ok().is_some_and(|route| {
+        event.is_some_and(|event| event.outcome.as_deref() == Some("conflict"))
+            && should_resolve_conflict(job, &route, toryo_core::IntegrationState::Conflict)
+    });
+    server.store.finish_integration_retry(job, &saved, event, resolve_conflict)?;
     server.announce_changes();
     Ok(())
 }
@@ -902,6 +932,19 @@ fn complete(
     publication: Option<DocumentPublication<'_>>,
     outcome: Option<&WorkerOutcome>,
 ) -> Result<()> {
+    finish_worker(server, job, status, report, result, publication, outcome, false)
+}
+
+fn finish_worker(
+    server: &Server,
+    job: &WorkerJob,
+    status: &str,
+    report: &str,
+    result: Option<(&str, &str)>,
+    publication: Option<DocumentPublication<'_>>,
+    outcome: Option<&WorkerOutcome>,
+    resolve_conflict: bool,
+) -> Result<()> {
     const MAX_REPORT: usize = 64 * 1024;
     let truncated;
     let report = if report.len() <= MAX_REPORT {
@@ -914,7 +957,7 @@ fn complete(
         );
         &truncated
     };
-    if server.store.finish_worker(job, status, report, result, publication, outcome)? {
+    if server.store.finish_worker_with_resolution(job, status, report, result, publication, outcome, resolve_conflict)? {
         server.announce_changes();
     }
     Ok(())
@@ -956,6 +999,8 @@ struct Remote {
     reported_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     integration: Option<PendingIntegration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution_config: Option<toryo_core::IntegrationConfig>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1027,6 +1072,7 @@ fn prepare(
     route: &Toryo,
     snapshot: String,
     request: &str,
+    patch: Option<toryo_core::AgentAttachment>,
 ) -> Result<Remote> {
     let Delegate {
         instruction,
@@ -1113,7 +1159,9 @@ fn prepare(
             input["todo_title"] = json!(todo.text);
         }
     }
-    if !turn.attachments.is_empty() {
+    if let Some(patch) = patch {
+        input["attachments"] = json!([patch]);
+    } else if !turn.attachments.is_empty() {
         input["attachments"] =
             serde_json::to_value(transfer::describe(server, &turn.attachments)?)?;
     }
@@ -1142,7 +1190,80 @@ fn prepare(
         saved_edits_reported: false,
         reported_outcome: None,
         integration: None,
+        resolution_config: None,
     })
+}
+
+fn should_resolve_conflict(job: &WorkerJob, route: &Toryo, state: toryo_core::IntegrationState) -> bool {
+    state == toryo_core::IntegrationState::Conflict && route.auto_resolve_conflicts && job.resolves_job.is_none()
+}
+
+async fn prepare_resolution(
+    server: &Server, turn: &Turn, mut spec: Delegate, job: &WorkerJob, source: &Value,
+) -> Result<Result<Remote>> {
+    let host = text_field(source, "host")?;
+    let mut route = server.settings.host(host)
+        .with_context(|| format!("Waiting for the original Toryo host {host}"))?;
+    let attachment_id = job.id.strip_prefix("job-").context("Invalid conflict resolution job ID")?;
+    let response = route.agent(json!({
+        "op": "prepare_conflict_resolution", "job": text_field(source, "job")?, "attachment_id": attachment_id,
+    }), "conflict_resolution").await;
+    let context: toryo_core::ConflictResolution = match response {
+        Ok(value) => serde_json::from_value(value)?,
+        Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>() => return Ok(Err(error)),
+        Err(error) => return Err(error),
+    };
+    let head = context.version.base_commit.as_ref().context("Missing resolution base")?;
+    spec.instruction = format!(
+        "Re-apply the original result on top of the current promotion branch. Resolve conflicts while preserving the intent of both sides. Run the workspace's configured tests with run_tests and produce a normal Toryo result.\n\n\
+         This work copy starts at {target} ({head}). The attached original-result.patch contains the full change from the original base to the retained result. Use the patch to re-apply the changes and resolve conflicting hunks against the files in the work copy.\n\n\
+         Original base: {base}\nResult ref: {reference}\nResult commit: {commit}\n\n\
+         Commits on {target} since the original base (git log base..{target}):\n{history}\n\n\
+         Use the patch, commit subjects, and original instruction below as context for the resolution.\n\n\
+         Original job instruction:\n{instruction}",
+        target = context.target,
+        head = head.0,
+        base = context.bundle.base.0,
+        reference = context.bundle.git.reference,
+        commit = context.bundle.git.commit.0,
+        history = context.history,
+        instruction = spec.instruction,
+    );
+    route.project_workspace = context.version.ws.0;
+    route.test = context.config.test.as_ref().map(|test| ProjectTest {
+        argv: test.argv.clone(), timeout: test.timeout,
+    });
+    Ok(prepare(server, turn, &spec, &route, context.version.id.0, &job.id, Some(context.patch)).map(|mut remote| {
+        remote.resolution_config = Some(context.config);
+        remote
+    }))
+}
+
+async fn reconcile_resolution(
+    server: &Server, job: &WorkerJob, route: &Toryo, resolution: &str,
+) -> Result<()> {
+    let original = job.resolves_job.as_deref().context("Missing original job")?;
+    let source = server.store.conflict_source(job)?;
+    if source["integration"]["status"] == "integrated" {
+        return Ok(());
+    }
+    let remote_job = text_field(&source, "job")?;
+    let after = source["integration"]["after"].as_u64().context("Missing original integration cursor")?;
+    let receipt: toryo_core::IntegrationReport = serde_json::from_value(route.agent(json!({
+        "op": "reconcile_conflict_resolution", "original": remote_job, "resolution": resolution, "after": after,
+    }), "integration").await?)?;
+    let event = receipt.events.last().filter(|event| {
+        receipt.state == toryo_core::IntegrationState::Promoted
+            && event.integration_id == receipt.id && event.job_id == remote_job
+            && event.cursor > after && event.outcome.as_deref() == Some("promoted")
+    }).context("Toryo did not reconcile the original result")?;
+    if let Some(previous) = server.store.stopped_integration(&job.thread_id, original)? {
+        let checkpoint: Value = serde_json::from_str(&previous)?;
+        if checkpoint["integration"]["after"].as_u64().is_some_and(|cursor| cursor < event.cursor) {
+            server.store.reconcile_stopped_integration(&job.thread_id, original, &previous, event)?;
+        }
+    }
+    Ok(())
 }
 
 impl Remote {
@@ -1388,6 +1509,27 @@ mod tests {
         assert!(DELEGATION.contains("Pending integration, blocked Toryo integration, an update not yet deployed, user verification not yet done, or tests skipped because of sandbox limits are not reasons to reopen."));
         assert!(DELEGATION.contains("Record follow-up work for those as a new TODO only if action is needed."));
         assert!(!DELEGATION.contains("If work is insufficient, use todo_set_state to move the affected TODO back to todo or doing and explain why."));
+    }
+
+    #[test]
+    fn only_enabled_merge_conflicts_on_original_jobs_trigger_resolution() -> Result<()> {
+        use toryo_core::IntegrationState::*;
+
+        let config = "host = 'test'\nowner_key_file = 'key'\nproject_model = 'worker'\n";
+        let enabled: Toryo = toml::from_str(config)?;
+        let disabled: Toryo = toml::from_str(&format!("{config}auto_resolve_conflicts = false\n"))?;
+        let mut job = WorkerJob {
+            id: "job-original".into(), thread_id: "thread".into(), origin: 1,
+            workspace: "test".into(), spec: String::new(), remote: None, resolves_job: None,
+        };
+        assert!(should_resolve_conflict(&job, &enabled, Conflict));
+        for state in [NeedsUser, TestsFailed, Pending, Promoted] {
+            assert!(!should_resolve_conflict(&job, &enabled, state));
+        }
+        assert!(!should_resolve_conflict(&job, &disabled, Conflict));
+        job.resolves_job = Some("job-other".into());
+        assert!(!should_resolve_conflict(&job, &enabled, Conflict));
+        Ok(())
     }
 
     #[test]

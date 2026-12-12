@@ -121,6 +121,8 @@ push はユーザーの approval card/decision 後に server が toryo へ送る
 
 `integration_checkout_branch` を設定した route は、登録ワークスペースのルートで checkout 中の指定ブランチだけを昇格先とする。job の base がその履歴にあり、ワークツリーが clean であることを検査し、隔離候補のテスト合格後に Git の fast-forward でブランチとワークツリーを更新する。`integration_branch` との併用はできない。Windows/WSL 自己更新の構成では、WSL の登録ブランチをこの方法で更新し、Windows Toryo にはリリースコーディネータが直接ビルドを投入する。
 
+マージ競合で取り込みが止まると、fuzukue-server は同じワークスペースに競合解消ジョブを一度だけ登録する。サーバーの `config.toml` で対象の Toryo route に `auto_resolve_conflicts = false` を指定すると無効にできる。競合解消ジョブがテストを通過して取り込まれると、Toryo は元のジョブも取り込み済みにする。
+
 front desk の `push` はターン開始時の権限が「すべて許可」なら直接実行し、それ以外の書き込み可能なモードでは workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。ユーザー起点のターンに限り、結果はどちらも記録する。Git Watch の `push` は別の承認経路を使う。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
 
 

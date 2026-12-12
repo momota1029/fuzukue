@@ -3,7 +3,8 @@
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
-    Hello, HelloAck, DURABLE_REPLAY, INCOMPATIBLE_VERSION, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
+    Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, INCOMPATIBLE_VERSION,
+    INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -96,7 +97,7 @@ impl Session {
         let mut durable_replay = false;
         let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY]);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION]);
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -245,6 +246,7 @@ impl Toryo {
         let required_capability = match call["op"].as_str() {
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("retry_integration") => Some(INTEGRATION_RETRY),
+            Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),
             _ => None,
         };
         let request = match scope {

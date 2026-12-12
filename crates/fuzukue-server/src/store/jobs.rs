@@ -100,6 +100,15 @@ pub(crate) struct WorkerJob {
     pub workspace: String,
     pub spec: String,
     pub remote: Option<String>,
+    pub resolves_job: Option<String>,
+}
+
+impl WorkerJob {
+    pub fn title(&self, instruction: &str) -> Option<String> {
+        worker_title(instruction).map(|title| {
+            if self.resolves_job.is_some() { format!("Resolve conflict: {title}") } else { title }
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -170,6 +179,18 @@ pub(super) fn migrate_integration_status(tx: &Transaction<'_>) -> Result<()> {
            AND link.thread_id = job.thread_id AND json_extract(link.body, '$.type') = 'result_linked'
            AND json_extract(link.body, '$.result_id') = job.id;",
     )?;
+    Ok(())
+}
+
+pub(super) fn migrate_conflict_resolution(tx: &Transaction<'_>) -> Result<()> {
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('worker_jobs') WHERE name = 'resolves_job')",
+        [], |row| row.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE worker_jobs ADD COLUMN resolves_job TEXT REFERENCES worker_jobs(id);")?;
+    }
+    tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS worker_conflict_resolution ON worker_jobs(resolves_job)
+                      WHERE resolves_job IS NOT NULL;")?;
     Ok(())
 }
 
@@ -341,7 +362,7 @@ impl Store {
 
     pub(crate) fn finish_integration_retry(
         &self, job: &WorkerJob, checkpoint: &Value,
-        event: Option<&fuzukue_server_protocol::IntegrationEvent>,
+        event: Option<&fuzukue_server_protocol::IntegrationEvent>, resolve_conflict: bool,
     ) -> Result<()> {
         self.write(|tx| {
             let retry_cursor = checkpoint["integration_retry_cursor"].as_i64().context("Missing retry cursor")?;
@@ -360,6 +381,9 @@ impl Store {
                 job_id: job.id.clone(), event: event.clone(),
             });
             append(tx, &job.thread_id, &EventBody::Progress { text: reason.into(), worker_report })?;
+            if resolve_conflict && queue_conflict_resolution(tx, job, &[])? {
+                return Ok(());
+            }
             notify(
                 tx, job, &format!("integration-retry-{retry_cursor}"), &format!("integration_{status}"),
                 reason, None, &[], checkpoint["reported_outcome"].as_str(),
@@ -370,7 +394,7 @@ impl Store {
     pub(crate) fn active_workers(&self) -> Result<Vec<WorkerJob>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote
+                "SELECT job.id, job.thread_id, coalesce(d.start_origin, job.origin), job.workspace, job.spec, job.remote, job.resolves_job
                  FROM worker_jobs job LEFT JOIN worker_job_drafts d ON d.job_id = job.id
                  JOIN turns turn ON turn.thread_id = job.thread_id AND turn.cursor = coalesce(d.start_origin, job.origin)
                  WHERE (job.outcome IS NULL OR json_extract(job.remote, '$.integration_retry') = 1)
@@ -378,9 +402,19 @@ impl Store {
             )?;
             let rows = stmt.query_map([], |row| Ok(WorkerJob {
                 id: row.get(0)?, thread_id: row.get(1)?, origin: row.get(2)?,
-                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?,
+                workspace: row.get(3)?, spec: row.get(4)?, remote: row.get(5)?, resolves_job: row.get(6)?,
             }))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn conflict_source(&self, job: &WorkerJob) -> Result<Value> {
+        self.read(|conn| {
+            let remote: String = conn.query_row(
+                "SELECT remote FROM worker_jobs WHERE id = ?1 AND thread_id = ?2",
+                params![job.resolves_job, job.thread_id], |row| row.get(0),
+            )?;
+            Ok(serde_json::from_str(&remote)?)
         })
     }
 
@@ -534,7 +568,9 @@ impl Store {
                         )?;
                         append(tx, &job.thread_id, event)?;
 
-                        notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
+                        if job.resolves_job.is_none() {
+                            notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
+                        }
                     }
                     EventBody::PromptClosed { prompt_id } => {
                         let changed = tx.execute(
@@ -565,6 +601,7 @@ impl Store {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn finish_worker(
         &self,
         job: &WorkerJob,
@@ -573,6 +610,19 @@ impl Store {
         result: Option<(&str, &str)>,
         publication: Option<DocumentPublication<'_>>,
         outcome: Option<&WorkerOutcome>,
+    ) -> Result<bool> {
+        self.finish_worker_with_resolution(job, status, report, result, publication, outcome, false)
+    }
+
+    pub(crate) fn finish_worker_with_resolution(
+        &self,
+        job: &WorkerJob,
+        status: &str,
+        report: &str,
+        result: Option<(&str, &str)>,
+        publication: Option<DocumentPublication<'_>>,
+        outcome: Option<&WorkerOutcome>,
+        resolve_conflict: bool,
     ) -> Result<bool> {
         self.write(|tx| {
             let remote: Option<String> = tx.query_row(
@@ -638,7 +688,7 @@ impl Store {
             let spec: Value = serde_json::from_str(&job.spec)?;
             append(tx, &job.thread_id, &EventBody::WorkerStatus {
                 job_id: job.id.clone(), workspace: job.workspace.clone(), status: status.to_owned(),
-                title: spec["instruction"].as_str().and_then(worker_title),
+                title: spec["instruction"].as_str().and_then(|instruction| job.title(instruction)),
                 model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
             })?;
             let unsent: i64 = tx.query_row(
@@ -653,6 +703,21 @@ impl Store {
             if reported_outcome.is_none() {
                 text.push_str("\n\nWorker outcome: unreported. The worker did not report an outcome.");
             }
+            if (!user_cancelled && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
+                || (job.resolves_job.is_some() && status == "cancelled")
+            {
+                return Ok(true);
+            }
+            let mut completed_todos = completed_todos;
+            if let Some(original) = &job.resolves_job {
+                let deferred: Option<String> = tx.query_row(
+                    "SELECT json_extract(remote, '$.resolution_completed_todos') FROM worker_jobs WHERE id = ?1",
+                    [original], |row| row.get(0),
+                )?;
+                if let Some(ids) = deferred {
+                    completed_todos.extend(serde_json::from_str::<Vec<i64>>(&ids)?);
+                }
+            }
             notify(
                 tx, job, &job.id, status, &text, None, &completed_todos,
                 Some(reported_outcome.unwrap_or("unreported")),
@@ -660,6 +725,47 @@ impl Store {
             Ok(true)
         })
     }
+}
+
+fn queue_conflict_resolution(
+    tx: &Transaction<'_>, job: &WorkerJob, completed_todos: &[i64],
+) -> Result<bool> {
+    if job.resolves_job.is_some() || tx.query_row(
+        "SELECT cancelled OR EXISTS(SELECT 1 FROM worker_jobs WHERE resolves_job = ?1)
+         FROM worker_jobs WHERE id = ?1",
+        [&job.id], |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(false);
+    }
+    let links = tx.prepare(
+        "SELECT link.todo_id, link.closes AND link.eligible AND todo.state != 'done'
+         FROM todo_worker_jobs link JOIN thread_todos todo ON todo.id = link.todo_id
+         WHERE link.job_id = ?1 ORDER BY link.todo_id",
+    )?.query_map([&job.id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (closes, refs): (Vec<_>, Vec<_>) = links.into_iter().partition(|(_, closes)| *closes);
+    let mut spec: Value = serde_json::from_str(&job.spec)?;
+    let instruction = spec["instruction"].as_str().context("Missing original instruction")?;
+    let title = worker_title(instruction).map(|title| format!("Resolve conflict: {title}"));
+    spec["instruction"] = format!("{instruction}\n\nOriginal fuzukue job: {}", job.id).into();
+    spec["closes"] = serde_json::json!(closes.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+    spec["refs"] = serde_json::json!(refs.into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+    let id: String = tx.query_row(
+        "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec, resolves_job)
+         VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4, ?5) RETURNING id",
+        params![job.thread_id, job.origin, job.workspace, spec.to_string(), job.id], |row| row.get(0),
+    )?;
+    todos::link_worker(tx, &job.thread_id, &id, &spec)?;
+    if !completed_todos.is_empty() {
+        tx.execute(
+            "UPDATE worker_jobs SET remote = json_set(remote, '$.resolution_completed_todos', json(?2)) WHERE id = ?1",
+            params![job.id, serde_json::to_string(completed_todos)?],
+        )?;
+    }
+    append(tx, &job.thread_id, &EventBody::WorkerStatus {
+        job_id: id, workspace: job.workspace.clone(), status: "queued".into(), title, model: None,
+    })?;
+    Ok(true)
 }
 
 fn record_document_creation(
@@ -825,6 +931,93 @@ mod tests {
     }
 
     #[test]
+    fn conflict_resolution_is_queued_once_and_does_not_chain() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Integration")?.id;
+        let closes = db.todo_add(&thread, "Deliver the change")?;
+        let refs = db.todo_add(&thread, "Related work")?;
+        db.admit(&thread, "save", "Save work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({
+            "instruction": "Save work", "role": "heavy", "closes": [closes], "refs": [refs],
+        }), 1)?;
+        let original = db.active_workers()?.pop().unwrap();
+        let stopped = json!({"host":"host", "job":"remote-original", "reported_outcome":"succeeded",
+            "integration":{"status":"stopped", "reason":"Merge conflict", "after":3}});
+        db.checkpoint_worker(&original, Some(&stopped.to_string()), &[])?;
+        assert!(db.finish_worker_with_resolution(&original, "failed", "Merge conflict", None, None, None, true)?);
+        assert!(!db.finish_worker_with_resolution(&original, "failed", "Repeated stop", None, None, None, true)?);
+        assert!(completion_notification(&db, &thread, &id).is_err());
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"][1]["resolves_job"], id);
+        assert_eq!(work["jobs"][1]["state"], "queued");
+        let resolution_id = work["jobs"][1]["id"].as_str().unwrap().to_owned();
+        drop(db);
+
+        let db = Store::open(&path)?;
+        let workers = db.active_workers()?;
+        assert_eq!(workers.len(), 1);
+        let resolution = &workers[0];
+        assert_eq!(resolution.id, resolution_id);
+        assert_eq!(resolution.workspace, original.workspace);
+        let spec: Value = serde_json::from_str(&resolution.spec)?;
+        assert_eq!(spec["role"], "heavy");
+        assert_eq!(spec["closes"], json!([]));
+        assert_eq!(spec["refs"], json!([closes, refs]));
+
+        db.queue_integration_retry(&thread, &id, Some(3))?;
+        let retry = db.active_workers()?.into_iter().find(|job| job.id == id).unwrap();
+        let mut checkpoint: Value = serde_json::from_str(retry.remote.as_deref().unwrap())?;
+        checkpoint["integration_retry"] = false.into();
+        checkpoint["integration"] = json!({"status":"stopped", "after":6, "reason":"Merge conflict"});
+        db.finish_integration_retry(&retry, &checkpoint, None, true)?;
+        assert_eq!(db.active_workers()?.len(), 1);
+
+        db.checkpoint_worker(resolution, Some(&stopped.to_string()), &[])?;
+        db.finish_worker_with_resolution(resolution, "failed", "Resolution conflicted", None, None, None, true)?;
+        assert!(db.active_workers()?.is_empty());
+        assert_eq!(db.worker_status(&thread, None)?.len(), 2);
+        let notice = completion_notification(&db, &thread, &resolution.id)?;
+        assert_eq!(notice["status"], "failed");
+        assert_eq!(notice["completed_todo_ids"], json!([closes]));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_original_disappears_from_open_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Integration")?.id;
+        let todo = db.todo_add(&thread, "Related work")?;
+        db.admit(&thread, "save", "Save work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction":"save", "refs":[todo]}), 1)?;
+        let original = db.active_workers()?.pop().unwrap();
+        let stopped = json!({"host":"host", "job":"remote-original",
+            "integration":{"status":"stopped", "reason":"Merge conflict", "after":3}});
+        db.checkpoint_worker(&original, Some(&stopped.to_string()), &[])?;
+        db.finish_worker_with_resolution(&original, "failed", "Merge conflict", None, None, None, true)?;
+        let resolution = db.active_workers()?.pop().unwrap();
+        let receipt = fuzukue_server_protocol::IntegrationEvent {
+            kind: "integration.outcome".into(), event_id: "promotion-4".into(),
+            cursor: 4, integration_id: "promotion".into(), job_id: "remote-original".into(),
+            attempt: 1, outcome: Some("promoted".into()), summary: "Result is already integrated.".into(),
+            base: None, candidate: None, result: None, test_log: None, bundle_id: None,
+        };
+        let previous = db.stopped_integration(&thread, &id)?.unwrap();
+        assert!(db.reconcile_stopped_integration(&thread, &id, &previous, &receipt)?);
+        assert!(db.integrated_job_cursor(&thread, &id)?.is_some());
+        let promoted = json!({"integration":{"status":"integrated","after":4}});
+        db.checkpoint_worker(&resolution, Some(&promoted.to_string()), &[])?;
+        db.finish_worker(&resolution, "completed", "Toryo promoted the tested candidate.", None, None, None)?;
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"], json!([]));
+        assert_eq!(work["todos"][0]["id"], todo);
+        assert_eq!(completion_notification(&db, &thread, &resolution.id)?["status"], "completed");
+        Ok(())
+    }
+
+    #[test]
     fn stopped_integration_backfills_and_retry_survives_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("db");
@@ -867,8 +1060,8 @@ mod tests {
         assert_eq!(checkpoint["job"], "remote-job");
         checkpoint["integration_retry"] = false.into();
         checkpoint["integration"] = json!({"status":"integrated", "after":7, "reason":"Promoted"});
-        db.finish_integration_retry(&job, &checkpoint, None)?;
-        db.finish_integration_retry(&job, &checkpoint, None)?;
+        db.finish_integration_retry(&job, &checkpoint, None, false)?;
+        db.finish_integration_retry(&job, &checkpoint, None, false)?;
         assert!(db.active_workers()?.is_empty());
         assert_eq!(db.open_work(&thread)?["jobs"], json!([]));
         assert_eq!(serde_json::to_value(db.worker_status(&thread, Some(&id))?)?[0]["integration"]["status"], "integrated");

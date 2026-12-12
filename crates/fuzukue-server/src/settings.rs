@@ -178,6 +178,8 @@ pub struct Toryo {
     pub test: Option<ProjectTest>,
     pub integration_branch: Option<String>,
     pub integration_checkout_branch: Option<String>,
+    #[serde(default = "auto_resolve_conflicts_default")]
+    pub auto_resolve_conflicts: bool,
     #[serde(default)]
     pub protected_paths: Vec<PathBuf>,
 }
@@ -187,6 +189,10 @@ pub struct Toryo {
 pub struct ProjectTest {
     pub argv: Vec<String>,
     pub timeout: u64,
+}
+
+fn auto_resolve_conflicts_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -505,6 +511,7 @@ impl Settings {
             project_model: environment.model.clone(), project_adapter: None, project_effort: None,
             project_skills: None, allow_network: false, writable: true, test: None,
             integration_branch: None, integration_checkout_branch: None, protected_paths: Vec::new(),
+            auto_resolve_conflicts: auto_resolve_conflicts_default(),
         })
     }
 

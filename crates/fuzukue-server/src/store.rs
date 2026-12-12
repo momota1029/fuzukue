@@ -15,14 +15,14 @@ pub(crate) mod document_renames;
 pub(crate) mod documents;
 mod jobs;
 pub(crate) mod tabs;
-pub(crate) use jobs::{DocumentPublication, WorkerJob, WorkerOutcome, worker_title};
+pub(crate) use jobs::{DocumentPublication, WorkerJob, WorkerOutcome};
 
 pub(crate) mod memory;
 pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 22;
+const SCHEMA_VERSION: u32 = 23;
 
 pub struct Store(Mutex<Connection>);
 
@@ -346,6 +346,7 @@ impl Store {
                  WHERE outcome = 'completed' AND completed_duration_ms IS NOT NULL;",
             )?;
             jobs::migrate_integration_status(&tx)?;
+            jobs::migrate_conflict_resolution(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.commit()?;
