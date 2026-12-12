@@ -373,6 +373,7 @@ impl Runner {
             view.work_watch = None;
             view.set_open_work(serde_json::json!({
                 "server_now_ms":now,
+                "context_used_percent":42,
                 "todos":[{"id":1,"text":"設定画面の表示を直す","state":"todo"},
                          {"id":2,"text":"ログの確認","state":"doing"}],
                 "jobs":[{"id":"job-fixture","text":"ログを調べる","state":"running","workspace":"fixture","todo_ids":[2],
@@ -392,15 +393,56 @@ impl Runner {
             window.draw(cx).clear(cx);
             ensure!(window.shot_element_bounds("work-item-0").is_none(),
                 "work items must stay out of the chat until the pane is opened");
+            check_chat_status_layout(window, false)?;
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "fuzukue-client-work-closed.png")?;
+        let saved_post = self.update(cx, |view, _, cx| {
+            let draft = view.drafts.get_mut(&review).expect("review draft");
+            let saved = draft.post.take();
+            draft.post = Some(super::Post {
+                id: "status-layout-fixture".into(), text: String::new(), attachment_ids: Vec::new(),
+                sending: true, started: Instant::now(),
+            });
+            cx.notify();
+            saved
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            check_chat_status_layout(window, true)
+        })??;
+        let status_wide = self.update(cx, |_, window, _| window.viewport_size())?;
+        self.update(cx, |_, window, _| window.resize(gpui_kit::size(px(560.), px(690.))))?;
+        let resize_started = Instant::now();
+        while self.update(cx, |_, window, _| window.viewport_size().width >= px(700.))? {
+            ensure!(resize_started.elapsed() < Duration::from_secs(5), "The narrow status layout did not open");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            check_chat_status_layout(window, true)
+        })??;
+        self.capture(cx, "fuzukue-client-status-narrow.png")?;
+        self.update(cx, |view, window, cx| {
+            view.drafts.get_mut(&review).expect("review draft").post = saved_post;
+            window.resize(status_wide);
+            cx.notify();
+        })?;
+        let resize_started = Instant::now();
+        while self.update(cx, |_, window, _| window.viewport_size().width < status_wide.width)? {
+            ensure!(resize_started.elapsed() < Duration::from_secs(5), "The wide status layout did not return");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
         self.click(cx, "chat-settings")?;
         self.wait_visible(cx, "chat-settings-content").await?;
         self.capture(cx, "fuzukue-client-status-settings.png")?;
         self.key(cx, "escape")?;
-        self.click(cx, "progress-rail")?;
+        self.click(cx, "work-toggle")?;
         self.wait(cx, "open work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
+        self.click(cx, "work-toggle")?;
+        self.wait(cx, "close work pane with toggle", |view| view.right_area.is_none()).await?;
+        self.click(cx, "work-toggle")?;
+        self.wait(cx, "reopen work pane", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         smol::Timer::after(Duration::from_millis(100)).await;
         self.capture(cx, "fuzukue-client-open-work.png")?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -426,10 +468,8 @@ impl Runner {
             ensure!(bounds.size.height >= px(44.), "Retry button must be at least 44 px tall");
             let divider = window.shot_element_bounds("right-pane-divider").context("Missing right pane divider")?;
             ensure!(divider.size.width >= px(12.));
-            for id in ["progress-rail", "work-close", "chat-settings"] {
-                let target = window.shot_element_bounds(id).with_context(|| format!("Missing {id}"))?;
-                ensure!(target.size.height >= px(44.) && target.size.width >= px(44.));
-            }
+            let target = window.shot_element_bounds("work-close").context("Missing work-close")?;
+            ensure!(target.size.height >= px(44.) && target.size.width >= px(44.));
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "fuzukue-client-integration-stopped.png")?;
@@ -448,9 +488,9 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.update(cx, |view, _, cx| { view.document_error = None; cx.notify(); })?;
-        self.click(cx, "progress-rail")?;
+        self.click(cx, "work-toggle")?;
         ensure!(self.update(cx, |view, _, _| view.right_area == Some(super::RightArea::Progress))?,
-            "Progress rail must switch the right pane to progress");
+            "Work toggle must switch the right pane to progress");
         let saved_work = self.update(cx, |view, _, _| view.open_work.clone())?;
         self.update(cx, |view, _, cx| {
             view.set_open_work(serde_json::json!({"jobs": (0..5000).map(|i| serde_json::json!({"text": format!("Synthetic job {i}")})).collect::<Vec<_>>() }));
@@ -935,7 +975,7 @@ impl Runner {
             transcript.cursor = cursor;
             cx.notify();
         })?;
-        self.click(cx, "progress-rail")?;
+        self.click(cx, "work-toggle")?;
         self.wait(cx, "work pane with milestone", |view| view.right_area == Some(super::RightArea::Progress)).await?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -1074,7 +1114,7 @@ impl Runner {
         self.click(cx, "chat-settings")?;
         self.assert_visible(cx, "chat-settings-content", false)?;
         self.click(cx, "chat-settings")?;
-        self.click(cx, "progress-rail")?;
+        self.click(cx, "work-toggle")?;
         self.assert_visible(cx, "chat-settings-content", false)?;
         self.click(cx, "work-close")?;
         self.click(cx, "title-add")?;
@@ -1717,6 +1757,33 @@ impl Runner {
     fn capture(&self, cx: &mut AsyncApp, file: &str) -> Result<()> {
         capture(cx, self.handle, &self.output.join(file))
     }
+}
+
+fn check_chat_status_layout(window: &Window, active: bool) -> Result<()> {
+    let row = window.shot_element_bounds("chat-status-row").context("Missing chat status row")?;
+    let toggle = window.shot_element_bounds("work-toggle").context("Missing work toggle")?;
+    let context = window.shot_element_bounds("chat-status-context").context("Missing context status")?;
+    let settings = window.shot_element_bounds("chat-settings").context("Missing chat settings")?;
+    let input = window.shot_element_bounds("chat-input-box").context("Missing composer input")?;
+    let composer = window.shot_element_bounds("chat-composer").context("Missing composer")?;
+    ensure!(row.size.height == px(44.), "Status strip must be 44 px tall");
+    for (name, target) in [("work toggle", toggle), ("chat settings", settings)] {
+        ensure!(target.size.height >= px(44.) && target.size.width >= px(44.), "{name} must have a 44 px target");
+        ensure!(target.top() >= row.top() && target.bottom() <= row.bottom(), "{name} must fit in the strip");
+    }
+    ensure!(context.left() == toggle.right() && context.right() == settings.left(),
+        "Status items must touch without gaps or overlaps");
+    ensure!(settings.right() == row.right(), "Status items must reach the edge of the strip");
+    ensure!(row.bottom() == input.top(), "Status strip must sit directly above the composer input");
+    ensure!(composer.bottom() - input.bottom() <= px(8.), "No status row may be rendered below the composer input");
+    if active {
+        let thinking = window.shot_element_bounds("chat-status").context("Missing activity indicator")?;
+        ensure!(thinking.left() >= row.left() && thinking.right() <= toggle.left(), "Activity and status items must not overlap");
+        ensure!(thinking.top() >= row.top() && thinking.bottom() <= row.bottom(), "Activity must fit in the strip");
+    } else {
+        ensure!(window.shot_element_bounds("chat-status").is_none(), "Idle strip must not show activity");
+    }
+    Ok(())
 }
 
 pub(super) fn click(cx: &mut AsyncApp, handle: AnyWindowHandle, id: &str) -> Result<()> {

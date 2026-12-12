@@ -99,7 +99,7 @@ fn preferred_width_survives_reload() -> anyhow::Result<()> {
 }
 
 impl Client {
-    pub(super) fn chat_status_row(&self, thread: &str, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn chat_status_row(&self, thread: &str, status: Option<AnyElement>, cx: &Context<Self>) -> impl IntoElement {
         let mut args = FluentArgs::new();
         let (doing, total) = self.todo_counts();
         args.set("doing", doing.to_string());
@@ -107,19 +107,26 @@ impl Client {
         let todo = self.locale.format("fuzukue-client-status-todo", &args);
         let context = self.open_work["context_used_percent"].as_u64().map(|percent| {
             args.set("percent", percent.to_string());
-            div().truncate()
-                .text_color(if percent > 80 { cx.theme().warning } else { cx.theme().muted_foreground })
+            div().id("chat-status-context").min_w_0().flex_shrink(1.).px(px(6.)).truncate()
                 .child(self.locale.format("fuzukue-client-status-context", &args))
         });
         h_flex()
             .id("chat-status-row")
             .w_full()
-            .gap(crate::sizes::TARGET_GAP)
+            .min_w_0()
+            .h(crate::sizes::TOUCH_TARGET)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(div().child(todo))
-            .child(h_flex().flex_1().min_w_0().gap(crate::sizes::TARGET_GAP)
-                .children(context))
+            .children(status.map(|text| div().id("chat-status")
+                .flex_none().max_w(px(140.)).overflow_hidden().whitespace_nowrap().child(text)))
+            .child(div().flex_1().min_w_0())
+            .child(touch_button("work-toggle").ghost()
+                .label(todo)
+                .text_color(cx.theme().muted_foreground)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_right_area(RightArea::Progress, cx);
+                })))
+            .children(context)
             .child(gpui_kit::component::popover::Popover::new(format!("chat-settings-popover-{thread}"))
                 .anchor(gpui_kit::Anchor::BottomRight)
                 .trigger(touch_button("chat-settings").ghost()
@@ -149,19 +156,6 @@ impl Client {
                         }).unwrap_or_else(|_| div().into_any_element())
                     }
                 }))
-    }
-
-    pub(super) fn right_rail(&self, cx: &Context<Self>) -> impl IntoElement {
-        let label = self.locale.text("fuzukue-client-progress");
-        v_flex().child(touch_button("progress-rail").ghost()
-            .icon(Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/chart-no-axes-column.svg")))
-            .tooltip(label)
-            .accessibility_label(label)
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.right_area != Some(RightArea::Progress) {
-                    this.show_work(None, cx);
-                }
-            })))
     }
 
     fn right_pane_divider(&self, width: Pixels, maximum: Pixels, cx: &Context<Self>) -> impl IntoElement {

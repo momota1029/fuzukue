@@ -1191,10 +1191,6 @@ impl Client {
             .h_full()
             .bg(background)
             .child(transcript)
-            .children(status.map(|text| {
-                div().id("chat-status").w_full().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6().pb_2()
-                    .flex_none().text_sm().text_color(muted).child(text)
-            }))
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
                 let transcript = self.transcript.as_ref()?;
@@ -1261,12 +1257,12 @@ impl Client {
                     self.locale.text("chat-send")
                 };
                 v_flex()
+                    .id("chat-composer")
                     .w_full()
                     .max_w(px(CHAT_COLUMN_WIDTH))
                     .mx_auto()
-                    .gap_2()
                     .px_6()
-                    .pb_5()
+                    .pb_2()
                     .when(answering_worker, |composer| {
                         composer.child(
                             h_flex()
@@ -1291,8 +1287,10 @@ impl Client {
                         )
                     })
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
+                    .child(self.chat_status_row(id, status, cx))
                     .child(
                         h_flex()
+                            .id("chat-input-box")
                             .items_end()
                             .gap(sizes::TARGET_GAP)
                             .rounded_lg()
@@ -1348,7 +1346,6 @@ impl Client {
                                     ),
                             ),
                     )
-                    .child(self.chat_status_row(id, cx))
             }))
     }
 }
@@ -1410,7 +1407,6 @@ impl Render for Client {
                         .child(content)),
             )
             .children(right_area)
-            .child(self.right_rail(cx))
             .children(sidebar_visible.then(|| self.sidebar_divider(sidebar_width, cx))))
             .children(self.tab_notice(cx))
             .children(minor_notice)
