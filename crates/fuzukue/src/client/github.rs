@@ -63,7 +63,7 @@ impl RenderOnce for AccountButton {
                     .size(px(24.))
                     .rounded_full()
                     .overflow_hidden()
-                    .child(img(avatar).size_full())
+                    .child(img(avatar).size_full().rounded_full())
             }))
     }
 }
