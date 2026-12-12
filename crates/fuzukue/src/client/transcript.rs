@@ -341,7 +341,8 @@ impl Transcript {
                         } else {
                             "fuzukue-client-integration-stopped"
                         });
-                        self.push(Role::Status, format!("{label} · {}", event.summary));
+                        let summary = super::work_pane::integration_summary(self.locale(), &event.summary);
+                        self.push(Role::Status, format!("{label} · {summary}"));
                     }
                     Some(WorkerReport::Integration { .. } | WorkerReport::Push { .. } | WorkerReport::Unknown) | None => {
                         self.desk_progress.activity = Some(text.clone());

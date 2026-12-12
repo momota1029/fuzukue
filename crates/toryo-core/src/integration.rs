@@ -130,18 +130,40 @@ impl ToryoCore {
         config: IntegrationConfig,
         after: u64,
     ) -> Result<IntegrationReport, Error> {
+        self.integration_receipt(actor, job, Some(config), after)
+    }
+
+    /// Read and reconcile an existing receipt without starting another integration.
+    pub fn integration_status(
+        &self,
+        actor: &ActorId,
+        job: &JobId,
+        after: u64,
+    ) -> Result<IntegrationReport, Error> {
+        self.integration_receipt(actor, job, None, after)
+    }
+
+    fn integration_receipt(
+        &self,
+        actor: &ActorId,
+        job: &JobId,
+        config: Option<IntegrationConfig>,
+        after: u64,
+    ) -> Result<IntegrationReport, Error> {
+        let enqueue = config.is_some();
         let (item, ws, entry) = {
             let mut rt = self.inner.lock()?;
             let entry = rt.state.job(actor, job)?.clone();
             let ws = rt.state.workspace(actor, &entry.job.ws)?.clone();
-            let item = if let Some(item) =
+            let mut item = if let Some(item) =
                 rt.state.integrations.values().find(|item| item.job == *job)
             {
-                if config != item.config {
+                if config.as_ref().is_some_and(|config| config != &item.config) {
                     return Err(Error::RequestConflict);
                 }
                 item.clone()
             } else {
+                let config = config.ok_or(Error::NotFound)?;
                 if rt.shutting_down {
                     return Err(Error::Unavailable);
                 }
@@ -195,12 +217,15 @@ impl ToryoCore {
                 self.inner.commit(&mut rt, state)?;
                 item
             };
+            self.reconcile_integration(&mut rt, &ws, &mut item)?;
             (item, ws, entry)
         };
         if item.report.state == IntegrationState::Promoted {
             let _ = self.cleanup_bundle(&ws, &self.inner.store.job(&entry), &item);
         }
-        self.kick_integration(actor, &item.workspace)?;
+        if enqueue {
+            self.kick_integration(actor, &item.workspace)?;
+        }
         Ok(item.report_after(after))
     }
 
@@ -229,6 +254,7 @@ impl ToryoCore {
             if !stopped {
                 return Err(Error::RequestConflict);
             }
+            self.reconcile_integration(&mut rt, &ws, &mut item)?;
             if item.report.events.last().is_some_and(|event| event.cursor == stopped_at) {
                 if rt.shutting_down {
                     return Err(Error::Unavailable);
@@ -266,6 +292,59 @@ impl ToryoCore {
         };
         self.kick_integration(actor, &workspace)?;
         Ok(report)
+    }
+
+    fn reconcile_integration(
+        &self,
+        rt: &mut Runtime,
+        ws: &WorkspaceEntry,
+        item: &mut Integration,
+    ) -> Result<(), Error> {
+        if !matches!(item.report.state, IntegrationState::Conflict | IntegrationState::TestsFailed | IntegrationState::NeedsUser) {
+            return Ok(());
+        }
+        let root = &ws.workspace.root;
+        if git::verify(root, &ws.identity).is_err() {
+            return Ok(());
+        }
+        let target = item.config.checkout_branch.as_ref()
+            .map_or_else(|| MAIN.to_owned(), |branch| format!("refs/heads/{branch}"));
+        let Ok(head) = tip(root, &target) else {
+            return Ok(());
+        };
+        // Check the marker even when the branch tip has not moved.
+        let marker = format!("refs/toryo/manual-integrations/{}", item.job.0);
+        let marked = tip(root, &marker).ok()
+            .is_some_and(|commit| {
+                is_ancestor(root, &commit, &head) == Ok(true)
+                    && item.report.bundle.as_ref().is_none_or(|bundle| {
+                        is_ancestor(root, &commit, &bundle.base) == Ok(false)
+                    })
+            });
+        if !marked {
+            let Some(bundle) = &item.report.bundle else {
+                return Ok(());
+            };
+            if rt.integration_patch_misses.get(&item.job) == Some(&head) {
+                return Ok(());
+            }
+            match result_contained(root, bundle, &head, &item.job) {
+                Ok(true) => {}
+                Ok(false) => {
+                    rt.integration_patch_misses.insert(item.job.clone(), head);
+                    return Ok(());
+                }
+                Err(_) => return Ok(()),
+            }
+        }
+
+        item.trial = None;
+        item.finish(IntegrationState::Promoted, "promoted", "Result is already integrated.");
+        let mut state = rt.state.clone();
+        state.integrations.insert(item.report.id.clone(), item.clone());
+        self.inner.commit(rt, state)?;
+        rt.integration_patch_misses.remove(&item.job);
+        Ok(())
     }
 
     pub(crate) fn kick_integration(
@@ -368,8 +447,10 @@ impl ToryoCore {
                 }
             }
         }
-        if checkout.is_some() && !checkout_is_clean(root, target)? {
-            return self.stop_for_checkout(item);
+        if checkout.is_some() {
+            if let Some(reason) = checkout_issue(root, target)? {
+                return self.stop_for_checkout(item, reason);
+            }
         }
         let bundle = item.report.bundle.as_ref().ok_or(Error::NotFound)?;
         verify_bundle(root, &directory.join("result.bundle"), bundle)?;
@@ -547,9 +628,9 @@ impl ToryoCore {
             return Ok(());
         }
         if let Some(reference) = checkout.as_deref() {
-            if !checkout_is_clean(root, reference)? {
+            if let Some(reason) = checkout_issue(root, reference)? {
                 drop(rt);
-                return self.stop_for_checkout(item);
+                return self.stop_for_checkout(item, reason);
             }
             if tip(root, reference)? != trial.base {
                 return Err(Error::StaleVersion);
@@ -610,11 +691,11 @@ impl ToryoCore {
         Ok(())
     }
 
-    fn stop_for_checkout(&self, item: &mut Integration) -> Result<(), Error> {
+    fn stop_for_checkout(&self, item: &mut Integration, reason: &str) -> Result<(), Error> {
         item.finish(
             IntegrationState::NeedsUser,
             "needs_user",
-            "The configured promotion branch must be checked out and clean at the workspace root.",
+            reason,
         );
         self.save_integration(item)
     }
@@ -679,13 +760,17 @@ fn valid_config(root: &Path, config: &IntegrationConfig) -> bool {
         })
 }
 
-fn checkout_is_clean(root: &Path, target: &str) -> Result<bool, Error> {
+fn checkout_issue(root: &Path, target: &str) -> Result<Option<&'static str>, Error> {
     let head = git::command(root).args(["symbolic-ref", "--quiet", "HEAD"]).output()?;
     if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim_end() != target {
-        return Ok(false);
+        return Ok(Some("The configured promotion branch is not checked out at the workspace root."));
     }
-    let status = checked(git::command(root).args(["status", "--porcelain", "--untracked-files=no"]))?;
-    Ok(status.stdout.is_empty())
+    // Ignore untracked files, including inside submodules, while retaining
+    // staged and unstaged tracked changes as a reason to stop.
+    let status = checked(git::command(root).args([
+        "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked",
+    ]))?;
+    Ok((!status.stdout.is_empty()).then_some("The workspace checkout has uncommitted tracked changes."))
 }
 
 fn digest(path: &Path) -> Result<String, Error> {
@@ -748,6 +833,51 @@ fn verify_bundle(root: &Path, path: &Path, bundle: &ResultBundle) -> Result<(), 
 
 fn is_ancestor(root: &Path, base: &CommitId, commit: &CommitId) -> Result<bool, Error> {
     match git::command(root).args(["merge-base", "--is-ancestor", &base.0, &commit.0]).status()?.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error::Unavailable),
+    }
+}
+
+fn result_contained(
+    root: &Path,
+    bundle: &ResultBundle,
+    head: &CommitId,
+    job: &JobId,
+) -> Result<bool, Error> {
+    let candidate = &bundle.git.commit;
+    let changes = checked(git::command(root).args([
+        "diff", "--name-only", "--no-renames", "-z", &bundle.base.0, &candidate.0, "--",
+    ]))?;
+    if changes.stdout.is_empty() {
+        return Ok(false);
+    }
+
+    if !is_ancestor(root, candidate, head)? {
+        let range = format!("{}...{}", head.0, candidate.0);
+        let base = format!("^{}", bundle.base.0);
+        let equivalent = checked(git::command(root).args([
+            "log", "--left-only", "--cherry-mark", "--no-merges",
+            "--format=%m%(trailers:key=Toryo-Job,valueonly,separator=%x2C)", &range, &base,
+        ]))?;
+        // An automatic promotion for another job must not waive this job's checks.
+        if !equivalent.stdout.split(|byte| *byte == b'\n').any(|line| {
+            line.strip_prefix(b"=").is_some_and(|trailer| {
+                trailer.is_empty() || trailer == job.0.as_bytes()
+            })
+        }) {
+            return Ok(false);
+        }
+    }
+
+    // Patch IDs ignore whitespace and history may contain a reverted result.
+    // Compare the affected paths at the current tip, including file modes.
+    let mut diff = git::command(root);
+    diff.args(["--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", &candidate.0, &head.0, "--"]);
+    for path in changes.stdout.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
+        diff.arg(crate::paths::git_path(path.to_vec())?);
+    }
+    match diff.status()?.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
         _ => Err(Error::Unavailable),
@@ -896,6 +1026,70 @@ fn cleanup(ws: &WorkspaceEntry, directory: &Path, item: &Integration) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_issue_ignores_local_files_but_detects_tracked_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Fixture"],
+            &["config", "user.email", "fixture@example.test"],
+        ] {
+            checked(git::command(root).args(args)).unwrap();
+        }
+        fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+        checked(git::command(root).args(["add", ".gitignore"])).unwrap();
+        checked(git::command(root).args(["commit", "-qm", "base"])).unwrap();
+        fs::write(root.join("ignored"), "").unwrap();
+        fs::write(root.join("untracked"), "").unwrap();
+        assert_eq!(checkout_issue(root, MAIN).unwrap(), None);
+        fs::write(root.join(".gitignore"), "").unwrap();
+        assert_eq!(checkout_issue(root, MAIN).unwrap(), Some("The workspace checkout has uncommitted tracked changes."));
+        checked(git::command(root).args(["add", ".gitignore"])).unwrap();
+        assert_eq!(checkout_issue(root, MAIN).unwrap(), Some("The workspace checkout has uncommitted tracked changes."));
+        assert_eq!(
+            checkout_issue(root, "refs/heads/other").unwrap(),
+            Some("The configured promotion branch is not checked out at the workspace root."),
+        );
+    }
+
+    #[test]
+    fn result_is_contained_by_ancestry_or_equivalent_cherry_pick() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let run = |args: &[&str]| checked(git::command(root).args(args)).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Fixture"]);
+        run(&["config", "user.email", "fixture@example.test"]);
+        run(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = tip(root, MAIN).unwrap();
+
+        run(&["switch", "-qc", "result"]);
+        fs::write(root.join("candidate.txt"), "worker change\n").unwrap();
+        run(&["add", "candidate.txt"]);
+        run(&["commit", "-qm", "worker result"]);
+        let candidate = tip(root, "refs/heads/result").unwrap();
+        let bundle = ResultBundle {
+            id: String::new(),
+            base: base.clone(),
+            git: GitResult {
+                commit: candidate.clone(),
+                reference: "refs/heads/result".into(),
+                changed_paths: vec!["candidate.txt".into()],
+            },
+        };
+        let job = JobId("job-fixture".into());
+        assert!(result_contained(root, &bundle, &candidate, &job).unwrap());
+        assert!(!result_contained(root, &bundle, &base, &job).unwrap());
+
+        run(&["switch", "-q", "main"]);
+        run(&["commit", "--allow-empty", "-qm", "advance main"]);
+        run(&["cherry-pick", &candidate.0]);
+        let head = tip(root, MAIN).unwrap();
+        assert!(!is_ancestor(root, &candidate, &head).unwrap());
+        assert!(result_contained(root, &bundle, &head, &job).unwrap());
+    }
 
     #[test]
     fn integration_merge_preserves_the_resolved_commit_message() {

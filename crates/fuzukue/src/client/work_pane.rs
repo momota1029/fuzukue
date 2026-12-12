@@ -23,6 +23,18 @@ use super::{
 
 const WORK_PAGE_SIZE: usize = 50;
 
+pub(super) fn integration_summary(locale: Locale, summary: &str) -> &str {
+    let key = match summary {
+        "Result is already integrated." => "fuzukue-client-integration-already-integrated",
+        "The configured promotion branch is not checked out at the workspace root." =>
+            "fuzukue-client-integration-wrong-checkout",
+        "The workspace checkout has uncommitted tracked changes." =>
+            "fuzukue-client-integration-tracked-changes",
+        _ => return summary,
+    };
+    locale.text(key)
+}
+
 fn overall_estimate(
     estimates: impl IntoIterator<Item = Option<(u64, u64)>>,
 ) -> Option<(u128, u128)> {
@@ -408,7 +420,7 @@ impl Client {
         }
         if let Some(reason) = integration["reason"].as_str() {
             section = section.child(div().whitespace_normal().text_sm()
-                .text_color(theme.muted_foreground).child(reason.to_owned()));
+                .text_color(theme.muted_foreground).child(integration_summary(self.locale, reason).to_owned()));
         }
         if let (Some(thread_id), Some(job_id), Some(stopped_at)) =
             (&self.selected, job["id"].as_str(), integration["after"].as_u64())

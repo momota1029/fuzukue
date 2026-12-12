@@ -480,6 +480,49 @@ async fn integrate(
     }
 }
 
+pub(crate) async fn refresh_stopped_integrations(server: &Server, thread: &str, work: &Value) -> Result<()> {
+    let mut changed = false;
+    for job in work["jobs"].as_array().into_iter().flatten() {
+        if job["integration"]["status"] != "stopped" {
+            continue;
+        }
+        let id = text_field(job, "id")?;
+        let Some(previous) = server.store.stopped_integration(thread, id)? else {
+            continue;
+        };
+        let checkpoint: Value = serde_json::from_str(&previous)?;
+        let (Some(host), Some(remote_job), Some(after)) = (
+            checkpoint["host"].as_str(), checkpoint["job"].as_str(),
+            checkpoint["integration"]["after"].as_u64(),
+        ) else {
+            continue;
+        };
+        let Some(route) = server.settings.host(host) else {
+            continue;
+        };
+        let response = route.agent(
+            json!({"op":"integration_status", "job":remote_job, "after":after}),
+            "integration",
+        );
+        // An unavailable or older host must not delay the open-work stream indefinitely.
+        let Ok(Ok(value)) = tokio::time::timeout(Duration::from_secs(2), response).await else {
+            continue;
+        };
+        let receipt: toryo_core::IntegrationReport = serde_json::from_value(value)?;
+        if let Some(event) = receipt.events.last().filter(|event| {
+            receipt.state == toryo_core::IntegrationState::Promoted
+                && event.integration_id == receipt.id && event.job_id == remote_job
+                && event.cursor > after && event.outcome.as_deref() == Some("promoted")
+        }) {
+            changed |= server.store.reconcile_stopped_integration(thread, id, &previous, event)?;
+        }
+    }
+    if changed {
+        server.announce_changes();
+    }
+    Ok(())
+}
+
 async fn retry_integration(server: &Server, job: &WorkerJob, checkpoint: &Value) -> Result<()> {
     let host = text_field(checkpoint, "host")?;
     let remote_job = text_field(checkpoint, "job")?;
@@ -529,7 +572,9 @@ fn finish_integration_retry(
 ) -> Result<()> {
     let mut saved = checkpoint.clone();
     saved["integration_retry"] = json!(false);
-    saved["integration"] = json!({"status":status, "reason":reason, "after":after});
+    saved["integration"]["status"] = json!(status);
+    saved["integration"]["reason"] = json!(reason);
+    saved["integration"]["after"] = json!(after);
     server.store.finish_integration_retry(job, &saved, event)?;
     server.announce_changes();
     Ok(())

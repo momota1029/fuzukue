@@ -268,6 +268,9 @@ fuzukue-client-elapsed-completed = { $duration }で完了
 
 fuzukue-client-integration-pending = 取り込み待ち
 fuzukue-client-integration-integrated = 取り込み済み
+fuzukue-client-integration-already-integrated = 成果はすでに取り込み済みです。
+fuzukue-client-integration-wrong-checkout = 作業フォルダーのルートで、取り込み先のブランチがチェックアウトされていません。
+fuzukue-client-integration-tracked-changes = 作業フォルダーに、追跡対象ファイルの未コミットの変更があります。
 fuzukue-client-integration-stopped = 取り込み停止
 fuzukue-client-integration-retry = 取り込みをやり直す
 fuzukue-client-status-todo = TODO { $doing }/{ $total }

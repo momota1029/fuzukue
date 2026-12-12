@@ -1691,6 +1691,87 @@ async fn stopped_integration_retries_without_overwriting_an_untracked_file() {
     core.shutdown().unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn stopped_integration_recognizes_manual_promotion() {
+    for method in ["ancestor", "cherry-pick", "marker", "reverted", "whitespace"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let manual = temp.path().join("manual");
+        let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+        super::git(&root, &["branch", "-M", "main"]);
+        let session = CommandSession::new(core.clone(), owner());
+        input.instruction = "report integration result".into();
+        let job = session.submit_agent("manual-promotion".into(), input)
+            .await.unwrap().accepted.id;
+        timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+
+        super::git(&root, &["switch", "-c", "local"]);
+        super::git(&root, &["worktree", "add", manual.to_str().unwrap(), "main"]);
+        let config = IntegrationConfig {
+            test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+            checkout_branch: Some("main".into()),
+            ..IntegrationConfig::default()
+        };
+        let stopped = wait_for_integration(&core, &job, &config, |report| {
+            report.state != IntegrationState::Pending
+        }).await;
+        assert_eq!(stopped.state, IntegrationState::NeedsUser);
+        let cursor = stopped.events.last().unwrap().cursor;
+        let bundle = stopped.bundle.unwrap();
+        let candidate = &bundle.git.commit.0;
+
+        super::git(&manual, &["config", "user.name", "Fixture"]);
+        super::git(&manual, &["config", "user.email", "fixture@example.test"]);
+        match method {
+            "ancestor" => super::git(&manual, &["merge", "--ff-only", candidate]),
+            "reverted" => {
+                super::git(&manual, &["merge", "--ff-only", candidate]);
+                super::git(&manual, &["revert", "--no-edit", candidate]);
+            }
+            "whitespace" => {
+                fs::write(manual.join("candidate.txt"), "worker  change").unwrap();
+                super::git(&manual, &["add", "candidate.txt"]);
+                super::git(&manual, &["commit", "-qm", "Add different whitespace"]);
+            }
+            "cherry-pick" => {
+                super::git(&manual, &["commit", "--allow-empty", "-qm", "Advance main"]);
+                super::git(&manual, &["cherry-pick", candidate]);
+                assert_ne!(git_text(&manual, &["rev-parse", "HEAD"]), candidate.as_str());
+            }
+            _ => {
+                fs::write(manual.join("candidate.txt"), "edited worker change").unwrap();
+                super::git(&manual, &["add", "candidate.txt"]);
+                super::git(&manual, &["commit", "-qm", "Integrate with edits"]);
+                let marker = format!("refs/toryo/manual-integrations/{}", job.0);
+                super::git(&manual, &["update-ref", &marker, candidate]);
+                assert_eq!(core.integration_status(&owner(), &job, cursor).unwrap().state, IntegrationState::NeedsUser);
+                super::git(&manual, &["update-ref", &marker, &bundle.base.0]);
+                assert_eq!(core.integration_status(&owner(), &job, cursor).unwrap().state, IntegrationState::NeedsUser);
+                super::git(&manual, &["update-ref", &marker, "HEAD"]);
+            }
+        }
+        let head = git_text(&manual, &["rev-parse", "HEAD"]);
+        if matches!(method, "reverted" | "whitespace") {
+            let status = core.integration_status(&owner(), &job, cursor).unwrap();
+            assert_eq!(status.state, IntegrationState::NeedsUser, "{method}");
+            assert!(status.events.is_empty());
+            core.shutdown().unwrap();
+            continue;
+        }
+        let promoted = if method == "cherry-pick" {
+            core.retry_integration(&owner(), &job, cursor, cursor).unwrap()
+        } else {
+            core.integration_status(&owner(), &job, cursor).unwrap()
+        };
+        assert_eq!(promoted.state, IntegrationState::Promoted, "{method}");
+        assert_eq!(promoted.events.len(), 1);
+        assert_eq!(promoted.events[0].summary, "Result is already integrated.");
+        assert_eq!(core.retry_integration(&owner(), &job, cursor, cursor).unwrap(), promoted);
+        assert_eq!(git_text(&manual, &["rev-parse", "HEAD"]), head);
+        core.shutdown().unwrap();
+    }
+}
+
 fn git_text(root: &Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));

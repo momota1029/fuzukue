@@ -346,10 +346,12 @@ pub(crate) fn call(
         }
         "retry_integration" => {
             let JobId { job_id } = serde_json::from_value(args)?;
-            ensure!(
-                matches!(store.queue_integration_retry(thread, &job_id, None)?, crate::store::Action::Accepted(_)),
-                "No stopped integration for this job in this thread"
-            );
+            if !matches!(store.queue_integration_retry(thread, &job_id, None)?, crate::store::Action::Accepted(_)) {
+                if store.integrated_job_cursor(thread, &job_id)?.is_some() {
+                    return Ok(json!({"job_id":job_id, "status":"already_integrated"}));
+                }
+                anyhow::bail!("No stopped integration for this job in this thread");
+            }
             server.announce_changes();
             Ok(json!({"job_id":job_id, "queued":true}))
         }
@@ -385,7 +387,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         })
     };
     vec![
-        tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause.", json!({"job_id":string}), &["job_id"], false),
+        tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string}), &["job_id"], false),
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
         tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly and also permits a push in a worker-completion turn when the commit is the local branch tip. Other writable modes require user approval in a user turn.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),

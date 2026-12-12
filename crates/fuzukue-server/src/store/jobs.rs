@@ -259,6 +259,53 @@ impl Store {
         })
     }
 
+    pub(crate) fn stopped_integration(&self, thread: &str, job: &str) -> Result<Option<String>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT remote FROM worker_jobs WHERE thread_id = ?1 AND id = ?2
+             AND outcome IS NOT NULL AND json_extract(remote, '$.integration.status') = 'stopped'",
+            params![thread, job], |row| row.get(0),
+        ).optional()?))
+    }
+
+    pub(crate) fn reconcile_stopped_integration(
+        &self, thread: &str, job: &str, previous: &str,
+        event: &fuzukue_server_protocol::IntegrationEvent,
+    ) -> Result<bool> {
+        let cursor = i64::try_from(event.cursor)?;
+        self.write(|tx| {
+            let changed = tx.execute(
+                "UPDATE worker_jobs SET remote = json_set(remote,
+                    '$.integration.status', 'integrated', '$.integration.after', ?4,
+                    '$.integration.reason', ?5)
+                 WHERE thread_id = ?1 AND id = ?2 AND remote = ?3
+                   AND json_extract(remote, '$.integration.status') = 'stopped'",
+                params![thread, job, previous, cursor, event.summary],
+            )?;
+            if changed == 0 {
+                return Ok(false);
+            }
+            append(tx, thread, &EventBody::Progress {
+                text: event.summary.clone(),
+                worker_report: Some(fuzukue_server_protocol::WorkerReport::Integration {
+                    job_id: job.into(), event: event.clone(),
+                }),
+            })?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn integrated_job_cursor(&self, thread: &str, job: &str) -> Result<Option<u64>> {
+        self.read(|conn| {
+            let cursor: Option<i64> = conn.query_row(
+                "SELECT (SELECT max(cursor) FROM events WHERE thread_id = ?1)
+                 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2
+                 AND json_extract(remote, '$.integration.status') = 'integrated'",
+                params![thread, job], |row| row.get(0),
+            ).optional()?;
+            Ok(cursor.map(u64::try_from).transpose()?)
+        })
+    }
+
     pub(crate) fn queue_integration_retry(
         &self, thread: &str, job: &str, expected: Option<u64>,
     ) -> Result<Action> {
@@ -823,7 +870,8 @@ mod tests {
         db.finish_integration_retry(&job, &checkpoint, None)?;
         db.finish_integration_retry(&job, &checkpoint, None)?;
         assert!(db.active_workers()?.is_empty());
-        assert_eq!(db.open_work(&thread)?["jobs"][0]["integration"]["status"], "integrated");
+        assert_eq!(db.open_work(&thread)?["jobs"], json!([]));
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, Some(&id))?)?[0]["integration"]["status"], "integrated");
         assert_eq!(db.queue_integration_retry(&thread, &id, None)?, Action::Conflict);
         let key = format!("\0worker:integration-retry-{cursor}");
         let notice: String = db.read(|conn| Ok(conn.query_row(
@@ -831,6 +879,67 @@ mod tests {
             params![thread, key], |row| row.get(0),
         )?))?;
         assert_eq!(serde_json::from_str::<Value>(&notice)?["status"], "integration_integrated");
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_promotion_hides_a_job_linked_to_an_open_todo() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Integration")?.id;
+        let todo = db.todo_add(&thread, "Related work")?;
+        db.admit(&thread, "save", "Save work")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction":"save", "refs":[todo]}), 4)?;
+        let job = db.active_workers()?.pop().unwrap();
+        assert_eq!(db.open_work(&thread)?["jobs"][0]["id"], id);
+        let remote = json!({"integration":{"status":"integrated", "after":3}}).to_string();
+        db.checkpoint_worker(&job, Some(&remote), &[])?;
+        assert_eq!(db.open_work(&thread)?["jobs"], json!([]));
+        db.finish_worker(&job, "completed", "", None, None, None)?;
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["todos"][0]["id"], todo);
+        assert_eq!(work["jobs"], json!([]));
+        assert_eq!(serde_json::to_value(db.worker_status(&thread, Some(&id))?)?[0]["status"], "completed");
+        Ok(())
+    }
+
+    #[test]
+    fn manual_promotion_reconciles_only_the_observed_stopped_checkpoint() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Integration")?.id;
+        db.admit(&thread, "save", "Save work")?;
+        let stopped = json!({"host":"host", "job":"remote-job",
+            "integration":{"status":"stopped", "after":3, "reason":"Dirty checkout"}}).to_string();
+        let mut ids = Vec::new();
+        for instruction in ["manually integrated", "retry queued"] {
+            let (id, _) = db.delegate(&thread, "project", &json!({"instruction":instruction}), 4)?;
+            let job = db.active_workers()?.pop().unwrap();
+            db.checkpoint_worker(&job, Some(&stopped), &[])?;
+            db.finish_worker(&job, "failed", "", Some(("host", "remote-job")), None, None)?;
+            ids.push(id);
+        }
+        let [manual, retrying] = ids.as_slice() else { unreachable!() };
+        let previous = db.stopped_integration(&thread, manual)?.unwrap();
+        let retry_previous = db.stopped_integration(&thread, retrying)?.unwrap();
+        assert!(matches!(db.queue_integration_retry(&thread, retrying, Some(3))?, Action::Accepted(_)));
+        let event = fuzukue_server_protocol::IntegrationEvent {
+            kind: "integration.outcome".into(), event_id: "promotion-4".into(),
+            cursor: 4, integration_id: "promotion".into(), job_id: "remote-job".into(),
+            attempt: 1, outcome: Some("promoted".into()), summary: "Result is already integrated.".into(),
+            base: None, candidate: None, result: None, test_log: None, bundle_id: None,
+        };
+        assert!(!db.reconcile_stopped_integration(&thread, retrying, &retry_previous, &event)?);
+        assert!(db.reconcile_stopped_integration(&thread, manual, &previous, &event)?);
+        assert!(!db.reconcile_stopped_integration(&thread, manual, &previous, &event)?);
+        assert!(db.integrated_job_cursor(&thread, manual)?.is_some());
+        let work = db.open_work(&thread)?;
+        assert_eq!(work["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(work["jobs"][0]["id"], retrying.as_str());
+        assert_eq!(work["jobs"][0]["integration"]["status"], "pending");
+        let history = serde_json::to_value(db.worker_status(&thread, Some(manual))?)?;
+        assert_eq!(history[0]["integration"]["status"], "integrated");
+        assert_eq!(history[0]["integration"]["after"], 4);
         Ok(())
     }
 

@@ -1233,6 +1233,11 @@ impl Server {
             }
             Request::RetryIntegration { thread_id, job_id, stopped_at } => {
                 let action = self.store.queue_integration_retry(&thread_id, &job_id, Some(stopped_at))?;
+                if matches!(action, Action::Conflict) {
+                    if let Some(cursor) = self.store.integrated_job_cursor(&thread_id, &job_id)? {
+                        return Ok(Response::Accepted { thread_id, cursor });
+                    }
+                }
                 self.announce_changes();
                 action_response(thread_id, action)
             }
@@ -1375,6 +1380,8 @@ impl Server {
         changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
         let mut previous = None;
+        let mut refresh = tokio::time::interval(std::time::Duration::from_secs(30));
+        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             changed.borrow_and_update();
             let work = self.store.open_work(id)?;
@@ -1382,11 +1389,21 @@ impl Server {
                 let mut snapshot = work.clone();
                 snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
                 send(writer, Response::OpenWork { thread_id: id.to_owned(), work: snapshot }).await?;
-                previous = Some(work);
+                previous = Some(work.clone());
             }
             tokio::select! {
                 result = changed.changed() => result?,
                 _ = reader.fill_buf() => return Ok(()),
+                result = async {
+                    refresh.tick().await;
+                    crate::jobs::refresh_stopped_integrations(self, id, &work).await
+                }, if work["jobs"].as_array().is_some_and(|jobs| {
+                    jobs.iter().any(|job| job["integration"]["status"] == "stopped")
+                }) => {
+                    if let Err(error) = result {
+                        eprintln!("fuzukue-server integration status: {error:#}");
+                    }
+                },
             }
         }
     }

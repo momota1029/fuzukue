@@ -161,8 +161,8 @@ impl Store {
                 UNION
                 SELECT id FROM (
                     SELECT id FROM worker_jobs WHERE thread_id = ?1
-                      AND ((outcome = 'completed' AND completed_duration_ms IS NOT NULL)
-                        OR json_type(remote, '$.integration.status') = 'text')
+                      AND outcome IS NOT NULL
+                      AND json_extract(remote, '$.integration.status') IN ('pending', 'stopped')
                     ORDER BY rowid DESC LIMIT 50
                 )
              )
@@ -206,6 +206,8 @@ impl Store {
                     job.completed_duration_ms, json_extract(job.remote, '$.integration')
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+             WHERE json_extract(job.remote, '$.integration.status') IS NOT 'integrated'
+               AND (job.outcome IS NULL OR json_extract(job.remote, '$.integration.status') IN ('pending', 'stopped'))
              ORDER BY job.rowid",
         ))?;
         let job_rows = jobs.query_map([thread], |r| {
@@ -482,10 +484,7 @@ mod tests {
         assert_eq!(db.todo_list(&thread, false)?[1].state, "doing");
         db.finish_worker(&job, "completed", "", None, None, None)?;
         assert_eq!(db.todo_list(&thread, false)?[1].state, "todo");
-        let work = db.open_work(&thread)?;
-        assert_eq!(work["jobs"][0]["state"], "completed");
-        assert!(work["jobs"][0]["completed_duration_ms"].as_i64().unwrap() >= 65_000);
-        assert!(work["jobs"][0]["approval_since_ms"].is_null());
+        assert_eq!(db.open_work(&thread)?["jobs"], serde_json::json!([]));
         Ok(())
     }
 

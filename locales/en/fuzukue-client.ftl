@@ -268,6 +268,9 @@ fuzukue-client-elapsed-completed = Completed in { $duration }
 
 fuzukue-client-integration-pending = Integration pending
 fuzukue-client-integration-integrated = Integrated
+fuzukue-client-integration-already-integrated = Result is already integrated.
+fuzukue-client-integration-wrong-checkout = The configured promotion branch is not checked out at the workspace root.
+fuzukue-client-integration-tracked-changes = The workspace checkout has uncommitted tracked changes.
 fuzukue-client-integration-stopped = Integration stopped
 fuzukue-client-integration-retry = Retry integration
 fuzukue-client-status-todo = TODO { $doing }/{ $total }

@@ -243,7 +243,7 @@ impl Toryo {
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let required_capability = match call["op"].as_str() {
-            Some("integration" | "push") => Some(INTEGRATION_QUEUE),
+            Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             _ => None,
         };
