@@ -649,3 +649,27 @@ See \eqref{eq:bound}.";
     let quote = display.tex_range(reference..reference + reference_text.len()).unwrap();
     assert_eq!(&tex[quote], r"\eqref{eq:bound}");
 }
+
+#[test]
+fn manuscript_preview_maps_formulas_and_graphics_to_their_source() {
+    let tex = "前文\r\n\r\n\\[\r\na^2 + b^2 = c^2\r\n\\]\r\n\r\n\\includegraphics[width=4cm]{figures/diagram}";
+    let (display, graphics) = super::read_manuscript_preview(
+        tex,
+        &super::MathMacros::default(),
+        super::ManuscriptText {
+            resources: &Default::default(),
+            labels: &Default::default(),
+            references_heading: "References",
+            references_empty: "No references",
+        },
+    );
+    assert_eq!(graphics, ["figures/diagram"]);
+    for (rendered, original) in [
+        ("$$\na^2 + b^2 = c^2\n$$", "\\[\r\na^2 + b^2 = c^2\r\n\\]"),
+        ("![diagram](fuzukue-tex-figure:0)", "\\includegraphics[width=4cm]{figures/diagram}"),
+    ] {
+        let start = display.markdown.find(rendered).unwrap();
+        let range = display.tex_range(start..start + rendered.len()).unwrap();
+        assert_eq!(&tex[range], original);
+    }
+}

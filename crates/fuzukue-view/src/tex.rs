@@ -34,6 +34,7 @@ enum Inline {
     Styled(Style, Vec<Run>),
     Code(String),
     MarkdownCode(String),
+    Graphic(String),
     Math(String),
     Link(String, String),
     Break,
@@ -549,8 +550,7 @@ impl<'a> Reader<'a> {
                     input.arg('[');
                     input.arg('[');
                     let Some(path) = input.arg('{') else { return; };
-                    let name = path.rest().trim().rsplit('/').next().unwrap_or_default();
-                    Inline::Code(name.to_owned())
+                    Inline::Graphic(path.rest().trim().to_owned())
                 }
                 "url" | "nolinkurl" | "path" if self.manuscript() => {
                     let Some(url) = input.arg('{') else { return; };
@@ -1290,6 +1290,7 @@ fn plain_runs(runs: &[Run]) -> String {
             | Inline::Math(text)
             | Inline::Code(text)
             | Inline::MarkdownCode(text) => text.clone(),
+            Inline::Graphic(path) => path.rsplit('/').next().unwrap_or_default().to_owned(),
             Inline::Styled(_, children) => plain_runs(children),
             Inline::Break => " ".into(),
         })
@@ -1327,12 +1328,28 @@ pub fn read_numbered_manuscript(
     tex: &str, macros: &MathMacros, text: Option<ManuscriptText<'_>>,
     numbers: Option<&[(usize, String)]>,
 ) -> (TexMarkdown, bool) {
+    let (display, raw, _) = render_manuscript(tex, macros, text, numbers, false);
+    (display, raw)
+}
+
+/// Render the manuscript and expose image destinations for the editor's asset loader.
+pub fn read_manuscript_preview(
+    tex: &str, macros: &MathMacros, text: ManuscriptText<'_>,
+) -> (TexMarkdown, Vec<String>) {
+    let (display, _, graphics) = render_manuscript(tex, macros, Some(text), None, true);
+    (display, graphics)
+}
+
+fn render_manuscript(
+    tex: &str, macros: &MathMacros, text: Option<ManuscriptText<'_>>,
+    numbers: Option<&[(usize, String)]>, graphics: bool,
+) -> (TexMarkdown, bool, Vec<String>) {
     let code = markdown_code::ranges(tex);
     let mut reader = Reader::new(None, &[], Some(macros));
     reader.manuscript_numbers = numbers;
     reader.manuscript_text = text;
     let blocks = reader.blocks(&mut Input { tex, code: &code, pos: 0, end: tex.len() }, None, None);
-    markdown::serialize_manuscript(tex, &blocks, text)
+    markdown::serialize_manuscript(tex, &blocks, text, graphics)
 }
 
 fn read_blocks(

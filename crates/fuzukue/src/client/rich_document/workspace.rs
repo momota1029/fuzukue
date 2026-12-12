@@ -180,8 +180,13 @@ impl Viewer {
             remote.file.locator = locator.clone();
             self.path = locator.relative_path.clone().into();
             self.rename_pending = false;
+            let is_tex = self.is_tex();
             if let Some(workspace) = &mut self.workspace {
                 workspace.format = format(&self.path);
+                if is_tex || workspace.format == Format::Tex {
+                    self.tex_preview = None;
+                    self.figures.clear();
+                }
                 self.watch(window, cx);
                 self.restore_source_editor(window, cx);
             }
@@ -263,6 +268,29 @@ impl Viewer {
         self.workspace.as_mut().unwrap().source = Some(input);
     }
 
+    pub(super) fn edit_tex_range(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable_text()
+            || self.saving()
+            || self.rename_pending
+            || !self.workspace.as_ref().is_some_and(|workspace| workspace.source.is_none())
+            || self.document.source.get(range.clone()).is_none()
+        {
+            return;
+        }
+        self.start_source(window, cx);
+        let input = self.workspace.as_ref().and_then(Workspace::source_input).unwrap();
+        input.update(cx, |input, cx| {
+            input.set_selected_range(range, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub(super) fn apply_source(&mut self, source: String) {
         if source == self.document.source {
             return;
@@ -311,7 +339,7 @@ impl Viewer {
     }
 
     pub(super) fn save_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving() {
+        if self.saving() || window.has_marked_text(cx) {
             return;
         }
         if let Some(input) = self.workspace.as_ref().and_then(Workspace::source_input) {
@@ -455,11 +483,12 @@ impl Viewer {
         let workspace = self.workspace.as_ref().unwrap();
         let source = workspace.source.is_some();
         let theme = cx.theme();
-        let source_label = if source {
-            workspace.locale.text("fuzukue-client-light-editing")
-        } else {
-            workspace.locale.text("fuzukue-client-show-source")
-        };
+        let source_label = workspace.locale.text(match (workspace.format, source) {
+            (Format::Tex, true) => "fuzukue-client-document-manuscript",
+            (Format::Tex, false) => "fuzukue-client-document-tex-source",
+            (_, true) => "fuzukue-client-light-editing",
+            (_, false) => "fuzukue-client-show-source",
+        });
         h_flex()
             .id("document-toolbar")
             .h(crate::sizes::CONTROL_HEIGHT)
@@ -496,7 +525,7 @@ impl Viewer {
                         |row| {
                             row.child(
                                 touch_button("toggle-document-source")
-                                    .label("⟨/⟩")
+                                    .label(if workspace.format == Format::Tex { source_label } else { "⟨/⟩" })
                                     .ghost()
                                     .selected(source)
                                     .disabled(self.saving())

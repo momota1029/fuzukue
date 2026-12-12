@@ -21,7 +21,7 @@ struct SourceSpan {
 
 impl TexMarkdown {
     pub fn unmapped(markdown: String) -> Self {
-        Self { markdown, spans: Vec::new() }
+        Self { markdown, ..Self::default() }
     }
 
     /// Show the original source with an exact selection mapping in a code block.
@@ -132,6 +132,7 @@ struct Markdown<'a> {
     manuscript: bool,
     unreadable: bool,
     in_table: bool,
+    graphics: Option<Vec<String>>,
     references_heading: &'a str,
     references_empty: &'a str,
 }
@@ -250,8 +251,20 @@ impl Markdown<'_> {
                     self.math(&math, source, false);
                 }
                 Inline::Math(_) => {}
-                Inline::Code(code) => {
-                    if self.manuscript && code.starts_with('\\') && self.tex.get(source.clone()) == Some(code.as_str()) {
+                Inline::Graphic(path) if self.graphics.is_some() && !self.in_table => {
+                    let graphics = self.graphics.as_mut().unwrap();
+                    let index = graphics.len();
+                    graphics.push(path.clone());
+                    let name = path.rsplit('/').next().unwrap_or_default().replace(['[', ']', '\n', '\r', '\\'], " ");
+                    self.mapped(&format!("![{name}](fuzukue-tex-figure:{index})"), source, false);
+                }
+                Inline::Graphic(path) | Inline::Code(path) => {
+                    let code = if matches!(run.value, Inline::Graphic(_)) {
+                        path.rsplit('/').next().unwrap_or_default()
+                    } else {
+                        path
+                    };
+                    if self.manuscript && code.starts_with('\\') && self.tex.get(source.clone()) == Some(code) {
                         self.unreadable = true;
                     }
                     let fence = fence(code, '`', 1);
@@ -263,7 +276,7 @@ impl Markdown<'_> {
                     let code = if self.in_table {
                         std::borrow::Cow::Owned(code.replace('|', r"\|").replace('\n', " "))
                     } else {
-                        std::borrow::Cow::Borrowed(code.as_str())
+                        std::borrow::Cow::Borrowed(code)
                     };
                     self.mapped(&format!("{fence}{pad}{code}{pad}{fence}"), source, false);
                 }
@@ -604,18 +617,18 @@ fn fence(value: &str, delimiter: char, minimum: usize) -> String {
 }
 
 pub(super) fn serialize(tex: &str, blocks: &[Block]) -> TexMarkdown {
-    serialize_blocks(tex, blocks, false, None).0
+    serialize_blocks(tex, blocks, false, None, false).0
 }
 
 pub(super) fn serialize_manuscript(
-    tex: &str, blocks: &[Block], text: Option<ManuscriptText<'_>>,
-) -> (TexMarkdown, bool) {
-    serialize_blocks(tex, blocks, true, text)
+    tex: &str, blocks: &[Block], text: Option<ManuscriptText<'_>>, graphics: bool,
+) -> (TexMarkdown, bool, Vec<String>) {
+    serialize_blocks(tex, blocks, true, text, graphics)
 }
 
 fn serialize_blocks(
-    tex: &str, blocks: &[Block], manuscript: bool, text: Option<ManuscriptText<'_>>,
-) -> (TexMarkdown, bool) {
+    tex: &str, blocks: &[Block], manuscript: bool, text: Option<ManuscriptText<'_>>, graphics: bool,
+) -> (TexMarkdown, bool, Vec<String>) {
     let mut markdown = Markdown {
         tex,
         output: TexMarkdown::default(),
@@ -623,9 +636,10 @@ fn serialize_blocks(
         manuscript,
         unreadable: false,
         in_table: false,
+        graphics: graphics.then(Vec::new),
         references_heading: text.map_or("References", |text| text.references_heading),
         references_empty: text.map_or("No bibliography entries available.", |text| text.references_empty),
     };
     markdown.blocks(blocks);
-    (markdown.output, markdown.unreadable)
+    (markdown.output, markdown.unreadable, markdown.graphics.unwrap_or_default())
 }

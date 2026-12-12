@@ -130,7 +130,21 @@ impl Viewer {
         if self.origin.is_some() {
             return;
         }
-        for path in self.visible_figures() {
+        let paths = if let Some(preview) = &self.tex_preview {
+            if self.workspace.as_ref().and_then(super::Workspace::source_input).is_some() {
+                return;
+            }
+            let loading = self.figures.values().filter(|figure| matches!(figure, Figure::Loading { .. })).count();
+            let mut unique = std::collections::HashSet::new();
+            preview.graphics.iter()
+                .filter(|path| relative_reader_path(path) && !self.figures.contains_key(*path) && unique.insert(*path))
+                .take(4usize.saturating_sub(loading))
+                .cloned()
+                .collect()
+        } else {
+            self.visible_figures()
+        };
+        for path in paths {
             if !self.figures.contains_key(&path) {
                 self.load_figure(path, window, cx);
             }
@@ -161,20 +175,29 @@ impl Viewer {
         let base = self.path.clone();
         let renderer = cx.svg_renderer();
         let remote = self.figure_source();
+        let tex = self.is_tex();
         let task = cx.spawn_in(window, async move |view, cx| {
-            let data = if let Some((address, mut locator, locale)) = remote {
-                async {
-                    locator.relative_path = sibling_path(&locator.relative_path, &path)?;
-                    let file = DocumentFile::resolve(address, locator).await.ok()?;
-                    if !matches!(file.media(), Media::Image(_)) {
-                        return None;
-                    }
-                    match file.read(address, locale, renderer).await.ok()? {
-                        Content::Image { data, .. } => Some(data),
-                        _ => None,
+            let data = if let Some((address, locator, locale)) = remote {
+                let mut data = None;
+                if let Some(relative_path) = sibling_path(&locator.relative_path, &path) {
+                    let candidates = if tex && std::path::Path::new(&relative_path).extension().is_none() {
+                        ["png", "jpg", "jpeg", "webp", "gif"].map(|ext| format!("{relative_path}.{ext}")).to_vec()
+                    } else {
+                        vec![relative_path]
+                    };
+                    for relative_path in candidates {
+                        let mut location = locator.clone();
+                        location.relative_path = relative_path;
+                        let Ok(file) = DocumentFile::resolve(address, location).await else { continue };
+                        if matches!(file.media(), Media::Image(_)) {
+                            if let Ok(Content::Image { data: image, .. }) = file.read(address, locale, renderer.clone()).await {
+                                data = Some(image);
+                                break;
+                            }
+                        }
                     }
                 }
-                .await
+                data
             } else {
                 local_figure(base, path, renderer).await
             };

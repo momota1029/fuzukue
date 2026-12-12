@@ -6,6 +6,7 @@ mod reader;
 mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
+mod tex;
 mod workspace;
 
 use std::{
@@ -108,6 +109,7 @@ pub(super) struct Viewer {
     read_only: bool,
     rename_pending: bool,
     document: Document,
+    tex_preview: Option<tex::Preview>,
     issues: Vec<String>,
     notice: Option<String>,
     body: ScrollHandle,
@@ -165,6 +167,7 @@ impl Viewer {
             rename_pending: false,
             issues: issues(&document),
             document,
+            tex_preview: None,
             notice: None,
             body: ScrollHandle::new(),
             materials: ScrollHandle::new(),
@@ -321,6 +324,7 @@ impl Viewer {
 
     fn update_document(&mut self, source: String) {
         self.document = Document::parse(source);
+        self.tex_preview = None;
         self.issues = issues(&self.document);
         self.selected = None;
         self.pending_jump = None;
@@ -463,12 +467,7 @@ impl Viewer {
     fn markdown(&self, range: Range<usize>, anchor: usize, cx: &Context<Self>) -> TextView {
         let view = cx.weak_entity();
         let source = &self.document.source[range.clone()];
-        let markdown = if self.is_tex() {
-            fuzukue_view::tex_to_markdown(source)
-        } else {
-            source.to_owned()
-        };
-        TextView::markdown(format!("rich-markdown-{}", range.start), markdown)
+        TextView::markdown(format!("rich-markdown-{}", range.start), source.to_owned())
             .when(self.document.reader().is_some(), |text| text.keyboard_links(&self.body))
             .markdown_extensions(crate::math_render::extensions().raw_html(false))
             .on_link_click(move |url, _, window, cx| {
@@ -1079,6 +1078,20 @@ impl Render for Viewer {
                         .ok();
                 });
             })
+            .when(self.is_tex() && self.workspace.is_some(), |root| {
+                root.on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if key.key.eq_ignore_ascii_case("s")
+                        && (key.modifiers.control || key.modifiers.platform)
+                        && key.modifiers.number_of_modifiers() == 1
+                        && this.source_is_dirty(cx)
+                    {
+                        this.save_source(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .flex()
             .flex_col()
             .size_full()
@@ -1120,7 +1133,7 @@ impl Render for Viewer {
             );
         }
         let source_editor = self.source_editor();
-        if source_editor.is_none() && !self.is_source_format() && !self.issues.is_empty() {
+        if source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {
             root = root.child(
                 div()
                     .id("rich-diagnostics")
@@ -1209,6 +1222,8 @@ impl Render for Viewer {
                     .child(raw(text, cx))
                     .into_any_element(),
             });
+        } else if self.is_tex() {
+            root = root.child(self.tex_preview(cx));
         } else {
             let content = self.content(wide, reader_grid, cx);
             root = root.child(if reader.is_some() {
