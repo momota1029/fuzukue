@@ -1265,18 +1265,27 @@ impl Render for Viewer {
 }
 
 fn sibling_path(path: &str, relative: &str) -> Option<String> {
+    let (prefix, root_parts) = if path.starts_with("//") {
+        ("//", 2) // UNC server and share
+    } else if path.starts_with('/') {
+        ("/", 0)
+    } else if path.as_bytes().get(1..3) == Some(b":/") {
+        ("", 1) // Windows drive
+    } else {
+        ("", 0)
+    };
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     let mut parts = parent.split('/').filter(|part| !part.is_empty()).collect::<Vec<_>>();
     for part in relative.split('/') {
         match part {
             "." => {}
-            ".." if parts.pop().is_some() => {}
+            ".." if parts.len() > root_parts => { parts.pop(); }
             ".." | "" => return None,
             _ if part.contains(['\\', '\0']) => return None,
             _ => parts.push(part),
         }
     }
-    (!parts.is_empty()).then(|| parts.join("/"))
+    (parts.len() > root_parts).then(|| format!("{prefix}{}", parts.join("/")))
 }
 
 fn original_lines(origin: &str, text: String) -> String {
