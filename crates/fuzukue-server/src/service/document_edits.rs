@@ -164,7 +164,12 @@ impl Server {
         let value = route.agent(json!({
             "op": "read_file_chunk", "workspace": locator.root_id,
             "relative_path": locator.relative_path, "offset": offset,
-        }), "file_chunk").await.map_err(|_| error("toryo_unavailable", "Toryo could not read the file"))?;
+        }), "file_chunk").await.map_err(|cause| {
+            match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("DocumentTooLarge") => file_too_large(),
+                _ => error("toryo_unavailable", "Toryo could not read the file"),
+            }
+        })?;
         serde_json::from_value(value).map_err(|_| error("toryo_unavailable", "Toryo returned an invalid file chunk"))
     }
 
@@ -189,6 +194,7 @@ impl Server {
                     Some("Forbidden" | "OutsideWorkspace") => {
                         error("forbidden", "Toryo denied access to the document")
                     }
+                    Some("DocumentTooLarge") => file_too_large(),
                     Some("InvalidInput") => error(
                         "document_unavailable",
                         "Toryo does not support reading this document",
@@ -339,6 +345,10 @@ pub(super) fn registered_entries(
         }
     }
     Response::FileEntries { toryo_id, relative_path, entries }
+}
+
+fn file_too_large() -> Response {
+    error("file_too_large", "The file exceeds the read limit")
 }
 
 fn save_unconfirmed() -> Response {

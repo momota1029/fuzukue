@@ -438,6 +438,8 @@ pub enum Error {
     NotFound,
     #[error("core or storage unavailable")]
     Unavailable,
+    #[error("file exceeds the document read limit")]
+    DocumentTooLarge,
     #[error("recoverable document writes are unavailable")]
     DocumentWriteUnavailable,
     #[error("exclusive document rename is unavailable")]

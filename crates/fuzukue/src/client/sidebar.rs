@@ -491,9 +491,27 @@ impl Client {
                         [true, false].into_iter().flat_map(|pinned| {
                             self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
                         }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
-                    ),
+                    )
+                    .children(self.files_panes.main().map(|_| self.files_sidebar_tab(cx))),
             )
 
+    }
+
+    fn files_sidebar_tab(&self, cx: &Context<Self>) -> impl IntoElement {
+        let label = self.locale.text("fuzukue-client-files");
+        let close = self.locale.text("fuzukue-client-close");
+        let selected = self.files_panes.main_active && !self.sidebar_search.visible;
+        let pane = super::files_tab::Pane::Main;
+        h_flex().w_full().flex_none().gap(crate::sizes::TARGET_GAP)
+            .when(selected, |row| row.bg(cx.theme().sidebar_accent))
+            .child(touch_button("files-sidebar-tab").ghost()
+                .flex_1().min_w_0().justify_start()
+                .icon(icon(include_bytes!("../../assets/icons/folder.svg")))
+                .label(label).accessibility_label(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_files(pane, window, cx))))
+            .child(touch_button("files-sidebar-close").ghost()
+                .icon(icon(CLOSE)).tooltip(close).accessibility_label(close)
+                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx))))
     }
 
     fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
@@ -504,7 +522,7 @@ impl Client {
             || label.clone(),
             |document| document.locator.relative_path.clone(),
         );
-        let active = !self.sidebar_search.visible && self.active_tab == Some(index);
+        let active = !self.sidebar_search.visible && !self.files_panes.main_active && self.active_tab == Some(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
         let selected = theme.sidebar_accent;

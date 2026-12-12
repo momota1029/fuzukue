@@ -233,6 +233,14 @@ impl Client {
         match group {
             MenuGroup::File => {
                 let mut items = self.file_actions(None, cx);
+                items.push(item("open-files-main", "fuzukue-client-files-open-main")
+                    .on_click(self.menu_action(None, cx, |this, window, cx| {
+                        this.open_files(super::files_tab::Pane::Main, window, cx);
+                    })));
+                items.push(item("open-files-right", "fuzukue-client-files-open-right")
+                    .on_click(self.menu_action(None, cx, |this, window, cx| {
+                        this.open_files(super::files_tab::Pane::Right, window, cx);
+                    })));
                 items.push(item("add-folder", "fuzukue-client-add-folder")
                     .on_click(self.menu_action(None, cx, Client::pick_reference_folder)));
                 items

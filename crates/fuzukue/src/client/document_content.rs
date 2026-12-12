@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_i18n::{FluentArgs, Locale};
 use fuzukue_server_protocol::{
     Document, DocumentLocator, DocumentRecoveryNotice, DocumentSnapshot, DocumentWriteOutcome,
-    Request, Response,
+    Request, Response, FILE_CHUNK_BYTES, MAX_FILE_BYTES,
 };
 use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,28 @@ pub(super) async fn write_document(
         Ok(response) => Err(format!("{} {}",
             locale.text("fuzukue-client-document-save-error"), unexpected(response))),
         Err(_) => Err(unconfirmed()),
+    }
+}
+
+/// Preserves the wire error code for callers with a localized preview status.
+#[derive(Debug)]
+pub(super) struct ReadResponseError {
+    pub code: String,
+    message: String,
+}
+
+impl std::fmt::Display for ReadResponseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ReadResponseError {}
+
+fn read_response_error(response: Response) -> anyhow::Error {
+    match response {
+        Response::Error { code, message } => ReadResponseError { code, message }.into(),
+        response => unexpected(response),
     }
 }
 
@@ -133,7 +155,7 @@ impl DocumentFile {
                     } if document_id == self.id && snapshot.is_valid() => {
                         Ok(Content::Text(snapshot))
                     }
-                    response => Err(unexpected(response)),
+                    response => Err(read_response_error(response)),
                 }
             }
             media => {
@@ -182,11 +204,11 @@ impl DocumentFile {
                 Response::FileChunk { document_id, chunk } if document_id == self.id => chunk,
                 // A concurrent truncation can make the next offset invalid.
                 Response::Error { .. } if version.is_some() => return Ok(None),
-                response => return Err(unexpected(response)),
+                response => return Err(read_response_error(response)),
             };
             ensure!(
                 chunk.offset == bytes.len() as u64
-                    && chunk.size <= 50 * 1024 * 1024
+                    && chunk.size <= MAX_FILE_BYTES
                     && chunk.media_type == expected_media,
                 "{invalid_chunk}"
             );
@@ -197,7 +219,7 @@ impl DocumentFile {
             }
             let data = STANDARD.decode(chunk.data)?;
             ensure!(
-                data.len() <= 384 * 1024
+                data.len() <= FILE_CHUNK_BYTES
                     && bytes.len() as u64 + data.len() as u64 <= chunk.size
                     && (!data.is_empty() || bytes.len() as u64 == chunk.size),
                 "{invalid_chunk}"

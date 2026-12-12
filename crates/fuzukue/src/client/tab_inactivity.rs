@@ -88,6 +88,7 @@ impl Client {
     }
 
     pub(super) fn record_active_tab_use(&mut self, cx: &mut Context<Self>) {
+        if self.files_panes.main_active { return; }
         let Some(index) = self.active_tab else { return };
         let tab = &mut self.tabs[index];
         if tab

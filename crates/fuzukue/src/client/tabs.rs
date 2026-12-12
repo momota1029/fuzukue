@@ -587,7 +587,7 @@ impl Client {
         self.active_tab = index;
         if let Some(index) = focused {
             self.focus_tab(index, window, cx);
-        } else if let Some(index) = index {
+        } else if let Some(index) = index.filter(|_| !self.files_panes.main_active) {
             // A concurrent reopen may require new subscriptions for the current
             // conversation. A background refresh leaves focus where it is.
             let opening = &self.tabs[index].opening;
@@ -616,7 +616,8 @@ impl Client {
         }
     }
 
-    fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_panes.main_active = false;
         self.sidebar_search.visible = false;
         if self.right_area == Some(RightArea::History) {
             self.select_right_area(None, cx);

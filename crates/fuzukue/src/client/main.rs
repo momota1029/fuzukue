@@ -31,6 +31,7 @@ mod document_commands;
 mod document_content;
 mod document_paths;
 mod document_rename;
+mod files_tab;
 mod memo;
 mod replay;
 mod rich_document;
@@ -129,6 +130,7 @@ struct Client {
     selected: Option<String>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    files_panes: files_tab::FilesPanes,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
     pending_created_tabs: Vec<(EditorTab, String, u64)>,
@@ -227,6 +229,7 @@ impl Client {
             selected: None,
             tabs: Vec::new(),
             active_tab: None,
+            files_panes: files_tab::FilesPanes::default(),
             selected_opening: None,
             tab_busy: false,
             pending_created_tabs: Vec::new(),
@@ -1367,6 +1370,8 @@ impl Render for Client {
             search
         } else if self.right_area == Some(RightArea::History) {
             self.history_panel(cx)
+        } else if let Some(files) = self.files_panes.main().filter(|_| self.files_panes.main_active) {
+            files.clone().into_any_element()
         } else {
             self.active_memo(cx).unwrap_or_else(|| match self.active_document() {
                 Some(Ok(viewer)) => {

@@ -1,11 +1,12 @@
 use crate::{git, paths, ActorId, Error, ToryoCore, WorkspaceId};
-use fuzukue_server_protocol::{valid_document_text, DocumentSnapshot, FileChunk, FileEntry, MAX_DOCUMENT_BYTES};
+use fuzukue_server_protocol::{valid_document_text, DocumentSnapshot, FileChunk, FileEntry, FILE_CHUNK_BYTES, MAX_DOCUMENT_BYTES, MAX_FILE_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{self, Read},
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
 #[cfg(any(target_os = "linux", windows))]
@@ -83,7 +84,7 @@ impl ToryoCore {
         workspace: &WorkspaceId,
         relative_path: &str,
     ) -> Result<DocumentSnapshot, Error> {
-        read_snapshot(&self.resolve_document_path(actor, workspace, relative_path)?)
+        read_snapshot_with_limit(&self.resolve_document_path(actor, workspace, relative_path)?)
     }
 
     /// List immediate entries of a directory in the actor's registered workspace.
@@ -101,7 +102,8 @@ impl ToryoCore {
             let Ok(name) = entry.file_name().into_string() else { continue };
             if name.contains(['/', '\\', '\0']) || !paths::relative(Path::new(&name)) { continue; }
             let relative_path = if relative_path.is_empty() { name.clone() } else { format!("{relative_path}/{name}") };
-            entries.push(FileEntry { name, relative_path, is_directory: kind.is_dir(), document_id: None });
+            let metadata = entry.metadata().ok();
+            entries.push(file_entry(name, relative_path, kind.is_dir(), metadata.as_ref()));
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
@@ -116,10 +118,11 @@ impl ToryoCore {
             "gif" => "image/gif", "webp" => "image/webp", _ => return Err(Error::InvalidInput),
         };
         let mut bytes = Vec::new();
-        File::open(path).map_err(read_error)?.take(50 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(read_error)?;
-        if bytes.len() > 50 * 1024 * 1024 || offset > bytes.len() as u64 { return Err(Error::InvalidInput); }
+        File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES { return Err(Error::DocumentTooLarge); }
+        if offset > bytes.len() as u64 { return Err(Error::InvalidInput); }
         let start = offset as usize;
-        let end = (start + 384 * 1024).min(bytes.len());
+        let end = (start + FILE_CHUNK_BYTES).min(bytes.len());
         Ok(FileChunk { revision: format!("{:x}", Sha256::digest(&bytes)), media_type: media_type.into(),
             size: bytes.len() as u64, offset, data: STANDARD.encode(&bytes[start..end]) })
     }
@@ -166,7 +169,7 @@ fn home_directory() -> Result<PathBuf, Error> {
 
 pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
     let path = if path.is_empty() { home_directory()? } else { native_path(path)? };
-    let entry = |path: PathBuf, is_directory| -> Option<FileEntry> {
+    let entry = |path: PathBuf, metadata: &Metadata| -> Option<FileEntry> {
         let name = path.file_name()?.to_str()?.to_owned();
         let display = path.to_str()?;
         #[cfg(not(windows))]
@@ -177,11 +180,11 @@ pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
         } else {
             display.strip_prefix(r"\\?\").unwrap_or(display).replace('\\', "/")
         };
-        Some(FileEntry { name, relative_path, is_directory, document_id: None })
+        Some(file_entry(name, relative_path, metadata.is_dir(), Some(metadata)))
     };
     let kind = fs::metadata(&path).map_err(read_error)?;
     if kind.is_file() {
-        return Ok(entry(path, false).into_iter().collect());
+        return Ok(entry(path, &kind).into_iter().collect());
     }
     let mut entries = Vec::new();
     for item in fs::read_dir(path).map_err(read_error)? {
@@ -189,12 +192,28 @@ pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
         if let Ok(kind) = fs::metadata(item.path()) {
             if kind.is_dir() || kind.is_file() {
                 let path = if kind.is_file() { item.path().canonicalize().map_err(read_error)? } else { item.path() };
-                entries.extend(entry(path, kind.is_dir()));
+                entries.extend(entry(path, &kind));
             }
         }
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
+}
+
+fn file_entry(name: String, relative_path: String, is_directory: bool, metadata: Option<&Metadata>) -> FileEntry {
+    let size = metadata.filter(|item| item.is_file()).map(Metadata::len);
+    let modified = metadata.and_then(|item| {
+        let time = item.modified().ok()?;
+        match time.duration_since(UNIX_EPOCH) {
+            Ok(duration) => i64::try_from(duration.as_secs()).ok(),
+            Err(error) => {
+                let duration = error.duration();
+                let seconds = i64::try_from(duration.as_secs()).ok()?;
+                (-seconds).checked_sub(i64::from(duration.subsec_nanos() != 0))
+            }
+        }
+    });
+    FileEntry { name, relative_path, is_directory, document_id: None, size, modified }
 }
 
 fn relative_document_path(relative_path: &str) -> Result<&Path, Error> {
@@ -230,15 +249,26 @@ fn document_path(root: &Path, relative_path: &str) -> Result<PathBuf, Error> {
 }
 
 fn read_snapshot(path: &Path) -> Result<DocumentSnapshot, Error> {
+    read_snapshot_with_limit(path).map_err(|error| match error {
+        Error::DocumentTooLarge => Error::InvalidInput,
+        error => error,
+    })
+}
+
+fn read_snapshot_with_limit(path: &Path) -> Result<DocumentSnapshot, Error> {
     if !fs::symlink_metadata(path).map_err(read_error)?.is_file() {
         return Err(Error::InvalidInput);
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     File::open(path)
         .map_err(read_error)?
         .take(MAX_DOCUMENT_BYTES as u64 + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(read_error)?;
+    if bytes.len() > MAX_DOCUMENT_BYTES {
+        return Err(Error::DocumentTooLarge);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Error::InvalidInput)?;
     if !valid_document_text(&text) {
         return Err(Error::InvalidInput);
     }

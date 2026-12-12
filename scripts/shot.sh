@@ -388,6 +388,18 @@ elif [[ $mode == fuzukue-client ]]; then
         cp -- "$root/.gitignore" "$root/AGENTS.md" "$root/CLAUDE.md" "$fixture_documents/"
         printf '# Field notes\n' > "$fixture_documents/notes/chapter2/field-notes.md"
     fi
+    if [[ -n $fixture_documents && ${FUZUKUE_SHOT_FILES:-} == 1 ]]; then
+        export FUZUKUE_SHOT_FILES_DIR="観測 Notes"
+        notes="$fixture_documents/$FUZUKUE_SHOT_FILES_DIR"
+        mkdir -p "$notes/Archive"
+        printf 'Field notes
+
+The north ridge survey is complete.
+座標と観測時刻を記録した。
+' > "$notes/field-notes2.txt"
+        printf 'Pending observations
+' > "$notes/field-notes10.txt"
+    fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
     fi

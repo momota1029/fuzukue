@@ -78,6 +78,8 @@ fn migrated_tab_keeps_its_identity_and_parent_after_server_restart() -> Result<(
         relative_path: locator.relative_path.clone(),
         is_directory: false,
         document_id: None,
+        size: None,
+        modified: None,
     }];
     for _ in 0..2 {
         assert!(matches!(

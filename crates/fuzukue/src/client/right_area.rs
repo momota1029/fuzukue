@@ -29,6 +29,7 @@ pub(super) enum RightArea {
     Progress,
     History,
     Inbox,
+    Files,
 }
 
 const MIN_WIDTH: f32 = 220.;
@@ -270,6 +271,7 @@ impl Client {
             RightArea::Inbox => self.inbox_panel(cx)?.into_any_element(),
             RightArea::History => return None,
             RightArea::References => self.references_panel(cx).into_any_element(),
+            RightArea::Files => self.files_panes.right()?.clone().into_any_element(),
         };
         Some(
             v_flex()
@@ -281,7 +283,7 @@ impl Client {
                 .min_h_0()
                 .bg(background)
                 .pl(HANDLE_WIDTH)
-                .children((area != RightArea::Progress).then(|| {
+                .children((!matches!(area, RightArea::Progress | RightArea::Files)).then(|| {
                     h_flex().justify_end()
                         .child(self.close_right_area_button("right-pane-close", cx))
                 }))

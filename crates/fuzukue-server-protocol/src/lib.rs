@@ -109,7 +109,16 @@ pub struct FileEntry {
     pub is_directory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_id: Option<DocumentId>,
+    /// Regular-file length in bytes, when supplied by the owning host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Last modification time in whole Unix seconds, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<i64>,
 }
+
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+pub const FILE_CHUNK_BYTES: usize = 384 * 1024;
 
 /// A bounded portion of a file, tied to the revision of the complete content.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
