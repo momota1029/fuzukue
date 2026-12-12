@@ -844,6 +844,12 @@ async fn follow(
                     status: "running".into(), title: None, model: None });
             }
             save(server, job, remote, &events)?;
+            let event = &frame["event"];
+            if event["type"] == "native" && event["method"] == "toryo/rate_limits" {
+                if let Ok(limits) = serde_json::from_value(event["details"].clone()) {
+                    server.desk.rate_limits.record(Some(&remote.host), limits);
+                }
+            }
             if events.is_empty() && (remote.overview != previous_overview || frame["event"]["type"] == "state") {
                 server.announce_changes();
             }
@@ -1225,6 +1231,7 @@ fn project_event(remote: &mut Remote, job: &str, event: &Value) -> Result<Vec<Ev
             }
             Ok(events)
         }
+        Some("native") if event["method"] == "toryo/rate_limits" => Ok(Vec::new()),
         Some("native") => {
             remote.overview.update(event);
             record_native_event(remote, event, details);

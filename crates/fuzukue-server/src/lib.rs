@@ -4,6 +4,7 @@ mod desk;
 mod jobs;
 mod model_roles;
 pub mod service;
+mod rate_limits;
 pub mod remote_enrollment;
 mod enrollment_transfer;
 pub mod enrollment_receiver;

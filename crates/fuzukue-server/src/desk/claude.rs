@@ -92,6 +92,10 @@ pub(super) async fn consult(
             let frame = process.next().await.map_err(|error| anyhow!(error))?
                 .context("Claude consultation closed without a result")?;
             match (frame["type"].as_str(), frame["subtype"].as_str()) {
+            (Some("rate_limit_event"), _) => {
+                use fuzukue_server_protocol::rate_limits::{self, RateLimits};
+                server.desk.rate_limits.record(None, RateLimits::claude_event(&frame, rate_limits::now()));
+            }
                 (Some("result"), Some("success")) if frame["is_error"] != true => {
                     return Ok::<String, anyhow::Error>(frame["result"].as_str().context("Claude consultation omitted its result")?.to_owned());
                 }

@@ -26,6 +26,8 @@ struct State {
     #[serde(default)]
     chat_defaults: fuzukue_server_protocol::ChatDefaults,
     threads: Vec<Thread>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rate_limits: Vec<fuzukue_server_protocol::rate_limits::RateLimits>,
     #[serde(default)]
     models: std::collections::HashMap<String, String>,
     #[serde(default)]
@@ -76,6 +78,7 @@ fn fixture_role_models(s: &State, thread: Option<&str>, discover: bool) -> R {
 
 fn handle(s: &mut State, q: Q) -> R {
     match q {
+        Q::GetRateLimits => R::RateLimits { providers: s.rate_limits.clone() },
         Q::GetChatDefaults => R::ChatDefaults { settings: s.chat_defaults },
         Q::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread, toryo_slots_per_workspace } => {
             if toryo_slots_per_workspace.is_some_and(|slots| {

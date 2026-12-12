@@ -121,7 +121,9 @@ pub struct ThreadSettings<'a> {
 }
 
 impl CodexDesk {
-    pub async fn connection(&self, home: &Path) -> Result<Connection> {
+    pub async fn connection(
+        &self, home: &Path, usage: &Arc<crate::rate_limits::Usage>,
+    ) -> Result<Connection> {
         let mut slot = self.instance.lock().await;
         if let Some(instance) = slot.as_ref().filter(|instance| {
             !instance.driver.is_finished() && !instance.connection.commands.is_closed()
@@ -154,7 +156,7 @@ impl CodexDesk {
             .collect();
         let (commands, incoming) = mpsc::channel(64);
         let idle = IdleThreads::default();
-        let driver = tokio::spawn(drive(rpc, incoming, Arc::clone(&idle)));
+        let driver = tokio::spawn(drive(rpc, incoming, Arc::clone(&idle), Arc::clone(usage)));
         let connection = Connection {
             commands,
             idle,
@@ -689,8 +691,14 @@ async fn drive(
     mut rpc: CodexTransport,
     mut commands: mpsc::Receiver<Command>,
     idle: IdleThreads,
+    usage: Arc<crate::rate_limits::Usage>,
 ) -> Result<()> {
-    let result = dispatch(&mut rpc, &mut commands, &idle).await;
+    // An older app-server or an account without quotas may decline this read.
+    let _ = timeout(Duration::from_secs(1), rpc.call("account/rateLimits/read", json!({}), None)).await;
+    if let Some(limits) = rpc.take_rate_limits() {
+        usage.record(None, limits);
+    }
+    let result = dispatch(&mut rpc, &mut commands, &idle, &usage).await;
     // Closing the receiver unblocks callers promptly on app-server death.
     drop(commands);
     let _ = rpc.shutdown().await;
@@ -701,10 +709,11 @@ async fn dispatch(
     rpc: &mut CodexTransport,
     commands: &mut mpsc::Receiver<Command>,
     idle: &IdleThreads,
+    usage: &crate::rate_limits::Usage,
 ) -> Result<()> {
     let mut pending: HashMap<u64, (&'static str, Reply)> = HashMap::new();
     let mut streams: HashMap<String, mpsc::UnboundedSender<Value>> = HashMap::new();
-    let mut sequence = 0;
+    let mut sequence = rpc.request_sequence();
     let mut clean = interval(Duration::from_secs(15));
     clean.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -730,6 +739,9 @@ async fn dispatch(
             },
             frame = rpc.read() => {
                 let frame = frame.map_err(|_| anyhow::anyhow!("Codex app-server stream closed"))?;
+                if let Some(limits) = rpc.take_rate_limits() {
+                    usage.record(None, limits);
+                }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
                     if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {

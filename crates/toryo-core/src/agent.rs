@@ -1186,6 +1186,20 @@ impl AgentRun<'_> {
         Ok(command)
     }
 
+    #[cfg(any(unix, windows))]
+    pub(crate) fn rate_limits(
+        &self, command: AgentInputId, limits: fuzukue_server_protocol::rate_limits::RateLimits,
+    ) -> Result<(), Error> {
+        if limits.windows.is_empty() {
+            return Ok(());
+        }
+        self.native(AgentEvent::Native {
+            command,
+            method: "toryo/rate_limits".into(),
+            details: serde_json::to_value(limits).expect("serializable rate limits"),
+        })
+    }
+
     pub(crate) fn native(&self, event: AgentEvent) -> Result<(), Error> {
         self.update(|saved| saved.events.push(event))
     }

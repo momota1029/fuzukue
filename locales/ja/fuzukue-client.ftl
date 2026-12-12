@@ -275,3 +275,17 @@ fuzukue-client-integration-stopped = 取り込み停止
 fuzukue-client-integration-retry = 取り込みをやり直す
 fuzukue-client-status-todo = TODO { $doing }/{ $total }
 fuzukue-client-status-context = コンテキスト { $percent }%
+
+fuzukue-client-rate-limits = プロバイダーごとの利用枠
+fuzukue-client-rate-limit-summary = { $provider } { $percent }%
+fuzukue-client-rate-limit-five-hour = 5時間枠
+fuzukue-client-rate-limit-weekly = 週間枠
+fuzukue-client-rate-limit-primary = 主利用枠
+fuzukue-client-rate-limit-secondary = 副利用枠
+fuzukue-client-rate-limit-duration = { $minutes }分枠
+fuzukue-client-rate-limit-scope = { $window }（{ $scope }）
+fuzukue-client-rate-limit-window = { $window } · 残り{ $percent }%
+fuzukue-client-rate-limit-reset = リセット { $when }（{ $relative }）
+fuzukue-client-rate-limit-observed = 観測 { $when }
+fuzukue-client-rate-limit-in-hours = あと{ $hours }時間{ $minutes }分
+fuzukue-client-rate-limit-in-minutes = あと{ $minutes }分

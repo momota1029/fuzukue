@@ -1,0 +1,20 @@
+{
+  "method": "account/rateLimits/updated",
+  "params": {
+    "rateLimits": {
+      "limitId": "codex",
+      "primary": { "usedPercent": 28, "windowDurationMins": 10080, "resetsAt": 1893888000 },
+      "secondary": { "usedPercent": 20, "windowDurationMins": 300, "resetsAt": 1893456000 }
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "primary": { "usedPercent": 28, "windowDurationMins": 10080, "resetsAt": 1893888000 }
+      },
+      "codex-review": {
+        "limitName": "Review",
+        "primary": { "usedPercent": 12, "windowDurationMins": 10080, "resetsAt": 1893888000 },
+        "secondary": null
+      }
+    }
+  }
+}

@@ -49,6 +49,7 @@ mod right_area;
 mod history;
 mod history_pages;
 mod progress_data;
+mod rate_limits;
 mod title_bar;
 
 use right_area::RightArea;
@@ -147,6 +148,9 @@ struct Client {
     _alert_watch: Task<()>,
     _update_watch: Task<()>,
     client_update: client_push::Panel,
+    _rate_limit_watch: Task<()>,
+    rate_limit_reset: Option<Task<()>>,
+    rate_limits: Vec<fuzukue_server_protocol::rate_limits::RateLimits>,
     main_menu_open: bool,
     main_menu_group: Option<title_bar::MenuGroup>,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
@@ -211,6 +215,9 @@ impl Client {
             _alert_watch: alerts::watch(address, window, cx),
             _update_watch: client_push::watch(address, window, cx),
             client_update: Default::default(),
+            _rate_limit_watch: rate_limits::watch(address, cx),
+            rate_limit_reset: None,
+            rate_limits: Vec::new(),
             main_menu_open: false,
             main_menu_group: None,
             reference_folders: Vec::new(),

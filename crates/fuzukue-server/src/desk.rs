@@ -39,6 +39,7 @@ use fuzukue_server_protocol::{
 #[derive(Default)]
 pub struct Desk {
     codex: CodexDesk,
+    pub(crate) rate_limits: std::sync::Arc<crate::rate_limits::Usage>,
     codex_models: ModelCache,
     claude_models: ModelCache,
 }
@@ -201,7 +202,7 @@ impl Desk {
         });
         let servers = memory::codex_servers(server, turn)?;
         let mcp_servers = Some(&servers);
-        let connection = self.codex.connection(cwd).await?;
+        let connection = self.codex.connection(cwd, &self.rate_limits).await?;
         let opened = connection
             .open(
                 ThreadSettings {
@@ -255,7 +256,7 @@ impl Desk {
         if choice.backend == Some(ConversationBackend::Claude) {
             return claude::consult(server, input, instruction, &choice).await.map(Some);
         }
-        let connection = self.codex.connection(&server.home).await?;
+        let connection = self.codex.connection(&server.home, &self.rate_limits).await?;
         let opened = connection.open(ThreadSettings {
             cwd: &server.home,
             developer: instruction,
@@ -287,7 +288,7 @@ impl Desk {
             return timeout_at(deadline, claude::consult(server, &input, instruction, choice))
                 .await.context("Model summary timed out")?;
         }
-        let connection = timeout_at(deadline, self.codex.connection(&server.home))
+        let connection = timeout_at(deadline, self.codex.connection(&server.home, &self.rate_limits))
             .await.context("Model summary connection timed out")??;
         let opened = timeout_at(deadline, connection.open(ThreadSettings {
             cwd: &server.home,

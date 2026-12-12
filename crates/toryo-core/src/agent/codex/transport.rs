@@ -1,5 +1,6 @@
 use super::CodexAdapter;
 use crate::StopToken;
+use fuzukue_server_protocol::rate_limits::{self, RateLimits};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -27,6 +28,7 @@ pub struct Server {
     frame: Vec<u8>,
     queued: VecDeque<Value>,
     sequence: u64,
+    rate_limits: Option<RateLimits>,
 }
 
 fn launch_args(provider: crate::ModelProvider) -> Vec<&'static str> {
@@ -205,6 +207,7 @@ impl Server {
             frame: Vec::new(),
             queued: VecDeque::new(),
             sequence: 0,
+            rate_limits: None,
         })
     }
 
@@ -249,12 +252,18 @@ impl Server {
                 };
                 if frame["id"] == id && frame.get("method").is_none() {
                     if let Some(result) = frame.get("result") {
+                        if method == "account/rateLimits/read" {
+                            self.observe_rate_limits(result);
+                        }
                         return Ok(result.clone());
                     }
                     let error = frame["error"]["message"]
                         .as_str()
                         .unwrap_or("invalid JSON-RPC response");
                     return Err(format!("Codex {method}: {error}"));
+                }
+                if frame["method"] == "account/rateLimits/updated" && frame.get("id").is_none() {
+                    continue;
                 }
                 if method == "turn/start" && self.queued.len() < 128 {
                     self.queued.push_back(frame);
@@ -289,10 +298,30 @@ impl Server {
         if !self.frame.ends_with(b"\n") {
             return Err("Codex sent an incomplete or oversized protocol frame".into());
         }
-        let parsed = serde_json::from_slice(&self.frame)
+        let parsed: Result<Value, String> = serde_json::from_slice(&self.frame)
             .map_err(|error| format!("invalid Codex protocol frame: {error}"));
         self.frame.clear();
+        if let Ok(frame) = &parsed {
+            if frame["method"] == "account/rateLimits/updated" && frame.get("id").is_none() {
+                self.observe_rate_limits(frame);
+            }
+        }
         parsed
+    }
+
+    fn observe_rate_limits(&mut self, frame: &Value) {
+        let update = RateLimits::codex_account(frame, rate_limits::now());
+        if !update.windows.is_empty() {
+            if let Some(previous) = &mut self.rate_limits {
+                previous.merge(update);
+            } else {
+                self.rate_limits = Some(update);
+            }
+        }
+    }
+
+    pub fn take_rate_limits(&mut self) -> Option<RateLimits> {
+        self.rate_limits.take()
     }
 
     pub(super) async fn reply(&mut self, id: &Value, result: Value) -> Result<(), String> {
@@ -310,6 +339,10 @@ impl Server {
             json!({"id":id,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}),
         )
         .await
+    }
+
+    pub fn request_sequence(&self) -> u64 {
+        self.sequence
     }
 
     fn allocate(&mut self) -> u64 {

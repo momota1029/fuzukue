@@ -390,6 +390,26 @@ elif [[ $mode == fuzukue-client ]]; then
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
     fi
+    if [[ $tabs_fixture == false && $editor_fixture == false ]]; then
+        python3 - "$run/state/fuzukue-server.json" <<'PYTHON'
+import json
+import sys
+import time
+
+now = int(time.time())
+def window(name, minutes, remaining, seconds):
+    return dict(name=name, minutes=minutes, remaining_percent=remaining,
+                observed_at=now - 180, resets_at=now + seconds)
+
+with open(sys.argv[1], "w") as file:
+    json.dump(dict(next_id=0, threads=[], rate_limits=[
+        dict(provider="claude", windows=[window("five_hour", 300, 12, 7800),
+                                         window("seven_day", 10080, 38, 280800)]),
+        dict(provider="codex", windows=[window("five_hour", 300, 91, 6600),
+                                        window("seven_day", 10080, 72, 367200)]),
+    ]), file)
+PYTHON
+    fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
         FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \

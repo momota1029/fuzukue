@@ -8,7 +8,7 @@
 
 リッチ文書の試作は `bash scripts/shot.sh --rich-document <出力先>` で確認できます。専用 Xvfb で `fuzukue-client` を起動し、コピーした架空の文書を使って資料への移動、固定図、左右入替、狭幅表示、ノード位置の保存を検証します。
 
-`bash scripts/shot.sh --fuzukue-client <出力先>` は、取り込みが止まったジョブカードと再試行ボタンを `fuzukue-client-integration-stopped.png` に撮影します。
+`bash scripts/shot.sh --fuzukue-client <出力先>` は、取り込みが止まったジョブカードと再試行ボタンを `fuzukue-client-integration-stopped.png` に撮影します。利用枠については、Claude が警告色になるタイトルバーを `fuzukue-client-rate-limits.png` に、タップして開く詳細を `fuzukue-client-rate-limit-details.png` に保存します。
 
 論文の閲覧レイアウトは `bash scripts/shot.sh --rich-document-reader <出力先>` で確認できます。架空の文書を使い、目次からの移動、折りたたみと参照位置の復元、狭幅の目次、ファイルが書き換わらないことを検証します。日本語の操作文言は `FUZUKUE_HARNESS_LANG=ja` で表示できます。
 

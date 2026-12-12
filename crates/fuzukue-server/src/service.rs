@@ -832,6 +832,10 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(Request::GetRateLimits) => {
+                    let providers = self.desk.rate_limits.current().await;
+                    send(&mut output, Response::RateLimits { providers }).await?;
+                }
                 Ok(Request::ListGitHistory { skip, head }) => {
                     let response = match self.settings.workspace(None) {
                         Ok(route) => match route.agent(serde_json::json!({
@@ -1267,7 +1271,7 @@ impl Server {
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
-            | Request::WatchConversationAlerts
+            | Request::WatchConversationAlerts | Request::GetRateLimits
             | Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }
             | Request::GetRoleModelSettings { .. } | Request::SetRoleModel { .. }
             | Request::GetConversationModelSettings { .. } | Request::SetConversationModelSettings { .. }

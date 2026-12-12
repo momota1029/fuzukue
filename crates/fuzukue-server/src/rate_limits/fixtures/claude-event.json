@@ -1,0 +1,10 @@
+{
+  "type": "rate_limit_event",
+  "rate_limit_info": {
+    "unifiedWindows": {
+      "five_hour": { "status": "allowed_warning", "utilization": 0.85, "resetsAt": 1893456000 },
+      "seven_day": { "status": "allowed", "utilization": 0.24, "resetsAt": 1893888000 },
+      "seven_day_opus": { "status": "rejected", "resetsAt": 1893888000 }
+    }
+  }
+}

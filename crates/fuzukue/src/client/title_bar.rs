@@ -156,6 +156,7 @@ impl Client {
                     Icon::new(IconName::Search).data(include_bytes!("../../assets/icons/search.svg")),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
+                .children(self.rate_limit_indicator(window, cx))
                 .child(self.github_account())
                 .child(title_icon(
                     "title-settings",

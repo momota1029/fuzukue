@@ -1,0 +1,12 @@
+{
+  "fetchedAtMs": 1893448800000,
+  "utilization": {
+    "five_hour": { "utilization": 62, "resets_at": "2030-01-01T00:00:00Z" },
+    "seven_day": { "utilization": 20, "resets_at": "2030-01-06T00:00:00Z" },
+    "limits": [
+      { "kind": "weekly_scoped", "percent": 46, "resets_at": "2030-01-06T00:00:00Z",
+        "scope": { "model": { "display_name": "Opus" } } },
+      { "kind": "weekly_scoped", "percent": 2, "scope": { "model": { "display_name": "Sonnet" } } }
+    ]
+  }
+}

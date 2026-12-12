@@ -275,3 +275,17 @@ fuzukue-client-integration-stopped = Integration stopped
 fuzukue-client-integration-retry = Retry integration
 fuzukue-client-status-todo = TODO { $doing }/{ $total }
 fuzukue-client-status-context = context { $percent }%
+
+fuzukue-client-rate-limits = Provider rate limits
+fuzukue-client-rate-limit-summary = { $provider } { $percent }%
+fuzukue-client-rate-limit-five-hour = 5-hour
+fuzukue-client-rate-limit-weekly = Weekly
+fuzukue-client-rate-limit-primary = Primary window
+fuzukue-client-rate-limit-secondary = Secondary window
+fuzukue-client-rate-limit-duration = { $minutes }-minute window
+fuzukue-client-rate-limit-scope = { $window } ({ $scope })
+fuzukue-client-rate-limit-window = { $window } · { $percent }% remaining
+fuzukue-client-rate-limit-reset = Resets { $when } ({ $relative })
+fuzukue-client-rate-limit-observed = Observed { $when }
+fuzukue-client-rate-limit-in-hours = in { $hours }h { $minutes }m
+fuzukue-client-rate-limit-in-minutes = in { $minutes }m

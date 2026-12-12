@@ -160,6 +160,24 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
+        self.wait_visible(cx, "title-rate-limits").await?;
+        ensure!(self.update(cx, |view, _, _| {
+            let now = fuzukue_server_protocol::rate_limits::now();
+            view.rate_limits.iter().filter_map(|limits| limits.tightest(now))
+                .map(|window| window.remaining_percent).collect::<Vec<_>>() == [12, 72]
+        })?, "Expected Claude and Codex headroom with a Claude warning");
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let target = window.shot_element_bounds("title-rate-limits").context("Missing rate-limit trigger")?;
+            ensure!(target.size.width >= px(44.) && target.size.height >= px(44.), "Rate-limit touch target is too small");
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-rate-limits.png")?;
+        self.tap(cx, "title-rate-limits")?;
+        self.wait_visible(cx, "rate-limit-details").await?;
+        self.capture(cx, "fuzukue-client-rate-limit-details.png")?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "rate-limit-details", false)?;
         self.click(cx, "search-tabs")?;
         ensure!(self.update(cx, |view, _, _| view.sidebar_search.visible)?);
         self.click(cx, "search-tabs")?;

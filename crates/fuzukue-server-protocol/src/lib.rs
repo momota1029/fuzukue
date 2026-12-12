@@ -7,6 +7,7 @@ pub mod updater;
 pub mod signed_update;
 pub mod server_home;
 pub mod resident;
+pub mod rate_limits;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -324,6 +325,7 @@ pub struct RunningWorkUnavailable {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    GetRateLimits,
     RetryIntegration { thread_id: String, job_id: String, stopped_at: u64 },
     RunningWorkChallenge,
     RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
@@ -898,6 +900,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    RateLimits { providers: Vec<rate_limits::RateLimits> },
     RunningWorkChallenge { nonce: [u8; 32] },
     RunningWorkStatus { report: RunningWorkReport },
     ConversationAlertsReady,

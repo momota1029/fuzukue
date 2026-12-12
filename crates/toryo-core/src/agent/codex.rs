@@ -247,8 +247,10 @@ impl CodexAdapter {
                 target.as_deref(),
             )
             .await;
+            let limits = publish_rate_limits(&mut rpc, run, command.id);
             // Give Codex a chance to record interruption before stopping its process tree.
             rpc.shutdown().await.map_err(Failure::UnconfirmedStop)?;
+            limits?;
             match (resume, result) {
                 (_, Err(Failure::ExtraMcpServers(disabled)))
                     if disabled_mcp.is_empty() && run.stop.reason().is_none() =>
@@ -667,6 +669,16 @@ struct PendingQuestion {
 }
 
 #[cfg(any(unix, windows))]
+fn publish_rate_limits(
+    rpc: &mut transport::Server, run: &AgentRun<'_>, command: AgentInputId,
+) -> Result<(), Failure> {
+    if let Some(limits) = rpc.take_rate_limits().filter(|_| run.provider() == ModelProvider::Openai) {
+        run.rate_limits(command, limits).map_err(|error| Failure::Turn(error.to_string()))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
 async fn follow_turn(
     rpc: &mut transport::Server,
     run: &AgentRun<'_>,
@@ -707,6 +719,7 @@ async fn follow_turn(
                 continue;
             }
         };
+        publish_rate_limits(rpc, run, command)?;
         let Some(method) = message["method"].as_str() else {
             continue;
         };

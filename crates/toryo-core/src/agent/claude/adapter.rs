@@ -424,6 +424,11 @@ impl Turn<'_> {
                 run.delivered(self.result.command).map_err(state_failure)?;
                 self.delivered = true;
             }
+            if frame["type"] == "rate_limit_event" {
+                use fuzukue_server_protocol::rate_limits::{self, RateLimits};
+                run.rate_limits(self.result.command, RateLimits::claude_event(&frame, rate_limits::now()))
+                    .map_err(state_failure)?;
+            }
             for event in decoder.decode(&frame) {
                 match event {
                     ClaudeStreamEvent::Session { id } => {
