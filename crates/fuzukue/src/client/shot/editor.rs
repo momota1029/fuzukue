@@ -382,6 +382,15 @@ impl Runner {
 
         let edited = "\\[\nx^2 + y^2 = z^2\n\\]";
         let saved = PAPER.replace(&before, edited);
+        ensure!(
+            self.update(cx, |view, window, cx| {
+                view.active_tab
+                    .and_then(|index| view.tabs[index].viewer.as_ref())
+                    .and_then(|viewer| viewer.read(cx).edit_focus(cx))
+                    .is_some_and(|focus| focus.is_focused(window))
+            })?,
+            "Clicking the TeX formula did not focus its source editor"
+        );
         self.paste_editor(cx, edited)?;
         self.wait_editor(cx, "the edited TeX draft", |viewer, cx| {
             viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved

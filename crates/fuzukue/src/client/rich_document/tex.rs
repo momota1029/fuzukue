@@ -143,20 +143,24 @@ impl Viewer {
                             .line_height(relative(1.8))
                             .when(editable, |paper| {
                                 paper.cursor(CursorStyle::IBeam).on_click(cx.listener(
-                                    move |this, event: &ClickEvent, window, cx| {
+                                    move |_, event: &ClickEvent, window, cx| {
                                         if !is_source_click(event) {
                                             return;
                                         }
-                                        let range = this
-                                            .tex_preview
-                                            .as_ref()
-                                            .filter(|preview| preview.view == view)
-                                            .and_then(|preview| {
-                                                preview.source_at(event.position(), cx)
-                                            });
-                                        if let Some(range) = range {
-                                            this.edit_tex_range(range, window, cx);
-                                        }
+                                        let position = event.position();
+                                        let view = view.clone();
+                                        // Finish dispatching the preview click before giving
+                                        // keyboard focus to the source editor.
+                                        cx.defer_in(window, move |this, window, cx| {
+                                            let range = this
+                                                .tex_preview
+                                                .as_ref()
+                                                .filter(|preview| preview.view == view)
+                                                .and_then(|preview| preview.source_at(position, cx));
+                                            if let Some(range) = range {
+                                                this.edit_tex_range(range, window, cx);
+                                            }
+                                        });
                                     },
                                 ))
                             })

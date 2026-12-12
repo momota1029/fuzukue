@@ -14,7 +14,7 @@ use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
         h_flex,
-        input::{Editor, EditorState, InputEvent},
+        input::{Editor, EditorState, InputEvent, RopeExt as _},
     },
     relative, Task,
 };
@@ -285,7 +285,12 @@ impl Viewer {
         self.start_source(window, cx);
         let input = self.workspace.as_ref().and_then(Workspace::source_input).unwrap();
         input.update(cx, |input, cx| {
+            let text = input.text();
+            let first_line = text.offset_to_point(range.start).row;
+            let last_offset = range.end.saturating_sub(1).max(range.start);
+            let last_line = text.offset_to_point(last_offset).row;
             input.set_selected_range(range, cx);
+            input.center_on_line(first_line + (last_line - first_line) / 2, cx);
             input.focus(window, cx);
         });
         cx.notify();
