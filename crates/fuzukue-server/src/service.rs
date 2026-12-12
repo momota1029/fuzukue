@@ -852,7 +852,7 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
-                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
@@ -1265,7 +1265,7 @@ impl Server {
             }
             Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
-            | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }
@@ -1738,6 +1738,7 @@ impl FixtureEditorTabs {
                     None => unavailable(),
                 }
             }
+            Request::ResolveEnvironmentPath { .. } => Response::EnvironmentPath { local_path: None },
             Request::ListFiles { toryo_id, relative_path } if toryo_id == TORYO => {
                 match list(relative_path.as_str()) {
                     Some(entries) => registered_entries(&self.store, toryo_id.clone(), ROOT, relative_path.clone(), entries),

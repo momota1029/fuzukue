@@ -286,7 +286,51 @@ impl Runner {
         self.key(cx, "ctrl-v")?;
         self.click(cx, "open-environment-path")?;
         self.wait_visible(cx, &format!("document-entry:{directory}/AGENTS.md")).await?;
+        let hidden = format!("document-entry:{directory}/.gitignore");
+        self.assert_visible(cx, &hidden, false)?;
+        self.click(cx, "document-tree-options")?;
+        self.click(cx, "document-tree-show-hidden")?;
+        self.assert_visible(cx, &hidden, true)?;
+        self.click(cx, "document-tree-options")?;
+        self.click(cx, "document-tree-show-hidden")?;
+        self.assert_visible(cx, &hidden, false)?;
+        let notes = format!("{directory}/notes");
+        let chapter = format!("{notes}/chapter2");
+        let file = format!("{chapter}/field-notes.md");
+        self.tap(cx, &format!("document-expand:{notes}"))?;
+        self.wait_visible(cx, &format!("document-expand:{chapter}")).await?;
+        self.click(cx, &format!("document-expand:{chapter}"))?;
+        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
+        self.click(cx, &format!("document-expand:{notes}"))?;
+        self.assert_visible(cx, &format!("document-entry:{file}"), false)?;
+        self.click(cx, &format!("document-expand:{notes}"))?;
+        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
+        self.click(cx, &format!("document-entry-menu:{file}"))?;
+        self.wait_visible(cx, "document-menu-open").await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = |id: &str| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            ensure!(bounds(&format!("document-entry:{chapter}"))?.top()
+                < bounds(&format!("document-entry:{notes}/chapter10"))?.top());
+            for id in [format!("document-expand:{chapter}"), format!("document-entry:{file}"),
+                format!("document-entry-menu:{file}"), "document-menu-reveal".into(), "document-menu-pin".into()] {
+                let size = bounds(&id)?.size;
+                ensure!(size.height >= crate::sizes::TOUCH_TARGET && size.width >= crate::sizes::TOUCH_TARGET);
+            }
+            Ok::<_, anyhow::Error>(())
+        })??;
         self.capture(cx, "dogfood-environment-file-browser.png")?;
+        self.click(cx, "document-menu-copy-relative-path")?;
+        ensure!(self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))?
+            .as_deref() == Some("notes/chapter2/field-notes.md"));
+        self.click(cx, &format!("document-entry-menu:{file}"))?;
+        self.click(cx, "document-menu-reveal")?;
+        let start = Instant::now();
+        while self.assert_visible(cx, &format!("document-expand:{notes}"), false).is_err() {
+            ensure!(start.elapsed() < Duration::from_secs(5), "Reveal did not open the containing folder");
+            smol::Timer::after(Duration::from_millis(20)).await;
+        }
+        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
         self.key(cx, "escape")?;
         self.click(cx, "title-settings")?;
         self.wait_visible(cx, "default-permission-mode").await?;

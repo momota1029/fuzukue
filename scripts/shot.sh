@@ -383,9 +383,10 @@ elif [[ $mode == fuzukue-client ]]; then
         mkdir -p "$run/document"
         fixture_documents=$run/document
     elif [[ -z $attachment_address ]]; then
-        mkdir -p "$run/document"
+        mkdir -p "$run/document/notes/chapter2" "$run/document/notes/chapter10"
         fixture_documents=$run/document
         cp -- "$root/.gitignore" "$root/AGENTS.md" "$root/CLAUDE.md" "$fixture_documents/"
+        printf '# Field notes\n' > "$fixture_documents/notes/chapter2/field-notes.md"
     fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=

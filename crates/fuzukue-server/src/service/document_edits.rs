@@ -8,8 +8,8 @@ use crate::{
     store::{document_renames::UNCONFIRMED, documents::DocumentOutcome, Store},
 };
 use fuzukue_server_protocol::{
-    preview_document_edit, valid_document_text, DocumentLocator, DocumentRoot, DocumentSnapshot,
-    DocumentWriteOutcome, FileEntry, Request, Response,
+    is_environment_path, preview_document_edit, valid_document_text, DocumentLocator, DocumentRoot,
+    DocumentSnapshot, DocumentWriteOutcome, EnvironmentConnection, FileEntry, Request, Response,
 };
 use serde_json::json;
 
@@ -29,6 +29,11 @@ impl Server {
                     Ok(entries) => registered_entries(&self.store, toryo_id, ENVIRONMENT_DOCUMENT_ROOT, path, entries),
                     Err(response) => response,
                 }
+            }
+            Request::ResolveEnvironmentPath { toryo_id, path } => {
+                let local_path = self.settings.host(&toryo_id)
+                    .and_then(|route| local_environment_path(&route, &path));
+                Response::EnvironmentPath { local_path }
             }
             Request::ListDocumentRoots => Response::DocumentRoots {
                 roots: self.settings.workspaces().iter().map(|route| DocumentRoot {
@@ -239,6 +244,29 @@ impl Server {
             )?;
         serde_json::from_value(outcome).map_err(|_| save_unconfirmed())
     }
+}
+
+fn local_environment_path(route: &Toryo, path: &str) -> Option<String> {
+    if !is_environment_path(path) {
+        return None;
+    }
+    let distro = match &route.connection {
+        Some(EnvironmentConnection::Address { .. }) => return None,
+        Some(EnvironmentConnection::Wsl { distro, .. }) if cfg!(windows) => Some(distro.as_str()),
+        Some(EnvironmentConnection::Wsl { .. }) => return None,
+        None if cfg!(windows) && route.management_directory.is_none() => Some(route.distro.as_str()),
+        _ => None,
+    };
+    if let Some(distro) = distro {
+        let unix = path.strip_prefix('/')?;
+        if distro.is_empty() || distro.contains(['/', '\\']) || unix.contains('\\') {
+            return None;
+        }
+        return Some(format!(r"\\wsl.localhost\{distro}\{}", unix.replace('/', "\\")));
+    }
+    std::path::Path::new(path).is_absolute().then(|| {
+        if cfg!(windows) { path.replace('/', "\\") } else { path.to_owned() }
+    })
 }
 
 async fn list_folder(route: &Toryo, relative_path: &str) -> Result<Vec<FileEntry>, Response> {

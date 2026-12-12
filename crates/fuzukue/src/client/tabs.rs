@@ -62,7 +62,7 @@ pub(super) enum CloseRequest {
 enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
-    OpenDocument(String),
+    OpenDocument { document_id: String, pin: bool },
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
@@ -168,7 +168,23 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
+        self.change_tabs(TabAction::OpenDocument { document_id, pin: false }, window, cx);
+    }
+
+    pub(super) fn document_is_pinned(&self, document_id: &str) -> bool {
+        self.tabs.iter().any(|tab| tab.pinned && matches!(&tab.opening.target,
+            EditorTabTarget::Document { document_id: id } if id == document_id))
+    }
+
+    pub(super) fn pin_browser_document(
+        &mut self, document_id: String, pinned: bool, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let target = EditorTabTarget::Document { document_id: document_id.clone() };
+        if let Some(index) = self.tab_index(&target) {
+            self.set_tab_pinned(self.tabs[index].opening.clone(), pinned, window, cx);
+        } else if pinned {
+            self.change_tabs(TabAction::OpenDocument { document_id, pin: true }, window, cx);
+        }
     }
 
     pub(super) fn open_conversation(
@@ -246,7 +262,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_tabs(TabAction::OpenDocument(document_id), window, cx);
+        self.open_document(document_id, window, cx);
     }
 
     pub(super) fn queue_created_document(&mut self, source: &EditorTab, thread: &str, event: &Event) {
@@ -307,7 +323,7 @@ impl Client {
                         },
                         client_request_id,
                     },
-                    TabAction::OpenDocument(document_id) => Request::OpenEditorTab {
+                    TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
                     },
@@ -347,7 +363,18 @@ impl Client {
                     TabAction::Restore => Request::RestoreEditorTab { client_request_id },
                 };
                 match tab_command(address, &request).await {
-                    Response::EditorTabChanged { tab } => Ok(tab),
+                    Response::EditorTabChanged { tab } => {
+                        if let (TabAction::OpenDocument { pin: true, .. }, Some(opening)) = (&action, &tab) {
+                            let response = tab_command(address, &Request::SetEditorTabPinned {
+                                tab: opening.clone(), pinned: true,
+                                client_request_id: format!("{:032x}", rand::random::<u128>()),
+                            }).await;
+                            if !matches!(response, Response::EditorTabChanged { .. }) {
+                                return Err(unexpected(response));
+                            }
+                        }
+                        Ok(tab)
+                    }
                     response => Err(unexpected(response)),
                 }
             }

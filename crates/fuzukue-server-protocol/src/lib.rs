@@ -508,6 +508,7 @@ pub enum Request {
     ListDocumentRoots,
     ListEnvironments,
     ListEnvironmentFiles { toryo_id: String, path: String },
+    ResolveEnvironmentPath { toryo_id: String, path: String },
     ListFiles { toryo_id: String, relative_path: String },
     ListLegacyTabDocuments { toryo_id: String },
     /// Move an old client-local selection into a verified Toryo workspace.
@@ -982,6 +983,7 @@ pub enum Response {
     DocumentRoots { roots: Vec<DocumentRoot> },
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
+    EnvironmentPath { local_path: Option<String> },
     FileChunk { document_id: DocumentId, chunk: FileChunk },
     FileChanged { document_id: DocumentId, revision: Option<String> },
     DocumentRead {
