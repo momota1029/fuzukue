@@ -216,7 +216,7 @@ class OfflineStateRootTest(unittest.TestCase):
                 Move-SelfUpdateRoot $old $root $retired
                 if ((Resolve-SelfUpdateRoot) -ne $root) { throw 'Expected migrated root' }
                 """],
-                env={**os.environ, "LOCALAPPDATA": directory, "FIXTURE_SCRIPTS": str(SCRIPTS)},
+                env={**os.environ, "FUZUKUE_MIGRATION_SKIP_PROCESS_SCAN": "1", "LOCALAPPDATA": directory, "FIXTURE_SCRIPTS": str(SCRIPTS)},
                 check=True, capture_output=True, text=True,
             )
             self.assertFalse(old.exists())

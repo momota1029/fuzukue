@@ -86,7 +86,9 @@ def write(path, content):
 
 
 def assert_closed(locks, roots, enrollment):
-    for proc in Path("/proc").iterdir():
+    # Tests set this so the live dogfood processes on the host do not block fixtures.
+    skip_scan = os.environ.get("FUZUKUE_MIGRATION_SKIP_PROCESS_SCAN") == "1"
+    for proc in ([] if skip_scan else Path("/proc").iterdir()):
         if not proc.name.isdecimal():
             continue
         try:

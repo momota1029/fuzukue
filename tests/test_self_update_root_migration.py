@@ -38,7 +38,7 @@ class SelfUpdateRootMigrationTest(unittest.TestCase):
                 return subprocess.run(
                     ["bash", SCRIPT, fixture / "repo", fixture / "state",
                      old, new, action, *args],
-                    env={**os.environ, "PATH": f"{fixture}:{os.environ['PATH']}",
+                    env={**os.environ, "FUZUKUE_MIGRATION_SKIP_PROCESS_SCAN": "1", "PATH": f"{fixture}:{os.environ['PATH']}",
                          "XDG_CONFIG_HOME": str(fixture / "config")},
                     text=True, capture_output=True,
                 )
