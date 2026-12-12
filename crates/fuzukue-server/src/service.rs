@@ -1754,7 +1754,13 @@ impl FixtureEditorTabs {
             Request::ListEnvironmentFiles { toryo_id, path } if toryo_id == TORYO => {
                 let Some(files) = &self.files else { return Ok(Some(unavailable())); };
                 let Some(relative) = files.relative_path(path) else { return Ok(Some(unavailable())); };
-                match list(&relative) {
+                // Native environment listings also accept a single file path.
+                let entries = list(&relative).or_else(|| {
+                    list(parent_folder(&relative))?.into_iter()
+                        .find(|entry| !entry.is_directory && entry.relative_path == relative)
+                        .map(|entry| vec![entry])
+                });
+                match entries {
                     Some(mut entries) => {
                         for entry in &mut entries {
                             entry.relative_path = files.root.join(&entry.relative_path).to_string_lossy().into_owned();

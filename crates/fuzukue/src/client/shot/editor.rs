@@ -60,7 +60,8 @@ impl Runner {
     ) -> Result<()> {
         let dir = introduction
             .parent()
-            .context("Missing editor fixture directory")?;
+            .context("Missing editor fixture directory")?
+            .canonicalize()?;
         self.wait(cx, "editor fixture document", |view| {
             !view.fetching && view.active_tab == Some(0) && view.tabs.len() == 1
         })
@@ -84,7 +85,8 @@ impl Runner {
 
         self.click(cx, "toggle-document-reference")?;
         let pdf = dir.join("reference.pdf");
-        self.pick_reference_file(cx, "reference.pdf").await?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "stage2-rendered-with-pdf.png")?;
 
@@ -158,7 +160,8 @@ impl Runner {
         })
         .await?;
 
-        self.pick_file(cx, "methods.md").await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "methods.md").await?;
         self.wait(cx, "second document", |view| view.active_tab == Some(1))
             .await?;
         self.wait_editor(cx, "second document content", |viewer, _| {
@@ -191,7 +194,8 @@ impl Runner {
         );
 
         self.click(cx, "toggle-document-reference")?;
-        self.pick_reference_file(cx, "reference.md").await?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_file(cx, &dir, "reference.md").await?;
         self.wait_editor(cx, "Markdown reference", |viewer, cx| {
             viewer.shot_document_reference_ready(cx)
         })
@@ -318,11 +322,13 @@ impl Runner {
         .await?;
         ensure!(fs::read_to_string(introduction)?.ends_with("Recovery draft."));
 
-        self.pick_reference_file(cx, "reference.png").await?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_file(cx, &dir, "reference.png").await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-reference.png")?;
 
-        self.pick_file(cx, "average.rs").await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "average.rs").await?;
         self.wait(cx, "source-only document", |view| {
             view.active_tab == Some(2)
         })
@@ -339,7 +345,8 @@ impl Runner {
         );
         self.capture(cx, "stage2-source-only.png")?;
 
-        self.pick_file(cx, "paper-editor.tex").await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "paper-editor.tex").await?;
         self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
             .await?;
         self.wait_document_button(cx, "toggle-document-source")
@@ -355,7 +362,8 @@ impl Runner {
         })
         .await?;
         self.click(cx, "toggle-document-reference")?;
-        self.pick_reference_file(cx, "reference.pdf").await?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "paper-editor-preview.png")?;
 
@@ -386,12 +394,14 @@ impl Runner {
         self.click(cx, "toggle-document-source")?;
         self.wait_document_button(cx, "formula:x^2 + y^2 = z^2").await?;
 
-        self.pick_file(cx, "reference.png").await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "reference.png").await?;
         self.wait(cx, "image tab", |view| view.active_tab == Some(4))
             .await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-tab.png")?;
-        self.pick_file(cx, "reference.pdf").await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
         self.wait(cx, "PDF tab", |view| view.active_tab == Some(5))
             .await?;
         self.wait_editor(cx, "PDF tab rendered", |viewer, cx| {
@@ -424,11 +434,24 @@ impl Runner {
 
     pub(super) async fn pick_reference_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
         self.click(cx, "pick-document-reference")?;
-        self.wait_document_button(cx, "document-toryo:fixture-toryo")
-            .await?;
-        self.click(cx, "document-toryo:fixture-toryo")?;
+        self.select_fixture_toryo(cx).await?;
         let id = format!("document-entry:{path}");
         self.wait_document_button(cx, &id).await?;
+        self.click(cx, &id)
+    }
+
+    async fn select_fixture_toryo(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
+        self.click(cx, "document-toryo:fixture-toryo")
+    }
+
+    async fn pick_editor_file(&self, cx: &mut AsyncApp, dir: &Path, name: &str) -> Result<()> {
+        self.select_fixture_toryo(cx).await?;
+        // Wait for a row near the top before scrolling to the requested entry.
+        let introduction = format!("document-entry:{}", dir.join("introduction.md").display());
+        self.wait_document_button(cx, &introduction).await?;
+        let id = format!("document-entry:{}", dir.join(name).display());
+        self.scroll_area_to(cx, "document-folder-list", &[&id])?;
         self.click(cx, &id)
     }
 
