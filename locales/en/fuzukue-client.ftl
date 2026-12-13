@@ -99,6 +99,7 @@ fuzukue-client-document-saving = Saving…
 fuzukue-client-document-saved = Document saved.
 fuzukue-client-document-position-saved = Position saved.
 fuzukue-client-document-save-block = Save block
+fuzukue-client-document-tex-unmapped = Edit one continuous passage in a single file. Generated text and repeated includes cannot be edited here.
 fuzukue-client-document-invalid-text = The document must be UTF-8 text without NUL characters and no larger than 64 KiB.
 fuzukue-client-document-save-conflict = The file changed on Toryo before the save. Your draft is still open. Compare it with the current file before saving again.
 fuzukue-client-document-save-unconfirmed = Toryo could not confirm the save. Your draft is still open. Check the current file and any .fuzukue-recovery- folder beside it before retrying.

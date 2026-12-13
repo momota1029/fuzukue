@@ -225,6 +225,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
+# The configured Toryo test discards /tmp at exit. Keep the synthetic editor
+# captures in the shared target so the worker can inspect the printed paths.
+if [[ $editor_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
+    out=$(mktemp -d "$CARGO_TARGET_DIR/editor-shots.XXXXXXXX")
+fi
 if [[ $check_deps == false ]]; then mkdir -p "$out"; fi
 chmod 700 "$run/runtime"
 copy_fixture() {

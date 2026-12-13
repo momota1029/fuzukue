@@ -15,7 +15,6 @@ pub(super) struct Remote {
     pub(super) file: DocumentFile,
     pub(super) locale: Locale,
     revision: Option<String>,
-    tex_location: Option<SourceLocation>,
     read_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     read_notice: Option<String>,
@@ -28,6 +27,7 @@ pub(super) struct Remote {
 
 enum SaveNotice {
     Conflict,
+    FileConflict(String),
     Status(String),
 }
 
@@ -35,8 +35,33 @@ impl SaveNotice {
     fn text(&self, locale: Locale) -> &str {
         match self {
             Self::Conflict => locale.text("fuzukue-client-document-save-conflict"),
-            Self::Status(message) => message,
+            Self::FileConflict(message) | Self::Status(message) => message,
         }
+    }
+}
+
+fn confirmed_write(
+    outcome: Result<DocumentWriteOutcome, String>,
+    text: &str,
+    locale: Locale,
+) -> Result<(String, Option<String>), SaveNotice> {
+    match outcome {
+        Ok(DocumentWriteOutcome::Saved { revision, concurrent_save })
+            if DocumentSnapshot::new(text.to_owned()).revision == revision =>
+        {
+            let warning = concurrent_save.map(|notice| {
+                recovery_notice(locale, "fuzukue-client-document-concurrent-save", notice)
+            });
+            Ok((revision, warning))
+        }
+        Ok(DocumentWriteOutcome::RevisionChanged { .. }) => Err(SaveNotice::Conflict),
+        Ok(DocumentWriteOutcome::RecoveryNeeded { notice }) => Err(SaveNotice::Status(
+            recovery_notice(locale, "fuzukue-client-document-recovery-needed", notice),
+        )),
+        Ok(DocumentWriteOutcome::Saved { .. }) => Err(SaveNotice::Status(
+            locale.text("fuzukue-client-document-save-unconfirmed").into(),
+        )),
+        Err(error) => Err(SaveNotice::Status(error)),
     }
 }
 
@@ -63,7 +88,6 @@ impl Viewer {
             file,
             locale,
             revision: None,
-            tex_location: None,
             read_task: None,
             save_task: None,
             read_notice: None,
@@ -186,7 +210,8 @@ impl Viewer {
             // The save receipt restarts the watch from the server's current content.
             return;
         }
-        let dirty = self.has_unsaved_changes(cx) || self.edit.is_some() || self.drag.is_some();
+        let dirty = self.has_unsaved_changes(cx) || self.edit.is_some() || self.drag.is_some()
+            || self.tex_composing(cx);
         let remote = self.remote.as_mut().unwrap();
         let content = match result {
             Ok(content) => content,
@@ -275,39 +300,7 @@ impl Viewer {
             remote.revision = Some(revision);
             remote.image = Some(data);
         }
-        self.apply_tex_location(window, cx);
         cx.notify();
-    }
-
-    pub(crate) fn open_tex_source(
-        &mut self,
-        location: SourceLocation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(remote) = self.remote.as_mut().filter(|remote| remote.file.id == location.document_id) {
-            remote.tex_location = Some(location);
-            self.apply_tex_location(window, cx);
-        }
-    }
-
-    fn apply_tex_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(remote) = &mut self.remote else {
-            return;
-        };
-        let Some(revision) = &remote.revision else {
-            return;
-        };
-        let Some(location) = remote.tex_location.take() else {
-            return;
-        };
-        let matches_revision = *revision == location.revision;
-        if matches_revision && !self.source_is_dirty(cx) {
-            self.edit_tex_range(location.range, window, cx);
-        } else {
-            self.notice = Some(self.locale().text("fuzukue-client-document-read-changed").to_owned());
-            cx.notify();
-        }
     }
 
     pub(super) fn apply_latest_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,8 +314,9 @@ impl Viewer {
         let Some(remote) = &mut self.remote else {
             return;
         };
-        if matches!(remote.save_notice, Some(SaveNotice::Conflict)) {
+        if matches!(remote.save_notice, Some(SaveNotice::Conflict | SaveNotice::FileConflict(_))) {
             remote.save_notice = None;
+            cx.notify();
         }
         if let Some(snapshot) = remote.latest.take() {
             self.receive_content(Ok(Content::Text(snapshot)), window, cx);
@@ -458,6 +452,92 @@ impl Viewer {
             .is_some_and(|remote| remote.save_task.is_some())
     }
 
+    pub(super) fn save_manuscript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving() || self.rename_pending || self.tex_composing(cx) {
+            return;
+        }
+        let Some(remote) = &mut self.remote else { return };
+        let Some(revision) = remote.revision.clone() else { return };
+        let mut writes = self
+            .tex_files
+            .values()
+            .filter(|file| file.dirty())
+            .map(|file| (file.file.clone(), file.base.revision.clone(), file.text.clone()))
+            .collect::<Vec<_>>();
+        writes.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        if self.workspace.as_ref().is_some_and(|w| w.draft_base.is_some()) {
+            writes.push((remote.file.clone(), revision, self.document.source.clone()));
+        }
+        if writes.is_empty() {
+            return;
+        }
+        let locale = remote.locale;
+        if writes.iter().any(|(_, _, text)| !fuzukue_server_protocol::valid_document_text(text)) {
+            remote.save_notice =
+                Some(SaveNotice::Status(locale.text("fuzukue-client-document-invalid-text").into()));
+            cx.notify();
+            return;
+        }
+        let address = remote.address;
+        remote.save_notice = None;
+        remote.save_task = Some(cx.spawn_in(window, async move |view, cx| {
+            let mut messages = Vec::new();
+            let mut conflict = false;
+            for (file, expected, text) in writes {
+                let outcome = write_document(address, &file.id, expected, text.clone(), locale).await;
+                match confirmed_write(outcome, &text, locale) {
+                    Ok((revision, warning)) => {
+                        // Each receipt advances only its own base. Typing during a save
+                        // remains a draft against the bytes that just reached disk.
+                        if view
+                            .update_in(cx, |this, _, cx| {
+                                let remote = this.remote.as_mut().unwrap();
+                                if file.id == remote.file.id {
+                                    remote.revision = Some(revision);
+                                    remote.latest = None;
+                                    if let Some(workspace) = &mut this.workspace {
+                                        workspace.draft_base = (this.document.source != text).then_some(text);
+                                    }
+                                } else if let Some(input) = this.tex_files.get_mut(&file.id) {
+                                    Arc::make_mut(input).base = DocumentSnapshot { text, revision };
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        if let Some(warning) = warning {
+                            messages.push(warning);
+                        }
+                    }
+                    Err(notice) => {
+                        conflict = matches!(notice, SaveNotice::Conflict);
+                        messages.push(format!("{} — {}", file.locator.relative_path, notice.text(locale)));
+                        break;
+                    }
+                }
+            }
+            let _ = view.update_in(cx, |this, window, cx| {
+                let remote = this.remote.as_mut().unwrap();
+                remote.save_task = None;
+                remote.save_notice = Some(if conflict {
+                    SaveNotice::FileConflict(messages.join("\n"))
+                } else if messages.is_empty() {
+                    SaveNotice::Status(locale.text("fuzukue-client-document-saved").into())
+                } else {
+                    SaveNotice::Status(messages.join("\n"))
+                });
+                this.watch(window, cx);
+                if this.tex_preview.is_some() && !this.tex_files.is_empty() {
+                    this.load_tex_includes(window, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(super) fn save_text(
         &mut self,
         text: String,
@@ -514,11 +594,8 @@ impl Viewer {
         let remote = self.remote.as_mut().unwrap();
         remote.save_task = None;
         let locale = remote.locale;
-        let notice = match outcome {
-            Ok(DocumentWriteOutcome::Saved {
-                revision,
-                concurrent_save,
-            }) if DocumentSnapshot::new(text.clone()).revision == revision => {
+        let notice = match confirmed_write(outcome, &text, locale) {
+            Ok((revision, warning)) => {
                 remote.revision = Some(revision);
                 remote.latest = None;
                 if let Save::Block { value, replacement } = &save {
@@ -542,31 +619,15 @@ impl Viewer {
                         .map(|_| text.clone());
                     self.update_document(text);
                 }
-                SaveNotice::Status(concurrent_save.map_or_else(
-                    || {
-                        locale
-                            .text(if matches!(save, Save::Position) {
-                                "fuzukue-client-document-position-saved"
-                            } else {
-                                "fuzukue-client-document-saved"
-                            })
-                            .to_owned()
-                    },
-                    |notice| {
-                        recovery_notice(locale, "fuzukue-client-document-concurrent-save", notice)
-                    },
-                ))
+                SaveNotice::Status(warning.unwrap_or_else(|| {
+                    locale.text(if matches!(save, Save::Position) {
+                        "fuzukue-client-document-position-saved"
+                    } else {
+                        "fuzukue-client-document-saved"
+                    }).to_owned()
+                }))
             }
-            Ok(DocumentWriteOutcome::RevisionChanged { .. }) => SaveNotice::Conflict,
-            Ok(DocumentWriteOutcome::RecoveryNeeded { notice }) => SaveNotice::Status(
-                recovery_notice(locale, "fuzukue-client-document-recovery-needed", notice),
-            ),
-            Ok(DocumentWriteOutcome::Saved { .. }) => SaveNotice::Status(
-                locale
-                    .text("fuzukue-client-document-save-unconfirmed")
-                    .into(),
-            ),
-            Err(error) => SaveNotice::Status(error),
+            Err(notice) => notice,
         };
         self.remote.as_mut().unwrap().save_notice = Some(notice);
         self.watch(window, cx);

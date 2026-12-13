@@ -14,7 +14,7 @@ use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
         h_flex,
-        input::{Editor, EditorState, InputEvent, RopeExt as _},
+        input::{Editor, EditorState, InputEvent},
     },
     relative, Task,
 };
@@ -269,40 +269,6 @@ impl Viewer {
         self.workspace.as_mut().unwrap().source = Some(input);
     }
 
-    pub(super) fn edit_tex_range(
-        &mut self,
-        range: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.is_editable_text()
-            || self.saving()
-            || self.rename_pending
-            || self.workspace.is_none()
-            || self.document.source.get(range.clone()).is_none()
-        {
-            return;
-        }
-        if let Some(input) = self.workspace.as_ref().and_then(Workspace::source_input) {
-            if input.read(cx).text() != self.document.source.as_str() {
-                return;
-            }
-        } else {
-            self.start_source(window, cx);
-        }
-        let input = self.workspace.as_ref().and_then(Workspace::source_input).unwrap();
-        input.update(cx, |input, cx| {
-            let text = input.text();
-            let first_line = text.offset_to_point(range.start).row;
-            let last_offset = range.end.saturating_sub(1).max(range.start);
-            let last_line = text.offset_to_point(last_offset).row;
-            input.set_selected_range(range, cx);
-            input.center_on_line(first_line + (last_line - first_line) / 2, cx);
-            input.focus(window, cx);
-        });
-        cx.notify();
-    }
-
     pub(super) fn apply_source(&mut self, source: String) {
         if source == self.document.source {
             return;
@@ -317,12 +283,18 @@ impl Viewer {
     }
 
     fn switch_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving() || !self.is_editable_text() {
+        if self.saving() || !self.is_editable_text() || window.has_marked_text(cx) {
             return;
         }
         let workspace = self.workspace.as_mut().unwrap();
         if let Some(input) = workspace.source.take() {
             self.apply_source(input.read(cx).value().to_string());
+            if self.is_tex() && self.is_editable_text() {
+                self.ensure_manuscript(window, cx);
+                if let Some(focus) = self.tex_focus(cx) {
+                    focus.focus(window, cx);
+                }
+            }
         } else {
             if let Some(edit) = self.edit.take() {
                 if let Some(element) = self.document.by_id(&edit.id) {
@@ -375,7 +347,9 @@ impl Viewer {
         if self.reading_only() {
             self.close_source_editor();
         }
-        if self.source_is_dirty(cx) {
+        if self.tex_files.values().any(|file| file.dirty()) || self.is_tex() {
+            self.save_manuscript(window, cx);
+        } else if self.source_is_dirty(cx) {
             self.save_text(
                 self.document.source.clone(),
                 remote::Save::Source,
@@ -580,7 +554,7 @@ impl Viewer {
     }
 
     pub(super) fn source_is_dirty(&self, cx: &App) -> bool {
-        self.workspace.as_ref().is_some_and(|workspace| {
+        self.tex_files.values().any(|file| file.dirty()) || self.workspace.as_ref().is_some_and(|workspace| {
             let base = workspace
                 .draft_base
                 .as_deref()

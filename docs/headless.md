@@ -34,7 +34,11 @@
 
 文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。Toryo 上の架空の文書、PDF、画像を使い、上部ツールバー、ソース表示、資料ペインの文書別設定、タブを閉じて開き直したときの復元を検証します。クライアント側にコピーのないパスを `--document` で開き、保存時の競合、復旧通知、資料の再読み込みも確認します。
 
-同じシナリオはファイル一覧から `paper-editor.tex` を開き、SudaRe が `\input` と `\include` の両方の数式を表示することを確認します。右ペインに PDF を開いた原稿を `paper-editor-preview.png` に、別行立て数式をクリックして `\input` 先のタブで TeX が選択された画面を `paper-editor-click-to-edit.png` に撮影します。書き換えて Ctrl+S で保存した後、選択範囲だけが変わり、主原稿と `\include` 先が変わらないことを検査します。開いたままの主原稿のタブに戻り、更新された数式と別ファイルの例題がそろった画面を `paper-editor-saved.png` に撮影します。
+同じシナリオでファイル一覧から `paper-editor.tex` を開き、SudaRe が `\input` と `\include` の両方の数式を表示することを確認します。右ペインに PDF を開いた原稿を `paper-editor-preview.png` に撮影します。別行立て数式の上でボタンを押した時点、ドラッグ中、ボタンを離した時点のすべてで組版を維持し、選択した数式を区切り記号ごとコピーできることを検査します（`paper-editor-selection.png`）。Shift による選択、長押し、ドラッグして始点に戻る操作、ファイルをまたぐ置換の拒否、本文の IME 入力、表題の編集と取り消しも確認します。
+
+同じ原稿タブで数式をクリックし、その式だけを TeX で表示した画面を `paper-editor-inline-tex.png` に撮影します。式の一部を選択して書き換え、取り消しとやり直しを経て、本文に戻った画面が `paper-editor-retypeset.png` です。Ctrl+S で保存した後は `\input` 先の変更範囲と、主原稿および `\include` 先の内容・更新時刻が変わらないことを検査し、`paper-editor-saved.png` に撮影します。ツールバーから明示的に開いたソースには、主原稿のプリアンブルと読み込み命令がそのまま残ります。最後に、子ファイルの外部変更があるときに保存しても下書きと外部の内容が保たれ、編集を取り消すと外部変更が反映されることを確認します。
+
+Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
 ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
 

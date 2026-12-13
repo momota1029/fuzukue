@@ -1,9 +1,8 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use fuzukue_cards::latex_book::scan;
-use fuzukue_server_protocol::DocumentLocator;
-use gpui_kit::{ClickEvent, EventEmitter};
-use sudare_gpui::{Affinity, SourcePoint, SourceRange, SudaRe, SudaReOptions, Theme};
+use fuzukue_server_protocol::{DocumentLocator, DocumentSnapshot};
+use sudare_gpui::{Affinity, EditAction, SourceEdit, SourceRange, SudaRe, SudaReOptions, Theme};
 
 use super::*;
 use crate::document_content::DocumentFile;
@@ -13,27 +12,12 @@ const MAX_INCLUDE_DEPTH: usize = 64;
 const MAX_INCLUDE_VISITS: usize = 512;
 const MAX_EXPANDED_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Clone)]
-pub(crate) struct SourceLocation {
-    pub(crate) document_id: String,
-    pub(super) revision: String,
-    pub(super) range: Range<usize>,
-}
-
-impl EventEmitter<SourceLocation> for Viewer {}
-
-#[derive(PartialEq, Eq)]
-struct Origin {
-    file: DocumentFile,
-    revision: String,
-}
-
 #[derive(PartialEq, Eq)]
 struct Segment {
     expanded: Range<usize>,
     source_start: usize,
     // The root uses the editor's current draft, including unsaved changes.
-    origin: Option<Arc<Origin>>,
+    origin: Option<String>,
 }
 
 #[derive(Default)]
@@ -132,8 +116,8 @@ impl Manuscript {
         }
     }
 
-    fn append(&mut self, source: &str, range: Range<usize>, origin: Option<&Arc<Origin>>) {
-        if range.is_empty() {
+    fn append(&mut self, source: &str, range: Range<usize>, origin: Option<&str>) {
+        if range.is_empty() && !source.is_empty() {
             return;
         }
         let start = self.text.len();
@@ -141,20 +125,29 @@ impl Manuscript {
         self.segments.push(Segment {
             expanded: start..self.text.len(),
             source_start: range.start,
-            origin: origin.cloned(),
+            origin: origin.map(str::to_owned),
         });
     }
 }
 
-struct Input {
-    origin: Arc<Origin>,
-    text: String,
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Input {
+    pub(super) file: DocumentFile,
+    pub(super) base: DocumentSnapshot,
+    pub(super) text: String,
+}
+
+impl Input {
+    pub(super) fn dirty(&self) -> bool {
+        self.text != self.base.text
+    }
 }
 
 struct Assembly {
     address: SocketAddr,
     root: DocumentLocator,
     lookups: HashMap<String, Option<Arc<Input>>>,
+    drafts: HashMap<String, Arc<Input>>,
     visits: usize,
     unresolved: bool,
     bytes_left: usize,
@@ -167,6 +160,7 @@ impl Assembly {
             address,
             root,
             lookups: HashMap::new(),
+            drafts: HashMap::new(),
             visits: 0,
             unresolved: false,
             bytes_left: MAX_EXPANDED_BYTES,
@@ -178,38 +172,42 @@ impl Assembly {
         &mut self,
         file: &DocumentFile,
         source: &str,
-        origin: Option<&Arc<Origin>>,
+        origin: Option<&str>,
         stack: &mut Vec<String>,
     ) {
         stack.push(file.id.clone());
         let mut cursor = 0;
         for (range, name) in scan::literal_inputs(source) {
+            self.manuscript.append(source, cursor..range.start, origin);
+            cursor = range.end;
             if stack.len() >= MAX_INCLUDE_DEPTH || self.visits >= MAX_INCLUDE_VISITS {
-                break;
+                self.manuscript.text.push_str(&source[range]);
+                continue;
             }
             self.visits += 1;
             let Some(input) = self.input(&file.locator, name).await else {
+                self.manuscript.text.push_str(&source[range]);
                 self.unresolved = true;
                 continue;
             };
-            if stack.contains(&input.origin.file.id) || input.text.len() + 4 > self.bytes_left {
+            let input = self.drafts.get(&input.file.id).cloned().unwrap_or(input);
+            if stack.contains(&input.file.id) || input.text.len() + 4 > self.bytes_left {
+                self.manuscript.text.push_str(&source[range]);
                 continue;
             }
             self.bytes_left -= input.text.len() + 4;
-            self.manuscript.append(source, cursor..range.start, origin);
             let include = source[range.clone()].starts_with(r"\include");
             if include {
                 self.manuscript.text.push_str("\n\n");
             }
             let start = self.manuscript.text.len();
-            Box::pin(self.expand(&input.origin.file, &input.text, Some(&input.origin), stack))
+            Box::pin(self.expand(&input.file, &input.text, Some(&input.file.id), stack))
                 .await;
             if include {
                 self.manuscript.text.push_str("\n\n");
             } else if self.manuscript.text.len() > start && !self.manuscript.text.ends_with('\n') {
                 self.manuscript.text.push('\n');
             }
-            cursor = range.end;
         }
         self.manuscript.append(source, cursor..source.len(), origin);
         stack.pop();
@@ -241,11 +239,9 @@ impl Assembly {
                 let file = DocumentFile::resolve(self.address, locator).await.ok()?;
                 let snapshot = file.read_text(self.address).await.ok()?;
                 Some(Arc::new(Input {
-                    origin: Arc::new(Origin {
-                        file,
-                        revision: snapshot.revision,
-                    }),
-                    text: snapshot.text,
+                    file,
+                    text: snapshot.text.clone(),
+                    base: snapshot,
                 }))
             }
             .await;
@@ -258,77 +254,281 @@ impl Assembly {
     }
 }
 
-pub(super) struct Preview {
-    view: Entity<SudaRe>,
+#[derive(Default)]
+struct SourceMap {
     segments: Vec<Segment>,
+    // After a deletion the inverse is an insertion, possibly at a file boundary.
+    // Remember the owner rather than guessing from the current caret on undo.
+    undo: Vec<usize>,
+    redo: Vec<usize>,
 }
 
-impl Preview {
-    fn new(manuscript: Manuscript, range: SourceRange, cx: &mut App) -> Self {
-        let Manuscript { text, segments } = manuscript;
-        let theme = if cx.theme().mode.is_dark() {
-            Theme::dark()
-        } else {
-            Theme::light()
+impl SourceMap {
+    fn owner(&self, range: SourceRange, action: EditAction) -> Option<usize> {
+        let covers = |s: &Segment| s.expanded.start <= range.start && range.end <= s.expanded.end;
+        let index = match action {
+            EditAction::Undo => *self.undo.last()?,
+            EditAction::Redo => *self.redo.last()?,
+            EditAction::Replace(affinity) => {
+                let mut hits = self.segments.iter().enumerate().filter(|(_, s)| covers(s));
+                let (first, _) = hits.next()?;
+                let Some((second, _)) = hits.next() else { return Some(first) };
+                if hits.next().is_some() {
+                    return None;
+                }
+                if affinity == Affinity::Before {
+                    first
+                } else {
+                    second
+                }
+            }
         };
-        let view = cx.new(|cx| {
-            let mut view = SudaRe::preview(text, range, SudaReOptions::default(), cx);
-            view.set_theme(theme, cx);
-            view
-        });
-        Self { view, segments }
+        covers(self.segments.get(index)?).then_some(index)
+    }
+
+    // Validate both coordinate spaces before touching either buffer or history.
+    fn replace(
+        &mut self,
+        display: &str,
+        edit: &SourceEdit,
+        action: EditAction,
+        index: usize,
+        source: &mut String,
+    ) -> Option<()> {
+        let segment = &self.segments[index];
+        let start = segment.source_start + (edit.range.start - segment.expanded.start);
+        let end = start + (edit.range.end - edit.range.start);
+        if source.get(start..end)? != edit.range.slice(display)? {
+            return None;
+        }
+        // A repeated input can project the same bytes more than once. A single
+        // SudaRe replacement cannot update all copies atomically.
+        let origin = segment.origin.clone();
+        if self.segments.iter().enumerate().any(|(i, other)| {
+            i != index
+                && other.origin == origin
+                && other.source_start < segment.source_start + segment.expanded.len()
+                && segment.source_start < other.source_start + other.expanded.len()
+        }) {
+            return None;
+        }
+        source.replace_range(start..end, &edit.replacement);
+        let delta = edit.replacement.len() as isize - (end - start) as isize;
+        for (i, other) in self.segments.iter_mut().enumerate() {
+            if i > index {
+                other.expanded.start = other.expanded.start.saturating_add_signed(delta);
+            }
+            if i >= index {
+                other.expanded.end = other.expanded.end.saturating_add_signed(delta);
+            }
+            // Title and author can occur in a different order in the preamble.
+            if i != index && other.origin == origin && other.source_start >= end {
+                other.source_start = other.source_start.saturating_add_signed(delta);
+            }
+        }
+        match action {
+            EditAction::Replace(_) => {
+                self.undo.push(index);
+                self.redo.clear();
+            }
+            EditAction::Undo => {
+                self.undo.pop();
+                self.redo.push(index);
+            }
+            EditAction::Redo => {
+                self.redo.pop();
+                self.undo.push(index);
+            }
+        }
+        Some(())
     }
 }
 
+pub(super) struct Preview {
+    view: Entity<SudaRe>,
+    map: SourceMap,
+    loading: bool,
+}
+
 impl Viewer {
-    fn load_tex_includes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(remote) = &self.remote else {
-            return;
+    pub(super) fn tex_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let preview = self.tex_preview.as_ref()?;
+        self.is_editable_text().then(|| preview.view.read(cx).focus_handle(cx))
+    }
+
+    pub(super) fn tex_composing(&self, cx: &App) -> bool {
+        self.tex_preview.as_ref().is_some_and(|preview| preview.view.read(cx).is_composing())
+    }
+
+    fn replace_tex(
+        &mut self,
+        view: &Entity<SudaRe>,
+        display: &str,
+        edit: &SourceEdit,
+        action: EditAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_editable_text()
+            || self.rename_pending
+            || self.workspace.as_ref().and_then(Workspace::source_input).is_some()
+        {
+            return false;
+        }
+        let Some(preview) = self.tex_preview.as_mut().filter(|p| &p.view == view && !p.loading) else {
+            return false;
         };
-        let source = self.document.source.clone();
+        let map = &mut preview.map;
+        let accepted = map
+            .owner(edit.range, action)
+            .and_then(|index| {
+                if let Some(id) = &map.segments[index].origin {
+                    let input = Arc::make_mut(self.tex_files.get_mut(id)?);
+                    map.replace(display, edit, action, index, &mut input.text)
+                } else {
+                    let workspace = self.workspace.as_mut()?;
+                    let mut text = self.document.source.clone();
+                    map.replace(display, edit, action, index, &mut text)?;
+                    let base = workspace
+                        .draft_base
+                        .take()
+                        .unwrap_or_else(|| std::mem::take(&mut self.document.source));
+                    workspace.draft_base = (base != text).then_some(base);
+                    // Keep the active SudaRe entity, its scroll position, and its history.
+                    self.document = Document::parse(text);
+                    Some(())
+                }
+            })
+            .is_some();
+        self.notice = (!accepted).then(|| self.locale().text("fuzukue-client-document-tex-unmapped").into());
+        cx.notify();
+        accepted
+    }
+
+    fn install_manuscript(
+        &mut self,
+        mut manuscript: Manuscript,
+        loading: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = manuscript.prepare_preview();
+        let Manuscript { text, segments } = manuscript;
+        if self.tex_preview.as_ref().is_some_and(|p| {
+            p.loading == loading && p.view.read(cx).source() == text && p.map.segments == segments
+        }) {
+            return;
+        }
+        let focused = self.tex_focus(cx).is_some_and(|focus| focus.is_focused(window));
+        let editable = self.is_editable_text() && !loading;
+        let owner = cx.weak_entity();
+        let view = cx.new(|cx| {
+            if editable {
+                SudaRe::manuscript(
+                    text,
+                    range,
+                    SudaReOptions::default(),
+                    move |source, edit, action, cx| {
+                        let view = cx.entity();
+                        owner
+                            .update(cx, |this, cx| this.replace_tex(&view, source, edit, action, cx))
+                            .unwrap_or(false)
+                    },
+                    cx,
+                )
+            } else {
+                SudaRe::preview(text, range, SudaReOptions::default(), cx)
+            }
+        });
+        if editable {
+            cx.subscribe_in(&view, window, |this, view, _: &SourceEdit, window, cx| {
+                if !this.tex_preview.as_ref().is_some_and(|p| &p.view == view) {
+                    return;
+                }
+                this.apply_latest_if_clean(window, cx);
+                // Undo can make a previously conflicted draft clean. Re-read the
+                // includes from disk before resuming their long polls.
+                if this.tex_preview.is_some()
+                    && !this.tex_files.is_empty()
+                    && !this.has_unsaved_changes(cx)
+                    && !this.saving()
+                {
+                    this.load_tex_includes(window, cx);
+                }
+            })
+            .detach();
+        }
+        if focused {
+            view.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        self.tex_preview = Some(Preview { view, map: SourceMap { segments, ..Default::default() }, loading });
+        cx.notify();
+    }
+
+    fn tex_drafts(&self) -> HashMap<String, Arc<Input>> {
+        self.tex_files
+            .iter()
+            .filter(|(_, input)| input.dirty())
+            .map(|(id, input)| (id.clone(), input.clone()))
+            .collect()
+    }
+
+    pub(super) fn load_tex_includes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = &self.remote else { return };
         let address = remote.address;
         let file = remote.file.clone();
         self.tex_task = Some(cx.spawn_in(window, async move |viewer, cx| loop {
-            let mut assembly = Assembly::new(address, file.locator.clone());
-            assembly.expand(&file, &source, None, &mut Vec::new()).await;
-            let Assembly {
-                mut manuscript,
-                lookups,
-                unresolved,
-                ..
-            } = assembly;
-            if viewer
-                .update_in(cx, |this, _, cx| {
-                    let range = manuscript.prepare_preview();
-                    let unchanged = this.tex_preview.as_ref().is_some_and(|preview| {
-                        preview.view.read(cx).source() == manuscript.text
-                            && preview.segments == manuscript.segments
-                    });
-                    if !unchanged {
-                        this.tex_preview = Some(Preview::new(manuscript, range, cx));
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
+            let Ok((source, drafts)) =
+                viewer.update_in(cx, |this, _, _| (this.document.source.clone(), this.tex_drafts()))
+            else {
                 break;
+            };
+            let mut assembly = Assembly::new(address, file.locator.clone());
+            assembly.drafts = drafts;
+            assembly.expand(&file, &source, None, &mut Vec::new()).await;
+            let Assembly { manuscript, lookups, drafts, unresolved, .. } = assembly;
+            let mut files = HashMap::new();
+            for input in lookups.into_values().flatten().filter(|input| input.file.id != file.id) {
+                files.insert(input.file.id.clone(), input);
             }
-
-            let mut ids = HashSet::new();
-            let watches = lookups
+            let applied = viewer.update_in(cx, |this, window, cx| {
+                if this.saving()
+                    || this.tex_composing(cx)
+                    || this.document.source != source
+                    || this.tex_drafts() != drafts
+                {
+                    return false;
+                }
+                let conflict = drafts.iter().any(|(id, input)| {
+                    files.get(id).is_none_or(|current| current.base.revision != input.base.revision)
+                });
+                if conflict {
+                    this.notice = Some(this.locale().text("fuzukue-client-document-save-conflict").into());
+                    cx.notify();
+                }
+                // Never replace an edited projection on a watch notification. An explicit
+                // source-mode round trip still assembles the unsaved child drafts.
+                let loading = this.tex_preview.as_ref().is_some_and(|p| p.loading);
+                if loading || (!this.has_unsaved_changes(cx) && this.tex_files != files) {
+                    this.tex_files = files.clone();
+                    this.tex_files.extend(drafts);
+                    this.install_manuscript(manuscript, false, window, cx);
+                }
+                true
+            });
+            match applied {
+                Err(_) => break,
+                Ok(false) => {
+                    smol::Timer::after(Duration::from_millis(300)).await;
+                    continue;
+                }
+                Ok(true) => {}
+            }
+            let watches = files
                 .into_values()
-                .flatten()
-                .filter(|input| {
-                    input.origin.file.id != file.id && ids.insert(input.origin.file.id.clone())
-                })
                 .map(|input| {
-                    Box::pin(async move {
-                        input
-                            .origin
-                            .file
-                            .wait_for_change(address, input.origin.revision.clone())
-                            .await
-                    })
+                    Box::pin(
+                        async move { input.file.wait_for_change(address, input.base.revision.clone()).await },
+                    )
                 })
                 .collect::<Vec<_>>();
             if watches.is_empty() && !unresolved {
@@ -350,88 +550,36 @@ impl Viewer {
         }));
     }
 
-    pub(super) fn tex_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ensure_manuscript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tex_preview.is_none() {
             let mut manuscript = Manuscript::default();
             manuscript.append(&self.document.source, 0..self.document.source.len(), None);
-            let range = manuscript.prepare_preview();
-            self.tex_preview = Some(Preview::new(manuscript, range, cx));
-            if scan::literal_inputs(&self.document.source).next().is_some() {
+            let loading = scan::literal_inputs(&self.document.source).next().is_some();
+            self.install_manuscript(manuscript, loading, window, cx);
+            if loading {
                 self.load_tex_includes(window, cx);
             }
         }
+    }
+
+    pub(super) fn tex_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.ensure_manuscript(window, cx);
         let view = self.tex_preview.as_ref().unwrap().view.clone();
-        let theme = if cx.theme().mode.is_dark() {
-            Theme::dark()
-        } else {
-            Theme::light()
-        };
+        let theme = if cx.theme().mode.is_dark() { Theme::dark() } else { Theme::light() };
         if *view.read(cx).theme() != theme {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
-        let editable = self.is_editable_text() && !self.saving() && !self.rename_pending;
         div().flex_1().min_h_0().min_w_0().child(
-            div()
-                .id("document-tex-preview")
-                .size_full()
-                .flex()
-                .justify_center()
-                .when(editable, |preview| {
-                    let view = view.clone();
-                    preview.on_click(cx.listener(move |_, event: &ClickEvent, window, cx| {
-                        if is_source_click(event) {
-                            let view = view.clone();
-                            let position = event.position();
-                            cx.defer_in(window, move |this, window, cx| {
-                                this.edit_tex_at(&view, position, window, cx);
-                            });
-                        }
-                    }))
-                })
-                .child(
-                    div()
-                        .id("document-tex-manuscript")
-                        .w_full()
-                        .h_full()
-                        .max_w(MANUSCRIPT_WIDTH)
-                        .min_h(crate::sizes::TOUCH_TARGET)
-                        .child(view),
-                ),
+            div().id("document-tex-preview").size_full().flex().justify_center().child(
+                div()
+                    .id("document-tex-manuscript")
+                    .w_full()
+                    .h_full()
+                    .max_w(MANUSCRIPT_WIDTH)
+                    .min_h(crate::sizes::TOUCH_TARGET)
+                    .child(view),
+            ),
         )
-    }
-
-    fn edit_tex_at(
-        &mut self,
-        view: &Entity<SudaRe>,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.is_editable_text() || self.saving() || self.rename_pending {
-            return;
-        }
-        let Some(preview) = self
-            .tex_preview
-            .as_ref()
-            .filter(|preview| &preview.view == view)
-        else {
-            return;
-        };
-        let Some((point, fragment)) = view.read(cx).source_at(position) else {
-            return;
-        };
-        let Some((origin, range)) = resolve_segment(&preview.segments, point, fragment) else {
-            return;
-        };
-        if let Some(origin) = origin {
-            cx.emit(SourceLocation {
-                document_id: origin.file.id.clone(),
-                revision: origin.revision.clone(),
-                range,
-            });
-        } else {
-            self.edit_tex_range(range, window, cx);
-        }
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
@@ -443,36 +591,129 @@ impl Viewer {
         let (_, fragment) = view.source_at(bounds.center())?;
         (fragment == range).then_some(bounds)
     }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_manuscript(&self) -> Option<Entity<SudaRe>> {
+        Some(self.tex_preview.as_ref()?.view.clone())
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_tex_state<'a>(&'a self, cx: &'a App) -> Option<(Option<&'a str>, &'a str)> {
+        let view = self.tex_preview.as_ref()?.view.read(cx);
+        Some((
+            view.active_formula().and_then(|span| span.slice(view.source())),
+            view.selection().range().slice(view.source())?,
+        ))
+    }
 }
 
-fn is_source_click(event: &ClickEvent) -> bool {
-    match event {
-        ClickEvent::Mouse(event) => {
-            let delta = event.up.position - event.down.position;
-            event.down.click_count == 1 && delta.x.abs() <= px(3.) && delta.y.abs() <= px(3.)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(id: &str) -> DocumentFile {
+        DocumentFile {
+            id: id.into(),
+            locator: DocumentLocator {
+                toryo_id: "test".into(),
+                root_id: "root".into(),
+                relative_path: format!("{id}.tex"),
+            },
         }
-        ClickEvent::Touch(event) => event.tap_count == 1 && !event.long_press,
-        ClickEvent::Keyboard(_) => false,
     }
-}
 
-fn resolve_segment(
-    segments: &[Segment],
-    point: SourcePoint,
-    fragment: SourceRange,
-) -> Option<(Option<&Origin>, Range<usize>)> {
-    let index = segments.partition_point(|segment| {
-        segment.expanded.end < point.byte
-            || (segment.expanded.end == point.byte && point.affinity == Affinity::After)
-    });
-    let segment = segments.get(index)?;
-    if point.byte < segment.expanded.start {
-        return None;
+    fn assemble(root: &str, children: &[(&str, &str)]) -> (String, SourceMap) {
+        let parent = file("parent");
+        let mut assembly = Assembly::new("127.0.0.1:1".parse().unwrap(), parent.locator.clone());
+        for (name, source) in children {
+            let file = file(name);
+            assembly.lookups.insert(
+                file.locator.relative_path.clone(),
+                Some(Arc::new(Input {
+                    file,
+                    base: DocumentSnapshot::new(source.to_string()),
+                    text: source.to_string(),
+                })),
+            );
+        }
+        smol::block_on(assembly.expand(&parent, root, None, &mut Vec::new()));
+        assembly.manuscript.prepare_preview();
+        let Manuscript { text, segments } = assembly.manuscript;
+        (text, SourceMap { segments, ..Default::default() })
     }
-    let start = fragment.start.max(segment.expanded.start);
-    let end = fragment.end.min(segment.expanded.end);
-    (start < end).then(|| {
-        let offset = |byte| segment.source_start + byte - segment.expanded.start;
-        (segment.origin.as_deref(), offset(start)..offset(end))
-    })
+
+    fn replacement(display: &str, needle: &str, value: &str) -> SourceEdit {
+        let at = display.rfind(needle).unwrap();
+        SourceEdit { range: SourceRange::new(at, at + needle.len()), replacement: value.into() }
+    }
+
+    const TYPE: EditAction = EditAction::Replace(Affinity::After);
+
+    #[test]
+    fn mixed_edits_keep_original_offsets_and_wrappers() {
+        let mut root = String::from(concat!(
+            "\\documentclass{article}\r\n\\author{A}\\title{題}\r\n",
+            "\\begin{document}\r\n\\maketitle\r\n",
+            "before \\input{part}\r\n\\include{other} after\\end{document}\r\n"
+        ));
+        let original = root.clone();
+        let mut part = String::from("本文 $x$\r\n");
+        let (mut display, mut map) = assemble(&root, &[("part", &part), ("other", "$y$")]);
+        for (needle, value, id) in [
+            ("題", "見出し", None),
+            ("A", "著者", None),
+            ("本文", "本文です", Some("part")),
+            ("$x$", "$x^2$", Some("part")),
+            ("after", "後", None),
+        ] {
+            let edit = replacement(&display, needle, value);
+            let index = map.owner(edit.range, TYPE).unwrap();
+            assert_eq!(map.segments[index].origin.as_deref(), id);
+            let source = if id.is_some() { &mut part } else { &mut root };
+            map.replace(&display, &edit, TYPE, index, source).unwrap();
+            edit.apply_to(&mut display).unwrap();
+        }
+        assert_eq!(root, original.replace('題', "見出し").replace("{A}", "{著者}").replace("after", "後"));
+        assert_eq!(part, "本文です $x^2$\r\n");
+        let start = display.find("before").unwrap();
+        let end = display.find("$y$").unwrap();
+        assert!(map.owner(SourceRange::new(start, end), TYPE).is_none());
+        let synthetic = replacement(&display, r"\section*{", "");
+        assert!(map.owner(synthetic.range, TYPE).is_none());
+    }
+
+    #[test]
+    fn stale_and_repeated_inputs_refuse_replacements_without_history() {
+        let mut source = "abc".to_owned();
+        let (display, mut map) = assemble(r"\input{part}\input{part}", &[("part", "abc")]);
+        let edit = replacement(&display, "abc", "def");
+        let i = map.owner(edit.range, TYPE).unwrap();
+        assert!(map.replace(&display, &edit, TYPE, i, &mut source).is_none());
+        assert!(map.undo.is_empty());
+        assert_eq!(source, "abc");
+        let (display, mut map) = assemble(r"\input{part}", &[("part", "xyz")]);
+        let edit = replacement(&display, "xyz", "new");
+        let i = map.owner(edit.range, TYPE).unwrap();
+        assert!(map.replace(&display, &edit, TYPE, i, &mut source).is_none());
+        assert_eq!(source, "abc");
+        assert!(map.undo.is_empty());
+    }
+
+    #[test]
+    fn undo_of_child_deletion_at_parent_boundary_keeps_the_owner() {
+        let mut source = "子".to_owned();
+        let (mut display, mut map) = assemble(r"parent\input{part}", &[("part", &source)]);
+        let delete = replacement(&display, "子", "");
+        let i = map.owner(delete.range, TYPE).unwrap();
+        map.replace(&display, &delete, TYPE, i, &mut source).unwrap();
+        delete.apply_to(&mut display).unwrap();
+        let undo = SourceEdit {
+            range: SourceRange::new(delete.range.start, delete.range.start),
+            replacement: "子".into(),
+        };
+        assert_eq!(map.owner(undo.range, EditAction::Undo), Some(i));
+        map.replace(&display, &undo, EditAction::Undo, i, &mut source).unwrap();
+        assert_eq!(source, "子");
+        assert_eq!(map.owner(delete.range, EditAction::Redo), Some(i));
+    }
 }

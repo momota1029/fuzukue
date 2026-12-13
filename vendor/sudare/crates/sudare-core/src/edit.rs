@@ -111,6 +111,15 @@ impl EditBuffer {
         Ok(Some(edit))
     }
 
+    /// Lets a source-mapped host validate a history operation before either stack moves.
+    pub fn history_edit(&self, redo: bool) -> Option<&SourceEdit> {
+        if redo {
+            self.redo.last().map(|change| &change.forward)
+        } else {
+            self.undo.last().map(|change| &change.inverse)
+        }
+    }
+
     pub fn undo(&mut self) -> Option<SourceEdit> {
         let change = self.undo.pop()?;
         self.snapshot

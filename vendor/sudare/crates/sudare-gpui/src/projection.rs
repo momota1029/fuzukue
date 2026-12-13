@@ -43,6 +43,25 @@ pub(crate) fn parts(
     math_preview: bool,
     edit: Option<SourceRange>,
 ) -> Vec<Part> {
+    project(snapshot, mixed, math_preview, |span| {
+        active(span, selection) || edit.is_some_and(|edit| {
+            if edit.start == edit.end {
+                contains(span, SourcePoint::new(edit.start, selection.head.affinity))
+            } else {
+                edit.start < span.end && span.start < edit.end
+            }
+        })
+    })
+}
+
+// In a host manuscript only the explicit edit target is opened. In particular,
+// neither a selection endpoint nor an IME selection determines the projection.
+pub(crate) fn project(
+    snapshot: &Snapshot,
+    mixed: bool,
+    math_preview: bool,
+    open: impl Fn(SourceRange) -> bool,
+) -> Vec<Part> {
     let source = snapshot.source();
     let mut parts = Vec::new();
     if !mixed {
@@ -53,13 +72,7 @@ pub(crate) fn parts(
     }
 
     for node in snapshot.nodes() {
-        let opened = active(node.span, selection) || edit.is_some_and(|edit| {
-            if edit.start == edit.end {
-                contains(node.span, SourcePoint::new(edit.start, selection.head.affinity))
-            } else {
-                edit.start < node.span.end && node.span.start < edit.end
-            }
-        });
+        let opened = open(node.span);
         match node.kind {
             NodeKind::Heading(level) if !opened => {
                 let title = node.heading_title().unwrap_or(node.span);

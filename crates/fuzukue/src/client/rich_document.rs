@@ -7,7 +7,6 @@ mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
 mod tex;
-pub(super) use tex::SourceLocation;
 mod workspace;
 
 use std::{
@@ -112,6 +111,7 @@ pub(super) struct Viewer {
     document: Document,
     tex_preview: Option<tex::Preview>,
     tex_task: Option<Task<()>>,
+    tex_files: HashMap<String, std::sync::Arc<tex::Input>>,
     issues: Vec<String>,
     notice: Option<String>,
     body: ScrollHandle,
@@ -171,6 +171,7 @@ impl Viewer {
             document,
             tex_preview: None,
             tex_task: None,
+            tex_files: HashMap::new(),
             notice: None,
             body: ScrollHandle::new(),
             materials: ScrollHandle::new(),
@@ -216,6 +217,7 @@ impl Viewer {
             .as_ref()
             .and_then(Workspace::source_input)
             .map(|input| input.read(cx).focus_handle(cx))
+            .or_else(|| self.tex_focus(cx))
             .or_else(|| {
                 self.edit
                     .as_ref()

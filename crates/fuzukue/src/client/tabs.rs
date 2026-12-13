@@ -29,7 +29,7 @@ use super::{
     document_content::DocumentFile,
     document_paths::DocumentPaths,
     memo::MemoEditor,
-    rich_document::{SourceLocation, Viewer},
+    rich_document::Viewer,
     unexpected, wire, Client, RightArea,
 };
 
@@ -66,7 +66,6 @@ enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
     OpenDocument { document_id: String, pin: bool },
-    OpenTexSource(SourceLocation),
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
@@ -364,10 +363,6 @@ impl Client {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
                     },
-                    TabAction::OpenTexSource(location) => Request::OpenEditorTab {
-                        target: EditorTabTarget::Document { document_id: location.document_id.clone() },
-                        client_request_id,
-                    },
                     TabAction::Open(target) => Request::OpenEditorTab {
                         target: target.clone(),
                         client_request_id,
@@ -512,16 +507,8 @@ impl Client {
                     ),
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
-                match action {
-                    TabAction::Startup(_) => this.load_threads(None, window, cx),
-                    TabAction::OpenTexSource(location) => {
-                        if let Some(viewer) = this.active_tab
-                            .and_then(|index| this.tabs[index].viewer.clone())
-                        {
-                            viewer.update(cx, |viewer, cx| viewer.open_tex_source(location, window, cx));
-                        }
-                    }
-                    _ => {}
+                if matches!(action, TabAction::Startup(_)) {
+                    this.load_threads(None, window, cx);
                 }
                 this.open_queued_documents(window, cx);
                 this.refresh_after_inactivity(window, cx);
@@ -603,12 +590,6 @@ impl Client {
                                 }
                                 this.report_tab_drafts();
                                 cx.notify();
-                            }).detach();
-                            cx.subscribe_in(&viewer, window, |this, viewer, location: &SourceLocation, window, cx| {
-                                let active = this.active_tab.and_then(|index| this.tabs[index].viewer.as_ref());
-                                if active == Some(&viewer) {
-                                    this.change_tabs(TabAction::OpenTexSource(location.clone()), window, cx);
-                                }
                             }).detach();
                             self.init_document_command(&document.id, window, cx);
                             tab.viewer = Some(viewer);

@@ -82,15 +82,28 @@ impl SudaRe {
     fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mark) = self.composition.take() {
             self.invalidate_layout();
-            self.replace_range(mark.source_range, mark.replacement().to_owned(), cx)
-                .expect("composition range matches the committed source");
-            self.set_head(mark.selection.head, false, cx);
+            if self.replace_range(mark.source_range, mark.replacement().to_owned(), cx)
+                .expect("composition range matches the committed source")
+            {
+                self.set_head(mark.selection.head, false, cx);
+            }
             window.notify_text_input_changed(&self.focus);
         }
     }
 }
 
 impl EntityInputHandler for SudaRe {
+    fn text_input_editable_range(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let mut visible = self.visible_range?;
+        let text = self.input_text();
+        visible.end = text.len() - (self.source().len() - visible.end);
+        Some(to_utf16(text, visible))
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -127,6 +140,7 @@ impl EntityInputHandler for SudaRe {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.press = None;
         let text = self.input_text();
         let selection = grapheme_selection(text, from_utf16(text, range));
         if let Some(mark) = &mut self.composition {
@@ -170,6 +184,12 @@ impl EntityInputHandler for SudaRe {
         }
 
         let (source_range, visible_range, marked, input) = self.composition_edit(range, text);
+        self.press = None;
+        let visible = self.visible();
+        if source_range.start < visible.start || source_range.end > visible.end {
+            self.cancel_composition(cx);
+            return;
+        }
         let selection = if let Some(selected) = selected {
             let span = from_utf16(text, selected);
             let selection = grapheme_selection(text, span);
@@ -209,9 +229,11 @@ impl EntityInputHandler for SudaRe {
 
         if self.composition.is_some() {
             let (source_range, visible, inserted, input) = self.composition_edit(range, text);
-            self.replace_range(source_range, visible.slice(&input).unwrap().to_owned(), cx)
-                .expect("composition range matches the committed source");
-            self.set_head(SourcePoint::new(inserted.end, Affinity::After), false, cx);
+            if self.replace_range(source_range, visible.slice(&input).unwrap().to_owned(), cx)
+                .expect("composition range matches the committed source")
+            {
+                self.set_head(SourcePoint::new(inserted.end, Affinity::After), false, cx);
+            }
         } else {
             let source = self.source();
             let range = range.map_or(self.selection.range(), |range| from_utf16(source, range));
@@ -645,4 +667,167 @@ mod tests {
         }]);
     }
 
+}
+
+#[cfg(test)]
+mod manuscript_tests {
+    use super::*;
+    use crate::{SudaReOptions, layout::Geometry, projection::PartKind};
+    use gpui_kit::{
+        LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext,
+        TouchPhase, WindowHandle, point, px, size,
+    };
+    use std::rc::Rc;
+
+    const SOURCE: &str = "hidden A $x+1$ B $y$";
+    const MATH: SourceRange = SourceRange::new(9, 14);
+
+    fn manuscript(cx: &mut TestAppContext) -> WindowHandle<SudaRe> {
+        cx.open_window(size(px(480.), px(280.)), |window, cx| {
+            let view = SudaRe::manuscript(
+                SOURCE.into(),
+                SourceRange::new(7, SOURCE.len()),
+                SudaReOptions::default(),
+                |_, edit, _, _| edit.range.end <= MATH.end + 1,
+                cx,
+            );
+            window.focus(&view.focus, cx);
+            view
+        })
+    }
+
+    fn measure(view: &mut SudaRe, window: &Window) -> (Point<Pixels>, Point<Pixels>) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
+        view.geometry =
+            Some(Geometry { bounds, layout: Some(Rc::new(view.measure(bounds.size.width, window))) });
+        let math = view.source_bounds(MATH).unwrap();
+        let quarter = math.size.width / 4.;
+        (point(math.left() + quarter, math.center().y), point(math.right() - quarter, math.center().y))
+    }
+
+    fn closed(view: &SudaRe) {
+        assert_eq!(view.active_formula(), None);
+        assert_eq!(
+            view.display_parts().iter().filter(|p| matches!(p.kind, PartKind::Math { .. })).count(),
+            2
+        );
+    }
+
+    #[gpui::test]
+    fn drag_crossing_math_and_returning_to_origin_never_activates(cx: &mut TestAppContext) {
+        manuscript(cx)
+            .update(cx, |view, window, cx| {
+                let (left, right) = measure(view, window);
+                let prose = point(px(1.), left.y);
+                for (start, end) in [(left, right), (right, left), (prose, right), (right, prose)] {
+                    view.mouse_down(
+                        &MouseDownEvent { position: start, click_count: 1, ..Default::default() },
+                        window,
+                        cx,
+                    );
+                    closed(view);
+                    let drag = |position| MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    };
+                    view.mouse_move(&drag(end), window, cx);
+                    closed(view);
+                    assert!(view.selection.range().slice(SOURCE).unwrap().contains("$x+1$"));
+                    view.mouse_move(&drag(start), window, cx);
+                    view.mouse_up(
+                        &MouseUpEvent { position: start, click_count: 1, ..Default::default() },
+                        window,
+                        cx,
+                    );
+                    closed(view);
+                }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn shift_keyboard_platform_and_long_press_selection_stay_typeset(cx: &mut TestAppContext) {
+        manuscript(cx)
+            .update(cx, |view, window, cx| {
+                let (left, right) = measure(view, window);
+                view.set_selected_text_range(9..9, window, cx);
+                let shift = Modifiers { shift: true, ..Default::default() };
+                view.mouse_down(
+                    &MouseDownEvent {
+                        position: right,
+                        modifiers: shift,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                closed(view);
+                view.mouse_up(
+                    &MouseUpEvent { position: right, click_count: 1, ..Default::default() },
+                    window,
+                    cx,
+                );
+                assert_eq!(view.selection.range(), MATH);
+                closed(view);
+                view.move_horizontally(false, false, window, cx);
+                view.move_horizontally(true, true, window, cx);
+                assert_eq!(view.selection.range(), MATH);
+                closed(view);
+                view.set_selected_text_range(10..12, window, cx);
+                closed(view);
+                for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+                    view.long_press(
+                        &LongPressEvent { phase, start_position: left, position: right },
+                        window,
+                        cx,
+                    );
+                    assert_eq!(view.selection.range(), MATH);
+                    closed(view);
+                }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn confirmed_click_keeps_tex_editable_through_ime_selection_and_history(cx: &mut TestAppContext) {
+        manuscript(cx)
+            .update(cx, |view, window, cx| {
+                let (left, _) = measure(view, window);
+                view.mouse_down(
+                    &MouseDownEvent { position: left, click_count: 1, ..Default::default() },
+                    window,
+                    cx,
+                );
+                closed(view);
+                view.mouse_up(
+                    &MouseUpEvent { position: left, click_count: 1, ..Default::default() },
+                    window,
+                    cx,
+                );
+                assert_eq!(view.active_formula(), Some(MATH));
+                view.set_selected_text_range(10..11, window, cx);
+                assert_eq!(view.active_formula(), Some(MATH));
+                view.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+                assert_eq!(view.source(), SOURCE);
+                view.replace_text_in_range(None, "ab", window, cx);
+                assert_eq!(view.source(), "hidden A $ab+1$ B $y$");
+                assert_eq!(view.active_formula(), Some(SourceRange::new(9, 15)));
+                view.history(false, cx);
+                assert_eq!(view.source(), SOURCE);
+                view.history(true, cx);
+                assert_eq!(view.source(), "hidden A $ab+1$ B $y$");
+                view.set_selected_text_range(7..7, window, cx);
+                closed(view);
+                view.set_selected_text_range(0..SOURCE.len() + 1, window, cx);
+                assert_eq!(view.selection.range().start, 7);
+                view.replace_text_in_range(None, "rejected", window, cx);
+                assert_eq!(view.source(), "hidden A $ab+1$ B $y$");
+                view.history(false, cx);
+                assert_eq!(view.source(), SOURCE);
+                closed(view);
+            })
+            .unwrap();
+    }
 }

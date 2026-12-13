@@ -6,7 +6,10 @@ use std::{
 
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{DocumentRecoveryNotice, DocumentWriteOutcome};
-use gpui_kit::{AppContext as _, AsyncApp, Bounds, ClipboardItem, Pixels};
+use gpui_kit::{
+    point, AppContext as _, AsyncApp, Bounds, ClipboardItem, MouseButton, MouseDownEvent,
+    EntityInputHandler as _, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TouchPhase,
+};
 
 use crate::rich_document::Viewer;
 
@@ -350,89 +353,17 @@ impl Runner {
         );
         self.capture(cx, "stage2-source-only.png")?;
 
-        // Keep the last included example in frame with the reference PDF open.
-        let previous_size = self.update(cx, |_, window, _| {
-            let previous = window.viewport_size();
-            window.resize(gpui_kit::size(gpui_kit::px(1140.), gpui_kit::px(880.)));
-            previous
-        })?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "paper-editor.tex").await?;
-        self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
-            .await?;
-        self.wait_document_button(cx, "toggle-document-source")
-            .await?;
-        ensure!(
-            !self.editor_element(cx, "document-source-editor")?,
-            "TeX opened in source mode"
-        );
-        let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
-        self.wait_tex_formula(cx, &before).await?;
-        self.wait_tex_formula(cx, r"\(\len{u+v}\)").await?;
-        self.click(cx, "toggle-document-reference")?;
-        self.click(cx, "pick-document-reference")?;
-        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
-        self.wait_for_pdf(cx).await?;
-        self.wait_tex_formula(cx, EXAMPLE_FORMULA).await?;
-        self.capture(cx, "paper-editor-preview.png")?;
-
-        let bounds = self.wait_tex_formula(cx, &before).await?;
-        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, bounds.center()))?;
-        self.wait(cx, "included TeX tab", |view| view.active_tab == Some(4)).await?;
-        self.wait_editor(cx, "clicked formula mapped to its included source", |viewer, cx| {
-            viewer.command_context(cx).is_some_and(|context| {
-                context.base.text == PAPER_SECTION && context.selection.is_some_and(|range| {
-                    PAPER_SECTION.get(range.start..range.end) == Some(before.as_str())
-                })
-            })
-        }).await?;
-        self.focus_editor_window(cx).await?;
-        self.capture(cx, "paper-editor-click-to-edit.png")?;
-
-        let edited = "\\[\nx^2 + y^2 = z^2\n\\]";
-        let saved = PAPER_SECTION.replace(&before, edited);
-        ensure!(
-            self.update(cx, |view, window, cx| {
-                view.active_tab
-                    .and_then(|index| view.tabs[index].viewer.as_ref())
-                    .and_then(|viewer| viewer.read(cx).edit_focus(cx))
-                    .is_some_and(|focus| focus.is_focused(window))
-            })?,
-            "Clicking the TeX formula did not focus its source editor"
-        );
-        self.paste_editor(cx, edited)?;
-        self.wait_editor(cx, "the edited TeX draft", |viewer, cx| {
-            viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved
-        })
-        .await?;
-        ensure!(fs::read_to_string(dir.join("paper-editor-section.tex"))? == PAPER_SECTION, "TeX draft reached disk before save");
-        self.key(cx, "ctrl-s")?;
-        self.wait_editor(cx, "TeX save receipt", |viewer, cx| {
-            viewer.shot_notice_contains("fuzukue-client-document-saved")
-                && !viewer.saving() && !viewer.has_unsaved_changes(cx)
-        })
-        .await?;
-        ensure!(fs::read_to_string(dir.join("paper-editor-section.tex"))? == saved, "TeX save changed bytes outside the selected range");
-        ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER, "TeX save changed the main manuscript");
-        ensure!(fs::read_to_string(dir.join("paper-editor-example.tex"))? == PAPER_EXAMPLE, "TeX save changed a sibling include");
-        // Switch back to the existing preview without reopening the manuscript.
-        self.click(cx, "tab-3")?;
-        self.wait(cx, "main TeX tab", |view| view.active_tab == Some(3)).await?;
-        self.wait_tex_formula(cx, edited).await?;
-        self.wait_tex_formula(cx, EXAMPLE_FORMULA).await?;
-        self.wait_for_pdf(cx).await?;
-        self.capture(cx, "paper-editor-saved.png")?;
-        self.update(cx, |_, window, _| window.resize(previous_size))?;
+        self.verify_paper_editor(&dir, cx).await?;
 
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.png").await?;
-        self.wait(cx, "image tab", |view| view.active_tab == Some(5))
+        self.wait(cx, "image tab", |view| view.active_tab == Some(4))
             .await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-tab.png")?;
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.pdf").await?;
-        self.wait(cx, "PDF tab", |view| view.active_tab == Some(6))
+        self.wait(cx, "PDF tab", |view| view.active_tab == Some(5))
             .await?;
         self.wait_editor(cx, "PDF tab rendered", |viewer, cx| {
             viewer
@@ -441,6 +372,372 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "document-pdf-tab.png")?;
+        Ok(())
+    }
+
+    async fn verify_paper_editor(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        // Keep the last included example in frame with the reference PDF open.
+        let previous_size = self.update(cx, |_, window, _| {
+            let previous = window.viewport_size();
+            window.resize(gpui_kit::size(gpui_kit::px(1140.), gpui_kit::px(880.)));
+            previous
+        })?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, dir, "paper-editor.tex").await?;
+        self.wait(cx, "TeX document", |view| view.active_tab == Some(3)).await?;
+        self.wait_document_button(cx, "toggle-document-source").await?;
+        ensure!(!self.editor_element(cx, "document-source-editor")?, "TeX opened in source mode");
+        let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
+        self.wait_tex_fragment(cx, &before).await?;
+        self.wait_tex_fragment(cx, r"\(\len{u+v}\)").await?;
+        self.click(cx, "toggle-document-reference")?;
+        self.click(cx, "pick-document-reference")?;
+        self.pick_editor_file(cx, dir, "reference.pdf").await?;
+        self.wait_for_pdf(cx).await?;
+        self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
+        self.capture(cx, "paper-editor-preview.png")?;
+
+        self.focus_editor_window(cx).await?;
+        let bounds = self.wait_tex_fragment(cx, &before).await?;
+        let left = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
+        let right = point(bounds.right() - bounds.size.width / 4., bounds.center().y);
+        let paper =
+            self.update(cx, |view, _, _| view.tabs[3].viewer.clone())?.context("Missing manuscript")?;
+        let parent_time = fs::metadata(dir.join("paper-editor.tex"))?.modified()?;
+        let sibling_time = fs::metadata(dir.join("paper-editor-example.tex"))?.modified()?;
+
+        // Paint and check each phase, including the initial press. Waiting until
+        // release would miss a transient switch to TeX and the resulting reflow.
+        for (event, selected) in [
+            (
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                "",
+            ),
+            (
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: right,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                before.as_str(),
+            ),
+            (
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: right,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                before.as_str(),
+            ),
+        ] {
+            cx.update_window(self.handle, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+            })?;
+            ensure!(
+                self.update(cx, |view, _, cx| {
+                    view.active_tab == Some(3)
+                        && paper.read(cx).shot_tex_state(cx) == Some((None, selected))
+                        && paper.read(cx).shot_tex_bounds(&before, cx).is_some()
+                })?,
+                "A selection gesture expanded the formula or changed the active tab"
+            );
+        }
+        self.capture(cx, "paper-editor-selection.png")?;
+        self.key(cx, "ctrl-c")?;
+        ensure!(
+            self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))?.as_deref()
+                == Some(before.as_str()),
+            "Copy lost the formula delimiters"
+        );
+        self.key(cx, "left")?;
+        self.key(cx, "shift-right")?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx) == Some((None, &before)))?,
+            "Keyboard selection opened the formula"
+        );
+        self.key(cx, "left")?;
+        let shift = gpui_kit::Modifiers { shift: true, ..Default::default() };
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: right,
+                modifiers: shift,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent { position: right, click_count: 1, ..Default::default() }),
+            PlatformInput::LongPress(gpui_kit::LongPressEvent {
+                phase: TouchPhase::Started,
+                start_position: left,
+                position: left,
+            }),
+            PlatformInput::LongPress(gpui_kit::LongPressEvent {
+                phase: TouchPhase::Moved,
+                start_position: left,
+                position: right,
+            }),
+            PlatformInput::LongPress(gpui_kit::LongPressEvent {
+                phase: TouchPhase::Ended,
+                start_position: left,
+                position: right,
+            }),
+        ] {
+            cx.update_window(self.handle, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+            })?;
+            ensure!(
+                self.update(cx, |_, _, cx| {
+                    paper.read(cx).shot_tex_state(cx) == Some((None, before.as_str()))
+                        && paper.read(cx).shot_tex_bounds(&before, cx).is_some()
+                })?,
+                "Shift or touch selection opened the formula"
+            );
+        }
+
+        // Move away and return to the exact hit. The final empty selection is
+        // still the result of a drag, never a new editing gesture.
+        let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
+        for event in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: right,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: prose.center(),
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: right,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent { position: right, click_count: 1, ..Default::default() }),
+        ] {
+            cx.update_window(self.handle, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+            })?;
+            ensure!(
+                self.update(cx, |_, _, cx| {
+                    paper.read(cx).shot_tex_state(cx).is_some_and(|(active, _)| active.is_none())
+                })?,
+                "Returning drag opened the formula"
+            );
+        }
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, "invalid cross-file replacement")?;
+        ensure!(
+            self.update(cx, |_, _, cx| !paper.read(cx).has_unsaved_changes(cx))?,
+            "Cross-file replacement modified a draft"
+        );
+
+        // Edit prose directly and undo it before the child-only formula save.
+        let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
+        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
+        let manuscript =
+            self.update(cx, |_, _, cx| paper.read(cx).shot_manuscript())?.context("Missing mixed editor")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            manuscript.update(cx, |editor, cx| {
+                editor.replace_and_mark_text_in_range(None, "ほんぶん", Some(4..4), window, cx);
+            });
+        })?;
+        self.key(cx, "ctrl-s")?;
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                let viewer = paper.read(cx);
+                manuscript.read(cx).is_composing() && !viewer.has_unsaved_changes(cx) && !viewer.saving()
+            })?,
+            "A provisional IME edit changed the draft or triggered a save"
+        );
+        cx.update_window(self.handle, |_, window, cx| {
+            manuscript.update(cx, |editor, cx| editor.replace_text_in_range(None, "本文", window, cx));
+        })?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).has_unsaved_changes(cx))?,
+            "Typing in manuscript prose did not create a draft"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(
+            self.update(cx, |_, _, cx| !paper.read(cx).has_unsaved_changes(cx))?,
+            "Undo of prose did not restore the clean state"
+        );
+
+        self.key(cx, "ctrl-home")?;
+        self.paste_editor(cx, "Draft ")?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))?
+                == PAPER.replace("A Geometric", "Draft A Geometric"),
+            "Editing the title changed the wrong preamble bytes"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))? == PAPER,
+            "Undo of title edit did not restore the exact parent"
+        );
+
+        // GPUI synthesizes a click only after recognizing a tap. A source
+        // round trip blurs the open formula and returns focus to the manuscript.
+        let inline = r"\(\len{u+v}\)";
+        let tap = self.wait_tex_fragment(cx, inline).await?.center();
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            cx.update_window(self.handle, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Touch(gpui_kit::TouchEvent { phase, position: tap, ..Default::default() }),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })?;
+            let active = (phase == TouchPhase::Ended).then_some(inline);
+            ensure!(
+                self.update(cx, |_, _, cx| {
+                    paper.read(cx).shot_tex_state(cx).is_some_and(|(open, _)| open == active)
+                })?,
+                "Tap activated TeX at the wrong phase"
+            );
+        }
+        self.click(cx, "toggle-document-source")?;
+        self.wait_document_button(cx, "document-source-editor").await?;
+        self.click(cx, "toggle-document-source")?;
+        self.wait_tex_fragment(cx, inline).await?;
+        ensure!(
+            self.update(cx, |_, window, cx| {
+                paper.read(cx).edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
+            })?,
+            "Returning from source did not focus the manuscript"
+        );
+
+        let bounds = self.wait_tex_fragment(cx, &before).await?;
+        let left = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
+        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, left))?;
+        self.wait_editor(cx, "only the clicked formula opens inline", |viewer, cx| {
+            viewer.shot_tex_state(cx) == Some((Some(before.as_str()), ""))
+        })
+        .await?;
+        ensure!(
+            !self.editor_element(cx, "document-source-editor")?
+                && self.update(cx, |view, window, cx| {
+                    view.active_tab == Some(3)
+                        && view.tabs.len() == 4
+                        && paper.read(cx).edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
+                })?,
+            "Clicking a formula left the manuscript or lost focus"
+        );
+        self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
+        self.capture(cx, "paper-editor-inline-tex.png")?;
+
+        // Left-half click enters immediately after the opening delimiter.
+        self.key(cx, "right")?;
+        for _ in 0..PAPER_FORMULA.len() {
+            self.key(cx, "shift-right")?;
+        }
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                paper.read(cx).shot_tex_state(cx) == Some((Some(before.as_str()), PAPER_FORMULA))
+            })?,
+            "Selecting already open TeX collapsed the formula"
+        );
+        let replacement = "x^2 + y^2 = z^2 + 0";
+        let edited = before.replace(PAPER_FORMULA, replacement);
+        let saved = PAPER_SECTION.replace(&before, &edited);
+        self.paste_editor(cx, replacement)?;
+        self.key(cx, "ctrl-z")?;
+        ensure!(
+            self.update(cx, |_, _, cx| !paper.read(cx).has_unsaved_changes(cx))?,
+            "Undo of formula did not restore the clean child"
+        );
+        self.key(cx, "ctrl-y")?;
+        self.wait_editor(cx, "the edited TeX draft", |viewer, cx| {
+            viewer.has_unsaved_changes(cx)
+                && viewer.shot_working_source(cx) == PAPER
+                && viewer.shot_tex_state(cx) == Some((Some(edited.as_str()), ""))
+        })
+        .await?;
+        let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
+        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
+        self.wait_tex_fragment(cx, &edited).await?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx) == Some((None, "")))?,
+            "Leaving the formula did not re-typeset it"
+        );
+        self.capture(cx, "paper-editor-retypeset.png")?;
+        ensure!(
+            fs::read_to_string(dir.join("paper-editor-section.tex"))? == PAPER_SECTION,
+            "TeX draft reached disk before save"
+        );
+        self.key(cx, "ctrl-s")?;
+        self.wait_editor(cx, "TeX save receipt", |viewer, cx| {
+            viewer.shot_notice_contains("fuzukue-client-document-saved")
+                && !viewer.saving()
+                && !viewer.has_unsaved_changes(cx)
+        })
+        .await?;
+        ensure!(
+            fs::read_to_string(dir.join("paper-editor-section.tex"))? == saved,
+            "TeX save changed bytes outside the selected range"
+        );
+        ensure!(
+            fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER,
+            "TeX save changed the main manuscript"
+        );
+        ensure!(
+            fs::read_to_string(dir.join("paper-editor-example.tex"))? == PAPER_EXAMPLE,
+            "TeX save changed a sibling include"
+        );
+        ensure!(
+            fs::metadata(dir.join("paper-editor.tex"))?.modified()? == parent_time
+                && fs::metadata(dir.join("paper-editor-example.tex"))?.modified()? == sibling_time,
+            "Ctrl+S rewrote an unmodified file"
+        );
+        ensure!(
+            self.update(cx, |view, _, _| view.active_tab == Some(3))?,
+            "Saving left the original paper tab"
+        );
+        self.wait_tex_fragment(cx, &edited).await?;
+        self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
+        self.wait_for_pdf(cx).await?;
+        self.capture(cx, "paper-editor-saved.png")?;
+        self.click(cx, "toggle-document-source")?;
+        self.wait_document_button(cx, "document-source-editor").await?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx) == PAPER)?,
+            "Explicit source lost the preamble or include commands"
+        );
+        self.click(cx, "toggle-document-source")?;
+        self.wait_tex_fragment(cx, &edited).await?;
+        // The next save must compare against the child's own revision. A watch
+        // update must not replace a draft while the conflict is outstanding.
+        let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
+        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
+        self.paste_editor(cx, "local")?;
+        let external = saved.replace(&edited, r"\[t=42\]");
+        fs::write(dir.join("paper-editor-section.tex"), &external)?;
+        self.key(cx, "ctrl-s")?;
+        self.wait_editor(cx, "child save conflict", |viewer, cx| {
+            viewer.has_unsaved_changes(cx)
+                && !viewer.saving()
+                && viewer.shot_notice_contains("fuzukue-client-document-save-conflict")
+        })
+        .await?;
+        ensure!(
+            fs::read_to_string(dir.join("paper-editor-section.tex"))? == external,
+            "A stale draft overwrote the external child's changes"
+        );
+        self.wait_tex_fragment(cx, &edited).await?;
+        self.key(cx, "ctrl-z")?;
+        self.wait_tex_fragment(cx, r"\[t=42\]").await?;
+        ensure!(
+            self.update(cx, |_, _, cx| !paper.read(cx).has_unsaved_changes(cx))?,
+            "Undo left a stale child marked dirty"
+        );
+        self.update(cx, |_, window, _| window.resize(previous_size))?;
+
         Ok(())
     }
 
@@ -532,7 +829,7 @@ impl Runner {
         Ok(())
     }
 
-    async fn wait_tex_formula(&self, cx: &mut AsyncApp, source: &str) -> Result<Bounds<Pixels>> {
+    async fn wait_tex_fragment(&self, cx: &mut AsyncApp, source: &str) -> Result<Bounds<Pixels>> {
         let started = Instant::now();
         loop {
             let bounds = cx.update_window(self.handle, |_, window, cx| {
@@ -550,7 +847,7 @@ impl Runner {
             }
             if started.elapsed() >= Duration::from_secs(12) {
                 self.capture(cx, "paper-error.png")?;
-                anyhow::bail!("Waiting for SudaRe formula {source}");
+                anyhow::bail!("Waiting for SudaRe fragment {source}");
             }
             smol::Timer::after(Duration::from_millis(15)).await;
         }

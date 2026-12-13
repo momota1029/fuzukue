@@ -144,9 +144,25 @@ impl Element for DocumentElement {
         let selection = view.input_selection();
         let marked = view.composition.as_ref().map(|mark| mark.marked);
         let focus = view.focus.clone();
-        if cursor.is_some() && view.preview_range.is_none() {
+        if cursor.is_some() && !view.read_only {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
         }
+        // Keep tracking the drag even when it temporarily leaves this element.
+        let owner = self.view.clone();
+        window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
+            if phase.capture() && owner.read(cx).press.is_some() {
+                owner.update(cx, |view, cx| view.mouse_move(event, window, cx));
+            }
+        });
+        let owner = self.view.clone();
+        let clip = window.content_mask().bounds;
+        window.on_mouse_event(move |event: &gpui_kit::LongPressEvent, phase, window, cx| {
+            if phase.bubble() && (window.has_long_press_capture(&owner)
+                || clip.contains(&event.start_position) && bounds.contains(&event.start_position))
+            {
+                owner.update(cx, |view, cx| view.long_press(event, window, cx));
+            }
+        });
         layout.paint(bounds.origin, selection, marked, cursor, window, cx);
         self.view.update(cx, |view, _| {
             view.geometry = Some(Geometry { bounds, layout: Some(layout.clone()) });
@@ -277,7 +293,8 @@ impl DocumentLayout {
     pub(crate) fn new(
         parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window,
     ) -> Self {
-        let mut flow = Flow { rows: vec![Row::new(0)], width, wrap, block_end: false, theme };
+        let first = parts.first().map_or(0, |part| part.span.start);
+        let mut flow = Flow { rows: vec![Row::new(first)], width, wrap, block_end: false, theme };
         let mut fonts = GlyphFonts::default();
         for part in parts {
             if part.block || flow.block_end && !part.text.starts_with(['\r', '\n']) {
