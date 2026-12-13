@@ -2417,6 +2417,7 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "smol",
+ "sudare-gpui",
  "sudare-math",
  "sys-locale",
  "tempfile",
@@ -7589,6 +7590,21 @@ name = "sudare-core"
 version = "0.1.0"
 dependencies = [
  "ratex-parser",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "sudare-gpui"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "ratex-katex-fonts",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "sudare-core",
+ "sudare-math",
+ "ttf-parser",
  "unicode-segmentation",
 ]
 

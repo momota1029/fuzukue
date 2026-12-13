@@ -127,24 +127,10 @@ impl Viewer {
     }
 
     pub(super) fn load_visible_figures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.origin.is_some() {
+        if self.origin.is_some() || self.is_tex() {
             return;
         }
-        let paths = if let Some(preview) = &self.tex_preview {
-            if self.workspace.as_ref().and_then(super::Workspace::source_input).is_some() {
-                return;
-            }
-            let loading = self.figures.values().filter(|figure| matches!(figure, Figure::Loading { .. })).count();
-            let mut unique = std::collections::HashSet::new();
-            preview.graphics.iter()
-                .filter(|path| relative_reader_path(path) && !self.figures.contains_key(*path) && unique.insert(*path))
-                .take(4usize.saturating_sub(loading))
-                .cloned()
-                .collect()
-        } else {
-            self.visible_figures()
-        };
-        for path in paths {
+        for path in self.visible_figures() {
             if !self.figures.contains_key(&path) {
                 self.load_figure(path, window, cx);
             }

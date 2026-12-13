@@ -15,7 +15,7 @@ required-features = ["fuzukue-client"]
 
 [features]
 headless-shot = ["dep:gpui-shot"]
-fuzukue-client = ["dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
+fuzukue-client = ["dep:sudare-gpui", "dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
 
 [target.'cfg(not(windows))'.dependencies]
 open = { version = "5", optional = true }
@@ -89,6 +89,7 @@ ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
 ratex-katex-fonts = "0.1.16"
 ratex-types = "0.1.16"
+sudare-gpui = { path = "../../vendor/sudare/crates/sudare-gpui", optional = true }
 sudare-math = { path = "../../vendor/sudare/crates/sudare-math" }
 ttf-parser = "0.25"
 markdown = "1.0.0"

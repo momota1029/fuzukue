@@ -13,6 +13,7 @@ use crate::rich_document::Viewer;
 use super::Runner;
 
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
+const PAPER_SECTION: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-section.tex");
 const PAPER_FORMULA: &str = "a^2 + b^2 = c^2";
 
 const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。\n\n<fuzukue:markdown id=\"question\" origin=\"reference.md#L3\">\nまず先行研究の観点を確認し、次に本稿で扱う問いを述べる。\n</fuzukue:markdown>\n\n数式の例：$a^2 + b^2 = c^2$\n\n## 調査の構成\n\n- 関連する資料から論点を抜き出す。\n- 問いを整理し、次節で比較の方法を述べる。\n";
@@ -34,6 +35,7 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
         "fn average(a: f64, b: f64) -> f64 {\n    (a + b) / 2.0\n}\n",
     )?;
     fs::write(dir.join("paper-editor.tex"), PAPER)?;
+    fs::write(dir.join("paper-editor-section.tex"), PAPER_SECTION)?;
     let mut noise = 42u32;
     let image = image::RgbImage::from_fn(640, 400, |x, y| {
         noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -355,33 +357,28 @@ impl Runner {
             !self.editor_element(cx, "document-source-editor")?,
             "TeX opened in source mode"
         );
-        let formula = format!("formula:{PAPER_FORMULA}");
-        self.wait_document_button(cx, &formula).await?;
-        self.wait_editor(cx, "TeX figure from the server", |viewer, _| {
-            viewer.shot_tex_figure_ready("reference.png")
-        })
-        .await?;
+        let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
+        self.wait_tex_formula(cx, &before).await?;
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
         self.pick_editor_file(cx, &dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "paper-editor-preview.png")?;
 
-        self.click(cx, &formula)?;
-        self.wait_document_button(cx, "document-source-editor").await?;
-        let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
-        self.wait_editor(cx, "clicked formula mapped to TeX", |viewer, cx| {
+        let bounds = self.wait_tex_formula(cx, &before).await?;
+        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, bounds.center()))?;
+        self.wait(cx, "included TeX tab", |view| view.active_tab == Some(4)).await?;
+        self.wait_editor(cx, "clicked formula mapped to its included source", |viewer, cx| {
             viewer.command_context(cx).is_some_and(|context| {
-                context.base.text == PAPER && context.selection.is_some_and(|range| {
-                    PAPER.get(range.start..range.end) == Some(before.as_str())
+                context.base.text == PAPER_SECTION && context.selection.is_some_and(|range| {
+                    PAPER_SECTION.get(range.start..range.end) == Some(before.as_str())
                 })
             })
-        })
-        .await?;
+        }).await?;
         self.capture(cx, "paper-editor-click-to-edit.png")?;
 
         let edited = "\\[\nx^2 + y^2 = z^2\n\\]";
-        let saved = PAPER.replace(&before, edited);
+        let saved = PAPER_SECTION.replace(&before, edited);
         ensure!(
             self.update(cx, |view, window, cx| {
                 view.active_tab
@@ -396,26 +393,30 @@ impl Runner {
             viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved
         })
         .await?;
-        ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER, "TeX draft reached disk before save");
+        ensure!(fs::read_to_string(dir.join("paper-editor-section.tex"))? == PAPER_SECTION, "TeX draft reached disk before save");
         self.key(cx, "ctrl-s")?;
         self.wait_editor(cx, "TeX save receipt", |viewer, cx| {
             viewer.shot_notice_contains("fuzukue-client-document-saved")
                 && !viewer.saving() && !viewer.has_unsaved_changes(cx)
         })
         .await?;
-        ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == saved, "TeX save changed bytes outside the selected range");
-        self.click(cx, "toggle-document-source")?;
-        self.wait_document_button(cx, "formula:x^2 + y^2 = z^2").await?;
+        ensure!(fs::read_to_string(dir.join("paper-editor-section.tex"))? == saved, "TeX save changed bytes outside the selected range");
+        ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER, "TeX save changed the main manuscript");
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "paper-editor.tex").await?;
+        self.wait(cx, "main TeX tab", |view| view.active_tab == Some(3)).await?;
+        self.wait_tex_formula(cx, edited).await?;
+        self.wait_for_pdf(cx).await?;
 
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.png").await?;
-        self.wait(cx, "image tab", |view| view.active_tab == Some(4))
+        self.wait(cx, "image tab", |view| view.active_tab == Some(5))
             .await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-tab.png")?;
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.pdf").await?;
-        self.wait(cx, "PDF tab", |view| view.active_tab == Some(5))
+        self.wait(cx, "PDF tab", |view| view.active_tab == Some(6))
             .await?;
         self.wait_editor(cx, "PDF tab rendered", |viewer, cx| {
             viewer
@@ -487,6 +488,24 @@ impl Runner {
                 started.elapsed() < Duration::from_secs(12),
                 "Waiting for {description}"
             );
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+    }
+
+    async fn wait_tex_formula(&self, cx: &mut AsyncApp, source: &str) -> Result<Bounds<Pixels>> {
+        let started = Instant::now();
+        loop {
+            let bounds = cx.update_window(self.handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let client = self.view.read(cx);
+                client.active_tab
+                    .and_then(|index| client.tabs[index].viewer.as_ref())
+                    .and_then(|viewer| viewer.read(cx).shot_tex_bounds(source, cx))
+            })?;
+            if let Some(bounds) = bounds {
+                return Ok(bounds);
+            }
+            ensure!(started.elapsed() < Duration::from_secs(12), "Waiting for SudaRe formula {source}");
             smol::Timer::after(Duration::from_millis(15)).await;
         }
     }

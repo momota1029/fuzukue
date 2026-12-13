@@ -7,6 +7,7 @@ mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
 mod tex;
+pub(super) use tex::SourceLocation;
 mod workspace;
 
 use std::{
@@ -110,6 +111,7 @@ pub(super) struct Viewer {
     rename_pending: bool,
     document: Document,
     tex_preview: Option<tex::Preview>,
+    tex_task: Option<Task<()>>,
     issues: Vec<String>,
     notice: Option<String>,
     body: ScrollHandle,
@@ -168,6 +170,7 @@ impl Viewer {
             issues: issues(&document),
             document,
             tex_preview: None,
+            tex_task: None,
             notice: None,
             body: ScrollHandle::new(),
             materials: ScrollHandle::new(),
@@ -325,6 +328,7 @@ impl Viewer {
     fn update_document(&mut self, source: String) {
         self.document = Document::parse(source);
         self.tex_preview = None;
+        self.tex_task = None;
         self.issues = issues(&self.document);
         self.selected = None;
         self.pending_jump = None;
@@ -1209,7 +1213,7 @@ impl Render for Viewer {
                     .into_any_element(),
             });
         } else if self.is_tex() {
-            root = root.child(self.tex_preview(cx));
+            root = root.child(self.tex_preview(window, cx));
         } else {
             let content = self.content(wide, reader_grid, cx);
             root = root.child(if reader.is_some() {
