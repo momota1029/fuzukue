@@ -768,6 +768,10 @@ pub(super) async fn profile_transfer(address: SocketAddr, thread: &str) -> Resul
     Ok(())
 }
 
+// Bound queued attachment payloads to 3 MiB before base64. Never send
+// FinishAttachment until all chunk receipts have been checked.
+const TRANSFER_WINDOW: usize = 8;
+
 async fn upload(
     address: SocketAddr,
     thread: &str,
@@ -792,19 +796,19 @@ async fn upload(
     }
     let mut bytes = vec![0; ATTACHMENT_CHUNK_SIZE];
     let mut remaining = size;
+    let mut pending = 0;
     while remaining > 0 {
         let chunk = &mut bytes[..remaining.min(ATTACHMENT_CHUNK_SIZE as u64) as usize];
         reader.read_exact(chunk).await?;
-        match connection
-            .exchange(&Request::AppendAttachment {
-                data: STANDARD.encode(&*chunk),
-            })
-            .await?
-        {
-            Response::AttachmentChunkAccepted => {}
-            response => return Err(unexpected(response)),
-        }
+        connection.send(&Request::AppendAttachment { data: STANDARD.encode(&*chunk) }).await?;
+        pending += 1;
         remaining -= chunk.len() as u64;
+        while pending >= TRANSFER_WINDOW || (remaining == 0 && pending > 0) {
+            match connection.bounded_receive().await? {
+                Response::AttachmentChunkAccepted => pending -= 1,
+                response => return Err(unexpected(response)),
+            }
+        }
     }
     match connection.exchange(&Request::FinishAttachment).await? {
         Response::AttachmentStored { attachment } => Ok(attachment),
@@ -817,15 +821,23 @@ async fn receive_file(
     file: &Attachment,
     mut write: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
-    let mut request = Request::ReadAttachment {
+    let request = |offset| Request::ReadAttachment {
         thread_id: file.thread_id.clone(),
         attachment_id: file.id.clone(),
-        offset: 0,
+        offset,
     };
-    let mut connection = wire::Connection::open(address, &request).await?;
-    let mut response = connection.bounded_receive().await?;
+    let mut connection = wire::Connection::connect(address).await?;
+    let mut requested = 0;
+    let mut window = TRANSFER_WINDOW;
     let mut received = 0;
     loop {
+        while requested == received || (requested < file.size
+            && requested - received < (window * ATTACHMENT_CHUNK_SIZE) as u64)
+        {
+            connection.send(&request(requested)).await?;
+            requested += ATTACHMENT_CHUNK_SIZE as u64;
+        }
+        let response = connection.bounded_receive().await?;
         let Response::AttachmentChunk { data, end } = response else {
             return Err(unexpected(response));
         };
@@ -844,10 +856,15 @@ async fn receive_file(
             return Ok(());
         }
         ensure!(!bytes.is_empty(), "Empty attachment frame");
-        if let Request::ReadAttachment { offset, .. } = &mut request {
-            *offset = received;
+        if bytes.len() < ATTACHMENT_CHUNK_SIZE {
+            // A legacy peer can return short non-final chunks. Discard any
+            // speculative offsets and resume sequentially from the actual end.
+            if window > 1 {
+                connection = wire::Connection::connect(address).await?;
+                window = 1;
+            }
+            requested = received;
         }
-        response = connection.exchange(&request).await?;
     }
 }
 
