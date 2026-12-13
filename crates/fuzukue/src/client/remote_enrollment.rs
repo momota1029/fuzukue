@@ -120,10 +120,16 @@ impl Remote {
     }
 
     pub(super) async fn stream(&self, stream: TcpStream) -> Result<Box<dyn WireStream>> {
-        let file = storage::read_small(&self.root.join(CREDENTIAL), 8192)
-            .map_err(|_| Reprovision("The protected device key is missing or invalid"))?;
-        let seed = storage::unprotect(&file, &self.settings.delivery)
-            .map_err(|_| Reprovision("Windows could not open the protected device key"))?;
+        // Filesystem and OS key-store calls are synchronous on Windows. Never
+        // hold up the GPUI thread while a background subscription connects.
+        let path = self.root.join(CREDENTIAL);
+        let delivery = self.settings.delivery;
+        let seed = smol::unblock(move || {
+            let file = storage::read_small(&path, 8192)
+                .map_err(|_| Reprovision("The protected device key is missing or invalid"))?;
+            storage::unprotect(&file, &delivery)
+                .map_err(|_| Reprovision("Windows could not open the protected device key"))
+        }).await?;
         let stream = tls::authenticate(stream.compat(), &self.settings, &seed).await?;
         Ok(Box::new(stream.compat()))
     }

@@ -58,6 +58,10 @@ pub(super) async fn read_page(
             pending_request,
         })
         .await?;
+    validate_page(response, id, before)
+}
+
+pub(super) fn validate_page(response: Response, id: &str, before: Option<u64>) -> Result<ThreadPage> {
     let Response::ThreadPage { page } = response else {
         return Err(super::unexpected(response));
     };

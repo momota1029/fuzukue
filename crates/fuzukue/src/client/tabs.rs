@@ -1,3 +1,6 @@
+mod session;
+pub(super) use session::Session;
+
 use crate::sizes::touch_button;
 
 use std::{
@@ -212,42 +215,60 @@ impl Client {
     }
 
     pub(super) fn open_tab(&mut self, target: EditorTabTarget, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&target, EditorTabTarget::Conversation { .. }) {
-            if let Some(index) = self.tab_index(&target) {
-                self.select_open_chat(self.tabs[index].opening.clone(), window, cx);
-                return;
-            }
+        if let Some(index) = self.tab_index(&target) {
+            self.activate_tab(index, window, cx);
+            return;
         }
         self.change_tabs(TabAction::Open(target), window, cx);
     }
 
-    fn select_open_chat(&mut self, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_tab_session(&mut self) -> Session {
+        self.tab_session.take().map_or_else(
+            || Session::new(self.address),
+            |session| session.for_address(self.address),
+        )
+    }
+
+    fn pending_post(&self, opening: &EditorTab) -> Option<String> {
+        let EditorTabTarget::Conversation { thread_id } = &opening.target else { return None };
+        self.drafts.get(thread_id)?.post.as_ref().map(|post| post.id.clone())
+    }
+
+    fn select_open_tab(&mut self, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_busy || self.close_request.is_some() {
             return;
         }
         self.tab_busy = true;
+        self.activating = Some(opening.clone());
         self.document_error = None;
         cx.notify();
 
-        let address = self.address;
+        let mut session = self.take_tab_session();
+        let pending = self.pending_post(&opening);
         cx.spawn_in(window, async move |view, cx| {
-            // The server orders activation against expiry and validates the opening's generation.
-            let response = tab_command(address, &Request::RecordEditorTabUse {
-                tab: opening.clone(),
-            }).await;
+            let result = session.activate(&opening, pending).await;
             let _ = view.update_in(cx, |this, window, cx| {
+                this.tab_session = Some(session);
                 this.tab_busy = false;
-                match response {
-                    Response::EditorTabUseRecorded => {
-                        if let Some(index) = this.tabs.iter().position(|tab| tab.opening == opening) {
-                            this.tabs[index].last_activity = Some(Instant::now());
-                            this.focus_tab(index, window, cx);
+                let wanted = this.activating.take();
+                if wanted.as_ref() != Some(&opening) {
+                    if let Some(index) = this.tabs.iter().position(|tab| Some(&tab.opening) == wanted.as_ref()) {
+                        this.activate_tab(index, window, cx);
+                    }
+                } else {
+                    match result {
+                        Ok((Response::EditorTabUseRecorded, page)) => {
+                            if let Some(index) = this.tabs.iter().position(|tab| tab.opening == opening) {
+                                this.tabs[index].last_activity = Some(Instant::now());
+                                this.focus_tab_with_page(index, page, window, cx);
+                            }
                         }
+                        Ok((Response::Error { code, .. }, _)) if code == "tab_closed" || code == "invalid_request" => {
+                            this.change_tabs(TabAction::Open(opening.target), window, cx);
+                        }
+                        Ok((response, _)) => this.document_error = Some(unexpected(response).to_string()),
+                        Err(error) => this.document_error = Some(error.to_string()),
                     }
-                    Response::Error { code, .. } if code == "tab_closed" || code == "invalid_request" => {
-                        this.change_tabs(TabAction::Open(opening.target), window, cx);
-                    }
-                    response => this.document_error = Some(unexpected(response).to_string()),
                 }
                 this.open_queued_documents(window, cx);
                 this.refresh_after_inactivity(window, cx);
@@ -313,6 +334,7 @@ impl Client {
         cx.notify();
 
         let address = self.address;
+        let mut session = self.take_tab_session();
         let paths = self.document_paths.clone();
         let mut loaded = self
             .tabs
@@ -358,7 +380,7 @@ impl Client {
                                 thread_id: thread_id.clone(),
                                 cursor: *cursor,
                             };
-                            match tab_command(address, &request).await {
+                            match session.command(&request).await {
                                 Response::CreatedDocumentTab { tab: Some(tab), focus: true } => {
                                     focus_source = Some(source.clone());
                                     focused = Some(tab);
@@ -381,10 +403,10 @@ impl Client {
                     },
                     TabAction::Restore => Request::RestoreEditorTab { client_request_id },
                 };
-                match tab_command(address, &request).await {
+                match session.command(&request).await {
                     Response::EditorTabChanged { tab } => {
                         if let (TabAction::OpenDocument { pin: true, .. }, Some(opening)) = (&action, &tab) {
-                            let response = tab_command(address, &Request::SetEditorTabPinned {
+                            let response = session.command(&Request::SetEditorTabPinned {
                                 tab: opening.clone(), pinned: true,
                                 client_request_id: format!("{:032x}", rand::random::<u128>()),
                             }).await;
@@ -421,13 +443,13 @@ impl Client {
                 (_, Err(error)) => Some(error.to_string()),
             };
 
-            let snapshot = match tab_command(address, &Request::ListEditorTabs).await {
+            let snapshot = match session.command(&Request::ListEditorTabs).await {
                 Response::EditorTabs { tabs, pinned } => {
                     let mut snapshot = Vec::with_capacity(tabs.len());
+                    let mut positions = Vec::new();
+                    let mut requests = Vec::new();
                     for opening in tabs {
-                        let content = if loaded.contains(&opening) {
-                            None
-                        } else {
+                        if !loaded.contains(&opening) {
                             let request = match &opening.target {
                                 EditorTabTarget::Document { document_id } => Some(Request::GetDocument {
                                     document_id: document_id.clone(),
@@ -438,17 +460,23 @@ impl Client {
                                 EditorTabTarget::Conversation { .. } => None,
                             };
                             if let Some(request) = request {
-                                Some(match tab_command(address, &request).await {
-                                    Response::Document { document } => Ok(TabContent::Document(document)),
-                                    Response::Memo { memo } => Ok(TabContent::Memo(memo)),
-                                    response => Err(unexpected(response)),
-                                })
-                            } else {
-                                None
+                                positions.push(snapshot.len());
+                                requests.push(request);
                             }
-                        };
+                        }
                         let is_pinned = pinned.contains(&opening);
-                        snapshot.push((opening, is_pinned, content));
+                        snapshot.push((opening, is_pinned, None));
+                    }
+                    let replies = session.metadata(&requests).await;
+                    for (index, response) in positions.into_iter().zip(replies) {
+                        let (opening, _, content) = &mut snapshot[index];
+                        *content = Some(match (&opening.target, response) {
+                            (EditorTabTarget::Document { document_id }, Response::Document { document })
+                                if *document_id == document.id => Ok(TabContent::Document(document)),
+                            (EditorTabTarget::Memo { memo_id }, Response::Memo { memo })
+                                if *memo_id == memo.id => Ok(TabContent::Memo(memo)),
+                            (_, response) => Err(unexpected(response)),
+                        });
                     }
                     Ok(snapshot)
                 }
@@ -461,16 +489,17 @@ impl Client {
                 (Ok(tabs), Some(index)) => tabs.get(index.min(tabs.len().saturating_sub(1))),
                 _ => None,
             };
+            let mut first_page = None;
             if let Some((opening, _, _)) = fallback {
-                let response = wire::command(address, &Request::RecordEditorTabUse {
-                    tab: opening.clone(),
-                }).await;
-                if matches!(response, Ok(Response::EditorTabUseRecorded)) {
+                let pending = view.update_in(cx, |this, _, _| this.pending_post(opening)).ok().flatten();
+                if let Ok((Response::EditorTabUseRecorded, page)) = session.activate(opening, pending).await {
                     focus = Some(opening.target.clone());
+                    first_page = page;
                 }
             }
 
             let _ = view.update_in(cx, |this, window, cx| {
+                this.tab_session = Some(session);
                 this.tab_busy = false;
                 this.closing_tab = None;
                 this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
@@ -479,7 +508,7 @@ impl Client {
                 }));
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(
-                        snapshot, migrations.unwrap_or_default(), focus, window, cx,
+                        snapshot, migrations.unwrap_or_default(), focus, first_page, window, cx,
                     ),
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
@@ -507,6 +536,7 @@ impl Client {
         snapshot: Vec<(EditorTab, bool, Option<Result<TabContent>>)>,
         mut migration_errors: HashMap<String, String>,
         focus: Option<EditorTabTarget>,
+        first_page: Option<fuzukue_server_protocol::ThreadPage>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -619,14 +649,14 @@ impl Client {
         });
         self.active_tab = index;
         if let Some(index) = focused {
-            self.focus_tab(index, window, cx);
+            self.focus_tab_with_page(index, first_page, window, cx);
         } else if let Some(index) = index.filter(|_| !self.files_panes.main_active) {
             // A concurrent reopen may require new subscriptions for the current
             // conversation. A background refresh leaves focus where it is.
             let opening = &self.tabs[index].opening;
             if let EditorTabTarget::Conversation { thread_id } = &opening.target {
                 if previous.as_ref() != Some(opening) {
-                    self.select(thread_id.clone(), opening.clone(), window, cx);
+                    self.select(thread_id.clone(), opening.clone(), None, window, cx);
                 }
             }
         } else {
@@ -641,15 +671,34 @@ impl Client {
     }
 
     pub(super) fn activate_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tab == Some(index) || self.tab_has_draft(&self.tabs[index], cx) {
+        if let Some(wanted) = &mut self.activating {
+            // Coalesce clicks while an activation is in flight. Never paint a
+            // superseded reply or drop the user's most recent selection.
+            *wanted = self.tabs[index].opening.clone();
+            return;
+        }
+        let tab = &self.tabs[index];
+        if self.active_tab == Some(index) || self.tab_has_draft(tab, cx) {
             self.focus_tab(index, window, cx);
             self.record_active_tab_use(cx);
+        } else if tab.viewer.is_some() || tab.memo.is_some()
+            || matches!(tab.opening.target, EditorTabTarget::Conversation { .. })
+        {
+            self.select_open_tab(tab.opening.clone(), window, cx);
         } else {
-            self.open_tab(self.tabs[index].opening.target.clone(), window, cx);
+            // Retry a document or memo whose content failed to load.
+            self.change_tabs(TabAction::Open(tab.opening.target.clone()), window, cx);
         }
     }
 
     pub(super) fn focus_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_tab_with_page(index, None, window, cx);
+    }
+
+    fn focus_tab_with_page(
+        &mut self, index: usize, page: Option<fuzukue_server_protocol::ThreadPage>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         self.files_panes.main_active = false;
         self.sidebar_search.visible = false;
         if self.right_area == Some(RightArea::History) {
@@ -659,7 +708,7 @@ impl Client {
         let opening = self.tabs[index].opening.clone();
         match &opening.target {
             EditorTabTarget::Conversation { thread_id } => {
-                self.select(thread_id.clone(), opening.clone(), window, cx);
+                self.select(thread_id.clone(), opening.clone(), page, window, cx);
                 self.drafts[thread_id].input.read(cx).focus_handle(cx).focus(window, cx);
             }
             EditorTabTarget::Document { .. } => {

@@ -39,6 +39,7 @@ impl Connection {
             let stream = TcpStream::connect(address)
                 .await
                 .with_context(|| format!("Connecting to {address}"))?;
+            stream.set_nodelay(true)?;
             match remote {
                 Some(remote) => remote.stream(stream).await,
                 None => Ok(Box::new(stream) as Box<dyn WireStream>),

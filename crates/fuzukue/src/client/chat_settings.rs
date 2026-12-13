@@ -661,17 +661,24 @@ async fn role_command(address: SocketAddr, request: &Request) -> Result<Response
 
 async fn chat_image_limit(address: SocketAddr, thread_id: String) -> Result<Option<u64>> {
     let mut connection = Connection::connect(address).await?;
-    let request = if connection.supports(negotiation::CONVERSATION_MODEL_SETTINGS) == Some(true) {
-        Request::GetConversationModelSettings {
-            thread_id,
-            discover: false,
-        }
-    } else if connection.supports(negotiation::CONVERSATION_MODEL_CHOICES) == Some(true) {
-        Request::GetConversationModelChoices { thread_id }
-    } else {
+    let Some(request) = image_limit_request(&connection, thread_id) else {
         return Ok(None);
     };
-    match connection.exchange(&request).await? {
+    image_limit(connection.exchange(&request).await?)
+}
+
+pub(super) fn image_limit_request(connection: &Connection, thread_id: String) -> Option<Request> {
+    if connection.supports(negotiation::CONVERSATION_MODEL_SETTINGS) == Some(true) {
+        Some(Request::GetConversationModelSettings { thread_id, discover: false })
+    } else if connection.supports(negotiation::CONVERSATION_MODEL_CHOICES) == Some(true) {
+        Some(Request::GetConversationModelChoices { thread_id })
+    } else {
+        None
+    }
+}
+
+pub(super) fn image_limit(response: Response) -> Result<Option<u64>> {
+    match response {
         Response::ConversationModelSettings { next, .. } => {
             Ok((next.backend == Some(ConversationBackend::Claude)).then_some(CLAUDE_IMAGE_LIMIT))
         }
@@ -712,18 +719,27 @@ impl Client {
     }
 
     pub(super) fn load_chat_image_limit(&mut self, cx: &mut Context<Self>) {
-        self.chat_image_limit_task = self.selected.clone().map(|thread| {
+        if let Some(thread) = self.selected.clone() {
             let address = self.address;
-            cx.spawn(async move |view, cx| {
-                let limit = chat_image_limit(address, thread.clone()).await;
-                let _ = view.update(cx, |this, cx| {
-                    if this.selected.as_ref() == Some(&thread) {
-                        this.chat_image_limit = limit.ok().flatten();
-                        this.chat_image_limit_task = None;
-                        cx.notify();
-                    }
-                });
-            })
-        });
+            self.install_image_limit(thread.clone(), async move {
+                chat_image_limit(address, thread).await.ok().flatten()
+            }, cx);
+        }
+    }
+
+    pub(super) fn install_image_limit(
+        &mut self, thread: String, limit: impl std::future::Future<Output = Option<u64>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat_image_limit_task = Some(cx.spawn(async move |view, cx| {
+            let limit = limit.await;
+            let _ = view.update(cx, |this, cx| {
+                if this.selected.as_ref() == Some(&thread) {
+                    this.chat_image_limit = limit;
+                    this.chat_image_limit_task = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 }

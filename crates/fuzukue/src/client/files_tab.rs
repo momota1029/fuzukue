@@ -113,6 +113,7 @@ impl Client {
             .clone();
         match pane {
             Pane::Main => {
+                self.activating = None;
                 self.files_panes.main_active = true;
                 self.sidebar_search.visible = false;
                 self.clear_conversation();

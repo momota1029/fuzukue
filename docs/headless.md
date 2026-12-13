@@ -24,6 +24,10 @@
 
 文書と会話の縦タブは `bash scripts/shot.sh --fuzukue-client-tabs <出力先>` で確認できます。隔離した文書と会話を使い、以前のローカルタブの移行、`--document` での起動、Toryo と配下のフォルダーの選択、同じ文書 ID での再オープン、未保存時の確認、切断後のクローズ要求の再送、クライアント再起動時のタブ一覧の読み込み、Ctrl+Shift+T での復元を検証します。
 
+`bash scripts/shot.sh --fuzukue-client-latency <出力先>` は、隔離した実サーバーで各 43,200 イベントの会話 2 件とメモを 9 回切り替え、`remote-chat.png` と `remote-memo.png` を保存します。クリックから選択、正しい末尾の表示、描画完了までの経過時間を `tab_switch` にミリ秒で出力します。`tab_transport` の `hello` は起動時を含む接続数です。Python 3 のループバック中継で新規接続に `FUZUKUE_SHOT_CONNECT_MS`（既定 240）、各往復に `FUZUKUE_SHOT_RTT_MS`（既定 80）の遅延を加えます。実際の TLS 認証や Tailscale 回線は使用しません。
+
+`FUZUKUE_SHOT_TAB_STRESS=1` を付けると、計測後に連続クリック、購読開始前後の更新、別端末で閉じたタブの再オープンも検証します。接続数にはこの追加操作も含まれます。
+
 文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。Toryo 上の架空の文書、PDF、画像を使い、上部ツールバー、ソース表示、資料ペインの文書別設定、タブを閉じて開き直したときの復元を検証します。クライアント側にコピーのないパスを `--document` で開き、保存時の競合、復旧通知、資料の再読み込みも確認します。
 
 同じシナリオはファイル一覧から `paper-editor.tex` を開き、SudaRe が `\input` と `\include` の両方の数式を表示することを確認します。右ペインに PDF を開いた原稿を `paper-editor-preview.png` に、別行立て数式をクリックして `\input` 先のタブで TeX が選択された画面を `paper-editor-click-to-edit.png` に撮影します。書き換えて Ctrl+S で保存した後、選択範囲だけが変わり、主原稿と `\include` 先が変わらないことを検査します。開いたままの主原稿のタブに戻り、更新された数式と別ファイルの例題がそろった画面を `paper-editor-saved.png` に撮影します。

@@ -79,6 +79,11 @@ owner_key_file = '/nonexistent'
 project_workspace = 'fixture'
 project_model = 'fixture'
 """)
+def stop_during_seed(*_):
+    raise SystemExit(0)
+
+
+signal.signal(signal.SIGTERM, stop_during_seed)
 with subprocess.Popen([sys.argv[1], "serve", "--home", home], stderr=subprocess.PIPE, text=True) as service:
     try:
         address = service.stderr.readline()

@@ -136,6 +136,8 @@ struct Client {
     files_panes: files_tab::FilesPanes,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
+    tab_session: Option<tabs::Session>,
+    activating: Option<EditorTab>,
     pending_created_tabs: Vec<(EditorTab, String, u64)>,
     inactivity: tab_inactivity::TabInactivity,
     closing_tab: Option<EditorTab>,
@@ -237,6 +239,8 @@ impl Client {
             files_panes: files_tab::FilesPanes::default(),
             selected_opening: None,
             tab_busy: false,
+            tab_session: None,
+            activating: None,
             pending_created_tabs: Vec::new(),
             inactivity: Default::default(),
             closing_tab: None,
@@ -366,7 +370,9 @@ impl Client {
         self.stream_error = None;
     }
 
-    fn select(&mut self, id: String, opening: EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+    fn select(&mut self, id: String, opening: EditorTab,
+        page: Option<fuzukue_server_protocol::ThreadPage>, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         let locale = self.locale;
         self.drafts.entry(id.clone()).or_insert_with(|| {
             let input = cx.new(|cx| {
@@ -406,18 +412,24 @@ impl Client {
         self.work_items_page = 0;
         self.work_overview.reset(0);
         self.chat_image_limit = None;
-        self.load_chat_image_limit(cx);
         self.chat_role_models = None;
         self.watch_progress(cx);
+        // Install an authoritative suffix before opening the dedicated stream.
+        // Replay starts at its cursor, including events committed during connect.
+        let start = page.map(|page| {
+            let cursor = page.thread.events.last().map_or(0, |event| event.cursor);
+            self.install_history_page(&opening, page, window, cx);
+            cursor
+        });
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
-            let mut cursor = None;
-            let mut document_events = true;
-            let mut durable = false;
-            let mut pages = false;
-            let cache = replay::ReplayCache::for_thread(address, &id);
-            let mut probe_cache = true;
+            let mut cursor = start;
             let mut history = None;
+            let mut document_events = true;
+            let mut durable = cursor.is_some();
+            let mut pages = cursor.is_some();
+            let cache = replay::ReplayCache::for_thread(address, &id);
+            let mut probe_cache = cursor.is_none();
             let mut unsaved = 0;
             loop {
                 let result: Result<()> = async {
@@ -443,7 +455,10 @@ impl Client {
                         cursor = None;
                         pages = supports_pages;
                     }
-                    let cache = cache.as_ref().filter(|_| durable);
+                    // A full checkpoint can be arbitrarily old or large. On
+                    // paged servers request the current tail directly instead of
+                    // replaying every intervening delta on the UI thread.
+                    let cache = cache.as_ref().filter(|_| durable && !pages);
                     if cache.is_none() {
                         history = None;
                     }
@@ -454,35 +469,30 @@ impl Client {
                         };
                         probe_cache = false;
                         let restored_from_cache = restored.is_some();
-                        let mut page = None;
-                        let thread = match restored {
-                            Some(thread) => thread,
-                            None if pages => {
-                                let pending_request = view.update_in(cx, |this, _, _| {
-                                    this.drafts[&id].post.as_ref().map(|post| post.id.clone())
-                                })?;
-                                let snapshot = history_pages::read_page(&mut stream, &id, None, pending_request).await?;
-                                let thread = snapshot.thread.clone();
-                                page = Some(snapshot);
-                                thread
-                            }
-                            None => read_thread(&mut stream, &id, &mut document_events).await?,
-                        };
-                        cursor = Some(thread.events.last().map_or(0, |event| event.cursor));
-                        let partial = page.as_ref().is_some_and(|page| page.older.is_some());
-                        view.update_in(cx, |this, window, cx| {
-                            if let Some(page) = page {
+                        if pages {
+                            let pending_request = view.update_in(cx, |this, _, _| {
+                                this.drafts[&id].post.as_ref().map(|post| post.id.clone())
+                            })?;
+                            let page = history_pages::read_page(&mut stream, &id, None, pending_request).await?;
+                            cursor = Some(page.thread.events.last().map_or(0, |event| event.cursor));
+                            view.update_in(cx, |this, window, cx| {
                                 this.install_history_page(&opening, page, window, cx);
-                            } else {
+                            })?;
+                        } else {
+                            let thread = match restored {
+                                Some(thread) => thread,
+                                None => read_thread(&mut stream, &id, &mut document_events).await?,
+                            };
+                            cursor = Some(thread.events.last().map_or(0, |event| event.cursor));
+                            view.update_in(cx, |this, window, cx| {
                                 this.install_replay_snapshot(&opening, &thread, window, cx);
+                            })?;
+                            if let Some(cache) = cache {
+                                if !restored_from_cache {
+                                    cache.save(&thread).await;
+                                }
+                                history = Some(thread);
                             }
-                        })?;
-                        history = None;
-                        if let Some(cache) = cache.filter(|_| !partial) {
-                            if !restored_from_cache {
-                                cache.save(&thread).await;
-                            }
-                            history = Some(thread);
                         }
                         unsaved = 0;
                     }
@@ -629,10 +639,28 @@ impl Client {
             return;
         };
         let address = self.address;
+        // Read model settings on the progress connection before it becomes
+        // a stream. A later settings change cancels just the initial limit task.
+        let (limit, initial) = futures::channel::oneshot::channel();
+        self.install_image_limit(work_id.clone(), async move { initial.await.unwrap_or(None) }, cx);
         self.work_watch = Some(cx.spawn(async move |view, cx| {
+            let mut initial = Some(limit);
             loop {
                 let result: Result<()> = async {
-                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork { tab: work_tab.clone(), thread_id: work_id.clone() }).await?;
+                    let mut stream = wire::Connection::connect(address).await?;
+                    let settings = initial.take().and_then(|send| {
+                        chat_settings::image_limit_request(&stream, work_id.clone()).map(|req| (send, req))
+                    });
+                    if let Some((_, request)) = &settings {
+                        stream.send(request).await?;
+                    }
+                    stream.send(&Request::WatchEditorTabOpenWork {
+                        tab: work_tab.clone(), thread_id: work_id.clone(),
+                    }).await?;
+                    if let Some((send, _)) = settings {
+                        let response = stream.bounded_receive().await?;
+                        let _ = send.send(chat_settings::image_limit(response).ok().flatten());
+                    }
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {

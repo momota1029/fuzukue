@@ -74,7 +74,7 @@ impl Runner {
                     }];
                     view.active_tab = Some(0);
                     let start = Instant::now();
-                    view.select(id, tab, window, cx);
+                    view.select(id, tab, None, window, cx);
                     start
                 })?;
                 let ready = smol::future::race(async { Ok(draw.recv().await?) }, async {
@@ -234,6 +234,56 @@ impl Runner {
             }
             smol::Timer::after(Duration::from_millis(150)).await;
         }
+        if std::env::var("FUZUKUE_SHOT_TAB_STRESS").as_deref() == Ok("1") {
+            self.verify_tab_races(cx).await?;
+        }
+        Ok(())
+    }
+
+    async fn verify_tab_races(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (address, opening) = self.update(cx, |view, _, _| {
+            (view.address, view.tabs[1].opening.clone())
+        })?;
+        let mut other = wire::Connection::connect(address).await?;
+        self.click(cx, "tab-1")?;
+        self.click(cx, "tab-2")?;
+        self.wait(cx, "last click wins", |view| {
+            !view.tab_busy && view.active_tab == Some(2)
+        }).await?;
+
+        // Commit an event after the page arrived, while the new subscription
+        // is still connecting over the delayed link.
+        self.click(cx, "tab-1")?;
+        self.wait(cx, "page before live update", |view| {
+            view.selected_opening.as_ref() == Some(&opening)
+                && view.transcript.as_ref().is_some_and(|t| t.cursor == 43200)
+        }).await?;
+        let EditorTabTarget::Conversation { thread_id } = &opening.target else {
+            anyhow::bail!("Expected conversation");
+        };
+        let result = other.exchange(&Request::SetPermissionMode {
+            thread_id: thread_id.clone(),
+            mode: fuzukue_server_protocol::PermissionMode::Plan,
+        }).await?;
+        ensure!(matches!(result, Response::Accepted { cursor: 43201, .. }));
+        self.wait(cx, "live update after page", |view| {
+            view.transcript.as_ref().is_some_and(|t| t.cursor == 43201)
+        }).await?;
+
+        self.click(cx, "tab-2")?;
+        self.wait(cx, "memo before remote close", |view| view.active_tab == Some(2)).await?;
+        let result = other.exchange(&Request::CloseEditorTab {
+            tab: opening.clone(),
+            client_request_id: "latency-other-close".into(),
+        }).await?;
+        ensure!(matches!(result, Response::EditorTabChanged { tab: Some(_) }));
+        self.click(cx, "tab-1")?;
+        self.wait(cx, "recovered expired generation", |view| {
+            !view.tab_busy && view.selected_opening.as_ref().is_some_and(|tab| {
+                tab.target == opening.target && tab.generation > opening.generation
+            }) && view.transcript.as_ref().is_some_and(|t| t.cursor == 43201)
+        }).await?;
+        eprintln!("tab_stress latest_click=ok replay=ok reopen=ok");
         Ok(())
     }
 }

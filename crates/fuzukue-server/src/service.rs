@@ -357,6 +357,7 @@ impl Server {
                     let server = Arc::clone(&self);
                     let requests = Arc::clone(&requests);
                     connections.spawn(async move {
+                        stream.set_nodelay(true)?;
                         let (input, output) = stream.into_split();
                         server.client_with_shutdown(input, output, &requests, peer.ip().is_loopback(), None).await
                     });
@@ -367,6 +368,7 @@ impl Server {
                         let requests = Arc::clone(&requests);
                         connections.spawn(async move {
                             let _permit = permit;
+                            socket.set_nodelay(true)?;
                             let (stream, id, peer, address) = tokio::time::timeout(
                                 fuzukue_server_protocol::enrollment::IO_TIMEOUT,
                                 auth.authenticate(socket),

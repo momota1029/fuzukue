@@ -1414,6 +1414,7 @@ async fn replay_close(
     let mut line = serde_json::to_vec(&ack)?;
     line.push(b'\n');
     repeated.get_mut().write_all(&line).await?;
+    drop(repeated); // Also exercise reconnecting a cached command socket.
 
     let (list, _) = listener.accept().await?;
     let mut list = BufReader::new(list);
@@ -1423,6 +1424,7 @@ async fn replay_close(
     let mut snapshot = serde_json::to_vec(&wire::command(server, &request).await?)?;
     snapshot.push(b'\n');
     list.get_mut().write_all(&snapshot).await?;
+    drop(list);
 
     let (fallback, _) = listener.accept().await?;
     let mut fallback = BufReader::new(fallback);
