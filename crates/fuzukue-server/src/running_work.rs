@@ -320,7 +320,7 @@ where
     let mut after = initial;
     let mut summary = None;
     let mut batch = Vec::new();
-    let mut batch_bytes = 0;
+    let mut batch_bytes = 2; // JSON array brackets
     let mut excerpts = false;
     while !after.is_some_and(|cursor| cursor.at(head.through)) {
         let next = page(after, head.through).await?;
@@ -336,15 +336,22 @@ where
             .records
             .iter()
             .any(|record| record["truncated"] == true);
-        let bytes = serde_json::to_vec(&next.records)?.len();
-        if !batch.is_empty() && batch_bytes + bytes > 32 * 1024 {
-            let input = prompt(language, head, summary.as_deref(), &batch);
-            summary = Some(model(input).await.and_then(checked_summary)?);
-            batch.clear();
-            batch_bytes = 0;
+        for mut record in next.records {
+            if let Some(last) = batch.last_mut() {
+                if join_delta(last, &mut record, &mut batch_bytes) {
+                    continue;
+                }
+            }
+            let bytes = serde_json::to_vec(&record)?.len();
+            if !batch.is_empty() && batch_bytes + 1 + bytes > BATCH_LIMIT {
+                let input = prompt(language, head, summary.as_deref(), &batch);
+                summary = Some(model(input).await.and_then(checked_summary)?);
+                batch.clear();
+                batch_bytes = 2;
+            }
+            batch_bytes += bytes + usize::from(!batch.is_empty());
+            batch.push(record);
         }
-        batch_bytes += bytes;
-        batch.extend(next.records);
     }
     if !batch.is_empty() || initial.is_none() {
         let input = prompt(language, head, summary.as_deref(), &batch);
@@ -394,6 +401,38 @@ where
     Ok(summary)
 }
 
+const BATCH_LIMIT: usize = 32 * 1024;
+
+// The transport may split a single command's output into hundreds of frames.
+// Compare *all* metadata, including unknown fields. Never join across commands,
+// intervening events or truncation markers. Redaction still runs on the result.
+fn join_delta(last: &mut Value, next: &mut Value, bytes: &mut usize) -> bool {
+    if next["method"] != "item/commandExecution/outputDelta"
+        || !next["details"]["itemId"].as_str().is_some_and(|id| !id.is_empty())
+        || next.get("truncated").is_some()
+        || !last["details"]["delta"].is_string()
+        || !next["details"]["delta"].is_string()
+    {
+        return false;
+    }
+    let mut output = last["details"]["delta"].take();
+    let delta = next["details"]["delta"].take();
+    let mut joined = false;
+    if last == next {
+        if let (Value::String(text), Value::String(part)) = (&mut output, &delta) {
+            let extra = serde_json::to_string(part).expect("JSON string").len() - 2;
+            if *bytes + extra <= BATCH_LIMIT {
+                text.push_str(part);
+                *bytes += extra;
+                joined = true;
+            }
+        }
+    }
+    last["details"]["delta"] = output;
+    next["details"]["delta"] = delta;
+    joined
+}
+
 fn prompt(language: &str, head: &Head, previous: Option<&str>, records: &[Value]) -> String {
     let mut input = json!({
         "language":language, "state":head.state, "current_context":head.context,
@@ -429,6 +468,108 @@ mod tests {
             older_claude_shell_history: false,
             secrets_filtered: true,
         }
+    }
+
+    fn delta(id: &str, text: &str) -> Value {
+        json!({"method":"item/commandExecution/outputDelta",
+            "details":{"itemId":id,"threadId":"thread-fixture","turnId":"turn-3","delta":text}})
+    }
+
+    #[test]
+    fn joins_only_same_stream_and_counts_escaped_bytes() {
+        let mut last = delta("test", "before");
+        let mut bytes = 2 + last.to_string().len();
+        for mut other in [
+            delta("build", "other"),
+            json!({"method":"item/completed"}),
+            json!({"details":{"itemId":"test","delta":"more"}}),
+            json!({"truncated":true,"excerpt_end":"end"}),
+            {
+                let mut value = delta("test", "more");
+                value["details"]["turnId"] = json!("turn-4");
+                value
+            },
+        ] {
+            let original = other.clone();
+            assert!(!join_delta(&mut last, &mut other, &mut bytes));
+            assert_eq!(other, original);
+            assert_eq!(last, delta("test", "before"));
+        }
+        assert!(join_delta(
+            &mut last,
+            &mut delta("test", "\n\t\"計測"),
+            &mut bytes
+        ));
+        assert_eq!(bytes, 2 + last.to_string().len());
+        let mut full = BATCH_LIMIT;
+        assert!(!join_delta(&mut last, &mut delta("test", "x"), &mut full));
+        assert_eq!(last, delta("test", "before\n\t\"計測"));
+    }
+
+    #[tokio::test]
+    async fn streamed_activity_keeps_the_output_and_result_in_one_model_call() -> Result<()> {
+        let store = Store::open(std::path::Path::new(":memory:"))?;
+        let head = head(4);
+        let mut pages = Vec::new();
+        let mut output = String::new();
+        for page in 0..4 {
+            let mut records = Vec::new();
+            for line in 0..128 {
+                let text = format!("test case_{} ... ok\n", page * 128 + line);
+                output.push_str(&text);
+                records.push(delta("test", &text));
+            }
+            if page == 3 {
+                records.push(delta("test", "error: last assertion failed\n"));
+                output.push_str("error: last assertion failed\n");
+                records.push(json!({"method":"item/completed","details":{
+                    "item":{"id":"test","type":"commandExecution","exitCode":1}
+                }}));
+            }
+            let len = serde_json::to_vec(&records)?.len();
+            assert!((16 * 1024..=24 * 1024).contains(&len));
+            pages.push(records);
+        }
+        let previous = "The tests are running.";
+        let old: Vec<_> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, records)| prompt("en", &head, (i > 0).then_some(previous), records))
+            .collect();
+        let mut pages = pages.into_iter().enumerate();
+        let samples = std::sync::Mutex::new(Vec::new());
+        summarize_job(
+            &store,
+            "host",
+            "job",
+            &head,
+            "en",
+            false,
+            |_, _| {
+                let (i, records) = pages.next().unwrap();
+                std::future::ready(Ok(Page {
+                    through: Cursor::Agent { events: i + 1 },
+                    records,
+                }))
+            },
+            |input| {
+                samples.lock().unwrap().push(input);
+                std::future::ready(Ok("Final assertion failed.".into()))
+            },
+        )
+        .await?;
+        let new = samples.into_inner().unwrap();
+        assert_eq!(new.len(), 1);
+        let parsed: Value = serde_json::from_str(&new[0])?;
+        assert_eq!(parsed["activity"][0], delta("test", &output));
+        assert_eq!(parsed["activity"][1]["details"]["item"]["exitCode"], 1);
+        if std::env::var_os("FUZUKUE_PROMPT_SAMPLES").is_some() {
+            println!(
+                "prompt_sample {}",
+                json!({"case":"activity","system":MODEL_INSTRUCTIONS,"old":old,"new":new})
+            );
+        }
+        Ok(())
     }
 
     #[test]
