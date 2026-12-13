@@ -184,13 +184,13 @@ impl Client {
                     status.map(|status| div().text_sm().text_color(muted).child(status.to_owned())),
                 )
                 .child(
-                    Textarea::new(&editor.input)
+                    super::fonts::prose_editor(Textarea::new(&editor.input)
                         .aria_label(self.locale.text("fuzukue-client-memo-content"))
                         .disabled(
                             self.closing_tab.as_ref() == Some(&tab.opening)
                                 || self.close_request.is_some(),
                         )
-                        .h_full(),
+                        .h_full(), 0.875, cx),
                 )
                 .into_any_element(),
         )

@@ -1,7 +1,7 @@
 mod location;
 mod view;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use filer_core::{sort_entries, Column, ColumnPrefs, EntryKind, SortState};
 use fuzukue_i18n::Locale;
@@ -13,12 +13,14 @@ use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, RenderImage, ScrollHandle, ScrollStrategy, Task,
     UniformListScrollHandle, WeakEntity, Window,
 };
+use serde::{Deserialize, Serialize};
 
 use self::location::{Folder, Row};
 use super::{
     document_browser::document_roots_with_legacy,
     document_content::{Content, DocumentFile, Media, ReadResponseError},
-    Client, RightArea,
+    fonts::FontChoice,
+    preferences, Client, RightArea,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,39 @@ impl Pane {
             Self::Right => "right",
         };
         format!("files-{pane}-{part}")
+    }
+
+    fn preferences_path(self, profile: &std::path::Path) -> PathBuf {
+        profile.join(self.id("view.json"))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+struct ViewPreferences {
+    size_column: bool,
+    modified_column: bool,
+    font: FontChoice,
+}
+
+impl Default for ViewPreferences {
+    fn default() -> Self {
+        Self {
+            size_column: true,
+            modified_column: true,
+            font: FontChoice::default(),
+        }
+    }
+}
+
+impl ViewPreferences {
+    fn columns(&self) -> ColumnPrefs {
+        ColumnPrefs {
+            kind: false,
+            size: self.size_column,
+            modified: self.modified_column,
+            ..ColumnPrefs::default()
+        }
     }
 }
 
@@ -149,7 +184,7 @@ pub(super) struct FilesTab {
     listing_task: Option<Task<()>>,
     preview_task: Option<Task<()>>,
     sort: SortState,
-    columns: ColumnPrefs,
+    view: ViewPreferences,
     width: f32,
     focus: FocusHandle,
     path_input: Entity<InputState>,
@@ -191,10 +226,8 @@ impl FilesTab {
             listing_task: None,
             preview_task: None,
             sort: SortState::None,
-            columns: ColumnPrefs {
-                kind: false,
-                ..ColumnPrefs::default()
-            },
+            view: preferences::load(&pane.preferences_path(&super::client_state_dir()))
+                .unwrap_or_default(),
             width: 0.,
             focus: cx.focus_handle(),
             invalid_path: false,
@@ -203,6 +236,26 @@ impl FilesTab {
         };
         tab.load_listing(cx);
         tab
+    }
+
+    pub(super) fn font(&self) -> &FontChoice {
+        &self.view.font
+    }
+
+    pub(super) fn set_font(&mut self, font: FontChoice, cx: &mut Context<Self>) {
+        self.view.font = font;
+        self.save_view(cx);
+        cx.refresh_windows();
+    }
+
+    fn save_view(&self, cx: &mut Context<Self>) {
+        if let Err(error) = preferences::save(
+            &self.pane.preferences_path(&super::client_state_dir()),
+            &self.view,
+        ) {
+            eprintln!("Could not save Files view preferences: {error:#}");
+        }
+        cx.notify();
     }
 
     fn navigate(&mut self, folder: Option<Folder>, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,4 +459,29 @@ impl PreviewFile {
             },
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn files_view_preferences_are_saved_per_pane() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let main = Pane::Main.preferences_path(profile.path());
+    let right = Pane::Right.preferences_path(profile.path());
+    preferences::save(&main, &serde_json::json!({"size_column":false}))?;
+    let mut view: ViewPreferences = preferences::load(&main).unwrap();
+    assert!(!view.columns().size);
+    assert!(view.columns().modified);
+    assert_eq!(view.font, FontChoice::default());
+
+    view.font = serde_json::from_value(serde_json::json!({
+        "family": "DejaVu Serif",
+        "size": 20
+    }))?;
+    preferences::save(&main, &view)?;
+    assert_eq!(preferences::load::<ViewPreferences>(&main), Some(view));
+    assert_eq!(
+        preferences::load::<ViewPreferences>(&right).unwrap_or_default(),
+        ViewPreferences::default(),
+    );
+    Ok(())
 }

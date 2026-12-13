@@ -8,14 +8,17 @@ use gpui_kit::{
     canvas,
     component::{
         button::ButtonVariants as _, h_flex, input::Input, popover::Popover, v_flex,
-        ActiveTheme as _, Icon, Sizable as _,
+        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     },
     div, img,
     prelude::*,
     px, uniform_list, Anchor, AnyElement, ClickEvent, Context, KeyDownEvent, ObjectFit, Window,
 };
 
-use crate::sizes::{touch_button, ICON_SIZE, TOUCH_TARGET};
+use crate::{
+    fonts,
+    sizes::{dialog_title, touch_button, ICON_SIZE, TOUCH_TARGET},
+};
 
 use super::{
     location::{breadcrumbs, Folder, Row},
@@ -66,7 +69,8 @@ impl gpui_kit::Render for FilesTab {
                                     .gap_2()
                                     .child(entry_icon(EntryKind::Folder))
                                     .child(
-                                        div()
+                                        self.font()
+                                            .styled(div())
                                             .min_w_0()
                                             .flex_1()
                                             .truncate()
@@ -74,9 +78,9 @@ impl gpui_kit::Render for FilesTab {
                                             .child(label.clone()),
                                     )
                                     .child(
-                                        div()
+                                        self.font()
+                                            .styled(div().text_sm())
                                             .flex_shrink_0()
-                                            .text_sm()
                                             .text_color(cx.theme().muted_foreground)
                                             .child(route),
                                     ),
@@ -166,7 +170,7 @@ impl FilesTab {
                     .font_semibold()
                     .child(label("fuzukue-client-files")),
             )
-            .children(self.folder.is_some().then(|| self.column_menu(cx)))
+            .child(self.view_menu(cx))
             .child(
                 touch_button(pane.id("refresh"))
                     .ghost()
@@ -189,10 +193,12 @@ impl FilesTab {
             )
     }
 
-    fn column_menu(&self, cx: &Context<Self>) -> Popover {
-        let label = self.locale.text("fuzukue-client-files-columns");
+    fn view_menu(&self, cx: &Context<Self>) -> Popover {
+        let label = self.locale.text("fuzukue-client-files-view");
+        let font_label = self.locale.text("fuzukue-client-files-font");
         let weak = cx.weak_entity();
-        let prefs = self.columns;
+        let prefs = self.view.columns();
+        let has_folder = self.folder.is_some();
         let pane = self.pane;
         let locale = self.locale;
         Popover::new(pane.id("column-menu"))
@@ -205,34 +211,60 @@ impl FilesTab {
                     .accessibility_label(label),
             )
             .content(move |_, _, cx| {
-                v_flex().min_w(px(120.)).gap_1().children(
-                    [
-                        (Column::Size, prefs.size),
-                        (Column::Modified, prefs.modified),
-                    ]
-                    .into_iter()
-                    .map(|(column, visible)| {
+                v_flex()
+                    .min_w(px(120.))
+                    .gap_1()
+                    .child({
                         let weak = weak.clone();
-                        let label = locale.text(column_label(column));
-                        touch_button(pane.id(&format!("column-{column:?}")))
+                        touch_button(pane.id("font"))
                             .ghost()
-                            .selected(visible)
-                            .label(label)
+                            .label(font_label)
                             .on_click(cx.listener(move |menu, _, window, cx| {
                                 menu.dismiss(window, cx);
-                                let _ = weak.update(cx, |this, cx| {
-                                    match column {
-                                        Column::Size => this.columns.size = !this.columns.size,
-                                        Column::Modified => {
-                                            this.columns.modified = !this.columns.modified
-                                        }
-                                        _ => {}
-                                    }
-                                    cx.notify();
+                                let target = fonts::Target::Files(weak.clone());
+                                window.open_dialog(cx, move |dialog, _, cx| {
+                                    dialog
+                                        .close_button(false)
+                                        .title(dialog_title(
+                                            font_label,
+                                            locale.text("fuzukue-client-close"),
+                                        ))
+                                        .child(fonts::controls(target.clone(), locale, cx))
                                 });
                             }))
-                    }),
-                )
+                    })
+                    .children(
+                        [
+                            (Column::Size, prefs.size),
+                            (Column::Modified, prefs.modified),
+                        ]
+                        .into_iter()
+                        .filter(|_| has_folder)
+                        .map(|(column, visible)| {
+                            let weak = weak.clone();
+                            let label = locale.text(column_label(column));
+                            touch_button(pane.id(&format!("column-{column:?}")))
+                                .ghost()
+                                .selected(visible)
+                                .label(label)
+                                .on_click(cx.listener(move |menu, _, window, cx| {
+                                    menu.dismiss(window, cx);
+                                    let _ = weak.update(cx, |this, cx| {
+                                        match column {
+                                            Column::Size => {
+                                                this.view.size_column = !this.view.size_column
+                                            }
+                                            Column::Modified => {
+                                                this.view.modified_column =
+                                                    !this.view.modified_column
+                                            }
+                                            _ => {}
+                                        }
+                                        this.save_view(cx);
+                                    });
+                                }))
+                        }),
+                    )
             })
     }
 
@@ -369,7 +401,7 @@ impl FilesTab {
     }
 
     fn file_rows(&self, count: usize, cx: &Context<Self>) -> AnyElement {
-        let prefs = self.columns;
+        let prefs = self.view.columns();
         let columns = project_columns(self.width, prefs, false);
         let header = h_flex()
             .h(TOUCH_TARGET)
@@ -397,8 +429,13 @@ impl FilesTab {
                     .flex_none()
                     .justify_start()
                     .px_2()
-                    .text_sm()
-                    .label(format!("{label}{marker}"))
+                    .accessibility_label(label)
+                    .child(
+                        self.font()
+                            .styled(div().text_sm())
+                            .truncate()
+                            .child(format!("{label}{marker}")),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_sort(column, cx)))
             }));
         let body = if count == 0 {
@@ -445,6 +482,7 @@ impl FilesTab {
         let pane = self.pane;
         let label = row.name.clone();
         let unknown = self.locale.text("fuzukue-client-files-unknown");
+        let prefs = self.view.columns();
         h_flex()
             .id(pane.id(&format!("row-{}", row.name)))
             .role(gpui_kit::Role::Button)
@@ -462,13 +500,14 @@ impl FilesTab {
                     .text_color(cx.theme().accent_foreground)
             })
             .children(columns.visible_columns().map(|column| {
-                let cell = h_flex()
+                let cell = self
+                    .font()
+                    .styled(h_flex().text_sm())
                     .h_full()
-                    .w(px(columns.width(column, self.columns)))
+                    .w(px(columns.width(column, prefs)))
                     .flex_none()
                     .px_2()
                     .gap_2()
-                    .text_sm()
                     .overflow_hidden();
                 match column {
                     Column::Name => cell
@@ -534,16 +573,22 @@ impl FilesTab {
             Pane::Right => "fuzukue-client-files-preview-right",
         });
         let body = match preview {
-            Preview::Text(text) => div()
-                .id(self.pane.id("preview-text"))
-                .size_full()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.preview_scroll)
-                .px_4()
-                .py_3()
-                .font_family("monospace")
-                .text_sm()
+            Preview::Text(text) => self
+                .font()
+                .styled(
+                    fonts::editing(cx).styled(
+                        div()
+                            .id(self.pane.id("preview-text"))
+                            .size_full()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.preview_scroll)
+                            .px_4()
+                            .py_3()
+                            .font_family("monospace")
+                            .text_size(fonts::theme_size(cx) * 0.875),
+                    ),
+                )
                 .child(text.clone())
                 .into_any_element(),
             Preview::Image(data) => img(data.clone())
@@ -574,11 +619,11 @@ impl FilesTab {
                         .gap_1()
                         .bg(cx.theme().muted)
                         .child(
-                            div()
+                            self.font()
+                                .styled(div().text_sm())
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .text_sm()
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )

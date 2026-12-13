@@ -32,8 +32,10 @@ mod document_content;
 mod document_paths;
 mod document_rename;
 mod files_tab;
+mod fonts;
 mod github;
 mod memo;
+mod preferences;
 mod replay;
 mod rich_document;
 mod sidebar;
@@ -1334,9 +1336,16 @@ impl Client {
                                         },
                                     ))
                                     .child(
-                                        sizes::touch_textarea(
-                                            &draft.input, self.locale.text("chat-write-a-message"),
+                                        fonts::prose_editor(
+                                            sizes::touch_textarea(
+                                                &draft.input, self.locale.text("chat-write-a-message"),
+                                            ),
+                                            1.,
+                                            cx,
                                         )
+                                            .when_some(fonts::editing(cx).size(), |input, size| {
+                                                input.line_height(px(24.).max(size * 1.5))
+                                            })
                                             .on_paste({
                                                 let client = cx.weak_entity();
                                                 move |item, _, cx| client.update(cx, |this, cx| {
