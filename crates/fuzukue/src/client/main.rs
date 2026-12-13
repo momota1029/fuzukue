@@ -640,6 +640,13 @@ impl Client {
                 if let Err(err) = result {
                     if view
                         .update_in(cx, |this, _, cx| {
+                            // Closing the view can end its stream before the
+                            // close receipt arrives on the control socket.
+                            if this.selected_opening.as_ref() != Some(&opening)
+                                || this.closing_tab.as_ref() == Some(&opening)
+                            {
+                                return;
+                            }
                             this.stream_error = Some(err.to_string());
                             cx.notify();
                         })

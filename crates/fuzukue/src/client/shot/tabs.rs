@@ -353,6 +353,12 @@ impl Runner {
             "Restoring a conversation lost its draft"
         );
         self.capture(cx, "stage1-conversation-restored.png")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            ensure!(window.shot_element_bounds("minor-notice").is_none(),
+                "A stale tab error covered the restored draft");
+            Ok::<_, anyhow::Error>(())
+        })??;
         self.key(cx, "ctrl-shift-t")?;
         self.wait(cx, "document restored next", |view| {
             view.tabs.len() == 3 && view.active_tab == Some(0)

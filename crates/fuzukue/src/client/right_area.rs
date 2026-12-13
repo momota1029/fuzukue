@@ -424,6 +424,10 @@ impl Client {
                 let _ = view.update(cx, |_, cx| cx.notify());
             })
             .detach();
+        } else if self.notice.as_ref().is_some_and(|(message, _)| !current.contains(&Some(message))) {
+            // A resolved error must not cover the input of the next tab for
+            // the remainder of the notification timeout.
+            self.notice = None;
         }
         let (message, started) = self.notice.as_ref()?;
         let elapsed = started.elapsed().as_secs_f32();
