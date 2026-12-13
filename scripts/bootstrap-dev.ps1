@@ -74,10 +74,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Git for Windows を確認してください。
 if (!(Get-Command wsl.exe -ErrorAction SilentlyContinue)) { throw 'WSL2 をセットアップしてください。' }
 $rows = wsl.exe --list --verbose
 if ($LASTEXITCODE -ne 0) { throw 'WSL の一覧を取得できません。' }
-$prefix = if ($Distro) { '^\s*\*?\s*' + [regex]::Escape($Distro) } else { '^\s*\*\s*\S+' }
-if (!(($rows -replace "`0", '') -match ($prefix + '\s+.+\s+2\s*$'))) {
+$namePattern = if ($Distro) { [regex]::Escape($Distro) } else { '\S+' }
+$prefix = if ($Distro) { '^\s*\*?\s*' } else { '^\s*\*\s*' }
+$pattern = $prefix + '(' + $namePattern + ')\s+.+\s+2\s*$'
+$selected = foreach ($row in $rows) {
+    if (($row -replace "`0", '') -match $pattern) { $Matches[1] }
+}
+if (@($selected).Count -ne 1 -or !$selected) {
     throw '指定または既定のディストリビューションを WSL2 に設定してください。'
 }
+$Distro = $selected
 
 $mode = if ($Fork) { '2' } else { Read-Host '1) 本家を clone  2) 個人フォーク  3) 既存の開発環境 [1/2/3]' }
 if ($mode -notin '1','2','3') { throw '選択を中止しました。' }
@@ -120,8 +126,11 @@ if ($mode -eq '3') {
 }
 $installer = Join-Path $dest 'scripts/install-dev.ps1'
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'scripts/install-dev.ps1 (#140) がありません。' }
-$pass = @()
-if ($Distro) { $pass = @('-Distro', $Distro) }
+$checkout = wsl.exe --distribution $Distro --cd $dest --exec /bin/pwd -P
+if ($LASTEXITCODE -ne 0 -or !$checkout -or $checkout -notmatch '^/') {
+    throw 'WSL2 で作業ディレクトリを確認できません。'
+}
+$pass = @('-Distro', $Distro, '-TrustedCheckout', $checkout)
 $engine = (Get-Process -Id $PID).Path
 & $engine -NoProfile -ExecutionPolicy Bypass -File $installer @pass
 exit $LASTEXITCODE

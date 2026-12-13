@@ -1,0 +1,620 @@
+#!/usr/bin/env bash
+# Disposable repositories and homes only. Fake build tools and desktop processes.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# Exercise the interactive checkout handoff before testing the installer itself.
+python3 -I -B scripts/test-bootstrap-dev.py
+python3 -I -B - <<'PY'
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess as sp
+import tempfile
+
+module = runpy.run_path("scripts/dev-self-build.py")
+Developer = module["Developer"]
+with tempfile.TemporaryDirectory() as tmp:
+    base = Path(tmp).resolve()
+    for k in list(os.environ):
+        if k.startswith("GIT_"):
+            del os.environ[k]
+    os.environ.update(HOME=str(base), GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file",
+                      GIT_AUTHOR_NAME="Test", GIT_COMMITTER_NAME="Test",
+                      GIT_AUTHOR_EMAIL="test@example.invalid", GIT_COMMITTER_EMAIL="test@example.invalid")
+    repo = base / "fork with spaces"
+    source = base / "parent"
+
+    def git(*args, cwd=repo):
+        return sp.check_output(["git", "-C", cwd, *args], text=True).strip()
+
+    def commit(name, text, cwd=repo):
+        (cwd / name).write_text(text)
+        git("add", name, cwd=cwd)
+        git("commit", "-qm", text, cwd=cwd)
+        return git("rev-parse", "HEAD", cwd=cwd)
+
+    def refused(fn):
+        try:
+            fn()
+        except (RuntimeError, sp.CalledProcessError):
+            return
+        raise AssertionError("unsafe action accepted")
+
+    source.mkdir()
+    git("init", "-q", "-b", "main", cwd=source)
+    first = commit("file", "base", source)
+    git("clone", "-q", source, repo, cwd=base)
+    origin = "git@github.com:contributor/fuzukue.git"
+    upstream = "https://github.com/momota1029/fuzukue.git"
+    git("remote", "set-url", "origin", origin)
+    git("remote", "add", "upstream", upstream)
+    git("switch", "-qc", "topic")
+
+    class Fixture(Developer):
+        builds = 0
+        fail = False
+        expected_remote = "upstream"
+        fetches = 0
+
+        def git(self, *args):
+            if args[0] == "fetch":
+                assert args[5:] == (self.expected_remote, "refs/heads/main")
+                self.fetches += 1
+                # Keep Git's named-remote configuration and refspec behavior.
+                # Only this command sees the disposable transport override.
+                url = super().git("remote", "get-url", self.expected_remote)
+                args = ("-c", f"url.{source.as_uri()}.insteadOf={url}", *args)
+            return super().git(*args)
+
+        def compile(self, src, dest, sha):
+            assert sha == git("rev-parse", "HEAD", cwd=self.repo) and not (src / ".git").exists()
+            assert (src / "file").read_text() == git("show", f"{sha}:file", cwd=self.repo)
+            assert not (src / "ignored").exists()
+            self.builds += 1
+            for n in self.names:
+                (dest / n).write_text(f"#!/bin/sh\necho {sha}\n")
+                (dest / n).chmod(0o700)
+                if self.fail:
+                    raise RuntimeError("simulated compile failure")
+
+    root = base / "dev"
+    official = base / "fuzukue"
+    official.write_text("stable")
+    dev = Fixture(repo, root, base / "desktop")
+    assert dev.box.parent == base / "desktop" and dev.client.endswith(".exe")
+    (repo / ".git/info").mkdir(exist_ok=True)
+    (repo / ".git/info/exclude").write_text("ignored\n")
+    (repo / "ignored").touch()
+    dev.build()
+    old = dev.state["pending"]
+    assert old["commit"] == first
+    dev.promote(old)
+
+    (repo / "dirty").touch()
+    refused(dev.build)
+    (repo / "dirty").unlink()
+    (repo / "file").write_text("edit")
+    refused(dev.build)
+    git("add", "file")
+    refused(dev.build)
+    (repo / "file").write_text("base")
+    git("add", "file")
+    git("switch", "-q", "--detach")
+    refused(dev.build)
+    git("switch", "-q", "topic")
+    for flag in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-apply", "BISECT_LOG", "sequencer"]:
+        path = repo / ".git" / flag
+        path.touch()
+        refused(dev.build)
+        path.unlink()
+    git("remote", "set-url", "upstream", "https://example.invalid/momota1029/fuzukue")
+    refused(lambda: dev.build(True))
+    git("remote", "set-url", "upstream", upstream)
+    git("config", "url.file:///tmp/ineligible.insteadOf", "https://github.com/")
+    refused(dev.build)
+    git("config", "--unset", "url.file:///tmp/ineligible.insteadOf")
+    assert dev.builds == 1
+    dev.inspect()
+    tip = commit("file", "fast", source)
+    dev.build(True)
+    new = dev.state["pending"]
+    assert tip == new["commit"] and dev.state["current"] == old
+    dev.request("pending")
+    assert dev.queued == new and dev.state["current"] == old
+    dev.promote(new)
+    dev.queued = None
+    dev.request("previous")
+    assert dev.queued == old
+    dev.promote(old)
+    assert dev.state["current"] == old and dev.state["previous"] == new
+    local = commit("local", "mine")
+    dev.inspect()
+    tip = commit("other", "theirs", source)
+    dev.build(True)
+    assert git("rev-parse", "HEAD^1") == local and git("rev-parse", "HEAD^2") == tip
+    before = dev.record.read_bytes()
+    dev.fail = True
+    refused(dev.build)
+    assert dev.record.read_bytes() == before
+    dev.fail = False
+    local = commit("file", "mine")
+    dev.inspect()
+    commit("file", "conflict", source)
+    dev.build(True)
+    assert dev.builds == 4 and dev.record.read_bytes() == before
+    assert git("diff", "--name-only", "--diff-filter=U") == "file"
+    assert git("branch", "--show-current") == "topic" and git("rev-parse", "HEAD") == local
+    assert git("remote", "get-url", "origin") == origin
+    assert official.read_text() == "stable"
+    (dev.verify(new) / "toryo").write_text("corrupt")
+    refused(lambda: dev.verify(new))
+    assert dev.verify(old).parent == root
+    # Both checkout shapes run the same build and integration code. Only the
+    # network boundary is replaced by a local repository in Fixture.git.
+    for remote in ("origin", "upstream"):
+        path = base / f"ahead-{remote}"
+        git("clone", "-q", source, path, cwd=base)
+        url = "git@github.com:momota1029/fuzukue.git" if remote == "origin" else origin
+        git("remote", "set-url", "origin", url, cwd=path)
+        if remote == "upstream":
+            git("remote", "add", "upstream", upstream, cwd=path)
+        root141 = base / f"dev-{remote}"
+        ahead = Fixture(path, root141, root141)
+        ahead.expected_remote = remote
+        ahead.inspect()
+        assert ahead.source == f"{remote}/main"
+        tracking = git("for-each-ref", "refs/remotes", cwd=path)
+        sha = commit("local-only", "unpublished", path)
+        assert git("rev-list", "--count", "origin/main..HEAD", cwd=path) == "1"
+        config = (path / ".git/config").read_bytes()
+        ahead.request("head")
+        assert ahead.state["pending"]["commit"] == sha and ahead.fetches == 0
+        assert json.loads((ahead.box / "status.json").read_text())["source"] == ahead.source
+        assert not (path / ".git/FETCH_HEAD").exists()
+        other = "origin" if remote == "upstream" else "upstream"
+        ahead.request(f"sync:{other}/main")
+        assert ahead.fetches == 0 and ahead.builds == 1
+        upstream_sha = commit("next-" + remote, "canonical", source)
+        ahead.request(f"sync:{remote}/main")
+        assert ahead.fetches == 1 and ahead.builds == 2
+        assert git("rev-parse", "HEAD^1", cwd=path) == sha
+        assert git("rev-parse", "HEAD^2", cwd=path) == upstream_sha
+        assert git("for-each-ref", "refs/remotes", cwd=path) == tracking
+        assert (path / ".git/config").read_bytes() == config
+        if remote == "origin":
+            git("remote", "add", "upstream", upstream, cwd=path)
+            assert ahead.inspect()[2] == "origin/main"
+            git("remote", "remove", "upstream", cwd=path)
+            git("config", "url.file:///invalid.insteadOf", "git@github.com:", cwd=path)
+            refused(ahead.inspect)
+            git("config", "--unset", "url.file:///invalid.insteadOf", cwd=path)
+            ahead.inspect()
+            git("remote", "set-url", "origin", "https://github.com/other/fuzukue", cwd=path)
+            ahead.request("sync:origin/main")
+            assert not ahead.source and ahead.fetches == 1
+            git("remote", "set-url", "origin", url, cwd=path)
+            git("remote", "set-url", "--add", "origin", upstream, cwd=path)
+            refused(ahead.inspect)
+        else:
+            git("remote", "remove", "upstream", cwd=path)
+            ahead.build()
+            assert ahead.source is None and ahead.fetches == 1
+            refused(lambda: ahead.build(True))
+            assert ahead.fetches == 1
+        print(f"#141 {remote}/main local-ahead HEAD, source validation, merge and tracking passed")
+
+    # The production Cargo command builder runs against fake tools only.
+    import sys
+    tools = base / "tools"
+    tools.mkdir()
+    for tool in ("cargo", "cargo.exe", "codesign"):
+        command = tools / tool
+        command.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+if Path(sys.argv[0]).name == 'codesign':
+    sys.exit(0)
+assert '--locked' in sys.argv and '--release' in sys.argv
+target = Path(sys.argv[sys.argv.index('--target-dir')+1]) / 'release'
+target.mkdir(parents=True)
+for idx, arg in enumerate(sys.argv):
+    if arg == '--bin':
+        name = sys.argv[idx+1]
+        if sys.argv[0].endswith('.exe'):
+            assert os.environ['WSLENV'] == 'FUZUKUE_CLIENT_BUILD_ID/w'
+            name += '.exe'
+        binary = target / name
+        binary.write_text(os.environ['FUZUKUE_CLIENT_BUILD_ID'])
+        binary.chmod(0o700)
+""")
+        command.chmod(0o700)
+    os.environ["PATH"] = str(tools) + os.pathsep + os.environ["PATH"]
+    for platform in ("wsl", "macos"):
+        install = base / platform
+        builder = Developer(repo, install, install if platform == "macos" else base / "win")
+        src, dest = install / "source", install / "bin"
+        src.mkdir()
+        dest.mkdir()
+        builder.compile(src, dest, tip)
+        assert all((dest / name).read_text() == tip for name in builder.names)
+
+    # Exercise the actual supervisor loop with tiny local processes. The first
+    # client requests a switch. The replacement exits before acknowledging it.
+    import uuid
+    supervisor = Fixture(repo, base / "mac", base / "mac")
+    def bundle(commit, fail=False):
+        folder = supervisor.root / uuid.uuid4().hex
+        folder.mkdir()
+        for name in supervisor.names:
+            path = folder / name
+            path.write_text(f"""#!{sys.executable}
+import json, os, socket, sys, time, tomllib
+from pathlib import Path
+name = Path(sys.argv[0]).name
+root = Path(sys.argv[0]).parent.parent
+if name == 'fuzukue-client':
+    assert sys.argv[1] == '127.0.0.1:45678'
+    assert Path(os.environ['FUZUKUE_CLIENT_STATE_DIR']) == root / 'profile'
+    if {fail}:
+        sys.exit(1)
+    box = Path(os.environ['FUZUKUE_DEV_CONTROL'])
+    (box / 'connected').write_text('{commit}')
+    time.sleep(.3)
+    if not (root / 'switched').exists():
+        (root / 'switched').touch()
+        (box / 'action').write_text('pending')
+        for _ in range(100):
+            if json.loads((box / 'status.json').read_text())['phase'] == 'close':
+                break
+            time.sleep(.05)
+        else:
+            sys.exit(2)
+    else:
+        (root / 'restored').touch()
+    sys.exit(0)
+if name == 'toryo-server':
+    endpoint = root / 'fixture.sock'
+    endpoint.unlink(missing_ok=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(endpoint))
+    print(endpoint, flush=True)
+else:
+    config = tomllib.loads((root / 'server/config.toml').read_text())
+    assert config['port'] == 0 and config['toryo'][0]['connection']['endpoint'] == str(root / 'fixture.sock')
+    print('fuzukue-server listening on 127.0.0.1:45678', flush=True)
+for _ in range(500):
+    if Path(os.environ['FUZUKUE_IDLE_SHUTDOWN_FILE']).exists():
+        with (root / 'shutdown').open('a') as log:
+            print(name, file=log)
+        break
+    time.sleep(.02)
+""")
+            path.chmod(0o700)
+        return dict(id=folder.name, commit=commit,
+                    hashes={n: module["digest"](folder / n) for n in supervisor.names})
+    good, bad = bundle(first), bundle(tip, True)
+    supervisor.publish(current=good, pending=bad)
+    supervisor.run(None)
+    assert (supervisor.root / "restored").exists()
+    assert supervisor.state["current"] == good
+    assert (supervisor.root / "shutdown").read_text().splitlines() == ["fuzukue-server", "toryo-server"] * 3
+    print("Developer Git, build, verification, isolation and rollback fixtures passed")
+
+    # First installation uses the actual POSIX entry point in a clean fork.
+    # Simulate system probes, Rust, signing and Windows interop in PATH only.
+    import shutil
+    fork = base / "trusted fork"
+    fork.mkdir()
+    git("init", "-q", "-b", "work", cwd=fork)
+    git("remote", "add", "origin", origin, cwd=fork)
+    git("remote", "add", "upstream", upstream, cwd=fork)
+    for file in ["scripts/dev-self-build.py", "scripts/dev-launcher.py", "scripts/install-dev.sh", "scripts/install-dev.ps1",
+                 "crates/fuzukue/src/client/developer.rs"]:
+        (fork / file).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, fork / file)
+    for name in ["Cargo.lock", "crates/fuzukue/Cargo.lock"]:
+        (fork / name).touch()
+    git("add", ".", cwd=fork)
+    head = commit("tracked", "local", fork)
+    original_git = shutil.which("git")
+    def stub(name, body):
+        path = tools / name
+        path.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n" + body)
+        path.chmod(0o700)
+
+    stub("git", f"""
+assert not set(sys.argv[1:]) & set("clone fetch merge push pull stash reset rebase".split())
+os.execv({original_git!r}, sys.argv)
+""")
+    stub("python3", """
+import runpy, types
+if sys.argv[1:3] == ['-I', '-c']:
+    sys.exit(0)
+sys.argv = sys.argv[2:]
+entry = runpy.run_path(sys.argv[0])
+if os.environ['FAKE_OS'] == 'darwin':
+    sys.platform = 'darwin'
+if os.environ["FAKE_OS"] == "linux":
+    os.uname = lambda: types.SimpleNamespace(release="6.12-linux", machine="x86_64")
+if os.environ['FAKE_OS'] == 'windows':
+    import pwd
+    pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_name="fixture-user")
+    os.uname = lambda: types.SimpleNamespace(release='5.15-microsoft-standard-WSL2', machine='x86_64')
+entry['main']()
+""")
+    for name in ["cc", "c++", "pkg-config", "xcrun", "rustc"]:
+        stub(name, "sys.exit(0)")
+    stub("rustc.exe", "print('host: x86_64-pc-windows-msvc')")
+    # No GUI command is real. Check the selected artifact and lock ordering
+    # at the point the installer hands off to the desktop.
+    desktop_tool = r"""
+import base64, fcntl, json, plistlib
+home = Path.home()
+root = home / ".fuzukue-dev"
+launcher = root / "fuzukue-dev"
+tool = Path(sys.argv[0]).name
+if tool == "powershell.exe":
+    if "-EncodedCommand" not in sys.argv:
+        print(r"C:\Users\Test User\AppData\Local")
+        sys.exit()
+    script = base64.b64decode(sys.argv[-1]).decode("utf-16-le")
+    assert "SpecialFolder]::Programs" in script and "CreateShortcut" in script
+    assert "fuzukue Dev.lnk" in script and "Start-Process -FilePath $path" in script
+    assert "[IO.File]::Move" in script and "Refusing to replace" in script
+    arguments = script.splitlines()[0]
+    assert "--distribution Ubuntu-Fixture --user fixture-user" in arguments
+    assert "--exec " + str(launcher) in arguments and "pending" not in arguments
+    path = home / "Start Menu/Programs/fuzukue Dev.lnk"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text() != arguments:
+        sys.exit(2)
+    if "$launch = $false" in script:
+        if not path.exists():
+            path.write_text(arguments)
+        print("headless" if os.getenv("MOCK_HEADLESS") else "desktop")
+        sys.exit()
+    assert "$launch = $true" in script and path.is_file()
+elif tool == "launchctl":
+    assert sys.argv[1] == "print" and sys.argv[2].startswith("gui/")
+    sys.exit(int(bool(os.getenv("MOCK_HEADLESS"))))
+elif tool == "open":
+    path = home / "Applications/fuzukue Dev.app"
+    assert sys.argv[1:] == [str(path)]
+    plist = plistlib.loads((path / "Contents/Info.plist").read_bytes())
+    assert plist["CFBundleName"] == "fuzukue Dev"
+    executable = path / "Contents/MacOS" / plist["CFBundleExecutable"]
+    assert os.access(executable, os.X_OK) and str(launcher) in executable.read_text()
+elif tool == "gio":
+    path = Path(os.environ["XDG_DATA_HOME"]) / "applications/fuzukue-dev.desktop"
+    assert sys.argv[1:] == ["launch", str(path)]
+    assert "Name=fuzukue Dev" in path.read_text() and f'Exec="{launcher}"' in path.read_text()
+else:
+    raise AssertionError(tool)
+assert not os.getenv("MOCK_HEADLESS")
+assert json.loads((root / "versions.json").read_text())["desktop_installed"]
+with (root / "lock").open() as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+with (home / "opened").open("a") as log:
+    print(path, file=log)
+"""
+    for tool in ["gio", "launchctl", "open", "powershell.exe"]:
+        stub(tool, desktop_tool)
+    stub("wslpath", "print(Path.home() / 'Windows Local')")
+    stub("codesign", """
+assert os.environ['FAKE_OS'] == 'darwin'
+with (Path.home() / 'sign').open('a') as log:
+    print(sys.argv[1], file=log)
+""")
+    # All launchers start the same simulated services. On first connection,
+    # send the exact request used by the developer panel and wait for the build.
+    stub("runtime", """
+import socket, time, json, tomllib
+name, sha, *args = sys.argv[1:]
+home = Path.home()
+root = home / '.fuzukue-dev'
+if name == 'fuzukue-client':
+    assert args == ['127.0.0.1:45678']
+    box = Path(os.environ['FUZUKUE_DEV_CONTROL'])
+    desktop = home / 'Windows Local/fuzukue-dev' if os.environ['FAKE_OS'] == 'windows' else root
+    assert box.parent == desktop and Path(os.environ['FUZUKUE_CLIENT_STATE_DIR']) == desktop / 'profile'
+    (box / 'connected').write_text(sha)
+    for _ in range(300):
+        status = json.loads((box / 'status.json').read_text())
+        if status['phase'] == 'running':
+            assert status['source'] == os.environ['EXPECTED_SOURCE']
+            break
+        time.sleep(.05)
+    else:
+        sys.exit(4)
+    if not (home / 'built').exists():
+        (box / 'action').write_text('head')
+        for _ in range(300):
+            if json.loads((box / 'status.json').read_text())['phase'] == 'ready':
+                (home / 'built').write_text(sha)
+                break
+            time.sleep(.05)
+        else:
+            sys.exit(5)
+    sys.exit(0)
+if name == 'toryo-server':
+    sock = socket.socket(socket.AF_UNIX)
+    endpoint = root / 'dev.sock'
+    endpoint.unlink(missing_ok=True)
+    sock.bind(str(endpoint))
+    print(endpoint, flush=True)
+elif name == 'fuzukue-server':
+    assert args == ['serve', '--home', str(root / 'server')]
+    settings = tomllib.loads((root / 'server/config.toml').read_text())
+    assert settings['port'] == 0 and settings['toryo'][0]['connection']['endpoint'] == str(root / 'dev.sock')
+    print('fuzukue-server listening on 127.0.0.1:45678', flush=True)
+else:
+    sys.exit(3)
+for _ in range(1500):
+    if Path(os.environ['FUZUKUE_IDLE_SHUTDOWN_FILE']).exists():
+        break
+    time.sleep(.02)
+""")
+    for name in ["cargo", "cargo.exe"]:
+        stub(name, r"""
+sha = os.environ['FUZUKUE_CLIENT_BUILD_ID']
+assert Path('tracked').read_text() == os.environ['EXPECTED_TREE']
+assert not Path('.git').exists()
+assert '--locked' in sys.argv
+if os.environ['FAKE_OS'] == 'linux':
+    assert os.environ['RUST_FONTCONFIG_DLOPEN'] == '1'
+if os.environ['FAKE_OS'] == 'darwin':
+    assert os.environ['MACOSX_DEPLOYMENT_TARGET'] == '15.0'
+windows = sys.argv[0].endswith('.exe')
+assert windows == (os.environ['FAKE_OS'] == 'windows' and 'fuzukue-client' in sys.argv)
+if windows:
+    assert os.environ['WSLENV'] == 'FUZUKUE_CLIENT_BUILD_ID/w'
+    assert not Path("wsl-generated").exists()
+elif os.environ['FAKE_OS'] == 'windows':
+    Path("wsl-generated").touch()
+with (Path.home() / 'builds').open('a') as log:
+    print(sha, file=log)
+target = Path(sys.argv[sys.argv.index('--target-dir')+1]) / 'release'
+target.mkdir(parents=True)
+for i, arg in enumerate(sys.argv):
+    if arg == '--bin':
+        name = sys.argv[i+1]
+        binary = target / (name + ('.exe' if windows else ''))
+        revision = 'mismatch' if name == os.environ.get('BAD_ID') else sha
+        binary.write_text('#!/bin/sh\nif [ "$1" = --build-id ]; then echo ' + revision +
+                          '; else exec runtime ' + name + ' ' + sha + ' "$@"; fi\n')
+        binary.chmod(0o700)
+""")
+    ps = (fork / "scripts/install-dev.ps1").read_text()
+    for fragment in ["$NoLaunch", "'--no-launch'", "SupportsShouldProcess", "$WhatIfPreference", "'--dry-run'", "'--rollback'",
+                     "'--distribution', $Distro", "'--trusted-checkout', $TrustedCheckout",
+                     "'--windows-wsl2'", "$LASTEXITCODE"]:
+        assert fragment in ps
+
+    for system, maintainer in [("linux", False), ("darwin", False), ("windows", False), ("windows", True)]:
+        if maintainer:
+            git("remote", "remove", "upstream", cwd=fork)
+            git("remote", "set-url", "origin", upstream, cwd=fork)
+        sync = "origin/main" if maintainer else "upstream/main"
+        git("update-ref", "refs/remotes/origin/main", "HEAD^" if maintainer else "HEAD", cwd=fork)
+        git("branch", "--set-upstream-to=origin/main", "work", cwd=fork)
+        if not maintainer:
+            commit("local-only", system, fork)
+        assert git("rev-list", "--count", "origin/main..HEAD", cwd=fork) == "1"
+        config = (fork / ".git/config").read_bytes()
+        home = base / ("home-" + system + ("-maint" if maintainer else ""))
+        home.mkdir()
+        for other in ["fuzukue", "fuzukue-self-update", "labo"]:
+            (home / other).write_text("untouched")
+        env = dict(os.environ, HOME=str(home), FAKE_OS=system, EXPECTED_TREE="local", EXPECTED_SOURCE=sync)
+        for key in ("CI", "SSH_CONNECTION", "SSH_TTY", "MOCK_HEADLESS"):
+            env.pop(key, None)
+        env.update(WSL_DISTRO_NAME="Ubuntu-Fixture", XDG_DATA_HOME=str(home / "XDG Data"),
+                   DISPLAY=":fixture", WAYLAND_DISPLAY="")
+        relative = {"linux": "XDG Data/applications/fuzukue-dev.desktop",
+                    "darwin": "Applications/fuzukue Dev.app",
+                    "windows": "Start Menu/Programs/fuzukue Dev.lnk"}[system]
+        shortcut = home / relative
+        opened = home / "opened"
+        cmd = ["/bin/sh", str(fork / "scripts/install-dev.sh"), "--trusted-checkout", str(fork)]
+        if system == "windows":
+            cmd.append("--windows-wsl2")
+        def setup(*args, success=True):
+            result = sp.run([*cmd, *args], env=env, capture_output=True, text=True)
+            assert (result.returncode == 0) == success, result.stderr + result.stdout
+            return result.stdout
+
+        root = home / ".fuzukue-dev"
+        record = root / "versions.json"
+        launcher = root / "fuzukue-dev"
+        builds = home / "builds"
+        tree = git("rev-parse", "HEAD", cwd=fork)
+        preview = setup("--dry-run")
+        assert tree in preview and f"{sync} → momota1029/fuzukue" in preview
+        assert not root.exists() and not builds.exists() and not (home / "Windows Local").exists()
+        assert not shortcut.exists() and not opened.exists()
+        shortcut.parent.mkdir(parents=True, exist_ok=True)
+        official_link = shortcut.with_name("fuzukue" + shortcut.suffix)
+        official_link.write_text("official")
+        env["BAD_ID"] = "toryo"
+        setup(success=False)
+        assert not shortcut.exists() and not opened.exists()
+        del env["BAD_ID"]
+        builds.unlink()
+        # An unrelated file at the exact Dev location must survive untouched.
+        shortcut.write_text("mine")
+        setup(success=False)
+        assert shortcut.read_text() == "mine" and not opened.exists()
+        shortcut.unlink()
+        (fork / "unsaved").touch()
+        setup("--dry-run", success=False)
+        (fork / "unsaved").unlink()
+        setup()
+        state = json.loads(record.read_text())
+        assert opened.read_text().splitlines() == [str(shortcut)]
+        assert shortcut.exists() and state["desktop_installed"]
+        assert state["platform"] == system and state["checkout"] == str(fork)
+        assert state["next"] == "pending" and state["pending"]["commit"] == tree
+        assert len(state["pending"]["hashes"]) == 4
+        assert os.access(launcher, os.X_OK) and not (root / "server").exists()
+        assert (home / "sign").exists() == (system == "darwin")
+        assert (home / "Windows Local/fuzukue-dev").exists() == (system == "windows")
+        # Reruns repair a missing shortcut without opening the app again.
+        if shortcut.is_dir():
+            shutil.rmtree(shortcut)
+        else:
+            shortcut.unlink()
+        setup()
+        assert shortcut.exists() and opened.read_text().splitlines() == [str(shortcut)]
+        assert builds.read_text().splitlines() == [tree, tree]
+        assert json.loads(record.read_text()) == state
+
+        def launch():
+            proc = sp.run([launcher], env=env, capture_output=True, text=True, timeout=45)
+            assert proc.returncode == 0, proc.stderr + proc.stdout
+            return json.loads(record.read_text())
+
+        state = launch()
+        assert state["current"]["commit"] == tree and not state.get("next")
+        assert (home / "built").read_text() == tree and builds.read_text().splitlines() == [tree] * 4
+        previous_launcher = launcher.read_bytes()
+        next_sha = commit("tracked", "update", fork)
+        env.update(EXPECTED_TREE="update", BAD_ID="toryo")
+        setup(success=False)
+        assert json.loads(record.read_text()) == state and launcher.read_bytes() == previous_launcher
+        del env["BAD_ID"]
+        setup()
+        candidate = json.loads(record.read_text())
+        assert candidate["current"] == state["current"] and candidate["pending"]["commit"] == next_sha
+        setup("--rollback", "--dry-run")
+        assert json.loads(record.read_text()) == candidate
+        setup("--rollback")
+        assert json.loads(record.read_text())["next"] == "current"
+        setup()
+        assert launch()["current"]["commit"] == next_sha
+        setup("--rollback")
+        assert json.loads(record.read_text())["next"] == "previous"
+        assert launch()["current"]["commit"] == tree
+        assert git("rev-parse", "HEAD", cwd=fork) == next_sha and not git("status", "--porcelain", cwd=fork)
+        assert (fork / ".git/config").read_bytes() == config
+        assert all((home / n).read_text() == "untouched" for n in ["fuzukue", "fuzukue-self-update", "labo"])
+        assert opened.read_text().splitlines() == [str(shortcut)]
+        assert official_link.read_text() == "official"
+        assert set(shortcut.parent.iterdir()) == {official_link, shortcut}
+        for headless in (True, False):
+            other_home = base / (home.name + ("-headless" if headless else "-manual"))
+            other_home.mkdir()
+            env.update(HOME=str(other_home), XDG_DATA_HOME=str(other_home / "XDG Data"),
+                       DISPLAY="" if headless else ":fixture", MOCK_HEADLESS="1" if headless else "")
+            instructions = setup(*([] if headless else ["--no-launch"]))
+            assert "Manual launch" in instructions and str(other_home / ".fuzukue-dev/fuzukue-dev") in instructions
+            assert (other_home / relative).exists() and not (other_home / "opened").exists()
+            env.update(DISPLAY=":fixture", MOCK_HEADLESS="")
+            setup()
+            assert not (other_home / "opened").exists()
+        print(f"#143 {system} mocked per-user shortcut, first launch, collision, failure, dry run, headless and rollback passed")
+        commit("tracked", "local", fork)
+        if system == "windows":
+            print(f"#141 {sync} local-ahead WSL and Windows same snapshot and build IDs passed")
+        print(f"#140 {system} offline first install, launcher, #138 build, dry run, rerun, ID failure and rollback passed")
+PY

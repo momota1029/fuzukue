@@ -45,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Cr
 
 ## checkout から初回起動まで
 
-1. どの選択肢でも、起動スクリプトは作業ツリーとインストーラーを確認し、選んだルートで #140 のインストーラーを **1 回だけ** 実行します。macOS / Linux では `sh scripts/install-dev.sh`、Windows では `scripts/install-dev.ps1` を使い、指定があれば `-Distro` を渡します。
+1. どの選択肢でも、起動スクリプトは作業ツリーとインストーラーを確認し、選んだルートで #140 のインストーラーを **1 回だけ** 実行します。macOS / Linux では `sh scripts/install-dev.sh`、Windows では `scripts/install-dev.ps1` を使い、選択したルートの絶対パスを `--trusted-checkout` で渡します。Windows では指定または既定の WSL2 環境でパスを取得し、`-Distro` と `-TrustedCheckout` を渡します。[開発版のビルドと復旧](dev-self-build.md)も参照してください。
 2. インストーラーが開発版をビルドします。#143 の既定動作では、ビルド成功後にインストーラーが現在のユーザー用の **fuzukue Dev** ショートカットを作成し、開発版を初回起動します。初回は自分でショートカットを開く必要はありません。
 3. 起動スクリプトはインストーラーの終了コードをそのまま返します。ショートカットの作成やアプリの起動を重ねて行うことはありません。ビルドが失敗した場合も自動で再試行しません。
 

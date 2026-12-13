@@ -20,6 +20,7 @@ mod test_app;
 mod alerts;
 mod appearance;
 mod client_push;
+mod developer;
 mod attachments;
 mod chat_reply;
 #[path = "../image_render.rs"]
@@ -155,6 +156,7 @@ struct Client {
     _alert_watch: Task<()>,
     _update_watch: Task<()>,
     client_update: client_push::Panel,
+    developer: Option<developer::Panel>,
     _rate_limit_watch: Task<()>,
     rate_limit_reset: Option<Task<()>>,
     rate_limits: Vec<fuzukue_server_protocol::rate_limits::RateLimits>,
@@ -223,6 +225,7 @@ impl Client {
             _alert_watch: alerts::watch(address, window, cx),
             _update_watch: client_push::watch(address, window, cx),
             client_update: Default::default(),
+            developer: developer::Panel::start(cx),
             _rate_limit_watch: rate_limits::watch(address, cx),
             rate_limit_reset: None,
             rate_limits: Vec::new(),
@@ -1563,6 +1566,7 @@ impl Render for Client {
                 }
             }))
             .child(self.title_bar(window, cx))
+            .children(self.developer_bar(cx))
             .child(h_flex().relative().flex_1().min_h_0().w_full()
             .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
             .child(

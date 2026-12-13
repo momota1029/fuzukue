@@ -122,4 +122,4 @@ else
     if [ "$mode" = 2 ]; then git remote add upstream "$base/$canonical.git"; fi
 fi
 [ -f scripts/install-dev.sh ] || die 'scripts/install-dev.sh (#140) がありません。対応する checkout を選択してください。'
-exec sh scripts/install-dev.sh
+exec sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)"

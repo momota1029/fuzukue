@@ -229,6 +229,10 @@ trap 'exit 143' TERM
 mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
 # The configured Toryo test discards /tmp at exit. Keep the synthetic client
 # captures in the shared target so the worker can inspect the printed paths.
+if [[ $restart_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
+    out=$(mktemp -d "$CARGO_TARGET_DIR/restart-shots.XXXXXXXX")
+    echo "Restart captures: $out" >&2
+fi
 if [[ $editor_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
     out=$(mktemp -d "$CARGO_TARGET_DIR/editor-shots.XXXXXXXX")
 elif [[ $stem == fuzukue-client && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target && -z $attachment_address ]]; then
@@ -553,6 +557,7 @@ fi
         if [[ -n $attachment_address ]]; then capture+=(--attachments); fi
         if [[ $restart_fixture == true ]]; then
             mkdir "$run/restart"
+            unset FUZUKUE_DEV_CONTROL
             export FUZUKUE_SHOT_RESTART_RUN="$run/restart" FUZUKUE_SHOT_RESTART_BIN="$client_target/debug"
         fi
         if [[ -z $attachment_address ]]; then export FUZUKUE_SHOT_DOCUMENT_ROOT="$run/document"; fi

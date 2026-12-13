@@ -1,0 +1,142 @@
+# 手元の checkout から fuzukue v2 開発版を使う
+
+本家のメンテナーとフォークの開発者が、同じインストーラーと画面で手元の変更を試せます。通常のアプリからは有効になりません。開発版の起動中だけ、タイトルバーの下に操作と進行状況が表示されます。配布版の署名付き更新と、管理者が `origin/main` を揃えるペア更新は変更しません。開発版で `scripts/self-update.sh` は使いません。
+
+## 初回インストール（#140）
+
+インストールは開発版を起動していない状態で行います。公式版・従来版の事前インストールや管理者権限は不要です。スクリプトは指定した checkout の現在の HEAD だけを使います。自動で clone、fetch、マージ、push は行いません。Cargo の依存取得にはネット接続が必要な場合があります。
+
+### 必要なもの
+
+- 共通で Git、Python 3.11 以上、Rust stable（Cargo と rustc）、C/C++ ビルド環境を用意します。会話や仕事に使う CLI はサーバー側でログインを済ませます。
+- **macOS 15 以降**では Xcode と Command Line Tools を用意します。`xcrun --find clang` と `command -v codesign` が成功することを確認します。開発版はローカルでアドホック署名します。
+- **ネイティブ Linux** では X11 または Wayland のデスクトップと Vulkan ドライバーを用意します。Debian / Ubuntu 系のビルド依存の例は `sudo apt install build-essential git python3 pkg-config libssl-dev libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` です。Rust は別途用意します。
+- **Windows x64 + WSL2** では Windows 側に x64 PowerShell、Rust stable（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools の C++ デスクトップ開発環境、Windows SDK を用意します。WSL2 の Ubuntu 側にも Git、Python 3.11 以上、Rust stable、`build-essential pkg-config libssl-dev` が必要です。WSL のシェルで `cargo --version`（Linux）、`cargo.exe --version`（Windows）、`powershell.exe -NoProfile -Command '$env:LOCALAPPDATA'` を確認します。相互運用と localhost 転送を有効にします。
+
+### 手元のブランチと取得元を確認する（#141）
+
+ビルドスクリプトと実行ファイルは自分の権限で動きます。内容を確認した checkout だけを指定してください。インストーラーのプレビューと画面上部には、既存のリモート設定から選んだ本家の取得元が表示されます。
+
+| checkout | 表示と動作 |
+| --- | --- |
+| 本家の clone（`origin` が `momota1029/fuzukue`） | `origin/main → momota1029/fuzukue`。同じ本家の `upstream` もある場合は `origin` を優先します。 |
+| 自分のフォークが `origin`、本家が `upstream` | `upstream/main → momota1029/fuzukue`。取り込み先は今いる作業ブランチです。 |
+| 自分のフォークが `origin`、`upstream` は未登録 | 「手元の HEAD のみ」。インストールとローカルビルドが可能です。取り込みボタンは無効です。 |
+
+本家の URL は `https://github.com/momota1029/fuzukue.git`、`git@github.com:momota1029/fuzukue.git`、`ssh://git@github.com/momota1029/fuzukue.git` などを使えます。登録済みの `upstream` が別のリポジトリを指す場合、取得 URL が複数ある場合、Git の URL 置換で実際の宛先が変わる場合は停止します。リモートやブランチの追跡設定は変更しません。
+
+Mac、Linux または WSL のシェルで次を実行します。例の `~/fuzukue-fork` は自分の checkout に置き換えます。メンテナーが本家の `~/fuzukue` を使う場合も同じ手順です。
+
+```sh
+cd "$HOME/fuzukue-fork"
+git remote -v
+git status --short --branch
+git branch -vv
+git rev-parse HEAD
+pwd -P
+```
+
+作業ブランチを選び、未コミット・未追跡ファイルや途中の Git 操作がないことを確認します。初回の確認ではパス、ブランチ、SHA、取得元、保存先が意図どおりか確認します。プレビューはビルドもインストール先の作成も行いません。
+
+### macOS / Linux
+
+checkout のルートで実行します。
+
+```sh
+sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)" --dry-run
+sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)"
+```
+
+初回はインストーラーが「fuzukue Dev」を登録して開きます。登録だけで終了するには、2 行目の末尾に `--no-launch` を追加します。
+
+### Windows x64 + WSL2
+
+Windows の x64 PowerShell で実行します。`wsl.exe --list --verbose` の NAME と VERSION（2）を確認し、次の `Ubuntu` を実際の NAME に、`/home/alice/fuzukue-fork` を WSL で確認した `pwd -P` の出力に置き換えます。パスは Linux 形式の絶対パスです。
+
+```powershell
+wsl.exe --list --verbose
+$distro = 'Ubuntu'
+$checkout = '/home/alice/fuzukue-fork'
+$installer = "\\wsl.localhost\$distro" + $checkout.Replace('/', '\') + '\scripts\install-dev.ps1'
+& $installer -Distro $distro -TrustedCheckout $checkout -WhatIf
+& $installer -Distro $distro -TrustedCheckout $checkout
+```
+
+初回はスタートメニューに「fuzukue Dev」を登録して開きます。登録だけで終了するには、最後の行に `-NoLaunch` を追加します。Windows 側でクライアントを、同じディストリビューション内でサーバーと Toryo を動かします。UNC パスのスクリプトを実行できない環境では、内容を確認した同じ `install-dev.ps1` を Windows 側のローカルフォルダーにコピーし、`$installer` にそのパスを指定できます。
+
+### 初回起動と次回からの開き方（#143）
+
+初回のビルドと検証が成功すると、インストーラーが現在のユーザー専用の「fuzukue Dev」を登録します。デスクトップにログイン中なら、登録したランチャーから一度だけ起動します。インストーラーを呼ぶセットアップ用スクリプトで、別途ショートカットを作成したり起動コマンドを追加したりする必要はありません。
+
+| 環境 | 次回からの起動方法 | 登録先 |
+| --- | --- | --- |
+| Windows x64 + WSL2 | スタートメニューで「fuzukue Dev」を検索 | ユーザーの「プログラム」フォルダー内の `fuzukue Dev.lnk` |
+| macOS | Finder でホームの「アプリケーション」から開く | `~/Applications/fuzukue Dev.app` |
+| Linux | アプリケーションメニューから開く | `$XDG_DATA_HOME/applications/fuzukue-dev.desktop`。既定は `~/.local/share/applications/fuzukue-dev.desktop` |
+
+どの入口も `~/.fuzukue-dev/fuzukue-dev` を使います。Windows のリンクはインストール時の WSL ディストリビューションとユーザーを指定します。ビルドを切り替えたり前の版に戻したりしても入口は同じです。通常版の「fuzukue」とは別に登録されます。
+
+- `--dry-run` / `-WhatIf` は登録も起動も行いません。ビルドや検証に失敗した場合も起動しません。
+- 再実行時は同じ入口を再利用し、削除された入口は再作成します。再実行、ロールバック、既存の動作版への追加登録では自動起動しません。
+- 同名の別アプリやリンクがあると上書きせず停止します。登録先と既存のリンク先を確認し、自分で区別できる名前に整理した後で再実行してください。
+- SSH、CI、デスクトップのない環境や自動起動を省いた場合も、ランチャーは登録されます。画面のあるセッションに戻ってメニューから開くか、次の手動起動コマンドを使います。自動起動後にもう一度実行する必要はありません。
+
+```sh
+# macOS / Linux または指定した WSL 内
+"$HOME/.fuzukue-dev/fuzukue-dev"
+```
+
+```powershell
+# Windows の PowerShell。Ubuntu をインストール時の名前に置き換える
+wsl.exe -d Ubuntu --exec /bin/sh -c 'exec ~/.fuzukue-dev/fuzukue-dev'
+```
+
+### メンテナーが既存版と並行して試す手順（#141）
+
+1. 現在の起動方法と作業中のジョブを確認し、既存のショートカット、自動起動、更新設定を残します。Windows の `%LOCALAPPDATA%\fuzukue` と WSL の `~/.local/state/fuzukue` はそのままにします。移行スクリプトは実行しません。
+2. 未 push のコミットがある側を唯一のビルド元にします。例えば WSL の `~/fuzukue` が先行していれば PowerShell で `$checkout = '/home/alice/fuzukue'` を指定します。Windows 側が先行していれば、同じディストリビューションから見える `/mnt/c/Users/alice/fuzukue` などを指定します。WSL の Git からも状態がクリーンで、意図した SHA が見えることを確認してください。二つの checkout の HEAD を揃える必要はありません。
+3. 上のプレビューで本家の `origin/main` とローカルの SHA を照合し、開発版だけをインストールします。すでに #140 の開発版を使っている場合は、その終了後に同じ checkout で再実行し、起動用スクリプトも更新します。初回起動後は「HEAD をビルド」で先行コミットを試せます。取得・push・`upstream` の追加は不要です。WSL のサーバーと Toryo、Windows のクライアントには同じ SHA の追跡ファイルをローカルで展開・コピーし、ビルド ID を照合します。
+4. 開発版の表示と SHA を確認し、新規のテスト用会話で動作を試します。開発版は専用の状態と接続先を使います。会話 DB、鍵、ジョブ、設定をコピーしたり共有したりしません。同じ checkout を両方の環境から同時に編集・統合しないでください。
+5. 既存版に戻るには、開発版の下書きを保存して閉じ、作業の終了を待ってから、元の画面または従来のショートカットを使います。開発版のデータは残ります。下記のロールバックは開発版内だけの切替です。既存のペア更新には引き続き [本家の origin/main に揃える手順](self-update-reenrollment.md) を使い、未 push の SHA を渡さないでください。
+
+### 再実行とロールバック
+
+手動でターミナルから起動したときは、そのターミナルを開いたままにします。初回は検証済みの候補で起動し、接続の確認後に現行版として記録します。その後はアプリ内のボタンが使えます。
+
+インストーラーを再実行する前に、開発版を閉じ、サーバーと Toryo の作業が終わるのを待ちます。同じ HEAD の現行版または候補があればハッシュを照合して再利用します。異なる HEAD の場合は次回起動用の候補を作成し、作業データと現行版を残します。初回ビルドで失敗した場合は原因を解消して再実行してください。
+
+まだ起動していない新版への切替を取り消すか、切替済みなら前の動作版を次回起動するには、次のいずれかを実行し、上記の起動コマンドを使います。初回で戻せる動作版がない場合は停止します。
+
+```sh
+# macOS / Linux の checkout のルート
+sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)" --rollback --dry-run
+sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)" --rollback
+```
+
+```powershell
+# Windows の上記 PowerShell セッション
+& $installer -Distro $distro -TrustedCheckout $checkout -Rollback -WhatIf
+& $installer -Distro $distro -TrustedCheckout $checkout -Rollback
+```
+
+## 開発版の操作（#138）
+
+1. 上部のパス、作業ブランチ、HEAD、本家を確認します。ビルド中は同じ checkout で別の Git 操作をしないでください。
+2. **HEAD をビルド**は取得や統合をせず、コミット済みの内容を使います。**origin/main を取り込んでビルド**または **upstream/main を取り込んでビルド**は、表示中の取得元を再確認して本家の main を取得し、表示した作業ブランチ自体を早送り、分岐していればマージします。自分のコミットも残ります。取得結果は `FETCH_HEAD` から読み取り、`refs/remotes/*` は更新しません。push、rebase、reset、stash は行いません。マージコミットには Git の名前とメール設定が必要です。
+3. 確定した SHA の追跡ファイルだけを専用の一時領域に取り出し、サーバー、Toryo、クライアントを作成します。ビルド ID を照合し、SHA-256 を記録します。進行状況は画面上部、Cargo の詳細はターミナルに表示されます。
+4. **新版で再起動**の SHA を確認して押します。下書きや文書を保存し、開発版のウィンドウを通常の方法で閉じます。サーバーと Toryo が処理を終えるのを待ち、再検証して起動します。接続したクライアントの SHA が一致してから現行版を更新します。**前の版に戻す**も同じ手順です。作業中のプロセスを強制終了しません。
+
+## 保存先と復旧
+
+開発版は Mac、Linux または WSL の `~/.fuzukue-dev` を使います。`versions.json` の current は動作確認済み、previous は一つ前、pending は切替候補です。実行ファイルは ID 別、会話は `server`、Toryo は `toryo`、ログは `run-*/` に保存します。接続は専用の Unix ソケットと 127.0.0.1 の自動割当ポートです。クライアント設定は Mac と Linux で同じルートの `profile`、Windows で `%LOCALAPPDATA%\fuzukue-dev\profile` に入ります。配布版の履歴や作業先は移行されません。
+
+- **未コミット・未追跡・操作中**の場合は `git status` を確認し、自分で整理します。detached HEAD は作業ブランチに戻します。画面表示後にブランチや HEAD が変わった場合は新しい表示を確認して再実行します。
+- **リモートエラー**の場合は `git remote -v` を確認します。表示された取得元と上の表を照合してください。HTTPS または GitHub の SSH URL を一つずつ登録します。URL の書き換えや複数の取得先は使えません。
+- **競合**が起きたらビルドは始まりません。表示と `git status` で対象を確認し、解消後に `git add <ファイル>`、`git commit`、**HEAD をビルド**の順に進めます。取り込みを中止するには対象の checkout で `git merge --abort` を実行します。
+- **ビルド失敗**時は現行版を使い続けられます。成功した Git の統合は残ります。依存関係やエラーを直し、必要な変更をコミットして再実行します。
+- **起動・切替失敗**時は `run-*/server.log` と `toryo.log`、ターミナルを確認します。接続できないウィンドウが残った場合は手動で閉じます。切替先の接続確認に失敗すると現行版に戻ります。手動復旧は開発版の終了を待ち、Mac、Linux または WSL 内で `~/.fuzukue-dev/fuzukue-dev` に `--start current` または `--start previous` を追加します。切替は実行ファイルだけが対象です。データ形式を変える変更を試す前には終了後に開発用データをバックアップしてください。
+- **別の checkout** を使うには開発版の完全終了後に上記の開発用ルートを別名で退避し、改めて初回の手順を実行します。
+
+## オフライン検証
+
+`bash scripts/test-dev-self-build.sh` は一時リポジトリと模擬プロセスで検証します。対話式セットアップからインストーラーに渡すパスも検証します（PowerShell のテストには pwsh が必要です）。#141 では本家とフォークの両方で、未 push の HEAD、取得元の再確認、追跡設定の維持、Windows と WSL の同一 SHA を確かめます。#143 では一時ホームと模擬デスクトップで、登録先・初回起動の回数・同名ファイルの保護・自動起動を省く条件を確認します。Linux の `bash scripts/shot.sh --fuzukue-client-restart` は架空のビルド中・切替可能・競合画面を撮影します。実機では Windows と WSL 間のパス変換・接続、Mac と Linux の起動、各 OS での実ビルドと作業完了待ち、復旧を別途確認します。

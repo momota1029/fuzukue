@@ -341,6 +341,30 @@ async fn wait_file(path: &Path, expected: &str) -> Result<()> {
 
 impl Runner {
     pub(super) async fn verify_restart(&self, scratch: PathBuf, cx: &mut AsyncApp) -> Result<()> {
+        // A display-only panel has no control directory, so these captures
+        // cannot issue requests to a developer supervisor.
+        let original = self.update(cx, |client, _, _| client.locale)?;
+        for (locale, suffix) in [(original, ""), (fuzukue_i18n::Locale::JAPANESE, "-ja")] {
+            for (name, phase, detail, source) in [
+                ("services", "services", "10a02aab1203", Some("upstream/main")),
+                ("ready", "ready", "10a02aab1203", Some("upstream/main")),
+                ("conflict", "conflict", "src/theme.rs · README.md", Some("upstream/main")),
+                ("maintainer", "running", "10a02aab1203", Some("origin/main")),
+                ("local", "running", "10a02aab1203", None),
+            ] {
+                self.update(cx, |client, _, cx| {
+                    client.locale = locale;
+                    client.developer = Some(crate::developer::Panel::fixture(phase, detail, source));
+                    cx.notify();
+                })?;
+                self.capture(cx, &format!("restart-developer-{name}{suffix}.png"))?;
+            }
+        }
+        self.update(cx, |client, _, cx| {
+            client.locale = original;
+            client.developer = None;
+            cx.notify();
+        })?;
         let binaries =
             PathBuf::from(std::env::var_os(BINARIES).context("Missing server binaries")?);
         self.verify_history_restart(&binaries, &scratch.join("history"), cx)

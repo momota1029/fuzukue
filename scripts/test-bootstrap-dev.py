@@ -70,21 +70,31 @@ class Shell(unittest.TestCase):
         for name in ("git", "sh", "mkdir"):
             (self.bin / name).symlink_to(shutil.which(name))
         self.fake("gh", "#!" + sys.executable + "\n" + FAKE_GH)
-        self.fake("wsl.exe", "#!/bin/sh\necho '* Ubuntu Running 2'\necho '  Test Running 2'\n")
+        self.fake("wsl.exe", """#!/bin/sh
+if [ "$3" = --cd ]; then
+    [ "$5" = --exec ] && [ "$6" = /bin/pwd ] && [ "$7" = -P ] || exit 1
+    echo "$4"
+    exit
+fi
+echo '* Ubuntu Running 2'
+echo '  Test Running 2'
+""")
         self.seed.mkdir()
         self.git(self.seed, "init", "-q")
         scripts = self.seed / "scripts"
         scripts.mkdir()
         # Append so a second handoff cannot hide the first. Model #143 only in the log.
         (scripts / "install-dev.sh").write_text("""\
-echo "installer|$PWD|$#" >> "$MARK"
+[ "$#" = 2 ] && [ "$1" = --trusted-checkout ] && [ "$2" = "$(pwd -P)" ] || exit 98
+echo "installer|$PWD" >> "$MARK"
 [ "$CODE" = 0 ] || exit "$CODE"
 echo mock-shortcut >> "$MARK"
 echo mock-launch >> "$MARK"
 """)
         (scripts / "install-dev.ps1").write_text("""\
-param([string]$Distro)
-"installer|$PWD|$($args.Count)|$Distro" | Add-Content $env:MARK
+param([string]$Distro, [string]$TrustedCheckout)
+if ($TrustedCheckout -ne $PWD.Path -or $args.Count) { exit 98 }
+"installer|$PWD|$Distro" | Add-Content $env:MARK
 if ([int]$env:CODE -ne 0) { exit ([int]$env:CODE) }
 'mock-shortcut' | Add-Content $env:MARK
 'mock-launch' | Add-Content $env:MARK
@@ -132,7 +142,7 @@ if ([int]$env:CODE -ne 0) { exit ([int]$env:CODE) }
         output = result.stdout.decode(errors="replace")
         if success:
             self.assertEqual(result.returncode, code, output)
-            expected = [f"installer|{self.dest}|0" + (f"|{distro}" if self.windows else "")]
+            expected = [f"installer|{self.dest}" + (f"|{distro or 'Ubuntu'}" if self.windows else "")]
             if code == 0:
                 expected.extend(["mock-shortcut", "mock-launch"])
             self.assertEqual(self.mark.read_text().splitlines(), expected, output)

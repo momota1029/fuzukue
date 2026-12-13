@@ -1,0 +1,519 @@
+"""Foreground supervisor for a trusted checkout. Run on macOS, Linux or inside WSL2."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import uuid
+
+CANONICAL = "momota1029/fuzukue"
+SERVICES = ("toryo", "toryo-server", "fuzukue-server")
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def save(path, data):
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf8")
+    temp.replace(path)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def output(*args, **kw):
+    return sp.check_output(args, text=True, **kw).rstrip("\n")
+
+
+def github(url):
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
+    return match and match[1]
+
+
+class Developer:
+    def __init__(self, checkout, root, desktop, *, dry_run=False):
+        require(checkout.is_absolute() and checkout.resolve(strict=True) == checkout,
+                "Specify the absolute physical path of the trusted checkout")
+        self.repo, self.root, self.desktop = checkout, root, desktop
+        self.windows = desktop != root
+        self.platform = "windows" if self.windows else sys.platform
+        self.client = "fuzukue-client" + (".exe" if self.windows else "")
+        self.names = (*SERVICES, self.client)
+        for path in {root, desktop}:
+            require(path.resolve() == path and not path.is_relative_to(checkout)
+                    and not checkout.is_relative_to(path), "Unsafe developer directory")
+            if not dry_run:
+                path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not dry_run:
+            self.lock = (root / "lock").open("a")
+            try:
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("Close the developer edition and wait for active jobs to finish")
+        self.record = root / "versions.json"
+        self.state = json.loads(self.record.read_text()) if self.record.exists() else {}
+        require(self.state.get("checkout", str(checkout)) == str(checkout), "Different trusted checkout")
+        self.state["checkout"] = str(checkout)
+        require(self.state.get("platform", self.platform) == self.platform, "Different developer platform")
+        self.state["platform"] = self.platform
+        if self.windows:
+            require(self.state.get("desktop", str(desktop)) == str(desktop), "Different Windows profile")
+            self.state["desktop"] = str(desktop)
+        if not dry_run:
+            self.box = Path(tempfile.mkdtemp(dir=desktop, prefix="control-"))
+        self.branch = "?"
+        self.head = ""
+        self.remote = None
+        self.queued = None
+
+    def git(self, *args):
+        return output("git", "-C", self.repo, *args)
+
+    @property
+    def source(self):
+        return f"{self.remote}/main" if self.remote else None
+
+    def sync_remote(self):
+        # Validate both the stored URL and the URL Git would actually use.
+        # Never infer a source from the current branch's tracking settings.
+        names = self.git("remote").splitlines()
+        require("origin" in names, "Missing origin / origin が未登録です")
+
+        def project(name):
+            urls = self.git("config", "-z", "--get-all", f"remote.{name}.url").split("\0")
+            raw = urls[0]
+            repo = github(raw)
+            require(len(urls) == 2 and repo and self.git("remote", "get-url", "--all", name) == raw,
+                    f"Unexpected {name} / リモート設定を確認してください")
+            return repo.lower()
+
+        origin = project("origin")
+        if "upstream" in names:
+            require(project("upstream") == CANONICAL,
+                    "Unexpected upstream / 本家の URL を確認してください")
+        if origin == CANONICAL:
+            return "origin"
+        return "upstream" if "upstream" in names else None
+
+    def status(self, phase, detail=""):
+        print(phase, detail, flush=True)
+        save(self.box / "status.json", dict(
+            checkout=str(self.repo), branch=self.branch, head=self.head, source=self.source, phase=phase,
+            detail=detail[:500],
+            ready=(self.state.get("pending") or {}).get("commit", "")[:10],
+            previous=(self.state.get("previous") or {}).get("commit", "")[:10]))
+
+    def inspect(self):
+        self.remote = None
+        require(self.repo.resolve(strict=True) == self.repo and
+                self.git("rev-parse", "--show-toplevel") == str(self.repo), "Not a checkout root")
+        self.branch = self.git("rev-parse", "--abbrev-ref", "HEAD")
+        self.head = self.git("rev-parse", "HEAD")
+        self.remote = self.sync_remote()
+        require(self.branch != "HEAD" and self.git("symbolic-ref", "HEAD") == "refs/heads/" + self.branch,
+                "Detached HEAD / ブランチに切り替えてください")
+        for flag in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+                     "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer", "index.lock"):
+            path = self.repo / self.git("rev-parse", "--git-path", flag)
+            require(not path.exists(), f"Git operation in progress / 操作中: {flag}")
+        require(not self.git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"),
+                "Dirty checkout / 変更や未追跡ファイルを整理してください")
+        return self.branch, self.head, self.source
+
+    def integrate(self, expected):
+        require(self.remote, "No canonical sync source / 本家の取得元が未設定です")
+        self.status("fetch")
+        # Only FETCH_HEAD is needed. Leave remote-tracking refs and branch
+        # configuration alone, even when a custom fetch refspec is configured.
+        self.git("fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "--no-prune",
+                 self.remote, "refs/heads/main")
+        tip = self.git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+        require(self.inspect() == expected, "Branch, HEAD or source changed")
+        self.status("merge", tip)
+        try:
+            self.git("-c", "merge.autoStash=false", "-c", "rerere.enabled=false",
+                     "merge", "--ff", "--no-edit", "--no-autostash", "--no-squash", "--commit", tip)
+        except sp.CalledProcessError:
+            paths = self.git("-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U")
+            if paths:
+                self.status("conflict", paths.replace("\n", " · "))
+                return False
+            raise
+        branch, head, source = self.inspect()
+        require(branch == expected[0] and source == expected[2], "Branch or source changed")
+        for parent in (expected[1], tip):
+            self.git("merge-base", "--is-ancestor", parent, head)
+        return True
+
+    def compile(self, src, dest, sha):
+        env = dict(os.environ, FUZUKUE_CLIENT_BUILD_ID=sha)
+        if self.platform == "linux":
+            env["RUST_FONTCONFIG_DLOPEN"] = "1"
+        if self.platform == "darwin":
+            env.setdefault("MACOSX_DEPLOYMENT_TARGET", "15.0")
+        # Transfer the pristine tracked tree locally before either Cargo build
+        # can generate files. Windows never needs a second Git checkout.
+        if self.windows:
+            native = self.box / dest.name
+            shutil.copytree(src, native, symlinks=True)
+        self.status("services", sha)
+        sp.check_call(["cargo", "build", "--locked", "--release", "--target-dir", "dev-target",
+                       "-p", "fuzukue-server", "-p", "toryo-core", "--bin", "fuzukue-server",
+                       "--bin", "toryo-server", "--bin", "toryo"], cwd=src, env=env)
+        for name in SERVICES:
+            shutil.copy2(src / "dev-target/release" / name, dest / name)
+        shutil.rmtree(src / "dev-target")
+        self.status("client", sha)
+        if self.windows:
+            src = native
+            env["WSLENV"] = "FUZUKUE_CLIENT_BUILD_ID/w"
+        sp.check_call(["cargo.exe" if self.windows else "cargo", "build", "--locked", "--release",
+                       "--manifest-path", "crates/fuzukue/Cargo.toml", "--features", "fuzukue-client",
+                       "--bin", "fuzukue-client", "--target-dir", "dev-target"], cwd=src, env=env)
+        shutil.copy2(src / "dev-target/release" / self.client, dest / self.client)
+        (dest / self.client).chmod(0o700)
+        if self.windows:
+            shutil.rmtree(src)
+        elif self.platform == "darwin":
+            for name in self.names:
+                sp.check_call(["codesign", "--force", "--sign", "-", dest / name])
+                sp.check_call(["codesign", "--verify", dest / name])
+
+    def build(self, merge=False, *, selected=None):
+        shown = self.branch, self.head, self.source
+        expected = self.inspect()
+        if merge:
+            require(shown == expected and (selected is None or selected == self.source),
+                    "Branch, HEAD or source changed / ブランチ、HEAD、取得元を確認して再実行してください")
+            if not self.integrate(expected):
+                return
+        sha = self.head
+        dest = self.root / uuid.uuid4().hex
+        dest.mkdir()
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            src = Path(tmp) / "source"
+            # Export the selected tree through a private index, without touching
+            # the working index, fetching refs or copying ignored local inputs.
+            src.mkdir()
+            env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+            output("git", "-C", self.repo, "read-tree", sha, env=env)
+            output("git", "-C", self.repo, "checkout-index", "--all",
+                   "--prefix=" + str(src) + "/", env=env)
+            self.compile(src, dest, sha)
+        version = dict(id=dest.name, commit=sha, hashes={n: digest(dest / n) for n in self.names})
+        self.verify(version)
+        for name in self.names:
+            executable = dest / name
+            if self.windows and name == self.client:
+                executable = self.windows_copy(version, executable)
+            require(output(executable, "--build-id", timeout=30, cwd=executable.parent).strip() == sha,
+                    f"Build ID mismatch: {name}")
+        require(self.inspect() == (expected[0], sha, expected[2]), "Checkout changed during the build")
+        self.publish(pending=version)
+        self.status("ready", sha)
+
+    def windows_copy(self, version, source):
+        native = self.box / (version["id"] + ".exe")
+        if not native.exists():
+            shutil.copy2(source, native)
+        require(digest(native) == version["hashes"][self.client], "Windows copy mismatch")
+        return native
+
+    def verify(self, version):
+        require(version and re.fullmatch("[0-9a-f]{32}", version["id"]), "No such developer build")
+        folder = self.root / version["id"]
+        for name in self.names:
+            path = folder / name
+            require(path.resolve() == path and path.stat().st_size and os.access(path, os.X_OK)
+                    and digest(path) == version["hashes"][name], f"Verification failed: {name}")
+        return folder
+
+    def publish(self, **changes):
+        state = {**self.state, **changes}
+        save(self.record, state)
+        self.state = state
+
+    def promote(self, version):
+        if version != self.state.get("current"):
+            self.publish(current=version, previous=self.state.get("current"), pending=None, next=None)
+        elif self.state.get("next"):
+            self.publish(next=None)
+
+    def request(self, action):
+        if self.queued:
+            return
+        try:
+            if action == "head":
+                self.build()
+            elif action in ("sync", "sync:upstream/main", "sync:origin/main"):
+                # Older clients always label their sync action upstream/main.
+                self.build(True, selected=action.partition(":")[2] or "upstream/main")
+            elif action in ("pending", "previous"):
+                candidate = self.state.get(action)
+                self.verify(candidate)
+                self.queued = candidate
+                self.status("close", candidate["commit"])
+        except Exception as error:
+            self.status("error", str(error))
+
+    def session(self, version):
+        folder = self.verify(version)
+        run = Path(tempfile.mkdtemp(dir=self.root, prefix="run-"))
+        box = self.box
+        for name in ("connected", "action", "status.json"):
+            (box / name).unlink(missing_ok=True)
+        self.queued = None
+        home = self.root / "server"
+        home.mkdir(exist_ok=True)
+        key = run / "owner"
+        env = dict(os.environ, XDG_STATE_HOME=str(self.root / "state"))
+        workers = []
+
+        def spawn(name, args, log):
+            stop = run / (name + ".idle")
+            with log.open("w") as stream:
+                proc = sp.Popen([folder / name, *args], stdout=stream, stderr=stream,
+                                cwd=folder, env=dict(env, FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
+            workers.append((proc, stop))
+            return proc
+
+        def wait(probe):
+            for _ in range(600):
+                require(all(p.poll() is None for p, _ in workers), f"Startup failed: {run}")
+                value = probe()
+                if value:
+                    return value
+                time.sleep(.1)
+            raise RuntimeError(f"Startup timed out: {run}")
+
+        client = None
+        try:
+            log = run / "toryo.log"
+            spawn("toryo-server", [self.root / "toryo", "developer", "--agent-owner",
+                                   "--owner-key-file", key], log)
+            socket = wait(lambda: next((s for s in log.read_text().splitlines()
+                                        if s.startswith("/") and Path(s).is_socket()), None))
+            (home / "config.toml").write_text(
+                'port = 0\n[models]\nfront = "gpt-5"\n[[toryo]]\nhost = "developer"\n'
+                'project_model = "gpt-5"\nwritable = true\n'
+                f'owner_key_file = {json.dumps(str(key))}\n[toryo.connection]\n'
+                f'kind = "this_pc"\nendpoint = {json.dumps(socket)}\n')
+            server_log = run / "server.log"
+            spawn("fuzukue-server", ["serve", "--home", home], server_log)
+            address = wait(lambda: re.search(r"listening on (127\.0\.0\.1:\d+)\s", server_log.read_text()))[1]
+            exe = folder / self.client
+            env.update(FUZUKUE_DEV_CONTROL=str(box), FUZUKUE_CLIENT_STATE_DIR=str(self.desktop / "profile"))
+            if self.windows:
+                exe = self.windows_copy(version, exe)
+                env.update(WSLENV="FUZUKUE_DEV_CONTROL/pw:FUZUKUE_CLIENT_STATE_DIR/pw")
+            self.status("starting", version["commit"])
+            client = sp.Popen([exe, address], env=env, cwd=exe.parent)
+
+            def connected():
+                require(client.poll() is None, "Client exited before connecting")
+                marker = box / "connected"
+                return marker.exists() and marker.read_text() == version["commit"]
+            wait(connected)
+            self.promote(version)
+            try:
+                self.inspect()
+                self.status("running", version["commit"])
+            except Exception as error:
+                self.status("error", str(error))
+            action = box / "action"
+            while client.poll() is None:
+                if action.exists() and action.stat().st_size and not self.queued:
+                    command = action.read_text()
+                    action.unlink()
+                    self.request(command)
+                time.sleep(.25)
+            return self.queued if client.returncode == 0 else None
+        finally:
+            if client and client.poll() is None:
+                print("Close the developer window to continue / 開発版を閉じてください", flush=True)
+                client.wait()
+            for worker, stop in reversed(workers):
+                stop.touch()
+                worker.wait()
+            key.unlink(missing_ok=True)
+
+    def run(self, choice):
+        if not choice and not self.state.get("current") and not self.state.get("pending"):
+            self.build()
+        choice = choice or self.state.get("next")
+        version = self.state.get(choice) if choice else self.state.get("current") or self.state.get("pending")
+        require(version, "No such developer build")
+        while version:
+            try:
+                version = self.session(version)
+            except Exception as error:
+                current = self.state.get("current")
+                if not current or current == version:
+                    raise
+                print("Restoring previous build:", error, file=sys.stderr)
+                version = current
+
+    def install(self, rollback, dry_run, no_launch=False):
+        launcher = self.root / "fuzukue-dev"
+        if rollback:
+            # Undo an untried replacement first. Never overwrite a good version
+            # until its replacement has acknowledged the connection.
+            choice = "current" if self.state.get("next") in ("pending", "current") else "previous"
+            version = self.state.get(choice)
+            require(version and launcher.is_file(), "No working developer build to roll back to")
+            self.verify(version)
+            print(f"Rollback on next start: {version['commit']} ({choice})")
+            if not dry_run:
+                self.publish(next=choice)
+            return
+
+        branch, sha, source = self.inspect()
+        require(self.repo == Path(__file__).resolve().parents[1],
+                "Run install-dev from the explicitly trusted checkout")
+        for name in ("Cargo.lock", "crates/fuzukue/Cargo.lock", "scripts/dev-self-build.py",
+                     "scripts/dev-launcher.py", "crates/fuzukue/src/client/developer.rs"):
+            self.git("cat-file", "-e", f"{sha}:{name}")
+        prerequisites(self.platform)
+        print(f"Sync source: {source} → {CANONICAL}" if source else "Local HEAD only / 取得元なし")
+        print(f"{self.platform}  {self.repo} [{branch}] {sha}\n"
+              f"Developer state: {self.root}\nDesktop: {self.desktop}\nLauncher: {launcher}")
+        choice = next((key for key in ("current", "pending")
+                       if (self.state.get(key) or {}).get("commit") == sha), None)
+        if choice:
+            try:
+                self.verify(self.state[choice])
+            except (OSError, RuntimeError) as error:
+                print(f"Rebuilding damaged {choice} copy: {error}", file=sys.stderr)
+                choice = None
+        print(f"Reuse verified {choice}" if choice else "Build client, server and Toryo from local HEAD")
+        first_launch = not (no_launch or self.state.get("desktop_installed") or self.state.get("current"))
+        if dry_run:
+            print("Would register per-user fuzukue Dev" +
+                  (" and open it once in a desktop session" if first_launch else ""))
+            return
+
+        if not choice:
+            self.build()
+            choice = "pending"
+        # Keep the entry point usable even when the fork changes branches.
+        # Use the committed supervisor, never a future working-tree script.
+        helper = self.root / f"supervisor-{sha}.py"
+        code = sp.check_output(["git", "-C", self.repo, "show", f"{sha}:scripts/dev-self-build.py"])
+        # GUI launchers do not normally source the user's shell profile.
+        python = shlex.quote(str(Path(shutil.which("python3")).absolute()))
+        bins = dict.fromkeys(str(Path(shutil.which(tool)).absolute().parent)
+                             for tool in ("cargo", "git", "python3"))
+        wrapper = ("#!/bin/sh\nset -eu\n"
+                   f'export PATH={shlex.quote(":".join(bins))}:"$PATH"\n'
+                   f"exec {python} -I {shlex.quote(str(helper))} "
+                   f'--trusted-checkout {shlex.quote(str(self.repo))} "$@"\n')
+        for path, data, mode in ((helper, code, 0o600), (launcher, wrapper.encode(), 0o700)):
+            with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as tmp:
+                tmp.write(data)
+                os.fchmod(tmp.fileno(), mode)
+            Path(tmp.name).replace(path)
+        desktop = runpy.run_path(str(Path(__file__).with_name("dev-launcher.py")))
+        command = desktop["register"](self.platform, launcher, first_launch)
+        self.publish(next=choice if choice == "pending" else None, desktop_installed=True)
+        if not command:
+            print("Automatic launch skipped. Open fuzukue Dev from the desktop menu or run manually.")
+        location = " (WSL)" if self.windows else ""
+        print(f"Manual launch{location}: {shlex.quote(str(launcher))}")
+        if command:
+            return lambda: desktop["start"](command, launcher)
+
+
+def prerequisites(platform):
+    commands = ["git", "cargo", "rustc", "cc", "c++"]
+    guidance = "Install Rust stable and the C/C++ build tools."
+    if platform == "darwin":
+        commands += ["codesign", "xcrun"]
+        guidance += " Install Xcode and Command Line Tools."
+    else:
+        commands += ["pkg-config"]
+        guidance += " Install build-essential, pkg-config and libssl-dev."
+    if platform == "windows":
+        commands += ["cargo.exe", "rustc.exe"]
+        guidance += " Enable WSL interoperability and install Windows Rust MSVC and C++ Build Tools."
+    missing = [name for name in commands if not shutil.which(name)]
+    require(not missing, f"Missing: {', '.join(missing)}. {guidance}")
+    if platform == "linux":
+        libs = ["fontconfig", "xcb", "xkbcommon", "xkbcommon-x11"]
+        require(sp.run(["pkg-config", "--exists", *libs]).returncode == 0,
+                "Install libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev")
+    elif platform == "windows":
+        require("host: x86_64-pc-windows-msvc" in output("rustc.exe", "-vV"),
+                "Select Rust stable x86_64-pc-windows-msvc on Windows")
+    elif platform == "darwin":
+        require(sp.run(["xcrun", "--find", "clang"], stdout=sp.DEVNULL).returncode == 0,
+                "Select Xcode and install Command Line Tools")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--trusted-checkout", required=True, type=Path)
+    parser.add_argument("--start", choices=["current", "previous", "pending"])
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--windows-wsl2", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-launch", action="store_true", help="Register the shortcut without opening the app")
+    parser.add_argument("--rollback", action="store_true")
+    args = parser.parse_args()
+    if (args.install and args.start) or (not args.install and (args.dry_run or args.rollback or args.no_launch)):
+        parser.error("Use --dry-run, --no-launch or --rollback with install-dev, and --start with the launcher")
+    os.umask(0o077)
+    for name in list(os.environ):
+        if name.startswith(("GIT_", "FUZUKUE_", "LABO_", "TORYO_")):
+            del os.environ[name]
+    os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
+                      GIT_NO_LAZY_FETCH="1")
+    require(shutil.which("git"), "Install Git and add it to PATH")
+    root = Path.home() / ".fuzukue-dev"
+    desktop = root
+    require(sys.platform in ("darwin", "linux"), "Use macOS, Linux or WSL2")
+    kernel = os.uname().release.lower()
+    wsl = sys.platform == "linux" and "microsoft" in kernel and bool(os.getenv("WSL_DISTRO_NAME") or shutil.which("wslpath"))
+    if args.windows_wsl2 or wsl:
+        require(wsl and "wsl2" in kernel and os.uname().machine == "x86_64",
+                "Use Windows x64 with WSL2. Check wsl.exe --list --verbose")
+        require(shutil.which("powershell.exe") and shutil.which("wslpath"),
+                "Enable WSL interoperability and Windows PATH integration")
+        local = output("powershell.exe", "-NoProfile", "-Command",
+                       "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $env:LOCALAPPDATA").strip()
+        require(re.match(r"^[A-Za-z]:\\", local), "Expected a local Windows profile")
+        desktop = Path(output("wslpath", "-u", local)) / "fuzukue-dev"
+    dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
+    after_install = None
+    try:
+        if args.install:
+            after_install = dev.install(args.rollback, args.dry_run, args.no_launch)
+        else:
+            dev.run(args.start)
+    finally:
+        if not args.dry_run:
+            shutil.rmtree(dev.box)
+            dev.lock.close()
+    # The new supervisor takes this same lock. Never start it on an error path.
+    if after_install:
+        after_install()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, sp.SubprocessError) as error:
+        sys.exit(f"Developer mode stopped / 開発版を停止しました: {error}")
