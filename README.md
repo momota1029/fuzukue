@@ -17,13 +17,13 @@ The project is early. The maintainer uses it for daily work, and setup and workf
 
 ## Install on Mac
 
-Paste this into Terminal on macOS 15 or later once a release with the Mac packages is published.
+On macOS 15 or later, sign in to Codex CLI or Claude Code. Once the v2 package for your Apple Silicon or Intel Mac is published, run this in Terminal.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh -s -- --v2
 ```
 
-The installer selects Apple Silicon or Intel, adds fuzukue to Applications in your home folder, and starts the local server. It requires Git, GitHub CLI, and either Claude Code or Codex, and guides you through installing any that are missing. When Apple’s Command Line Tools finish installing, run the same command again. The installer initializes the default project with Git. You can sign in to GitHub later, when you need its online features. [Mac installation guide (Japanese)](docs/install-mac.md)
+This installs the prebuilt app and local server together. [Mac installation, manual updates and legacy setup (Japanese)](docs/install-mac.md)
 
 ## Features
 

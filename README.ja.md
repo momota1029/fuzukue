@@ -17,13 +17,13 @@ fuzukue は、AI エージェントと一緒に数学のノートや原稿を書
 
 ## Mac にインストールする
 
-Mac 用のリリースが公開されたら、macOS 15 以降の「ターミナル」に次の一行を貼り付けます。
+macOS 15 以降で、ログイン済みの Codex CLI または Claude Code を用意します。Apple Silicon・Intel 用の v2 配布物が公開されたら「ターミナル」で実行します。
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh -s -- --v2
 ```
 
-Apple Silicon と Intel を自動判定し、ホームの「アプリケーション」に fuzukue を追加してサーバーを起動します。Git、GitHub CLI、Claude Code または Codex が必要で、足りないものはターミナルに案内が出ます。Apple のコマンドラインツールを入れた場合は、完了後に同じ一行をもう一度実行します。最初の作業フォルダーには Git の履歴を用意します。GitHub へのログインは、GitHub を使うときまであと回しにできます。[Mac のインストールガイド](docs/install-mac.md)
+アプリとローカルサーバーを一緒に導入します。ビルドは不要です。[Mac の導入・更新と従来版の手順](docs/install-mac.md)
 
 ## 主な機能
 

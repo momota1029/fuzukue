@@ -104,3 +104,33 @@ cmp "$stage/target/release/secretaire" "$contents/MacOS/secretaire"
 archive="fuzukue-app-$tag-$platform.tar.gz"
 tar -czf "$stage/$archive" -C "$stage" fuzukue.app
 mv -f -- "$stage/$archive" "$out/$archive"
+
+# A separate bundle keeps older installers and their paired updater on v1.
+cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" \
+    -p fuzukue-server -p fuzukue-git-watch -p toryo-core \
+    --bin fuzukue-server --bin fuzukue-git-watch --bin toryo --bin toryo-server
+FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" FUZUKUE_MANUSCRIPT_FONT_DIR="$stage/pdf-fonts" \
+    cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" \
+    --target-dir "$stage/target" --features fuzukue-client --bin fuzukue-client
+rm -rf "$contents/_CodeSignature" "$contents/MacOS"
+mkdir "$contents/MacOS"
+cp "$root/scripts/release/macos/start-v2.sh" "$resources/"
+plutil -replace CFBundleIdentifier -string com.fuzukue.v2 "$info"
+plutil -replace CFBundleName -string fuzukue-v2 "$info"
+plutil -replace CFBundleDisplayName -string 'fuzukue v2' "$info"
+plutil -replace CFBundleExecutable -string fuzukue-client "$info"
+for binary in fuzukue-client fuzukue-server fuzukue-git-watch toryo toryo-server; do
+    exe="$contents/MacOS/$binary"
+    cp "$stage/target/release/$binary" "$exe"
+    [[ $(lipo -archs "$exe") == "$(uname -m)" ]]
+    codesign --force --sign - "$exe"
+    codesign --verify --strict "$exe"
+    if [[ $binary != fuzukue-git-watch ]]; then
+        [[ $("$exe" --build-id) == "$commit" ]]
+    fi
+done
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+archive="fuzukue-v2-$tag-$platform.tar.gz"
+tar -czf "$stage/$archive" -C "$stage" fuzukue.app
+mv -f -- "$stage/$archive" "$out/$archive"

@@ -1,6 +1,28 @@
 # Mac で fuzukue を使う
 
-Apple Silicon と Intel の Mac に対応します。macOS 15（Sequoia）以降で「ターミナル」を開き、次の一行を貼り付けて Return を押します。
+## v2 の配布版
+
+macOS 15 以降の Apple Silicon・Intel Mac が対象です。インターネット接続と、ログイン済みの Codex CLI または Claude Code を用意します。両方ある場合は Codex を優先します。Rust、ソースの取得、ビルド、sudo は不要です。
+
+**公開後に使える手順です。** [GitHub Releases](https://github.com/momota1029/fuzukue/releases) の同じタグに、対象 CPU の `fuzukue-v2-<タグ>-macos-aarch64.tar.gz`（Intel は `macos-x86_64`）、`macos-release-manifest.json`、`SHA256SUMS-macos` が必要です。従来版しかない場合は導入せずに終了します。
+
+「ターミナル」で次の一行を実行します。手元にこの版の `install.sh` がある場合は、そのフォルダーで `sh install.sh --v2` でも実行できます。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh -s -- --v2
+```
+
+CPU を自動判定し、タグのコミット、サイズ、SHA-256、アドホック署名、ビルド ID を照合します。Apple の公証はありません。`~/Applications/fuzukue-v2.app` にクライアント、サーバー、Toryo が入り、ログイン時にサーバーと Toryo が起動します。接続先は `127.0.0.1:7878`、作業フォルダーは `~/fuzukue-v2-project` です。従来版などが同じポートを使っている場合は先に停止します。起動に失敗したら `~/Library/Logs/fuzukue/v2/desktop-server.err.log` を確認します。
+
+**更新**は作業を保存してアプリを閉じ、次の行でサーバーを停止してから、上の導入コマンドを再実行します。従来版の更新ボタンは v2 には使えません。削除する場合は `sh "$HOME/Applications/fuzukue-v2.app/Contents/Resources/install.sh" --v2 --uninstall` を実行します。設定と作業フォルダーは残ります。
+
+```sh
+launchctl bootout "gui/$(id -u)/com.fuzukue.v2.server"
+```
+
+## 従来版（fuzukue と secretaire）
+
+以下は従来版の手順です。macOS 15（Sequoia）以降で「ターミナル」を開き、次の一行を貼り付けて Return を押します。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/install.sh | sh

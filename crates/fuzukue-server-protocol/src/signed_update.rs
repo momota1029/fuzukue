@@ -77,6 +77,10 @@ impl Platform {
         match (std::env::consts::OS, std::env::consts::ARCH) {
             ("windows", "x86_64") => Ok(WINDOWS_X64),
             ("linux", "x86_64") => Ok(LINUX_X64),
+            ("macos", "x86_64") => Ok(Self {
+                os: Os::Macos,
+                arch: Arch::X64,
+            }),
             ("macos", "aarch64") => Ok(Self {
                 os: Os::Macos,
                 arch: Arch::Arm64,

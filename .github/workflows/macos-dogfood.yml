@@ -190,7 +190,7 @@ jobs:
           INCLUDE_INTEL: ${{ github.event_name == 'pull_request' || inputs['include-intel'] }}
         run: |
           set -euo pipefail
-          flags=(--macos --with-app)
+          flags=(--macos --with-app --with-v2)
           if [[ $INCLUDE_INTEL == true ]]; then flags+=(--include-intel); fi
           python3 scripts/release/make-manifest.py "$TAG" "$GITHUB_REPOSITORY" dist "${flags[@]}"
           jq -e --arg commit "$EXPECTED_COMMIT" '.commit == $commit' dist/macos-release-manifest.json
