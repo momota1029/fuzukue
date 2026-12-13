@@ -765,19 +765,7 @@ impl Server {
                     thread_id,
                     result_id,
                 }) => {
-                    let link = self.store.get(&thread_id)?.and_then(|thread| {
-                        thread
-                            .events
-                            .into_iter()
-                            .find_map(|event| match event.body {
-                                EventBody::ResultLinked {
-                                    toryo_host,
-                                    job_id,
-                                    result_id: id,
-                                } if id == result_id => Some((toryo_host, job_id)),
-                                _ => None,
-                            })
-                    });
+                    let link = self.store.result_link(&thread_id, &result_id)?;
                     let response = match link {
                         None => missing(),
                         Some((host, job)) => {

@@ -280,7 +280,10 @@ impl Store {
         model_roles::init(&tx)?;
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS permission_change_cursors ON events(thread_id, cursor)
-             WHERE json_extract(body, '$.type') = 'permission_mode_changed';",
+             WHERE json_extract(body, '$.type') = 'permission_mode_changed';
+             CREATE INDEX IF NOT EXISTS event_result_links
+             ON events(thread_id, json_extract(body, '$.result_id'), cursor)
+             WHERE json_extract(body, '$.type') = 'result_linked';",
         )?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS running_work_cursors (
             host TEXT NOT NULL, job_id TEXT NOT NULL, cursor TEXT NOT NULL,
@@ -715,6 +718,17 @@ impl Store {
         self.read(|conn| {
             let sql = format!("{SELECT_TURN} WHERE turns.thread_id = ?1 AND finished = 0");
             conn.query_row(&sql, [thread], turn_row).optional()?.map(decode_turn).transpose()
+        })
+    }
+
+    pub(crate) fn result_link(&self, thread: &str, result: &str) -> Result<Option<(String, String)>> {
+        self.read(|conn| {
+            Ok(conn.prepare_cached(
+                "SELECT json_extract(body, '$.toryo_host'), json_extract(body, '$.job_id')
+                 FROM events WHERE thread_id = ?1 AND json_extract(body, '$.result_id') = ?2
+                   AND json_extract(body, '$.type') = 'result_linked'
+                 ORDER BY cursor LIMIT 1",
+            )?.query_row(params![thread, result], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
         })
     }
 

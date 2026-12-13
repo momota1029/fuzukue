@@ -344,6 +344,20 @@ mod tests {
             expected
         );
         assert_eq!(store.desk_events(&turn, 24)?.len(), 25 * 3 + 1);
+        store.write(|tx| {
+            for job_id in ["first", "second"] {
+                append(tx, &id, &EventBody::ResultLinked {
+                    toryo_host: "fixture".into(), result_id: "result".into(), job_id: job_id.into(),
+                })?;
+            }
+            Ok(())
+        })?;
+        let start = std::time::Instant::now();
+        let link = store.result_link(&id, "result")?;
+        eprintln!("result_link elapsed_ms={:.3}", start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(link, Some(("fixture".into(), "first".into())));
+        assert!(store.result_link("other-thread", "result")?.is_none());
+        assert!(store.result_link(&id, "unknown")?.is_none());
         Ok(())
     }
 
