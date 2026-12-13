@@ -96,31 +96,17 @@ pub(super) struct GlyphFonts(HashMap<String, GlyphFont>);
 
 struct GlyphFont {
     font: Font,
-    id: gpui_kit::FontId,
-    primary_loaded: bool,
     outline_face: Option<ttf_parser::Face<'static>>,
 }
 
 impl GlyphFont {
-    fn new(name: &str, window: &Window) -> Self {
+    fn new(name: &str) -> Self {
         let font = glyph_font(name);
-        let text = window.text_system();
-        let id = text.resolve_font(&font);
-        // Some GPUI backends reject sparse fonts as primary text faces.
-        // Their outlines still give us the exact delimiter or symbol.
-        let primary_loaded = text
-            .get_font_for_id(id)
-            .is_some_and(|resolved| resolved.family == font.family);
         let outline_face = match ratex_katex_fonts::ttf_bytes(&format!("KaTeX_{name}.ttf")) {
             Some(Cow::Borrowed(bytes)) => ttf_parser::Face::parse(bytes, 0).ok(),
             _ => None,
         };
-        Self {
-            font,
-            id,
-            primary_loaded,
-            outline_face,
-        }
+        Self { font, outline_face }
     }
 
     fn paint_at(
@@ -128,12 +114,18 @@ impl GlyphFont {
         character: char,
         baseline: Point<Pixels>,
         size: Pixels,
+        x_scale: f32,
         color: Hsla,
         window: &Window,
     ) -> GlyphPaint {
-        if let Some(path) = self.preferred_outline(character, baseline, size) {
+        // KaTeX Main-Regular and Main-Italic both report normal style in
+        // OS/2 and zero italic angle in post. GPUI can match either even
+        // when the cached request and run ID agree. Use RaTeX's exact
+        // outlines to avoid both variant substitution and synthetic slant.
+        if let Some(path) = self.outline_scaled(character, baseline, size, x_scale) {
             return GlyphPaint::Outline(path, color);
         }
+        // Unbundled fonts and missing glyphs still need platform fallback.
         let text = character.to_string();
         let line = window.text_system().shape_line(
             text.clone().into(),
@@ -148,40 +140,8 @@ impl GlyphFont {
             }],
             None,
         );
-        if self.primary_loaded && line.runs.iter().any(|run| run.font_id != self.id) {
-            // Keep the text system's pixel hinting for very thin outlines,
-            // such as a minus sign in a superscript.
-            if let Some(path) = self.outline(character, baseline, size).filter(|path| {
-                path.bounds.size.height >= px(1.) && path.bounds.size.width >= px(1.)
-            }) {
-                return GlyphPaint::Outline(path, color);
-            }
-        }
         let top = baseline - point(px(0.), line.ascent);
         GlyphPaint::Text { line, top }
-    }
-
-    fn preferred_outline(
-        &self,
-        character: char,
-        baseline: Point<Pixels>,
-        size: Pixels,
-    ) -> Option<Path<Pixels>> {
-        // Family matching can choose the italic face for an upright digit.
-        // Use RaTeX's exact bundled face, including when it requests italics.
-        if character.is_ascii_digit() || !self.primary_loaded {
-            return self.outline(character, baseline, size);
-        }
-        None
-    }
-
-    fn outline(
-        &self,
-        character: char,
-        baseline: Point<Pixels>,
-        size: Pixels,
-    ) -> Option<Path<Pixels>> {
-        self.outline_scaled(character, baseline, size, 1.)
     }
 
     fn outline_scaled(
@@ -286,15 +246,16 @@ impl Formula {
                         let face = fonts
                             .0
                             .entry((*font).to_string())
-                            .or_insert_with(|| GlyphFont::new(font, window));
-                        // Use exact bundled outlines for a reproducible comparison.
+                            .or_insert_with(|| GlyphFont::new(font));
                         let at = point(px(2.) + em(*x), formula.baseline + em(*baseline));
-                        let paint = face
-                            .outline_scaled(*character, at, em(*size), *x_scale as f32)
-                            .map(|path| GlyphPaint::Outline(path, color))
-                            .unwrap_or_else(|| {
-                                face.paint_at(*character, at, em(*size), color, window)
-                            });
+                        let paint = face.paint_at(
+                            *character,
+                            at,
+                            em(*size),
+                            *x_scale as f32,
+                            color,
+                            window,
+                        );
                         formula.draw.push(Draw::Glyph(paint));
                     }
                     sudare_math::Primitive::HostText {
@@ -406,9 +367,15 @@ impl Formula {
                     let glyph_font = fonts
                         .0
                         .entry(font.clone())
-                        .or_insert_with(|| GlyphFont::new(&font, window));
-                    let paint =
-                        glyph_font.paint_at(character, baseline, glyph_size, hsla(color), window);
+                        .or_insert_with(|| GlyphFont::new(&font));
+                    let paint = glyph_font.paint_at(
+                        character,
+                        baseline,
+                        glyph_size,
+                        1.,
+                        hsla(color),
+                        window,
+                    );
                     formula.draw.push(Draw::Glyph(paint));
                 }
                 DisplayItem::Line {
@@ -473,19 +440,16 @@ impl Formula {
     pub(super) fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for draw in &self.draw {
             match draw {
-                Draw::Glyph(paint) => match paint {
-                    GlyphPaint::Text { line, top } => {
-                        let _ = line.paint(
-                            origin + *top,
-                            line.ascent + line.descent,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    GlyphPaint::Outline(path, color) => paint_path(path, origin, *color, window),
-                },
+                Draw::Glyph(GlyphPaint::Text { line, top }) => {
+                    let _ = line.paint(
+                        origin + *top,
+                        line.ascent + line.descent,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
                 Draw::Quad(bounds, color) => {
                     window.paint_quad(fill(
                         Bounds::new(origin + bounds.origin, bounds.size),
@@ -510,12 +474,20 @@ impl Formula {
                         window.paint_quad(fill(bounds, *color));
                     }
                 }
-                Draw::Path(path, color) => {
+                Draw::Path(path, color) | Draw::Glyph(GlyphPaint::Outline(path, color)) => {
                     let mut bounds = path.bounds;
                     let pixel = px(1. / window.scale_factor());
-                    // A stretched vertical delimiter can be narrower than a
-                    // device pixel and disappear at some horizontal positions.
-                    if bounds.size.width > px(0.)
+                    // Subpixel strokes can disappear between samples. Keep
+                    // thin minus signs and vertical delimiters centered.
+                    if bounds.size.height > px(0.)
+                        && bounds.size.height < pixel
+                        && bounds.size.width >= pixel * 4.
+                    {
+                        bounds.origin += origin;
+                        bounds.origin.y -= (pixel - bounds.size.height) / 2.;
+                        bounds.size.height = pixel;
+                        window.paint_quad(fill(bounds, *color));
+                    } else if bounds.size.width > px(0.)
                         && bounds.size.width < pixel
                         && bounds.size.height >= pixel * 4.
                     {
@@ -596,6 +568,50 @@ fn paint_dashes(bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui::test]
+    fn manuscript_uses_exact_faces_before_and_after_retypesetting(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            register_fonts(cx);
+            let mut fonts = GlyphFonts::default();
+            for display in [false, true] {
+                for (body, count) in [
+                    ("x+y=2", 5),
+                    (r"(x-1)\times 3=6", 9),
+                    (r"\mathrm{x}+\mathbf{y}=\mathit{z}", 5),
+                    ("x+y=2", 5),
+                ] {
+                    let formula =
+                        Formula::new(body, 17., gpui_kit::rgb(0), display, window, &mut fonts)
+                            .unwrap();
+                    let outlines = formula
+                        .draw
+                        .iter()
+                        .filter(|draw| matches!(draw, Draw::Glyph(GlyphPaint::Outline(..))))
+                        .count();
+                    assert_eq!(outlines, count, "{body}, display={display}");
+                }
+            }
+            // Check the face used for each group independently. The TTF
+            // style flags alone cannot distinguish the bundled variants.
+            for (body, expected) in [
+                (r"(1+2-3)\times 4=0", "Main-Regular"),
+                ("xy", "Math-Italic"),
+                (r"\mathrm{x}", "Main-Regular"),
+                (r"\mathbf{y}", "Main-Bold"),
+                (r"\mathit{z}", "Math-Italic"),
+            ] {
+                let mut fonts = GlyphFonts::default();
+                Formula::new(body, 17., gpui_kit::rgb(0), false, window, &mut fonts).unwrap();
+                assert_eq!(fonts.0.len(), 1, "{body}");
+                assert!(
+                    fonts.0.contains_key(expected),
+                    "{body} should use {expected}"
+                );
+            }
+        });
+    }
 
     #[test]
     fn formula_digits_use_the_exact_face_selected_by_ratex() {
@@ -627,21 +643,11 @@ mod tests {
         let baseline = point(px(0.), px(18.));
         for (character, name) in digits {
             assert_eq!(name, "Main-Regular");
-            let bytes = ratex_katex_fonts::ttf_bytes(&format!("KaTeX_{name}.ttf")).unwrap();
-            let Cow::Borrowed(bytes) = bytes else {
-                panic!("expected embedded face");
-            };
-            let face = ttf_parser::Face::parse(bytes, 0).unwrap();
-            assert!(!face.is_italic());
-            let glyph = GlyphFont {
-                font: glyph_font(name),
-                id: gpui_kit::FontId(0),
-                primary_loaded: true,
-                outline_face: Some(face),
-            };
+            let glyph = GlyphFont::new(name);
+            assert!(!glyph.outline_face.as_ref().unwrap().is_italic());
             assert!(
                 glyph
-                    .preferred_outline(character, baseline, px(18.))
+                    .outline_scaled(character, baseline, px(18.), 1.)
                     .is_some()
             );
         }

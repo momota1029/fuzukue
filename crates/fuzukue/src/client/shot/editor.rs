@@ -643,7 +643,7 @@ impl Runner {
             })?,
             "Selecting already open TeX collapsed the formula"
         );
-        let replacement = "x^2 + y^2 = z^2 + 0";
+        let replacement = "x+y=2";
         let edited = before.replace(PAPER_FORMULA, replacement);
         let saved = PAPER_SECTION.replace(&before, &edited);
         self.paste_editor(cx, replacement)?;
