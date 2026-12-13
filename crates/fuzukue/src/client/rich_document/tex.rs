@@ -43,6 +43,95 @@ struct Manuscript {
 }
 
 impl Manuscript {
+    // SudaRe treats a document class or package as an opaque tail, and a
+    // document environment as a single node. Mask just the wrappers in the
+    // preview, keeping macro definitions and every UTF-8 byte offset intact.
+    fn prepare_preview(&mut self) -> SourceRange {
+        let Some((begin, end)) = scan::document(&self.text) else {
+            return SourceRange::new(0, self.text.len());
+        };
+        let start = scan::whitespace(&self.text, begin.end).min(end.start);
+        let directives = sudare_math::core::preamble_directives(&self.text[..begin.start]);
+        let mut bytes = std::mem::take(&mut self.text).into_bytes();
+        let finish = end.start;
+        for span in directives
+            .into_iter()
+            .map(|d| d.start..d.end)
+            .chain([begin, end])
+        {
+            for byte in &mut bytes[span] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+        }
+        self.text = String::from_utf8(bytes).expect("complete TeX command ranges");
+        if let Some(display) = self.with_title(start..finish) {
+            *self = display;
+            return SourceRange::new(start, self.text.len());
+        }
+        SourceRange::new(start, finish)
+    }
+
+    // Expand a literal opening \maketitle, with hits going to the
+    // corresponding arguments in the preamble, never to synthetic TeX.
+    fn with_title(&self, visible: Range<usize>) -> Option<Self> {
+        let body = &self.text[visible.clone()];
+        let command = scan::tokens(body).next()?;
+        if command.start != 0 || &body[command.clone()] != r"\maketitle" {
+            return None;
+        }
+        let mut title = None;
+        let mut author = None;
+        let mut depth = 0usize;
+        let preamble = &self.text[..visible.start];
+        for token in scan::tokens(preamble) {
+            let field = match &preamble[token.clone()] {
+                "{" => {
+                    depth += 1;
+                    continue;
+                }
+                "}" => {
+                    depth = depth.saturating_sub(1);
+                    continue;
+                }
+                r"\title" if depth == 0 => &mut title,
+                r"\author" if depth == 0 => &mut author,
+                _ => continue,
+            };
+            if let Some((text, end)) = scan::argument(preamble, token.end, '{', '}') {
+                *field = Some(end - 1 - text.len()..end - 1);
+            }
+        }
+        let mut display = Self::default();
+        display.text.push_str(preamble);
+        display.text.push_str(r"\section*{");
+        display.append_mapped(self, title?);
+        display.text.push('}');
+        if let Some(author) = author {
+            display.text.push('\n');
+            display.append_mapped(self, author);
+        }
+        display.append_mapped(self, visible.start + command.end..visible.end);
+        Some(display)
+    }
+
+    fn append_mapped(&mut self, source: &Self, range: Range<usize>) {
+        let base = self.text.len();
+        self.text.push_str(&source.text[range.clone()]);
+        for segment in &source.segments {
+            let start = range.start.max(segment.expanded.start);
+            let end = range.end.min(segment.expanded.end);
+            if start < end {
+                self.segments.push(Segment {
+                    expanded: base + (start - range.start)..base + (end - range.start),
+                    source_start: segment.source_start + (start - segment.expanded.start),
+                    origin: segment.origin.clone(),
+                });
+            }
+        }
+    }
+
     fn append(&mut self, source: &str, range: Range<usize>, origin: Option<&Arc<Origin>>) {
         if range.is_empty() {
             return;
@@ -175,24 +264,15 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    fn new(manuscript: Manuscript, cx: &mut App) -> Self {
+    fn new(manuscript: Manuscript, range: SourceRange, cx: &mut App) -> Self {
         let Manuscript { text, segments } = manuscript;
-        let range = scan::document(&text).map_or(0..text.len(), |(begin, end)| {
-            let start = scan::whitespace(&text, begin.end).min(end.start);
-            start..end.start
-        });
         let theme = if cx.theme().mode.is_dark() {
             Theme::dark()
         } else {
             Theme::light()
         };
         let view = cx.new(|cx| {
-            let mut view = SudaRe::preview(
-                text,
-                SourceRange::new(range.start, range.end),
-                SudaReOptions::default(),
-                cx,
-            );
+            let mut view = SudaRe::preview(text, range, SudaReOptions::default(), cx);
             view.set_theme(theme, cx);
             view
         });
@@ -212,19 +292,20 @@ impl Viewer {
             let mut assembly = Assembly::new(address, file.locator.clone());
             assembly.expand(&file, &source, None, &mut Vec::new()).await;
             let Assembly {
-                manuscript,
+                mut manuscript,
                 lookups,
                 unresolved,
                 ..
             } = assembly;
             if viewer
                 .update_in(cx, |this, _, cx| {
+                    let range = manuscript.prepare_preview();
                     let unchanged = this.tex_preview.as_ref().is_some_and(|preview| {
                         preview.view.read(cx).source() == manuscript.text
                             && preview.segments == manuscript.segments
                     });
                     if !unchanged {
-                        this.tex_preview = Some(Preview::new(manuscript, cx));
+                        this.tex_preview = Some(Preview::new(manuscript, range, cx));
                         cx.notify();
                     }
                 })
@@ -273,7 +354,8 @@ impl Viewer {
         if self.tex_preview.is_none() {
             let mut manuscript = Manuscript::default();
             manuscript.append(&self.document.source, 0..self.document.source.len(), None);
-            self.tex_preview = Some(Preview::new(manuscript, cx));
+            let range = manuscript.prepare_preview();
+            self.tex_preview = Some(Preview::new(manuscript, range, cx));
             if scan::literal_inputs(&self.document.source).next().is_some() {
                 self.load_tex_includes(window, cx);
             }

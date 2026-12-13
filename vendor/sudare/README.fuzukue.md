@@ -8,7 +8,8 @@ vendored package declares the nested workspace explicitly.
 The v2 desktop paper editor uses `sudare-gpui` for the document preview.
 Fuzukue's snapshot adds a read-only preview mode with an optional visible source
 range and layout hit testing so the host can route clicks to its own source
-editor. The desktop clients also use `sudare-math` for math embedded elsewhere.
+editor. The core also recognizes double vertical delimiters in math macros.
+The desktop clients also use `sudare-math` for math embedded elsewhere.
 
 Once compatible releases provide the needed APIs, update the dependencies in
 `crates/fuzukue/Cargo.toml` and regenerate `crates/fuzukue/Cargo.lock`.

@@ -1044,6 +1044,7 @@ pub(crate) fn command_spec(name: &str, math: bool) -> Option<CommandSpec> {
         | "\\Delta" | "\\Theta" | "\\Lambda" | "\\Pi" | "\\Sigma" | "\\Phi" | "\\Psi"
         | "\\Omega" | "\\sum" | "\\prod" | "\\int" | "\\infty" | "\\cdot" | "\\times" | "\\pm"
         | "\\leq" | "\\geq" | "\\neq" | "\\to" | "\\in" | "\\ldots" | "\\sin" | "\\cos"
+        | "\\lVert" | "\\rVert" | "\\Vert" | "\\|"
         | "\\tan" | "\\log" | "\\ln" | "\\exp" | "\\lim" | "\\," | "\\;" | "\\!"
             if math =>
         {

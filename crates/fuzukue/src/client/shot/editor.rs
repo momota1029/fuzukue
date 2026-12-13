@@ -359,6 +359,7 @@ impl Runner {
         );
         let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
         self.wait_tex_formula(cx, &before).await?;
+        self.wait_tex_formula(cx, r"\(\len{u+v}\)").await?;
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
         self.pick_editor_file(cx, &dir, "reference.pdf").await?;
@@ -375,6 +376,7 @@ impl Runner {
                 })
             })
         }).await?;
+        self.focus_editor_window(cx).await?;
         self.capture(cx, "paper-editor-click-to-edit.png")?;
 
         let edited = "\\[\nx^2 + y^2 = z^2\n\\]";
@@ -407,6 +409,7 @@ impl Runner {
         self.wait(cx, "main TeX tab", |view| view.active_tab == Some(3)).await?;
         self.wait_tex_formula(cx, edited).await?;
         self.wait_for_pdf(cx).await?;
+        self.capture(cx, "paper-editor-saved.png")?;
 
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.png").await?;
@@ -492,6 +495,30 @@ impl Runner {
         }
     }
 
+    // Xvfb has no window manager. GPUI only paints selection paths for
+    // an active window, even when the input itself already has focus.
+    async fn focus_editor_window(&self, cx: &mut AsyncApp) -> Result<()> {
+        use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+        let xid = cx.update_window(self.handle, |_, window, _| -> Result<_> {
+            Ok(match window.window_handle()?.as_raw() {
+                RawWindowHandle::Xcb(handle) => u64::from(handle.window.get()),
+                RawWindowHandle::Xlib(handle) => handle.window as u64,
+                _ => anyhow::bail!("Expected an X11 window"),
+            })
+        })??;
+        let status = std::process::Command::new("python3")
+            .args(["-c", include_str!("../../../../../tests/shots/x11-focus.py")])
+            .arg(xid.to_string())
+            .status()?;
+        ensure!(status.success(), "Failed to focus the Xvfb editor window");
+        let start = Instant::now();
+        while !cx.update_window(self.handle, |_, window, _| window.is_window_active())? {
+            ensure!(start.elapsed() < Duration::from_secs(3), "Editor window stayed inactive");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
+        Ok(())
+    }
+
     async fn wait_tex_formula(&self, cx: &mut AsyncApp, source: &str) -> Result<Bounds<Pixels>> {
         let started = Instant::now();
         loop {
@@ -505,7 +532,10 @@ impl Runner {
             if let Some(bounds) = bounds {
                 return Ok(bounds);
             }
-            ensure!(started.elapsed() < Duration::from_secs(12), "Waiting for SudaRe formula {source}");
+            if started.elapsed() >= Duration::from_secs(12) {
+                self.capture(cx, "paper-error.png")?;
+                anyhow::bail!("Waiting for SudaRe formula {source}");
+            }
             smol::Timer::after(Duration::from_millis(15)).await;
         }
     }
