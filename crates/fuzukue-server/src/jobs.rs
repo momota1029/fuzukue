@@ -454,7 +454,7 @@ async fn integrate(
         ).await;
         let receipt: IntegrationReport = match response {
             Ok(value) => serde_json::from_value(value)?,
-            Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>() && pending.after == 0 => {
+            Err(error) if error.is::<crate::bridge::MissingCapability>() && pending.after == 0 => {
                 if job.resolves_job.is_some() {
                     return complete(server, job, "failed", &error.to_string(), link, None, pending.outcome.as_ref());
                 }
@@ -574,7 +574,7 @@ async fn retry_integration(server: &Server, job: &WorkerJob, checkpoint: &Value)
         ).await;
         let receipt: toryo_core::IntegrationReport = match response {
             Ok(value) => serde_json::from_value(value)?,
-            Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>()
+            Err(error) if error.is::<crate::bridge::MissingCapability>()
                 || (error.is::<RemoteError>() && !retry(&error)) =>
             {
                 return finish_integration_retry(server, job, checkpoint, "stopped", &format!("{error:#}"), stopped_at, None);
@@ -1261,7 +1261,7 @@ async fn prepare_resolution(
     }), "conflict_resolution").await;
     let context: toryo_core::ConflictResolution = match response {
         Ok(value) => serde_json::from_value(value)?,
-        Err(error) if error.is::<crate::bridge::MissingIntegrationCapability>() => return Ok(Err(error)),
+        Err(error) if error.is::<crate::bridge::MissingCapability>() => return Ok(Err(error)),
         Err(error) => return Err(error),
     };
     let head = context.version.base_commit.as_ref().context("Missing resolution base")?;

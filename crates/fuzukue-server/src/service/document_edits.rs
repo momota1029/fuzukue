@@ -13,6 +13,12 @@ use fuzukue_server_protocol::{
 };
 use serde_json::json;
 
+#[derive(Default)]
+pub(super) struct RevisionWatch {
+    locator: Option<DocumentLocator>,
+    stream: Option<crate::bridge::Session>,
+}
+
 impl Server {
     pub(super) async fn document_request(&self, request: Request) -> Response {
         use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
@@ -156,6 +162,80 @@ impl Server {
             .host(&locator.toryo_id)
             .ok_or_else(|| error("toryo_unavailable", "The document's Toryo is unavailable"))?;
         Ok((locator, route))
+    }
+
+    pub(super) async fn file_revision(&self, id: &str, watch: &mut RevisionWatch) -> Result<String, Response> {
+        let (locator, route) = self.document_route(id)?;
+        if watch.locator.as_ref() != Some(&locator) {
+            watch.stream = match route.file_stream(&locator, true).await {
+                Ok(stream) => Some(stream),
+                Err(cause) if cause.is::<crate::bridge::MissingCapability>() => None,
+                Err(_) => return Err(error("toryo_unavailable", "Could not open the revision stream")),
+            };
+            watch.locator = Some(locator.clone());
+        }
+        if let Some(stream) = &mut watch.stream {
+            // Recheck the locator after waiting without holding the rename
+            // guard. A rename must neither block nor deliver a stale digest.
+            let next = stream.next_revision().await;
+            if self.document_route(id)?.0 != locator {
+                *watch = RevisionWatch::default();
+                return Err(rename_pending());
+            }
+            return next.map_err(|_| {
+                *watch = RevisionWatch::default();
+                error("toryo_unavailable", "Toryo could not read the revision")
+            });
+        }
+        match self.read_document(id).await {
+            Ok(snapshot) => Ok(snapshot.revision),
+            Err(response) if super::document_renames::is_rename_pending(&response) => Err(response),
+            Err(_) => self.read_file_chunk(id, 0).await.map(|chunk| chunk.revision),
+        }
+    }
+
+    async fn open_file_stream(&self, id: &str) -> Result<(crate::bridge::Session, fuzukue_server_protocol::FileChunk), Response> {
+        // Resolve the path and acquire the snapshot under the rename guard.
+        // Release it before any writes to a potentially slow client.
+        let _paths = self.document_paths.read().await;
+        let (locator, route) = self.document_route(id)?;
+        let mut stream = route.file_stream(&locator, false).await.map_err(|cause| {
+            if cause.is::<crate::bridge::MissingCapability>() {
+                error("unsupported_capability", "Toryo requires individual file chunk requests")
+            } else {
+                error("toryo_unavailable", "Could not open the file stream")
+            }
+        })?;
+        let first = stream.next_file_chunk().await.map_err(|cause| {
+            match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("DocumentTooLarge") => file_too_large(),
+                _ => error("toryo_unavailable", "Toryo could not read the file"),
+            }
+        })?;
+        Ok((stream, first))
+    }
+
+    pub(super) async fn send_file_stream(
+        &self, id: String, output: &mut (impl tokio::io::AsyncWrite + Unpin),
+    ) -> anyhow::Result<()> {
+        use fuzukue_server_protocol::{FILE_CHUNK_BYTES, MAX_FILE_BYTES};
+        let (mut stream, mut chunk) = match self.open_file_stream(&id).await {
+            Ok(pair) => pair,
+            Err(response) => return super::send(output, response).await,
+        };
+        let size = chunk.size;
+        let revision = chunk.revision.clone();
+        let mut offset = 0;
+        loop {
+            let length = (size - offset).min(FILE_CHUNK_BYTES as u64);
+            anyhow::ensure!(size <= MAX_FILE_BYTES && chunk.size == size && chunk.offset == offset
+                && chunk.revision == revision && chunk.data.len() as u64 == length.div_ceil(3) * 4,
+                "Invalid file stream frame");
+            super::send(output, Response::FileChunk { document_id: id.clone(), chunk }).await?;
+            offset += length;
+            if offset == size { return Ok(()); }
+            chunk = stream.next_file_chunk().await?;
+        }
     }
 
     pub(super) async fn read_file_chunk(&self, id: &str, offset: u64) -> Result<fuzukue_server_protocol::FileChunk, Response> {

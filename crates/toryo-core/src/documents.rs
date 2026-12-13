@@ -17,6 +17,31 @@ mod write;
 mod generation;
 pub(crate) mod source;
 
+pub(crate) struct BinarySnapshot {
+    bytes: Vec<u8>,
+    revision: String,
+    media_type: &'static str,
+}
+
+impl BinarySnapshot {
+    pub(crate) fn chunk(&self, offset: u64) -> Result<FileChunk, Error> {
+        if offset > self.bytes.len() as u64 { return Err(Error::InvalidInput); }
+        let start = offset as usize;
+        let end = (start + FILE_CHUNK_BYTES).min(self.bytes.len());
+        Ok(FileChunk {
+            revision: self.revision.clone(), media_type: self.media_type.into(),
+            size: self.bytes.len() as u64, offset, data: STANDARD.encode(&self.bytes[start..end]),
+        })
+    }
+}
+
+fn binary_type(path: &Path) -> Option<&'static str> {
+    Some(match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif", "webp" => "image/webp", _ => return None,
+    })
+}
+
 #[cfg(not(unix))]
 impl ToryoCore {
     pub fn publish_documents(
@@ -111,20 +136,35 @@ impl ToryoCore {
 
     /// Read a bounded base64 chunk with a revision of the entire file.
     pub fn read_file_chunk(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str, offset: u64) -> Result<FileChunk, Error> {
+        self.binary_snapshot(actor, workspace, relative_path)?.chunk(offset)
+    }
+
+    pub(crate) fn binary_snapshot(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<BinarySnapshot, Error> {
         let path = self.resolve_document_path(actor, workspace, relative_path)?;
         if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
-        let media_type = match path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-            "pdf" => "application/pdf", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif", "webp" => "image/webp", _ => return Err(Error::InvalidInput),
-        };
+        let media_type = binary_type(&path).ok_or(Error::InvalidInput)?;
         let mut bytes = Vec::new();
         File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
         if bytes.len() as u64 > MAX_FILE_BYTES { return Err(Error::DocumentTooLarge); }
-        if offset > bytes.len() as u64 { return Err(Error::InvalidInput); }
-        let start = offset as usize;
-        let end = (start + FILE_CHUNK_BYTES).min(bytes.len());
-        Ok(FileChunk { revision: format!("{:x}", Sha256::digest(&bytes)), media_type: media_type.into(),
-            size: bytes.len() as u64, offset, data: STANDARD.encode(&bytes[start..end]) })
+        Ok(BinarySnapshot { revision: format!("{:x}", Sha256::digest(&bytes)), bytes, media_type })
+    }
+
+    // A watcher needs a digest, not a base64 chunk or all the source text.
+    pub(crate) fn file_revision(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<String, Error> {
+        let path = self.resolve_document_path(actor, workspace, relative_path)?;
+        if binary_type(&path).is_none() {
+            return read_snapshot_with_limit(&path).map(|snapshot| snapshot.revision);
+        }
+        if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
+        let mut file = File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1);
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 32768];
+        loop {
+            let count = file.read(&mut buffer).map_err(read_error)?;
+            if count == 0 { return Ok(format!("{:x}", hash.finalize())); }
+            if file.limit() == 0 { return Err(Error::DocumentTooLarge); }
+            hash.update(&buffer[..count]);
+        }
     }
 
     fn source_root(&self, actor: &ActorId, workspace: Option<&WorkspaceId>, directory: Option<&str>) -> Result<PathBuf, Error> {

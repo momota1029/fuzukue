@@ -548,6 +548,7 @@ impl Server {
         let operator = operator::Operator::configured()?;
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
+        let mut file_stream = false;
         let mut chat_title_updates = false;
         let mut desk_reply_preview = false;
         loop {
@@ -625,6 +626,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
+                        negotiation::FILE_STREAM,
                         negotiation::DESK_REPLY_PREVIEW,
                     ];
                     if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
@@ -639,6 +641,7 @@ impl Server {
                     managed_update = client_push && ack.supports(negotiation::MANAGED_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
+                    file_stream = ack.supports(negotiation::FILE_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
@@ -760,6 +763,13 @@ impl Server {
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
                     return self.watch_file(&mut input, &mut output, document_id, revision).await;
+                }
+                Ok(Request::ReadFileStream { document_id }) => {
+                    if !file_stream {
+                        return send(&mut output, error("unsupported_capability", "Negotiate file_stream first")).await;
+                    }
+                    permit.take();
+                    return self.send_file_stream(document_id, &mut output).await;
                 }
                 Ok(Request::GetResult {
                     thread_id,
@@ -1277,7 +1287,7 @@ impl Server {
             Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
-            | Request::ReadFileChunk { .. } | Request::WatchFile { .. }
+            | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
@@ -1318,20 +1328,20 @@ impl Server {
         revision: String,
     ) -> Result<()> {
         let mut previous = Some(revision);
+        let mut watch = document_edits::RevisionWatch::default();
         let mut clock = interval(Duration::from_secs(1));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = reader.read_u8() => return Ok(()),
-                _ = clock.tick() => {
-                    let current = match self.read_document(&document_id).await {
-                        Ok(snapshot) => Some(snapshot.revision),
+                result = async {
+                    clock.tick().await;
+                    self.file_revision(&document_id, &mut watch).await
+                } => {
+                    let current = match result {
+                        Ok(revision) => Some(revision),
                         Err(response) if document_renames::is_rename_pending(&response) => continue,
-                        Err(_) => match self.read_file_chunk(&document_id, 0).await {
-                            Ok(chunk) => Some(chunk.revision),
-                            Err(response) if document_renames::is_rename_pending(&response) => continue,
-                            Err(_) => None,
-                        },
+                        Err(_) => None,
                     };
                     if current != previous {
                         send(writer, Response::FileChanged { document_id: document_id.clone(), revision: current.clone() }).await?;

@@ -49,6 +49,8 @@ pub enum AgentCall {
     EnvironmentGitHistory { directory: String },
     PublishDocuments { job: JobId, generation: fuzukue_server_protocol::DocumentGeneration },
     ReadFileChunk { workspace: crate::WorkspaceId, relative_path: String, offset: u64 },
+    ReadFileStream { workspace: crate::WorkspaceId, relative_path: String },
+    WatchFileRevision { workspace: crate::WorkspaceId, relative_path: String },
     StageAttachment {
         id: String,
         size: u64,
@@ -252,6 +254,44 @@ pub(super) async fn serve(
         AgentCall::ReadFileChunk { workspace, relative_path, offset } => session
             .call(move |core, actor| core.read_file_chunk(actor, &workspace, &relative_path, offset))
             .await.map(Response::FileChunk),
+        AgentCall::WatchFileRevision { workspace, relative_path } => {
+            // Stay on one authenticated bridge. The outer disconnect select
+            // drops this future when the last reader goes away.
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let workspace = workspace.clone();
+                let path = relative_path.clone();
+                let result = session.call(move |core, actor| {
+                    core.file_revision(actor, &workspace, &path)
+                }).await;
+                match result {
+                    Ok(revision) => send(writer, Response::FileRevision(revision)).await?,
+                    Err(cause) => break Err(cause),
+                }
+            }
+        }
+        AgentCall::ReadFileStream { workspace, relative_path } => {
+            let snapshot = match session.call(move |core, actor| {
+                core.binary_snapshot(actor, &workspace, &relative_path)
+            }).await {
+                Ok(snapshot) => snapshot,
+                Err(cause) => return Ok(Err(cause)),
+            };
+            let mut offset = 0;
+            loop {
+                let chunk = match snapshot.chunk(offset) {
+                    Ok(chunk) => chunk,
+                    Err(cause) => break Err(cause),
+                };
+                offset += fuzukue_server_protocol::FILE_CHUNK_BYTES as u64;
+                if offset >= chunk.size {
+                    break Ok(Response::FileChunk(chunk));
+                }
+                send(writer, Response::FileChunk(chunk)).await?;
+            }
+        }
         AgentCall::ReadDocument { workspace, relative_path } => session
             .call(move |core, actor| core.read_document(actor, &workspace, &relative_path))
             .await

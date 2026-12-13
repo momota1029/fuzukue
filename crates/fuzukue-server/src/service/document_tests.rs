@@ -748,11 +748,38 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     assert_eq!(chunk.media_type, "image/png");
     assert_eq!(chunk.data, "aW1hZ2UgYnl0ZXM=");
     let Response::FileChunk { chunk: first, .. } = server.document_request(Request::ReadFileChunk { document_id: pdf.clone(), offset: 0 }).await else { anyhow::bail!("PDF read failed") };
-    let Response::FileChunk { chunk: last, .. } = server.document_request(Request::ReadFileChunk { document_id: pdf, offset: 384 * 1024 }).await else { anyhow::bail!("PDF continuation failed") };
+    let Response::FileChunk { chunk: last, .. } = server.document_request(Request::ReadFileChunk { document_id: pdf.clone(), offset: 384 * 1024 }).await else { anyhow::bail!("PDF continuation failed") };
     assert_eq!(first.media_type, "application/pdf");
     assert_eq!(first.size, 400_000);
     assert_eq!(first.revision, last.revision);
     assert_eq!(last.offset, 384 * 1024);
+    let mut watch = document_edits::RevisionWatch::default();
+    assert_eq!(server.file_revision(&pdf, &mut watch).await.unwrap(), first.revision);
+    let size = 4 * 1024 * 1024;
+    fs::write(root.join("sample.pdf"), (0..size).map(|i| (i % 251) as u8).collect::<Vec<_>>())?;
+    let mut legacy = Vec::new();
+    let start = std::time::Instant::now();
+    for offset in (0..size).step_by(fuzukue_server_protocol::FILE_CHUNK_BYTES) {
+        let response = server.document_request(Request::ReadFileChunk {
+            document_id: pdf.clone(), offset: offset as u64,
+        }).await;
+        ensure!(matches!(response, Response::FileChunk { .. }));
+        send(&mut legacy, response).await?;
+    }
+    let legacy_time = start.elapsed();
+    let mut stream = Vec::new();
+    let start = std::time::Instant::now();
+    server.send_file_stream(pdf.clone(), &mut stream).await?;
+    eprintln!("pdf_bridge bytes={size} legacy_ms={:.3} stream_ms={:.3}",
+        legacy_time.as_secs_f64() * 1000., start.elapsed().as_secs_f64() * 1000.);
+    ensure!(stream == legacy, "File stream differs from individually requested chunks");
+    assert_ne!(server.file_revision(&pdf, &mut watch).await.unwrap(), first.revision);
+    drop(watch);
+    fs::write(root.join("sample.pdf"), [])?;
+    stream.clear();
+    server.send_file_stream(pdf, &mut stream).await?;
+    ensure!(matches!(serde_json::from_slice(&stream)?, Response::FileChunk { chunk, .. }
+        if chunk.size == 0 && chunk.data.is_empty() && chunk.offset == 0));
     let denied = server.document_request(Request::ListFiles { toryo_id: "other".into(), relative_path: String::new() }).await;
     assert!(matches!(denied, Response::Error { .. }));
     let traversal = server.document_request(Request::ListFiles { toryo_id: "fixture-pc".into(), relative_path: "../".into() }).await;

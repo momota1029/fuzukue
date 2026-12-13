@@ -553,6 +553,9 @@ pub enum Request {
         expected_revision: String,
     },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
+    /// One immutable snapshot on a dedicated connection. FileChunk responses
+    /// start at offset zero and end when size bytes have been received.
+    ReadFileStream { document_id: DocumentId },
     WatchFile { document_id: DocumentId, revision: String },
     ReadDocument {
         document_id: DocumentId,

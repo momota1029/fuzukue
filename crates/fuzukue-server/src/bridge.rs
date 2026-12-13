@@ -3,7 +3,7 @@
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
-    Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, INCOMPATIBLE_VERSION,
+    Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
     INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
 };
 use serde::Deserialize;
@@ -19,15 +19,15 @@ const MAX_FRAME: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
-pub(crate) struct MissingIntegrationCapability(pub &'static str);
+pub(crate) struct MissingCapability(pub &'static str);
 
-impl fmt::Display for MissingIntegrationCapability {
+impl fmt::Display for MissingCapability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "This Toryo does not support {}", self.0)
     }
 }
 
-impl std::error::Error for MissingIntegrationCapability {}
+impl std::error::Error for MissingCapability {}
 
 #[derive(Deserialize)]
 pub struct Reply {
@@ -97,7 +97,7 @@ impl Session {
         let mut durable_replay = false;
         let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION]);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION, FILE_STREAM]);
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -119,7 +119,7 @@ impl Session {
             capability_available = required_capability.is_none_or(|capability| ack.supports(capability));
         }
         if let Some(capability) = required_capability.filter(|_| !capability_available) {
-            return Err(MissingIntegrationCapability(capability).into());
+            return Err(MissingCapability(capability).into());
         }
         writer.write_all(frame).await?;
         writer.flush().await?;
@@ -134,6 +134,16 @@ impl Session {
 
     pub async fn next(&mut self) -> Result<Reply> {
         read(&mut self.output).await
+    }
+
+    pub(super) async fn next_file_chunk(&mut self) -> Result<fuzukue_server_protocol::FileChunk> {
+        let reply = timeout(DEADLINE, self.next()).await??;
+        Ok(serde_json::from_value(reply.expect("file_chunk")?)?)
+    }
+
+    pub(super) async fn next_revision(&mut self) -> Result<String> {
+        let reply = timeout(DEADLINE, self.next()).await??;
+        Ok(serde_json::from_value(reply.expect("file_revision")?)?)
     }
 
     // Never wait for another frame or consume a partial line, control message,
@@ -225,6 +235,7 @@ impl Toryo {
     }
 
     async fn call(&self, scope: &str, call: Value, reply: &str) -> Result<Value> {
+        let start = std::time::Instant::now();
         // Snapshotting the selected folder can outlast a connection deadline.
         let copies_tree = matches!(
             call["op"].as_str(),
@@ -238,10 +249,22 @@ impl Toryo {
         } else {
             DEADLINE
         };
-        timeout(deadline, session.next())
+        let connected = start.elapsed();
+        let response = timeout(deadline, session.next())
             .await
-            .context("Timed out waiting for Toryo")??
-            .expect(reply)
+            .context("Timed out waiting for Toryo")?;
+        if fuzukue_server_protocol::trace_ms() {
+            eprintln!("toryo_call reply={reply} connect_send_ms={:.3} response_ms={:.3}",
+                connected.as_secs_f64() * 1000., (start.elapsed() - connected).as_secs_f64() * 1000.);
+        }
+        response?.expect(reply)
+    }
+
+    pub(super) async fn file_stream(&self, locator: &fuzukue_server_protocol::DocumentLocator, watch: bool) -> Result<Session> {
+        let op = if watch { "watch_file_revision" } else { "read_file_stream" };
+        timeout(DEADLINE, self.connect("agent", json!({
+            "op":op, "workspace":locator.root_id, "relative_path":locator.relative_path,
+        }))).await?
     }
 
     pub async fn events(&self, job: &str, after: Option<u64>) -> Result<Session> {
@@ -273,6 +296,7 @@ impl Toryo {
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),
+            Some("read_file_stream" | "watch_file_revision") => Some(FILE_STREAM),
             _ => None,
         };
         let request = match scope {
@@ -409,7 +433,7 @@ mod tests {
             Ok::<_, std::io::Error>(())
         });
         let result = Session::start(input, output, None, b"{\"op\":\"push\"}\n", Some(INTEGRATION_QUEUE)).await;
-        assert!(matches!(result, Err(error) if error.is::<MissingIntegrationCapability>()));
+        assert!(matches!(result, Err(error) if error.is::<MissingCapability>()));
         timeout(Duration::from_secs(3), previous).await???;
         Ok(())
     }

@@ -198,8 +198,21 @@ impl DocumentFile {
             document_id: self.id.clone(),
             offset: 0,
         };
-        let mut connection = wire::Connection::open(address, &request).await?;
-        let mut response = connection.bounded_receive().await?;
+        let mut connection = wire::Connection::connect(address).await?;
+        let mut streaming = connection.supports(fuzukue_server_protocol::negotiation::FILE_STREAM) == Some(true);
+        let mut response = if streaming {
+            let response = connection.exchange(&Request::ReadFileStream { document_id: self.id.clone() }).await?;
+            if matches!(&response, Response::Error { code, .. } if code == "unsupported_capability") {
+                // A current server can still be routing to a legacy Toryo.
+                streaming = false;
+                connection = wire::Connection::connect(address).await?;
+                connection.exchange(&request).await?
+            } else {
+                response
+            }
+        } else {
+            connection.exchange(&request).await?
+        };
         let mut bytes = Vec::new();
         let mut version = None;
         loop {
@@ -235,12 +248,14 @@ impl DocumentFile {
                 );
                 return Ok(Some((current.0, bytes)));
             }
-            response = connection
-                .exchange(&Request::ReadFileChunk {
+            response = if streaming {
+                connection.bounded_receive().await?
+            } else {
+                connection.exchange(&Request::ReadFileChunk {
                     document_id: self.id.clone(),
                     offset: bytes.len() as u64,
-                })
-                .await?;
+                }).await?
+            };
         }
     }
 
@@ -263,5 +278,70 @@ impl Content {
             Self::Text(snapshot) => &snapshot.revision,
             Self::Pdf { revision, .. } | Self::Image { revision, .. } => revision,
         }
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use fuzukue_server_protocol::{negotiation::{Hello, FILE_STREAM}, FileChunk};
+    use smol::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
+
+    #[test]
+    fn file_stream_checks_final_hash_and_falls_back_only_before_the_first_chunk() {
+        smol::block_on(async {
+            for mode in ["stream", "bad_hash", "legacy_server", "legacy_toryo"] {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let address = listener.local_addr().unwrap();
+                let server = async {
+                    let mut fallback = false;
+                    loop {
+                        let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+                        let mut line = String::new();
+                        peer.read_line(&mut line).await.unwrap();
+                        let Request::Hello { offer } = serde_json::from_str(&line).unwrap() else { panic!() };
+                        let caps: &[&str] = if mode == "legacy_server" { &[] } else { &[FILE_STREAM] };
+                        let ack = Hello::local(caps).negotiate(&offer).unwrap();
+                        let reply = serde_json::to_string(&Response::HelloAck { ack }).unwrap();
+                        peer.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                        let stream = !caps.is_empty() && !fallback;
+                        if stream {
+                            line.clear();
+                            peer.read_line(&mut line).await.unwrap();
+                            assert!(matches!(serde_json::from_str(&line).unwrap(), Request::ReadFileStream { .. }));
+                            if mode == "legacy_toryo" {
+                                peer.get_mut().write_all(b"{\"type\":\"error\",\"code\":\"unsupported_capability\",\"message\":\"old\"}\n").await.unwrap();
+                                fallback = true;
+                                continue;
+                            }
+                        }
+                        for (offset, data) in [(0, b"abc"), (3, b"def")] {
+                            if !stream {
+                                line.clear();
+                                peer.read_line(&mut line).await.unwrap();
+                                assert!(matches!(serde_json::from_str(&line).unwrap(), Request::ReadFileChunk { offset: pos, .. } if pos == offset));
+                            }
+                            let hash = if mode == "bad_hash" { b"ABCDEF" } else { b"abcdef" };
+                            let reply = Response::FileChunk { document_id: "d".into(), chunk: FileChunk {
+                                offset, data: STANDARD.encode(data), size: 6, media_type: "application/pdf".into(),
+                                revision: format!("{:x}", Sha256::digest(hash)),
+                            }};
+                            let reply = serde_json::to_string(&reply).unwrap();
+                            peer.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                        }
+                        break;
+                    }
+                };
+                let file = DocumentFile { id: "d".into(), locator: DocumentLocator {
+                    toryo_id: "fixture".into(), root_id: "root".into(), relative_path: "test.pdf".into(),
+                }};
+                let (_, result) = smol::future::race(
+                    smol::future::zip(server, file.read_binary(address, Locale::JAPANESE)),
+                    async { smol::Timer::after(Duration::from_secs(4)).await; panic!("Timed out: {mode}") },
+                ).await;
+                if mode == "bad_hash" { assert!(result.is_err()); }
+                else { assert_eq!(result.unwrap().unwrap().1, b"abcdef"); }
+            }
+        });
     }
 }
