@@ -579,7 +579,7 @@ impl Client {
                             let mut waiting_for_editor = true;
                             cx.observe_in(&viewer, window, move |this, viewer, window, cx| {
                                 if waiting_for_editor {
-                                    if let Some(focus) = viewer.read(cx).edit_focus(cx) {
+                                    if let Some(focus) = viewer.read(cx).tab_focus(cx) {
                                         waiting_for_editor = false;
                                         let active = this.active_tab
                                             .and_then(|index| this.tabs[index].viewer.as_ref());
@@ -697,7 +697,7 @@ impl Client {
                 let focus = self.tabs[index]
                     .viewer
                     .as_ref()
-                    .and_then(|viewer| viewer.read(cx).edit_focus(cx))
+                    .and_then(|viewer| viewer.read(cx).tab_focus(cx))
                     .unwrap_or_else(|| self.tab_focus.clone());
                 focus.focus(window, cx);
             }

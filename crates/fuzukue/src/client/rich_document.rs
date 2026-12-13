@@ -24,7 +24,7 @@ use gpui_kit::{
     component::{
         button::ButtonVariants as _,
         input::{InputEvent, Textarea, TextareaState},
-        ActiveTheme as _,
+        ActiveTheme as _, WindowExt as _,
     },
     div,
     prelude::*,
@@ -212,6 +212,14 @@ impl Viewer {
         self.source_is_dirty(cx) || self.edit.as_ref().is_some_and(|edit| edit.is_dirty(cx))
     }
 
+    pub(super) fn tab_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        if self.reading_only() {
+            self.reader_focus.clone()
+        } else {
+            self.edit_focus(cx)
+        }
+    }
+
     pub(super) fn edit_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
         self.workspace
             .as_ref()
@@ -396,6 +404,24 @@ impl Viewer {
                 cx.notify();
             }
         }
+    }
+
+    fn scroll_body_line(
+        &mut self, event: &gpui_kit::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(down) = super::plain_arrow(event) else { return };
+        if !self.reading_only() || self.origin.is_some() || self.edit.is_some()
+            || window.has_active_dialog(cx) || window.has_marked_text(cx)
+        {
+            return;
+        }
+        let mut offset = self.body.offset();
+        let line = window.line_height();
+        offset.y = (offset.y + if down { -line } else { line })
+            .clamp(-self.body.max_offset().y, px(0.));
+        self.body.set_offset(offset);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn focus_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -916,6 +942,9 @@ impl Viewer {
                 body.overflow_x_hidden().restrict_scroll_to_axis()
             })
             .track_scroll(&self.body)
+            .when(self.reading_only(), |body| {
+                body.focusable().on_key_down(cx.listener(Self::scroll_body_line))
+            })
             .when(self.reader_review_toolbar(), |body| {
                 body.on_mouse_up(MouseButton::Left, cx.listener(|_, _, window, cx| {
                     let viewer = cx.weak_entity();
@@ -1051,9 +1080,12 @@ impl Render for Viewer {
         let rendered_jump = self.pending_jump;
         let geometry = self.geometry.clone();
         let mut root = div()
-            .when(reader.is_some(), |root| {
+            .when(self.reading_only(), |root| {
                 let focus = self.reader_focus.get_or_insert_with(|| cx.focus_handle());
                 root.track_focus(focus).on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if this.reader_focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
+                        this.scroll_body_line(event, window, cx);
+                    }
                     let stroke = &event.keystroke;
                     let modifiers = &stroke.modifiers;
                     if stroke.key != "left" || !modifiers.alt || modifiers.control || modifiers.shift || modifiers.platform {

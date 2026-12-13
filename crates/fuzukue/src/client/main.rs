@@ -66,13 +66,13 @@ use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{negotiation, EditorTab, Event, EventBody, Pending, PermissionMode, PromptKind, Request, Response, Thread, ThreadSummary};
 use gpui_kit::{
     list, FollowMode, ListAlignment, ListState,
-    base::{input::Enter, Disableable as _},
+    base::{input::{Enter, MoveDown, MoveUp}, Disableable as _},
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::TextareaState,
         menu::{DropdownMenu as _, PopupMenuItem},
-        v_flex, ActiveTheme as _, IconName,
+        v_flex, ActiveTheme as _, IconName, WindowExt as _,
     },
     div,
     prelude::*,
@@ -1264,6 +1264,12 @@ impl Client {
 
         let transcript = div()
             .id("history")
+            .focusable()
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                if let Some(down) = plain_arrow(event) {
+                    this.scroll_history_line(down, window, cx);
+                }
+            }))
             .flex_1()
             .w_full()
             .min_w_0()
@@ -1405,6 +1411,12 @@ impl Client {
                                     .justify_center()
                                     .flex_1()
                                     .min_w_0()
+                                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                                        this.composer_arrow(false, window, cx);
+                                    }))
+                                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                                        this.composer_arrow(true, window, cx);
+                                    }))
                                     .capture_action(cx.listener(
                                         move |this, action: &Enter, window, cx| {
                                             if composing(&input, window, cx) {
@@ -1453,6 +1465,53 @@ impl Client {
     }
 }
 
+fn plain_arrow(event: &gpui_kit::KeyDownEvent) -> Option<bool> {
+    if event.keystroke.modifiers.number_of_modifiers() != 0 {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "up" => Some(false),
+        "down" => Some(true),
+        _ => None,
+    }
+}
+
+impl Client {
+    fn composer_arrow(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.selected.as_ref().and_then(|id| self.drafts.get(id)) else {
+            return;
+        };
+        let input = draft.input.read(cx);
+        // MoveUp and MoveDown also have modified bindings on macOS.
+        if window.modifiers().number_of_modifiers() == 0
+            && input.focus_handle(cx).is_focused(window)
+            && input.vertical_arrow_at_edge(down, cx)
+        {
+            self.scroll_history_line(down, window, cx);
+        }
+    }
+
+    fn scroll_history_line(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.main_menu_open || self.close_request.is_some() || window.has_active_dialog(cx)
+            || window.has_marked_text(cx) || self.scroll.is_scrollbar_dragging()
+        {
+            return;
+        }
+        let mut offset = self.scroll.scroll_px_offset_for_scrollbar();
+        let line = window.line_height();
+        offset.y += if down { -line } else { line };
+        // Wheel coordinates clamp at both ends and resume tail following at the bottom.
+        self.scroll.set_offset_from_wheel(offset);
+        // Programmatic scrolling skips the list's scroll handler. Up must also
+        // fetch another page when the loaded suffix fits in the viewport.
+        if !down && self.scroll.logical_scroll_top().item_ix == 0 {
+            self.load_older_history(false, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sidebar.update_viewport(window);
@@ -1475,6 +1534,13 @@ impl Render for Client {
                         });
                     }
                     v_flex().size_full()
+                        .when(self.main_menu_open || self.close_request.is_some(), |content| {
+                            content.capture_key_down(|event, _, cx| {
+                                if plain_arrow(event).is_some() {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        })
                         .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
                         .children(self.document_command(&viewer, cx))
                         .into_any_element()

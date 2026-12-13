@@ -14,6 +14,14 @@ use crate::{
     window_options,
 };
 
+pub(crate) fn arrow_fixture() -> (Viewer, gpui_kit::ScrollHandle) {
+    let text = (1..=80).map(|i| format!("Reading note {i} — Observations and references.\n\n")).collect();
+    let mut viewer = Viewer::from_source("notes.md".into(), px(0.), text);
+    viewer.read_only = true;
+    let scroll = viewer.body.clone();
+    (viewer, scroll)
+}
+
 pub(crate) fn run(path: PathBuf, output: PathBuf) -> Result<()> {
     let corpus = if path.is_dir() {
         Some(corpus_paths(&path)?)
