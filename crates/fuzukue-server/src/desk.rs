@@ -397,7 +397,8 @@ pub(super) async fn ask(
 }
 
 pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
-    let events = store.get(&turn.thread_id)?.context("Missing active thread")?.events;
+    const LIMIT: usize = 24;
+    let events = store.desk_events(turn, LIMIT)?;
     let mut history: Vec<Event> = Vec::new();
     let mut replacement: Option<(u64, Vec<Event>)> = None;
     for event in events {
@@ -428,7 +429,7 @@ pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
             _ => {}
         }
     }
-    Ok(history.split_off(history.len().saturating_sub(24)))
+    Ok(history.split_off(history.len().saturating_sub(LIMIT)))
 }
 
 #[cfg(test)]

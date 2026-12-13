@@ -65,6 +65,38 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 impl Store {
+    /// Each original user message contributes at least one retained event.
+    /// Include one extra source because a pending regeneration drops its own
+    /// original message. Start at a whole turn, never at a replacement reply.
+    pub(crate) fn desk_events(&self, turn: &Turn, limit: usize) -> Result<Vec<Event>> {
+        self.read(|conn| {
+            let id = &turn.thread_id;
+            title(conn, id)?.context("Missing active thread")?;
+            let start: i64 = conn
+                .prepare_cached(&format!(
+                    "SELECT cursor FROM events WHERE thread_id = ?1 AND cursor < ?2
+                     AND ({TURN_START}) AND json_extract(body, '$.type') = 'user_message'
+                     ORDER BY cursor DESC LIMIT 1 OFFSET ?3"
+                ))?
+                .query_row(params![id, turn.cursor, i64::try_from(limit)?], |row| {
+                    row.get(0)
+                })
+                .optional()?
+                .unwrap_or(0);
+            let mut query = conn.prepare_cached(
+                "SELECT cursor, body FROM events
+                 WHERE thread_id = ?1 AND cursor >= ?2 AND cursor <= ?3
+                   AND json_extract(body, '$.type') IN
+                       ('user_message','reply_delta','question','answered','turn_finished')
+                 ORDER BY cursor",
+            )?;
+            let rows = query.query_map(params![id, start, turn.cursor], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.map(decode_event).collect()
+        })
+    }
+
     pub(crate) fn thread_page(
         &self,
         id: &str,
@@ -265,6 +297,54 @@ mod tests {
                 },
             ],
         )
+    }
+
+    #[test]
+    fn desk_history_reads_only_the_relevant_suffix_of_a_long_thread() -> Result<()> {
+        let store = Store::open(Path::new(":memory:"))?;
+        let id = store.create("Long conversation")?.id;
+        store.write(|tx| {
+            tx.execute(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 43200)
+                 INSERT INTO events SELECT ?1, x, CASE x % 108
+                   WHEN 1 THEN json_object('type','user_message','text','question','client_request_id',cast(x AS TEXT))
+                   WHEN 107 THEN json_object('type','reply_delta','text','answer')
+                   WHEN 0 THEN json_object('type','turn_finished','outcome','completed')
+                   ELSE json_object('type','reply_preview','replace',json('false'),'text',printf('%0240d',x))
+                 END FROM n", [&id],
+            )?;
+            Ok(())
+        })?;
+        store.admit(&id, "next", "another question")?;
+        let turn = store.active_turn(&id)?.unwrap();
+        let start = std::time::Instant::now();
+        let all = store.get(&id)?.unwrap().events;
+        let full = start.elapsed();
+        let start = std::time::Instant::now();
+        let history = crate::desk::history(&store, &turn)?;
+        eprintln!(
+            "Desk full read {full:?}, bounded history {:?}",
+            start.elapsed()
+        );
+        let expected = all
+            .iter()
+            .rev()
+            .skip(1)
+            .filter(|event| {
+                matches!(
+                    event.body,
+                    EventBody::UserMessage { .. } | EventBody::ReplyDelta { .. }
+                )
+            })
+            .take(24)
+            .map(|e| e.cursor)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            history.iter().rev().map(|e| e.cursor).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(store.desk_events(&turn, 24)?.len(), 25 * 3 + 1);
+        Ok(())
     }
 
     #[test]
