@@ -21,6 +21,7 @@ use super::{
     appearance::{self, Appearance},
     connections::ConnectionForm,
     document_browser::{document_roots, DocumentBrowser},
+    fonts,
     unexpected, wire, Client, RightArea,
 };
 
@@ -490,6 +491,8 @@ impl Client {
                                                 }),
                                         ),
                                 )
+                                .child(fonts::controls(fonts::Target::Ui, locale, cx))
+                                .child(fonts::controls(fonts::Target::Editing, locale, cx))
                                 .child(h_flex().gap_2()
                                     .child(locale.text("fuzukue-client-notification-sounds"))
                                     .child(touch_button("notification-sounds")

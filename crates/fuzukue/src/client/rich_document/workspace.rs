@@ -596,9 +596,10 @@ impl Viewer {
         self.workspace.as_ref()?.settings_error.as_deref()
     }
 
-    pub(super) fn source_editor(&self) -> Option<gpui_kit::Stateful<Div>> {
+    pub(super) fn source_editor(&self, cx: &App) -> Option<gpui_kit::Stateful<Div>> {
         let workspace = self.workspace.as_ref()?;
         let input = workspace.source_input()?;
+        let font = crate::fonts::editing(cx);
         Some(
             div()
                 .id("document-source-editor")
@@ -607,14 +608,14 @@ impl Viewer {
                 .min_w_0()
                 .p_4()
                 .child(
-                    Editor::new(input)
+                    font.styled(Editor::new(input)
                         .aria_label(workspace.locale.text("fuzukue-client-document-source"))
                         .h(relative(1.))
                         .bordered(false)
                         .rounded_none()
                         .font(gpui_kit::font("monospace"))
                         .text_size(px(14.))
-                        .line_height(px(22.)),
+                        .line_height(font.size().map_or(px(22.), |size| size * (22. / 14.)))),
                 ),
         )
     }

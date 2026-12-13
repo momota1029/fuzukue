@@ -1122,7 +1122,7 @@ impl Render for Viewer {
                     .child(notice.to_owned()),
             );
         }
-        let source_editor = self.source_editor();
+        let source_editor = self.source_editor(cx);
         if source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {
             root = root.child(
                 div()
@@ -1160,7 +1160,9 @@ impl Render for Viewer {
                         div()
                             .flex_1()
                             .min_h_0()
-                            .child(Textarea::new(&edit.input).h_full()),
+                            .child(super::fonts::prose_editor(
+                                Textarea::new(&edit.input).h_full(), 0.875, cx,
+                            )),
                     )
                     .child(
                         div()

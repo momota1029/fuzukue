@@ -1,10 +1,12 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use gpui_kit::{
     component::{Theme, ThemeMode},
     App, Window,
 };
 use serde::{Deserialize, Serialize};
+
+use super::{fonts, preferences};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,17 +17,11 @@ pub(super) enum Appearance {
 
 impl Appearance {
     fn load(path: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
+        preferences::load(path)
     }
 
     fn save(self, path: &Path) -> anyhow::Result<()> {
-        let directory = path.parent().expect("appearance settings directory");
-        fs::create_dir_all(directory)?;
-        let file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(file.as_file(), &self)?;
-        file.as_file().sync_all()?;
-        file.persist(path)?;
-        Ok(())
+        preferences::save(path, &self)
     }
 
     fn mode(self) -> ThemeMode {
@@ -39,7 +35,9 @@ impl Appearance {
 pub(super) fn restore(window: &mut Window, cx: &mut App) {
     if let Some(appearance) = Appearance::load(&super::client_state_dir().join("appearance.json")) {
         Theme::change(appearance.mode(), Some(window), cx);
+        fonts::theme_changed(cx);
     }
+    fonts::restore(cx);
 }
 
 pub(super) fn select(appearance: Appearance, window: &mut Window, cx: &mut App) {
@@ -47,6 +45,7 @@ pub(super) fn select(appearance: Appearance, window: &mut Window, cx: &mut App) 
         eprintln!("Could not save appearance: {error:#}");
     }
     Theme::change(appearance.mode(), Some(window), cx);
+    fonts::theme_changed(cx);
 }
 
 #[cfg(test)]

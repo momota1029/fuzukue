@@ -14,6 +14,7 @@
 「ファイル」メニューから Files タブを開き、フィクスチャの「観測 Notes」
 フォルダーにある UTF-8 テキストをプレビューします。メインペインを
 `files-main.png` に、両方のペインを開いた状態を `files-right.png` に保存します。
+全体設定の UI フォントと編集用フォントを `global-font-settings.png` に、フォントを変更したメインペインの一覧とプレビューを `files-font-override.png` に保存します。
 
 同じコマンドは、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。
 
