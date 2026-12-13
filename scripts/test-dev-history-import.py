@@ -112,6 +112,9 @@ def seed(db, schema):
                                       (42,'z','closed','done','proof','',0);
         INSERT INTO desk_conversations(thread_id,conversation_id) VALUES('z','secret-session');
         INSERT INTO schedules VALUES('nightly','a',1);
+        INSERT INTO github_issue_links(thread_id,repo,number) VALUES('z','PRIVATE_SENTINEL',1);
+        INSERT INTO github_inbox VALUES('z','event','PRIVATE_SENTINEL');
+        INSERT INTO github_posted_comments VALUES('PRIVATE_SENTINEL');
         INSERT INTO github_intake(thread_id,repo,account,repository) VALUES('z','secret','1','2');
         INSERT INTO external_events(thread_id,event_key,text) VALUES('z','trigger','pending');
         INSERT INTO attachments VALUES('unused','z','ignored','image/png',20,8,1,0);
@@ -120,9 +123,6 @@ def seed(db, schema):
         # Undo the complete v24 migration in the disposable fixture only.
         db.executescript("""
             DROP TABLE github_intake;
-            DROP TABLE github_inbox;
-            DROP TABLE github_issue_links;
-            DROP TABLE github_posted_comments;
             PRAGMA user_version=23;
         """)
     file = dict(id=FILE, thread_id="z", name="photo.txt", media_type="image/png",
@@ -415,22 +415,29 @@ def exercise(base, schema):
                  "ALTER TABLE threads DROP COLUMN title_attempted",
                  "ALTER TABLE worker_prompts DROP COLUMN opened_at_ms",
                  "DROP TABLE worker_job_drafts",
+                 "DROP TABLE github_issue_links", "DROP TABLE github_inbox",
+                 "DROP TABLE github_posted_comments",
+                 "ALTER TABLE github_inbox RENAME COLUMN item TO PRIVATE_SENTINEL",
                  """UPDATE events SET body='{"type":"user_message","text":"PRIVATE_SENTINEL"}'
                     WHERE thread_id='z' AND cursor=1"""]
     if schema == 23:
         mutations += ["PRAGMA user_version=24", "PRAGMA user_version=14",
-                      "CREATE TABLE github_intake(id)", "CREATE TABLE github_inbox(id)"]
+                      "CREATE TABLE github_intake(id)"]
     else:
-        mutations += ["PRAGMA user_version=23", "DROP TABLE github_intake", "DROP TABLE github_inbox",
+        mutations += ["PRAGMA user_version=23", "DROP TABLE github_intake",
                       "ALTER TABLE github_intake DROP COLUMN watermark"]
     for mutation in mutations:
         shutil.copyfile(home / DB, base / "clean")
         with contextlib.closing(sqlite3.connect(home / DB)) as broken:
             broken.executescript(mutation)
         damaged = hashes(root)
-        phase = "source schema"
+        phase = "source tables"
         if mutation.startswith("PRAGMA application_id"):
             phase = "source identity or integrity"
+        elif mutation in ("PRAGMA user_version=22", "PRAGMA user_version=25"):
+            phase = "source schema"
+        elif mutation.startswith("ALTER TABLE"):
+            phase = "source columns"
         elif mutation.startswith("UPDATE events"):
             phase = "events or referenced attachment"
         run("--dry-run", ok=False, phase=phase)

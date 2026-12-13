@@ -31,12 +31,12 @@ python3 -I scripts/dev-history-handoff.py "${CARGO_TARGET_DIR:-target}/debug/dev
 
 | 出力の `schema`（入力形式） | `marker`（入力の `user_version`） | GitHub 関連の検査 |
 | --- | --- | --- |
-| 23 | 23 | `github_issue_links`、`github_inbox`、`github_intake`、`github_posted_comments` がすべてないことを確認し、`source_subscriptions=0` とします。 |
+| 23 | 23 | `github_issue_links`、`github_inbox`、`github_posted_comments` の 3 テーブルを要求し、`github_intake` がないことを確認します。`source_subscriptions=0` とします。 |
 | 24 | 24 または 14 | 4 テーブルすべてを要求し、`github_intake` の行数を `source_subscriptions` に表示します。 |
 
 `document_renames::migrate` が再オープン時にマーカーを 14 に戻すため、24 の構成が揃っている場合だけ 14 も受け付けます。旧来の 14、部分的な更新、マーカーと構成の不一致は停止します。マーカーの書き換えやテーブルの追加・削除で検査を通そうとしないでください。
 
-**停止箇所の読み方**　スクリプトは `--dry-run` または `--import` と、認識した固定のエラー名を表示します。`offline snapshot` は凍結コピーや WAL、`source identity or integrity` はアプリ ID・整合性・外部キー、`source schema` は上表の形式と列構成、`inventory` は件数の読み取りで停止したことを示します。`display preferences` は選択した表示設定、`events or referenced attachment` はイベントの読み取りや参照添付を点検します。未知の診断や生の標準エラーは表示しません。破損した DB・WAL の復旧機能はありません。
+**停止箇所の読み方**　スクリプトは `--dry-run` または `--import` と、認識した固定のエラー名を表示します。`offline snapshot` は凍結コピーや WAL、`source identity or integrity` はアプリ ID・整合性・外部キー、`source schema` はマーカーの検査や構成の読み取り、`source tables` はテーブルの不足・余分なテーブル、`source columns` は列構成の不一致、`inventory` は件数の読み取りで停止したことを示します。`display preferences` は選択した表示設定、`events or referenced attachment` はイベントの読み取りや参照添付を点検します。未知の診断や生の標準エラーは表示しません。破損した DB・WAL の復旧機能はありません。
 
 ## 棚卸しとステージ作成
 
@@ -93,4 +93,4 @@ stage="$HOME/history-review-01"
 
 `python3 -IB scripts/test-dev-history-handoff.py` は一時領域と模擬インポーターだけで、両プロファイル、WAL、誤った対応付け、件数不一致、改変、書き手・既存データの拒否、片側配置後の競合を検証します。以下のスイートでは実際のインポーターを使った配置も検証します。
 
-`bash scripts/test-dev-history-import.sh` は Rust と Python 3.11 以上でオフラインビルドし、一時ホーム、ローカルの模擬 Toryo、ダミー CLI、ループバックのサーバーを使います。スキーマ 24 から GitHub の 4 テーブルを除いた合成 23 と、通常・再オープン時の 24 を使います。旧イベントの省略項目、表示設定とフォントの有無・不正値、dry-run、配置、退避による取り消し、入力の不変性、列欠落や不正なマーカーの拒否を検証します。実データ、Windows のドライブ変換・権限、GUI、実機での切替は検証範囲外です。
+`bash scripts/test-dev-history-import.sh` は Rust と Python 3.11 以上でオフラインビルドし、一時ホーム、ローカルの模擬 Toryo、ダミー CLI、ループバックのサーバーを使います。スキーマ 24 から `github_intake` だけを除いた合成 23 と、通常・再オープン時の 24 を使います。両形式で GitHub の既存 3 テーブルに行を入れ、移行先では空であることを確認します。旧イベントの省略項目、表示設定とフォントの有無・不正値、dry-run、配置、退避による取り消し、入力の不変性、列欠落や不正なマーカーの拒否を検証します。実データ、Windows のドライブ変換・権限、GUI、実機での切替は検証範囲外です。

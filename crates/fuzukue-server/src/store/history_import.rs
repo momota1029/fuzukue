@@ -56,24 +56,30 @@ fn columns(db: &Connection) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn source_schema(src: &Connection, fresh: &Connection) -> Result<(u32, u32)> {
-    let marker: u32 = src.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+fn source_schema(src: &Connection, mut expected: Vec<(String, String)>) -> Result<(u32, u32)> {
+    let marker: u32 = src
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .context("source schema")?;
     // document_renames::migrate can reset a reopened v24 marker to 14.
-    ensure!(SCHEMA_VERSION == 24 && matches!(marker, 14 | 23 | 24));
-    let mut expected = columns(fresh)?;
+    ensure!(
+        SCHEMA_VERSION == 24 && matches!(marker, 14 | 23 | 24),
+        "source schema"
+    );
     let schema = if marker == 23 {
-        // The entire github::migrate addition must be absent, not just intake.
-        expected.retain(|(name, _)| {
-            !matches!(
-                name.as_str(),
-                "github_issue_links" | "github_inbox" | "github_intake" | "github_posted_comments"
-            )
-        });
+        // v23 already had issue links, inbox and posted comments.
+        expected.retain(|(name, _)| name != "github_intake");
         23
     } else {
         24
     };
-    ensure!(columns(src)? == expected);
+    let actual = columns(src).context("source schema")?;
+    if actual != expected {
+        fn tables(rows: &[(String, String)]) -> HashSet<&str> {
+            rows.iter().map(|(name, _)| name.as_str()).collect()
+        }
+        ensure!(tables(&actual) == tables(&expected), "source tables");
+        anyhow::bail!("source columns");
+    }
     Ok((schema, marker))
 }
 
@@ -536,9 +542,8 @@ pub fn import_history(
     fs::create_dir_all(&to).context("server stage")?;
     let path = to.join(DATABASE);
     let store = Store::open(&path).context("fresh schema")?;
-    let (schema, marker) = store
-        .read(|db| source_schema(&src, db))
-        .context("source schema")?;
+    let expected = store.read(columns).context("fresh schema")?;
+    let (schema, marker) = source_schema(&src, expected)?;
     let database_bytes = regular(&from.join(DATABASE)).context("offline snapshot")?;
     let wal_bytes = if wal {
         regular(&from.join(WAL)).context("offline snapshot")?

@@ -241,7 +241,8 @@ def importer_inventory(result, mode, publish):
         for phase in (
             "source directory", "stage parent", "stage", "unsafe or existing stage",
             "scratch", "snapshot directory", "offline snapshot", "source identity or integrity",
-            "source schema", "inventory", "server stage", "fresh schema", "display preferences",
+            "source schema", "source tables", "source columns", "inventory", "server stage",
+            "fresh schema", "display preferences",
             "records or workspace mapping", "events or referenced attachment",
             "destination validation", "source changed", "snapshot cleanup", "reserve new stage",
             "publish stage", "scratch cleanup",

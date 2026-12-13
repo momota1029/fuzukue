@@ -109,6 +109,8 @@ name="windows"
         for mode in ("--dry-run", "--import"):
             for stderr, suffix in (
                 (b"Import stopped (source schema)\n", " (source schema)"),
+                (b"Import stopped (source tables)\n", " (source tables)"),
+                (b"Import stopped (source columns)\n", " (source columns)"),
                 (b"Import stopped (events or referenced attachment)\n", " (events or referenced attachment)"),
                 (b"Import stopped (source schema)\nprivate", ""),
                 (b"Import stopped (private)\n", ""),
