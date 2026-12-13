@@ -1567,7 +1567,6 @@ impl Render for Client {
                 }
             }))
             .child(self.title_bar(window, cx))
-            .children(self.developer_bar(cx))
             .child(h_flex().relative().flex_1().min_h_0().w_full()
             .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
             .child(

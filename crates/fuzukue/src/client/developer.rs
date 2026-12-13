@@ -1,4 +1,5 @@
 use super::*;
+use gpui_kit::{base::StyledExt as _, Role};
 use std::fs;
 
 #[derive(serde::Deserialize, PartialEq)]
@@ -83,8 +84,10 @@ impl Panel {
 }
 
 impl Client {
-    pub(super) fn developer_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let panel = self.developer.as_ref()?;
+    pub(super) fn developer_menu(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(panel) = &self.developer else {
+            return div().into_any_element();
+        };
         let s = &panel.status;
         let busy = matches!(
             s.phase.as_str(),
@@ -96,7 +99,7 @@ impl Client {
             .filter(|name| matches!(*name, "origin/main" | "upstream/main"));
         let mut args = fuzukue_i18n::FluentArgs::new();
         args.set("source", source.unwrap_or_default());
-        let mut row = h_flex().gap_2().flex_wrap();
+        let mut actions = v_flex().w_full();
         for (action, target) in [
             ("head", ""),
             ("sync", ""),
@@ -117,8 +120,12 @@ impl Client {
             } else {
                 action.to_owned()
             };
-            row = row.child(
+            actions = actions.child(
                 touch_button(action)
+                    .ghost()
+                    .w_full()
+                    .justify_start()
+                    .role(Role::MenuItem)
                     .label(format!("{label} {target}").trim_end().to_owned())
                     .disabled(!enabled || busy)
                     .on_click(cx.listener(move |client, _, _, cx| {
@@ -137,25 +144,42 @@ impl Client {
                     })),
             );
         }
-        let title = self.locale.text("dev-title");
         let phase = self
             .locale
             .format(&format!("dev-status-{}", s.phase), &args);
         let origin = source
             .map(|name| format!("{name} → momota1029/fuzukue"))
             .unwrap_or_else(|| self.locale.text("dev-local-only").to_owned());
-        Some(
-            v_flex()
-                .px_3()
-                .py_2()
-                .gap_1()
-                .child(format!(
-                    "{title}  ·  {}  ·  {}  {:.12}  ·  {origin}",
-                    s.checkout, s.branch, s.head
-                ))
-                .child(row)
-                .child(format!("{phase}  {}", s.detail))
-                .into_any_element(),
-        )
+        let muted = cx.theme().muted_foreground;
+        let warning = matches!(s.phase.as_str(), "error" | "conflict");
+        v_flex()
+            .id("developer-menu")
+            .w_full()
+            .flex_none()
+            .text_sm()
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(div().font_semibold().child(format!("{}  ·  {:.12}", s.branch, s.head)))
+                    .child(div().text_xs().text_color(muted).child(s.checkout.clone()))
+                    .child(div().text_xs().text_color(muted).child(origin)),
+            )
+            .child(actions)
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .when(warning, |status| status.text_color(cx.theme().danger))
+                    .child(phase)
+                    .when(!s.detail.is_empty() && s.detail != s.head, |status| {
+                        status.child(div().text_xs().whitespace_normal().child(s.detail.clone()))
+                    }),
+            )
+            .into_any_element()
     }
 }

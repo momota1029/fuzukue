@@ -341,13 +341,17 @@ async fn wait_file(path: &Path, expected: &str) -> Result<()> {
 
 impl Runner {
     pub(super) async fn verify_restart(&self, scratch: PathBuf, cx: &mut AsyncApp) -> Result<()> {
-        // A display-only panel has no control directory, so these captures
+        // A display-only menu has no control directory, so these captures
         // cannot issue requests to a developer supervisor.
         let original = self.update(cx, |client, _, _| client.locale)?;
+        self.click(cx, "title-main-menu")?;
+        self.assert_visible(cx, "dev-title", false)?;
+        self.key(cx, "escape")?;
         for (locale, suffix) in [(original, ""), (fuzukue_i18n::Locale::JAPANESE, "-ja")] {
             for (name, phase, detail, source) in [
                 ("services", "services", "10a02aab1203", Some("upstream/main")),
                 ("ready", "ready", "10a02aab1203", Some("upstream/main")),
+                ("close", "close", "10a02aab1203", Some("upstream/main")),
                 ("conflict", "conflict", "src/theme.rs · README.md", Some("upstream/main")),
                 ("maintainer", "running", "10a02aab1203", Some("origin/main")),
                 ("local", "running", "10a02aab1203", None),
@@ -357,7 +361,15 @@ impl Runner {
                     client.developer = Some(crate::developer::Panel::fixture(phase, detail, source));
                     cx.notify();
                 })?;
+                self.assert_visible(cx, "developer-menu", false)?;
+                self.click(cx, "title-main-menu")?;
+                self.click(cx, "dev-title")?;
+                for id in ["developer-menu", "head", "sync", "pending", "previous"] {
+                    self.assert_visible(cx, id, true)?;
+                }
                 self.capture(cx, &format!("restart-developer-{name}{suffix}.png"))?;
+                self.key(cx, "escape")?;
+                self.assert_visible(cx, "main-menu-bar", false)?;
             }
         }
         self.update(cx, |client, _, cx| {

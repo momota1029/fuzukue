@@ -656,6 +656,12 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
+        self.update(cx, |view, _, cx| {
+            view.developer = Some(crate::developer::Panel::fixture("running", "", Some("origin/main")));
+            cx.notify();
+        })?;
+        self.assert_visible(cx, "developer-menu", false)?;
+        self.capture(cx, "developer-chat.png")?;
         self.assert_visible(cx, "sidebar-new-chat", false)?;
         self.assert_visible(cx, "sidebar-new-memo", false)?;
         self.assert_visible(cx, "sidebar-search", false)?;
@@ -698,8 +704,16 @@ impl Runner {
             ensure!(window.shot_element_bounds("chat-status-row").is_some());
             Ok::<_, anyhow::Error>(())
         })??;
-        self.click(cx, "menu-file")?;
+        self.click(cx, "dev-title")?;
+        self.assert_visible(cx, "developer-menu", true)?;
+        self.capture(cx, "developer-menu.png")?;
+        self.hover(cx, "menu-file")?;
+        self.assert_visible(cx, "developer-menu", false)?;
         self.assert_visible(cx, "add-folder", true)?;
+        self.update(cx, |view, _, cx| {
+            view.developer = None;
+            cx.notify();
+        })?;
         self.capture(cx, "dogfood-menu-tabs-visible.png")?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "main-menu-bar", false)?;

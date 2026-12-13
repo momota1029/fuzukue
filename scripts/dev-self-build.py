@@ -281,13 +281,20 @@ class Developer:
         home.mkdir(exist_ok=True)
         key = run / "owner"
         env = dict(os.environ, XDG_STATE_HOME=str(self.root / "state"))
+        # Desktop launchers (in particular wsl.exe --exec) skip the login
+        # shell. Keep the existing CLI preference and also find user installs.
+        local_bin = str(Path.home() / ".local" / "bin")
+        service_path = os.get_exec_path(env)
+        if local_bin not in service_path:
+            service_path.append(local_bin)
         workers = []
 
         def spawn(name, args, log):
             stop = run / (name + ".idle")
             with log.open("w") as stream:
                 proc = sp.Popen([folder / name, *args], stdout=stream, stderr=stream,
-                                cwd=folder, env=dict(env, FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
+                                cwd=folder, env=dict(env, PATH=os.pathsep.join(service_path),
+                                                     FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
             workers.append((proc, stop))
             return proc
 

@@ -441,9 +441,9 @@ with (Path.home() / 'sign').open('a') as log:
     print(sys.argv[1], file=log)
 """)
     # All launchers start the same simulated services. On first connection,
-    # send the exact request used by the developer panel and wait for the build.
+    # send the exact request used by the developer menu and wait for the build.
     stub("runtime", """
-import socket, time, json, tomllib
+import socket, time, json, tomllib, shutil
 name, sha, *args = sys.argv[1:]
 home = Path.home()
 root = home / '.fuzukue-dev'
@@ -471,6 +471,9 @@ if name == 'fuzukue-client':
         else:
             sys.exit(5)
     sys.exit(0)
+if os.environ.get('CHECK_LOCAL_CLI'):
+    for tool in ['codex', 'claude']:
+        assert shutil.which(tool) == str(home / '.local/bin' / tool)
 if name == 'toryo-server':
     sock = socket.socket(socket.AF_UNIX)
     endpoint = root / 'dev.sock'
@@ -665,8 +668,16 @@ for i, arg in enumerate(sys.argv):
         assert builds.read_text().splitlines() == [tree, tree]
         assert json.loads(record.read_text()) == state
 
+        # The desktop launch does not source a login shell.
+        local_bin = home / ".local/bin"
+        local_bin.mkdir(parents=True)
+        for tool in ("codex", "claude"):
+            fake = local_bin / tool
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o700)
         def launch():
-            proc = sp.run([launcher], env=env, capture_output=True, text=True, timeout=45)
+            desktop_env = dict(env, PATH=str(tools) + os.pathsep + "/usr/bin:/bin", CHECK_LOCAL_CLI="1")
+            proc = sp.run([launcher], env=desktop_env, capture_output=True, text=True, timeout=45)
             assert proc.returncode == 0, proc.stderr + proc.stdout
             return json.loads(record.read_text())
 

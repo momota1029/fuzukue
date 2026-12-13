@@ -92,6 +92,7 @@ pub(super) enum MenuGroup {
     File,
     Connection,
     View,
+    Developer,
 }
 
 impl MenuGroup {
@@ -100,6 +101,7 @@ impl MenuGroup {
             Self::File => "menu-file",
             Self::Connection => "fuzukue-client-menu-connection",
             Self::View => "menu-view",
+            Self::Developer => "dev-title",
         }
     }
 }
@@ -132,7 +134,7 @@ impl Client {
                 .when(self.main_menu_open, |controls| {
                     let dropdown_bounds = Rc::new(Cell::new(None));
                     controls
-                        .child(self.main_menu_bar(dropdown_bounds.clone(), cx))
+                        .child(self.main_menu_bar(dropdown_bounds.clone(), window, cx))
                         .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             if !dropdown_bounds.get().is_some_and(|bounds| bounds.contains(&event.position)) {
                                 this.close_main_menu(cx);
@@ -175,15 +177,20 @@ impl Client {
     fn main_menu_bar(
         &self,
         dropdown_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let groups = [MenuGroup::File, MenuGroup::Connection, MenuGroup::View]
+            .into_iter()
+            .chain(self.developer.as_ref().map(|_| MenuGroup::Developer));
+        let viewport = window.viewport_size();
         h_flex()
             .id("main-menu-bar")
             .role(Role::MenuBar)
             .h_full()
             .min_w_0()
             .overflow_x_scroll()
-            .children([MenuGroup::File, MenuGroup::Connection, MenuGroup::View].map(|group| {
+            .children(groups.map(|group| {
                 let active = self.main_menu_group == Some(group);
                 let trigger = div()
                     .id(("main-menu-trigger", group as usize))
@@ -213,7 +220,10 @@ impl Client {
                         let bounds = dropdown_bounds.clone();
                         popup.content(v_flex()
                             .id("main-menu-dropdown")
-                            .w(px(280.))
+                            .w(if group == MenuGroup::Developer { px(340.) } else { px(280.) })
+                            .max_w(viewport.width - px(16.))
+                            .max_h(viewport.height - px(60.))
+                            .overflow_y_scroll()
                             .p_1()
                             .rounded_md()
                             .border_1()
@@ -222,16 +232,15 @@ impl Client {
                             .shadow_md()
                             .occlude()
                             .on_prepaint(move |area, _, _| bounds.set(Some(area)))
-                            .children(self.main_menu_items(group, cx).into_iter().map(|item| {
-                                item.w_full().justify_start().role(Role::MenuItem)
-                            })))
+                            .child(self.main_menu_contents(group, cx)))
                     })
             }))
     }
 
-    fn main_menu_items(&self, group: MenuGroup, cx: &Context<Self>) -> Vec<Button> {
+    fn main_menu_contents(&self, group: MenuGroup, cx: &Context<Self>) -> gpui_kit::AnyElement {
         let item = |id, key| touch_button(id).ghost().label(self.locale.text(key));
-        match group {
+        let items = match group {
+            MenuGroup::Developer => return self.developer_menu(cx),
             MenuGroup::File => {
                 let mut items = self.file_actions(None, cx);
                 items.push(item("open-files-main", "fuzukue-client-files-open-main")
@@ -293,7 +302,10 @@ impl Client {
                 item("global-settings", "fuzukue-client-global-settings")
                     .on_click(self.menu_action(None, cx, Client::global_settings)),
             ],
-        }
+        };
+        v_flex().flex_none().children(items.into_iter().map(|item| {
+            item.w_full().justify_start().role(Role::MenuItem)
+        })).into_any_element()
     }
 
     pub(super) fn close_main_menu(&mut self, cx: &mut Context<Self>) {
