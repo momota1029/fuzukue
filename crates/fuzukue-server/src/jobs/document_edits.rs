@@ -36,23 +36,40 @@ fn edit_prompt(
     edit: &DocumentEditContext,
     history: &[fuzukue_server_protocol::Event],
 ) -> (&'static str, String) {
-    let mut input = json!({
-        "instruction": instruction,
-        "document": document,
-        "history": history,
-    });
     if let Some(range) = selected_range(edit) {
+        // Field order matters for long context. Keep the document in reading
+        // order and the user's instruction last, after the untrusted suffix.
+        #[derive(serde::Serialize)]
+        struct SelectionPrompt<'a> {
+            document: serde_json::Value,
+            history: &'a [fuzukue_server_protocol::Event],
+            before_selection: &'a str,
+            selected_text: &'a str,
+            suffix: &'a str,
+            instruction: &'a str,
+        }
         let text = &edit.base.text;
-        input["before_selection"] = json!(&text[..range.start]);
-        input["suffix"] = json!(&text[range.end..]);
-        input["selected_text"] = json!(&text[range]);
-        (SELECTION_INSTRUCTIONS, input.to_string())
+        let input = SelectionPrompt {
+            document: json!(document),
+            history,
+            before_selection: &text[..range.start],
+            selected_text: &text[range.clone()],
+            suffix: &text[range.end..],
+            instruction,
+        };
+        (
+            SELECTION_INSTRUCTIONS,
+            serde_json::to_string(&input).expect("serializable document edit"),
+        )
     } else {
-        input["edit"] = json!(edit);
-        input["selected_text"] = json!(edit
-            .selection
-            .as_ref()
-            .and_then(|range| edit.base.text.get(range.start..range.end)));
+        let input = json!({
+            "instruction": instruction,
+            "document": document,
+            "history": history,
+            "edit": edit,
+            "selected_text": edit.selection.as_ref()
+                .and_then(|range| edit.base.text.get(range.start..range.end)),
+        });
         (INSTRUCTIONS, input.to_string())
     }
 }
@@ -180,6 +197,12 @@ mod tests {
         };
         let (instruction, prompt) = edit_prompt("変更", &document, &edit, &[]);
         assert_eq!(instruction, SELECTION_INSTRUCTIONS);
+        assert!(prompt.ends_with(r#""instruction":"変更"}"#));
+        assert!(
+            prompt.find("\"before_selection\":").unwrap()
+                < prompt.find("\"selected_text\":").unwrap()
+        );
+        assert!(prompt.find("\"selected_text\":").unwrap() < prompt.find("\"suffix\":").unwrap());
         let input: serde_json::Value = serde_json::from_str(&prompt).unwrap();
         assert_eq!(input["before_selection"], prefix);
         assert_eq!(input["selected_text"], selected);
