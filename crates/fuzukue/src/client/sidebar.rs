@@ -14,8 +14,9 @@ use gpui_kit::{
     },
     canvas, div,
     prelude::*,
-    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, StyleRefinement, Window,
+    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, HitboxBehavior,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyleRefinement,
+    TouchDragEvent, TouchPhase, Window,
 };
 
 use super::{
@@ -53,7 +54,13 @@ pub(super) struct Sidebar {
     narrow: bool,
     // A manual reopen lasts until the window crosses the breakpoint again.
     opened_on_narrow: bool,
-    drag: Option<(Pixels, Pixels)>,
+    drag: Option<ResizeDrag>,
+}
+
+struct ResizeDrag {
+    start: Point<Pixels>,
+    width: Pixels,
+    touch: bool,
 }
 
 impl Sidebar {
@@ -91,9 +98,7 @@ impl Sidebar {
         if narrow != self.narrow {
             self.narrow = narrow;
             self.opened_on_narrow = false;
-            if self.drag.take().is_some() {
-                self.save();
-            }
+            self.finish_drag();
         }
     }
 
@@ -110,8 +115,14 @@ impl Sidebar {
     }
 
     fn move_divider(&mut self, x: Pixels) {
-        if let Some((start_x, start_width)) = self.drag {
-            self.preferences.width = f32::from(start_width + x - start_x).round().clamp(MIN_WIDTH, MAX_WIDTH);
+        if let Some(drag) = &self.drag {
+            self.preferences.width = f32::from(drag.width + x - drag.start.x).round().clamp(MIN_WIDTH, MAX_WIDTH);
+        }
+    }
+
+    fn finish_drag(&mut self) {
+        if self.drag.take().is_some() {
+            self.save();
         }
     }
 }
@@ -126,21 +137,20 @@ impl Client {
         cx.notify();
     }
 
-    pub(super) fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let capture = canvas(
-            |_, _, _| (),
-            move |_, (), window, _| {
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
                 let moving = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture() {
                         let _ = moving.update(cx, |this, cx| {
-                            if this.sidebar.drag.is_some() {
+                            if this.sidebar.drag.as_ref().is_some_and(|drag| !drag.touch) {
                                 if event.pressed_button == Some(MouseButton::Left) {
                                     this.sidebar.move_divider(event.position.x);
                                 } else {
-                                    this.sidebar.drag = None;
-                                    this.sidebar.save();
+                                    this.sidebar.finish_drag();
                                 }
                                 cx.notify();
                                 cx.stop_propagation();
@@ -152,37 +162,67 @@ impl Client {
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase.capture() && event.button == MouseButton::Left {
                         let _ = release.update(cx, |this, cx| {
-                            if this.sidebar.drag.is_some() {
+                            if this.sidebar.drag.as_ref().is_some_and(|drag| !drag.touch) {
                                 this.sidebar.move_divider(event.position.x);
-                                this.sidebar.drag = None;
-                                this.sidebar.save();
+                                this.sidebar.finish_drag();
                                 cx.notify();
                                 cx.stop_propagation();
                             }
                         });
                     }
                 });
+                let touch = view.clone();
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let _ = touch.update(cx, |this, cx| {
+                        let sidebar = &mut this.sidebar;
+                        if event.phase == TouchPhase::Started {
+                            if window.default_prevented()
+                                || !hitbox.is_hovered_at(event.start_position, window)
+                                || sidebar.drag.is_some()
+                            {
+                                return;
+                            }
+                            sidebar.drag = Some(ResizeDrag { start: event.start_position, width, touch: true });
+                            window.prevent_default();
+                        } else if sidebar.drag.as_ref().is_some_and(|drag| drag.touch && drag.start == event.start_position) {
+                            if event.phase != TouchPhase::Cancelled {
+                                sidebar.move_divider(event.position.x);
+                            }
+                            if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                                sidebar.finish_drag();
+                            }
+                        } else {
+                            return;
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    });
+                });
             },
-        ).absolute().size(px(0.));
+        ).absolute().inset_0();
 
         let accent = cx.theme().ring;
         let line = if self.sidebar.drag.is_some() { accent } else { cx.theme().border };
         div()
             .id("sidebar-divider")
-            .absolute()
-            .left(width)
-            .top_0()
+            .relative()
             .w(TOUCH_TARGET)
             .h_full()
+            .flex_none()
             .cursor_col_resize()
             .occlude()
             .group("sidebar-divider")
-            .child(div().w(px(1.)).h_full().bg(line)
+            .child(div().id("sidebar-divider-line").absolute().right_0().top_0().w(px(1.)).h_full().bg(line)
                 .group_hover("sidebar-divider", move |style| style.bg(accent)))
             .child(capture)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                this.sidebar.drag = Some((event.position.x, width));
-                cx.notify();
+                if this.sidebar.drag.is_none() {
+                    this.sidebar.drag = Some(ResizeDrag { start: event.position, width, touch: false });
+                    cx.notify();
+                }
                 cx.stop_propagation();
             }))
     }
@@ -474,7 +514,8 @@ impl Client {
     pub(super) fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sidebar = theme.sidebar;
-        v_flex()
+        // Keep the grip in its own column so neither pane draws controls under it.
+        h_flex()
             .w(width)
             .flex_none()
             .h_full()
@@ -484,7 +525,8 @@ impl Client {
                     .id("open-tabs")
                     .gap(crate::sizes::TARGET_GAP)
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .overflow_y_scrollbar().id("open-tabs")
                     .gap(crate::sizes::TARGET_GAP)
                     .children(
@@ -494,7 +536,7 @@ impl Client {
                     )
                     .children(self.files_panes.main().map(|_| self.files_sidebar_tab(cx))),
             )
-
+            .child(self.sidebar_divider(width, cx))
     }
 
     fn files_sidebar_tab(&self, cx: &Context<Self>) -> impl IntoElement {

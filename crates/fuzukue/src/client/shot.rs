@@ -6,6 +6,7 @@ mod files;
 mod github;
 mod history_profile;
 mod restart;
+mod sidebar_resize;
 mod tabs;
 
 use std::{
@@ -29,6 +30,7 @@ use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use super::{composing, unexpected, window_options, wire, Client, Role};
 
 pub(super) use history_profile::profile_legacy_history;
+pub(super) use sidebar_resize::SidebarResizeLinks;
 
 pub(super) fn run(
     output: PathBuf,
@@ -736,6 +738,7 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "dogfood-unified-title-bar.png")?;
+        self.verify_sidebar_resize(cx).await?;
         self.verify_arrows(cx).await?;
 
         self.update(cx, |view, window, cx| {

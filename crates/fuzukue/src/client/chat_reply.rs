@@ -30,8 +30,8 @@ pub(super) fn render(
             };
             match content {
                 ReplyPart::Markdown(text) if text.trim().is_empty() => None,
-                ReplyPart::Markdown(text) => Some(
-                    TextView::markdown(key, text.to_owned())
+                ReplyPart::Markdown(text) => {
+                    let view = TextView::markdown(key, text.to_owned())
                         .w_full()
                         .min_w_0()
                         .code_block_actions(move |block, _, _| {
@@ -45,9 +45,12 @@ pub(super) fn render(
                                             .into_owned(),
                                     ));
                                 })
-                        })
-                        .into_any_element(),
-                ),
+                        });
+                    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+                    let view = view.when_some(cx.try_global::<crate::shot::SidebarResizeLinks>().cloned(),
+                        |view, links| view.on_link_click(move |url, _, _, _| links.record(url)));
+                    Some(view.into_any_element())
+                }
                 ReplyPart::Raw(text) => Some(
                     rich_document::raw(text, cx)
                         .id(format!("{key}-raw"))

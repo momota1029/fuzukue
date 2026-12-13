@@ -1577,8 +1577,7 @@ impl Render for Client {
                         .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
                         .child(content)),
             )
-            .children(right_area)
-            .children(sidebar_visible.then(|| self.sidebar_divider(sidebar_width, cx))))
+            .children(right_area))
             .children(self.tab_notice(cx))
             .children(minor_notice)
             .children(self.client_update_popup(cx))
