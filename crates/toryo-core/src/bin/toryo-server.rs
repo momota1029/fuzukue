@@ -133,8 +133,12 @@ async fn serve(
             result = server.serve() => result,
             result = async {
                 if let Some(path) = idle_file {
+                    let hint = std::env::var_os("FUZUKUE_V2_IDLE").map(PathBuf::from);
                     loop {
                         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        if let Some(hint) = &hint {
+                            fuzukue_server_protocol::update::report_idle(hint, || core.idle_for_update().unwrap_or(false));
+                        }
                         if path.is_file() && core.shutdown_if_idle().map_err(io::Error::other)? {
                             break;
                         }

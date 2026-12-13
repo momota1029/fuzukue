@@ -1647,6 +1647,28 @@ fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--send-client-key")) {
         return fuzukue_server::remote_enrollment::send_client_key(std::env::args_os().skip(2));
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--v2-health")) {
+        let address: SocketAddr = std::env::args().nth(2).context("Missing local server")?.parse()?;
+        ensure!(address.ip().is_loopback(), "Expected a local server");
+        smol::block_on(wire::Connection::connect(address))?;
+        println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("FUZUKUE_V2_PROFILE").is_none() {
+        use std::os::unix::process::CommandExt;
+        let home = PathBuf::from(std::env::var_os("HOME").context("No home directory")?);
+        let base = home.join("Library/Application Support/fuzukue/v2");
+        let app = home.join("Applications/fuzukue-v2.app/Contents");
+        if base.join("github-v2.json").is_file()
+            && std::env::current_exe()? == app.join("MacOS/fuzukue-client")
+        {
+            let python = std::fs::read_to_string(base.join("github-python"))?;
+            let error = std::process::Command::new(python.trim_end())
+                .arg("-I").arg(app.join("Resources/activate_v2.py")).arg("launch").arg(base).args(std::env::args_os().skip(1)).exec();
+            return Err(error.into());
+        }
+    }
     if client_profile().is_some_and(|path| !path.is_absolute()) {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }

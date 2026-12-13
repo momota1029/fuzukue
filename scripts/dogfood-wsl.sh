@@ -70,6 +70,11 @@ start_worker() {
     mkdir -p "$state/tmp"
     exec 9>"$state/worker.lock"
     flock -n 9 || { echo 'Dogfood Toryo is already starting or running' >&2; return 1; }
+    if [[ -f $state/bootstrap-v2 && -f $state/github-v2.json ]]; then
+        export FUZUKUE_V2_IDLE="$(dirname -- "$update_feed")/github-wsl.idle"
+        /usr/bin/python3 -I "$state/update-bootstrap/github_v2.py" "$state" \
+            </dev/null >"$state/github-check.log" 2>&1 9>&- &
+    fi
     # Preserve the existing Toryo journal when migrating a previously enrolled checkout.
     local saved_management="$state/environment-management"
     if [[ -f $saved_management ]]; then

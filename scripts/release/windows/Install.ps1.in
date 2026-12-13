@@ -23,7 +23,12 @@ if ($pinned) {
     $PublicKeyHex = $pinned
 }
 if (!$PublicKeyHex) { throw 'Supply -PublicKeyHex with the trusted 64-digit Ed25519 public key from the release owner.' }
-if (!(Test-Path -LiteralPath (Join-Path $Feed 'channels\dogfood\manifest.json') -PathType Leaf)) {
+$index = '__INDEX__'
+$tag = '__TAG__'
+$github = $index -and !$PSBoundParameters.ContainsKey('Feed')
+if ($github) {
+    $Feed = $PSScriptRoot
+} elseif (!(Test-Path -LiteralPath (Join-Path $Feed 'channels\dogfood\manifest.json') -PathType Leaf)) {
     throw 'Signed dogfood feed missing. Supply -Feed with the local release directory.'
 }
 $Feed = (Resolve-Path -LiteralPath $Feed).ProviderPath
@@ -74,7 +79,11 @@ try {
     [Console]::OutputEncoding = $utf8
     $script = & $wsl @options wslpath -u (Join-Path $helpers 'bootstrap.py')
     if ($LASTEXITCODE -ne 0 -or !$script) { throw 'Check the WSL distribution and Windows drive mounts.' }
-    & $wsl @options /usr/bin/python3 -I $script $root $mode $Feed $PublicKeyHex
+    if ($github) {
+        & $wsl @options /usr/bin/python3 -I $script $root $mode $Feed $PublicKeyHex $index $tag
+    } else {
+        & $wsl @options /usr/bin/python3 -I $script $root $mode $Feed $PublicKeyHex
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Installation stopped. Check WSL2, interop, Python 3.9+, python3-cryptography, jq and flock.' }
     if (!(Test-Path -LiteralPath $link)) {
         $temp = Join-Path (Split-Path -Parent $link) ('.fuzukue-' + [guid]::NewGuid() + '.lnk')

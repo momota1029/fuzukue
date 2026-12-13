@@ -536,6 +536,11 @@ PACKAGES
     healthy_pid() {
         pid=$(job_pid) || return 1
         if "$v2"; then
+            if [ -z "$fixture" ] && [ -f "$base/github-v2.json" ]; then
+                read -r server_pid worker_pid wrapper_pid < "$base/github-service" || return 1
+                [ "$pid" = "$wrapper_pid" ] || return 1
+                pid=$server_pid
+            fi
             [ -n "$pid" ] && lsof -nP -a -p "$pid" -iTCP@127.0.0.1:"$port" -sTCP:LISTEN -t
             return
         fi
@@ -1325,6 +1330,10 @@ APPLESCRIPT
                 restore "$transaction/old-update.plist" "$update_unit" || recovery_failed=true
             fi
             restore "$transaction/old-release" "$base/release" || recovery_failed=true
+            if "$v2" && [ -z "$fixture" ]; then
+                restore "$transaction/old-github" "$base/github-v2.json" || recovery_failed=true
+                restore "$transaction/old-python" "$base/github-python" || recovery_failed=true
+            fi
             restore "$transaction/old-cli-path" "$base/cli-path" || recovery_failed=true
             restore "$transaction/old-server.plist" "$server_unit" || recovery_failed=true
             if "$server_stopped" && "$server_was_loaded"; then
@@ -1380,9 +1389,24 @@ APPLESCRIPT
     fi
     work=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-install.XXXXXXXX") || local_error
     progress checking
-    select_release
-    progress downloading
-    download_packages
+    if "$v2" && [ -z "$fixture" ]; then
+        v2_python=${FUZUKUE_V2_PYTHON:-}
+        case "$v2_python" in /*) ;; *) fail 'FUZUKUE_V2_PYTHON に cryptography 入りの Python の絶対パスを指定してください。' 'Set FUZUKUE_V2_PYTHON to an absolute Python path with cryptography.' ;; esac
+        # The release packager embeds the checker and independent public pins.
+        v2_index='' v2_feed='' v2_tag=''
+        [ -n "$v2_index" ] || fail '信頼済みの配布用 install.sh が必要です。' 'Use the verified release install.sh.'
+        cat > "$work/github_v2.py" <<'V2PY'
+# V2_CHECKER
+V2PY
+        identity=$("$v2_python" -I "$work/github_v2.py" mac-install "$work" "$base" "$platform" "$v2_index" "$v2_feed" "$v2_tag") || verify_error
+        tag=${identity% *}
+        commit=${identity#* }
+        printf '%s\n' "$v2_python" > "$work/github-python" || local_error
+    else
+        select_release
+        progress downloading
+        download_packages
+    fi
     progress verifying
     unpack
     if [ "$mode" = apply-package ]; then apply_package; fi
@@ -1452,6 +1476,10 @@ APPLESCRIPT
         backup "$server_unit" "$transaction/old-server.plist" &&
         backup "$update_unit" "$transaction/old-update.plist" || local_error
 
+    if "$v2" && [ -z "$fixture" ]; then
+        backup "$base/github-v2.json" "$transaction/old-github" &&
+            backup "$base/github-python" "$transaction/old-python" || local_error
+    fi
     # Stage both downloads before changing the running service. Roll back the pair if startup fails.
     rollback=true
     if "$server_was_loaded"; then
@@ -1464,6 +1492,10 @@ APPLESCRIPT
     fi
     mv "$app_stage/fuzukue.app" "$app" || local_error
     new_app=true
+    if "$v2" && [ -z "$fixture" ]; then
+        mv -f "$work/github-v2.json" "$base/github-v2.json" &&
+            mv -f "$work/github-python" "$base/github-python" || local_error
+    fi
     { "$v2" || mv -f "$transaction/secretaire" "$base/secretaire"; } &&
         mv -f "$transaction/server.plist" "$server_unit" &&
         mv -f "$transaction/cli-path" "$base/cli-path" || local_error

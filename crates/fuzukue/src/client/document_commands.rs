@@ -48,7 +48,7 @@ struct CommandPost {
 #[derive(Default)]
 pub(super) struct EditReview {
     pub(super) preview: Option<DocumentEditPreview>,
-    busy: bool,
+    pub(super) busy: bool,
     pub(super) notice: Option<String>,
 }
 

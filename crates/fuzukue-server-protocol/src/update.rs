@@ -165,3 +165,14 @@ impl ClientUpdateMetadata {
         Ok((channel, release))
     }
 }
+
+
+/// Short-lived hint for the distribution launcher. A stale hint cannot
+/// authorize replacement: shutdown and exclusive leases are still required.
+pub fn report_idle(path: &std::path::Path, idle: impl FnOnce() -> bool) {
+    if path.with_file_name("github-ready.json").is_file() && idle() {
+        let _ = std::fs::write(path, std::process::id().to_string());
+    } else if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
