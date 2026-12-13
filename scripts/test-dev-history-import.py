@@ -96,7 +96,7 @@ endpoint="{sandbox}/fake.sock"
     assert not (sandbox / "called").exists()
 
 
-def seed(db):
+def seed(db, schema):
     db.executescript("""
         PRAGMA foreign_keys=ON;
         PRAGMA journal_mode=WAL;
@@ -116,6 +116,15 @@ def seed(db):
         INSERT INTO external_events(thread_id,event_key,text) VALUES('z','trigger','pending');
         INSERT INTO attachments VALUES('unused','z','ignored','image/png',20,8,1,0);
     """)
+    if schema == 23:
+        # Undo the complete v24 migration in the disposable fixture only.
+        db.executescript("""
+            DROP TABLE github_intake;
+            DROP TABLE github_inbox;
+            DROP TABLE github_issue_links;
+            DROP TABLE github_posted_comments;
+            PRAGMA user_version=23;
+        """)
     file = dict(id=FILE, thread_id="z", name="photo.txt", media_type="image/png",
                 size=len(PAYLOAD), uploaded_at=8)
     db.execute("INSERT INTO attachments VALUES(?,?,?,?,?,?,1,1)", tuple(file.values()))
@@ -131,6 +140,9 @@ def seed(db):
     ]:
         for cursor, event in enumerate(events, 1):
             db.execute("INSERT INTO events VALUES(?,?,?)", (thread, cursor, json.dumps(event)))
+    if schema == 23:
+        db.execute("INSERT INTO events VALUES('a',3,?)",
+                   (json.dumps(dict(type="progress", text=PRIVATE)),))
     db.executescript("""
         INSERT INTO turns(thread_id,cursor,request_id,text,pending,work,finished)
         VALUES('a',1,'second','interrupted','p','{"secret":1}',0),('z',1,'first','question',NULL,NULL,1);
@@ -151,7 +163,7 @@ def hashes(root):
             for p in root.rglob("*") if p.is_file()}
 
 
-def exercise_handoff(base, root):
+def exercise_handoff(base, root, schema):
     """Reuse the frozen fixture with the real importer and no Windows interop."""
     handoff = runpy.run_path(str(Path(__file__).with_name("dev-history-handoff.py")))
     home, local = base / "home", base / "local"
@@ -160,6 +172,10 @@ def exercise_handoff(base, root):
     (local / "fuzukue-dev").mkdir(parents=True)
     original = local / "fuzukue"
     shutil.copytree(root, original)
+    if schema == 23:
+        # Match the two-file client-state profile, including f32 JSON output.
+        (original / "client-state/fonts.json").unlink()
+        (original / "client-state/right-pane-width.json").write_text("340.0")
     server = original / "server"
     (server / "config.toml").write_text('''[[toryo]]
 name="wsl"
@@ -184,14 +200,33 @@ name="windows"
         handoff["handoff"](BIN / "dev-history-import", home, local, "self-update", "fixture", lambda: None)
     assert before == hashes(original)
     run, = home.glob("history-141-*")
-    assert json.loads((run / "verified.json").read_text())["inventory"]["wal"]
+    receipt = json.loads((run / "verified.json").read_text())
+    assert receipt["inventory"]["wal"] and receipt["inventory"]["schema"] == schema
+    assert receipt["inventory"]["source_subscriptions"] == int(schema == 24)
+    assert receipt["backup"] == handoff["manifest"](run / "backup")
     assert hashes(run / "backup/server")[Path(DB + "-wal")] == before[Path("server", DB + "-wal")]
     assert hashes(dev / "server/attachments") == hashes(server / "attachments")
     assert handoff["scopes"](dev / "server") == {
         7: "global", 8: "workspace:developer", 9: "workspace:developer", 10: "workspace:windows"}
 
+    profile = local / "fuzukue-dev/profile"
+    if schema == 23:
+        assert not receipt["inventory"]["fonts.json"]
+        assert {p.name for p in profile.iterdir()} == {"appearance.json", "right-pane-width.json"}
+        assert json.loads((profile / "right-pane-width.json").read_text()) == 340.0
+    assert handoff["manifest"](profile) == receipt["data"]["profile"]
+    assert handoff["manifest"](dev / "server") == receipt["data"]["server"]
+    with contextlib.closing(sqlite3.connect(dev / "server" / DB)) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (24,)
+        assert not db.execute("SELECT * FROM github_intake").fetchall()
+    # Retire only the two verified placements, leaving both originals untouched.
+    profile.rename(profile.with_name("retired-profile"))
+    (dev / "server").rename(dev / "retired-server")
+    assert not profile.exists() and not (dev / "server").exists()
+    assert hashes(original) == before and handoff["manifest"](run / "backup") == receipt["backup"]
 
-def exercise(base):
+
+def exercise(base, schema):
     root = base / "windows"
     home = root / "server"
     home.mkdir(parents=True)
@@ -211,13 +246,13 @@ def exercise(base):
     with serve(home, base) as request:
         assert request("list_threads")["threads"] == []
     source = sqlite3.connect(home / DB)
-    seed(source)
+    seed(source, schema)
     assert (home / (DB + "-wal")).stat().st_size > 32
     stage = base / "stage"
     data = stage / "data"
     dest = data / "server"
 
-    def run(mode="--import", ok=True, target=stage, mapping="project"):
+    def run(mode="--import", ok=True, target=stage, mapping="project", phase=None):
         args = [BIN / "dev-history-import", mode, root, target]
         if mapping:
             args.append(mapping)
@@ -226,13 +261,15 @@ def exercise(base):
                         text=True, capture_output=True, timeout=15)
         assert PRIVATE not in result.stdout + result.stderr
         assert result.returncode == (0 if ok else 1), (result.stdout, result.stderr)
+        if phase:
+            assert result.stderr == f"Import stopped ({phase})\n"
         assert not list(base.glob(".history-*"))
         return result.stdout
 
     files = home / "attachments"
     files.mkdir()
     path = files / (FILE + ".png")
-    run(ok=False)
+    run(ok=False, phase="events or referenced attachment")
     outside = base / "outside"
     outside.write_bytes(PAYLOAD)
     path.symlink_to(outside)
@@ -250,9 +287,11 @@ def exercise(base):
         source.execute("UPDATE attachments SET name='photo.txt' WHERE id=?", (FILE,))
         source.execute("""UPDATE events SET body=json_set(body,'$.attachments[0].name','photo.txt')
                         WHERE thread_id='z' AND cursor=1""")
+    assert f"schema={schema} marker={schema}" in run("--dry-run")
+    if schema == 24:
         source.execute("PRAGMA user_version=14")
     (client / "appearance.json").write_text(json.dumps({"endpoint": PRIVATE}))
-    run(ok=False)
+    run(ok=False, phase="display preferences")
     (client / "appearance.json").write_text('"dark"')
     run(ok=False, mapping="missing")
     run(ok=False, target=root / "inside")
@@ -300,7 +339,9 @@ def exercise(base):
     before = hashes(root)
     assert "selected_unmapped=3" in run("--dry-run", mapping=None)
     dry = run("--dry-run")
-    assert not stage.exists() and "marker=14 wal=true" in dry and "source_retries=1" in dry
+    marker = 14 if schema == 24 else 23
+    assert not stage.exists() and f"schema={schema} marker={marker} wal=true" in dry
+    assert f"source_subscriptions={int(schema == 24)}" in dry and "source_retries=1" in dry
     assert "source_drafts=1" in dry
     assert "selected_unmapped=1" in dry and "selected_open=1" in dry and "fonts.json=true" in dry
     assert run() == dry.replace("staged=false", "staged=true")
@@ -311,7 +352,7 @@ def exercise(base):
     source.close()
     assert not (home / (DB + "-wal")).exists()
     frozen = hashes(root)
-    exercise_handoff(base / "handoff", root)
+    exercise_handoff(base / "handoff", root, schema)
     assert not (dest / "fixture-key").exists()
 
     def verify_profile(profile):
@@ -338,7 +379,7 @@ def exercise(base):
                 (9, "workspace:developer", 8, 0, 10, 8), (10, "workspace:other", None, 0, None, None)]
             assert rows("SELECT id,sent,in_inbox FROM attachments") == [(FILE, 1, 0)]
             for table in ("turns worker_jobs worker_prompts worker_messages worker_job_drafts todo_worker_jobs "
-                          "schedules github_intake github_inbox external_events desk_conversations unopened_chat_documents").split():
+                          "schedules github_intake github_inbox github_issue_links github_posted_comments external_events desk_conversations unopened_chat_documents").split():
                 assert not rows("SELECT * FROM " + table)
             assert b"secret" not in (dest / DB).read_bytes()
     verify()
@@ -353,6 +394,8 @@ def exercise(base):
         partial = request("get_thread", thread_id="a")["thread"]
         assert not partial["active"] and not partial.get("pending")
         assert partial["events"][-1]["outcome"] == "cancelled"
+        if schema == 23:
+            assert partial["events"][2] == dict(cursor=3, type="progress", text="")
         chunk = request("read_attachment", thread_id="z", attachment_id=FILE, offset=0)
         assert base64.b64decode(chunk["data"]) == PAYLOAD
     verify()
@@ -367,17 +410,45 @@ def exercise(base):
     assert hashes(dest / "attachments") == hashes(files)
     stage.rename(base / "independent")
     assert hashes(root) == frozen
+    # Corrupt independent checkpointed fixtures, restoring the synthetic DB each time.
+    mutations = ["PRAGMA application_id=0", "PRAGMA user_version=22", "PRAGMA user_version=25",
+                 "ALTER TABLE threads DROP COLUMN title_attempted",
+                 "ALTER TABLE worker_prompts DROP COLUMN opened_at_ms",
+                 "DROP TABLE worker_job_drafts",
+                 """UPDATE events SET body='{"type":"user_message","text":"PRIVATE_SENTINEL"}'
+                    WHERE thread_id='z' AND cursor=1"""]
+    if schema == 23:
+        mutations += ["PRAGMA user_version=24", "PRAGMA user_version=14",
+                      "CREATE TABLE github_intake(id)", "CREATE TABLE github_inbox(id)"]
+    else:
+        mutations += ["PRAGMA user_version=23", "DROP TABLE github_intake", "DROP TABLE github_inbox",
+                      "ALTER TABLE github_intake DROP COLUMN watermark"]
+    for mutation in mutations:
+        shutil.copyfile(home / DB, base / "clean")
+        with contextlib.closing(sqlite3.connect(home / DB)) as broken:
+            broken.executescript(mutation)
+        damaged = hashes(root)
+        phase = "source schema"
+        if mutation.startswith("PRAGMA application_id"):
+            phase = "source identity or integrity"
+        elif mutation.startswith("UPDATE events"):
+            phase = "events or referenced attachment"
+        run("--dry-run", ok=False, phase=phase)
+        run(ok=False, phase=phase)
+        assert hashes(root) == damaged and not stage.exists()
+        shutil.copyfile(base / "clean", home / DB)
     wal = home / (DB + "-wal")
     wal.write_bytes(b"truncated")
-    run(ok=False)
+    run(ok=False, phase="offline snapshot")
     wal.unlink()
     with contextlib.closing(sqlite3.connect(home / DB)) as broken:
         broken.execute("UPDATE thread_todos SET thread_id='missing'")
         broken.commit()
     run(ok=False)
     assert not stage.exists()
-    print("PASS offline snapshot, selective import, font projection, idle server readback, cleanup and rollback")
+    print(f"PASS v{schema} offline snapshot, selective import, font projection, idle server readback, cleanup and rollback")
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    exercise(Path(tmp).resolve())
+for version in (24, 23):
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise(Path(tmp).resolve(), version)

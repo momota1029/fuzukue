@@ -223,14 +223,36 @@ def inventory(output, staged):
             require(key in numbers and re.fullmatch("[0-9]+", value), "bad inventory")
             fields[key] = int(value)
     require(fields.keys() == flags | numbers and fields.pop("staged") == staged
-            and fields["pending_work"] == 0 and fields["schema"] == 24
-            and fields["marker"] in (14, 24), "incomplete inventory or pending work")
+            and fields["pending_work"] == 0, "incomplete inventory or pending work")
+    require((fields["schema"], fields["marker"]) in {(23, 23), (24, 14), (24, 24)}
+            and (fields["schema"] != 23 or fields["source_subscriptions"] == 0),
+            "unsupported source schema or subscriptions")
     require(fields["source_threads"] == fields["selected_threads"] > 0
             and fields["source_memory"] == fields["selected_memory"]
             and fields["source_events"] + fields["interrupted_closed"] == fields["selected_events"]
             and fields["source_todos"] == fields["selected_open"] + fields["selected_done"]
             and fields["source_attachments"] >= fields["selected_attachments"], "selection mismatch")
     return fields
+
+
+def importer_inventory(result, mode, publish):
+    # Match the complete CLI diagnostic. Never echo arbitrary stdout or stderr.
+    if result.returncode:
+        for phase in (
+            "source directory", "stage parent", "stage", "unsafe or existing stage",
+            "scratch", "snapshot directory", "offline snapshot", "source identity or integrity",
+            "source schema", "inventory", "server stage", "fresh schema", "display preferences",
+            "records or workspace mapping", "events or referenced attachment",
+            "destination validation", "source changed", "snapshot cleanup", "reserve new stage",
+            "publish stage", "scratch cleanup",
+        ):
+            if result.stderr == f"Import stopped ({phase})\n".encode("ascii"):
+                raise Stop(f"{mode} failed ({phase})")
+        raise Stop(mode + " failed")
+    try:
+        return inventory(result.stdout.decode("ascii"), publish)
+    except (ValueError, Stop):
+        raise Stop(mode + " invalid inventory") from None
 
 
 def move_new(src, dst):
@@ -285,7 +307,10 @@ def handoff(tool, home, local, launcher, workspace, quiet):
     print("Private run:", run, flush=True)
     backup, stage = run / "backup", run / "stage"
     frozen = snapshot(source, backup, guard)
-    old = scopes(backup / "server")
+    try:
+        old = scopes(backup / "server")
+    except sqlite3.Error:
+        raise Stop("source memory scope check failed") from None
     require("workspace:wsl" in old.values() and set(old.values()) <=
             {"global", "workspace:wsl", "workspace:windows"}, "unexpected memory scopes")
     mapped = {i: "workspace:developer" if s == "workspace:wsl" else s for i, s in old.items()}
@@ -295,9 +320,11 @@ def handoff(tool, home, local, launcher, workspace, quiet):
     def invoke(publish):
         guard()
         mode = "--import" if publish else "--dry-run"
-        result = subprocess.run([tool, mode, backup, stage, "wsl"], capture_output=True)
-        require(result.returncode == 0, mode + " failed")
-        fields = inventory(result.stdout.decode("ascii"), publish)
+        try:
+            result = subprocess.run([tool, mode, backup, stage, "wsl"], capture_output=True)
+        except OSError:
+            raise Stop(mode + " could not start importer") from None
+        fields = importer_inventory(result, mode, publish)
         require(manifest(backup) == frozen and present(stage) == publish, "backup or stage mismatch")
         wal = backup / "server" / (DB + "-wal")
         require(fields["selected_unmapped"] == windows
@@ -306,7 +333,8 @@ def handoff(tool, home, local, launcher, workspace, quiet):
                 and fields["wal"] == present(wal)
                 and fields["wal_bytes"] == (wal.stat().st_size if present(wal) else 0),
                 "inventory mismatch")
-        print(result.stdout.decode("ascii"), end="")
+        print(*(f"{key}={str(value).lower()}" for key, value in fields.items()),
+              f"staged={str(publish).lower()}")
         return fields
 
     dry = invoke(False)

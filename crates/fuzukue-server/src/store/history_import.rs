@@ -42,16 +42,43 @@ fn copy_checked(from: &Path, to: &Path, size: u64) -> Result<()> {
     Ok(())
 }
 
+// Compare ordinary tables against the fresh destination, independent of column
+// order and index layout. Never run Store::open or migrations on the source.
+fn columns(db: &Connection) -> Result<Vec<(String, String)>> {
+    let mut query = db.prepare(
+        r#"SELECT t.name, json_array(c.name,c.type,c."notnull",c.pk,c.hidden,t.type,t.wr)
+           FROM pragma_table_list AS t
+           CROSS JOIN pragma_table_xinfo(t.name,'main') AS c
+           WHERE t.schema='main' AND t.name NOT GLOB 'sqlite_*'
+           ORDER BY t.name,c.name"#,
+    )?;
+    let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn source_schema(src: &Connection, fresh: &Connection) -> Result<(u32, u32)> {
+    let marker: u32 = src.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    // document_renames::migrate can reset a reopened v24 marker to 14.
+    ensure!(SCHEMA_VERSION == 24 && matches!(marker, 14 | 23 | 24));
+    let mut expected = columns(fresh)?;
+    let schema = if marker == 23 {
+        // The entire github::migrate addition must be absent, not just intake.
+        expected.retain(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "github_issue_links" | "github_inbox" | "github_intake" | "github_posted_comments"
+            )
+        });
+        23
+    } else {
+        24
+    };
+    ensure!(columns(src)? == expected);
+    Ok((schema, marker))
+}
+
 fn check(db: &Connection) -> Result<()> {
     ensure!(db.query_row("PRAGMA application_id", [], |r| r.get::<_, u32>(0))? == 0x5445424b);
-    // document_renames::migrate writes 14 even on a v24 reopen. Never
-    // upgrade the input. Require the newer tables and columns in both cases.
-    let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    ensure!(SCHEMA_VERSION == 24 && matches!(version, 14 | 24));
-    db.prepare(
-        "SELECT title_attempted,started_at_ms,resumable,resolves_job,completed_duration_ms
-        FROM threads,turns,desk_conversations,worker_jobs,github_intake LIMIT 0",
-    )?;
     ensure!(db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok");
     ensure!(db
         .prepare("PRAGMA foreign_key_check")?
@@ -91,13 +118,6 @@ fn snapshot(home: &Path, scratch: &Path) -> Result<(Connection, bool)> {
     ensure!(digest(&home.join(DATABASE))? == digest(&scratch.join(DATABASE))?);
     let db = Connection::open_with_flags(scratch.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN")?;
-    check(&db)?;
-    println!(
-        "schema=24 marker={} wal={wal} database_bytes={} wal_bytes={}",
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))?,
-        regular(&home.join(DATABASE))?,
-        if wal { regular(&home.join(WAL))? } else { 0 }
-    );
     Ok((db, wal))
 }
 
@@ -389,7 +409,13 @@ fn count(db: &Connection, table: &str) -> Result<i64> {
     Ok(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
 }
 
-fn inventory(src: &Connection) -> Result<()> {
+fn inventory(src: &Connection, schema: u32) -> Result<()> {
+    let subscriptions = if schema == 23 {
+        0
+    } else {
+        count(src, "github_intake")?
+    };
+    println!("source_subscriptions={subscriptions}");
     for (label, table) in [
         ("threads", "threads"),
         ("archived", "thread_archives"),
@@ -414,7 +440,7 @@ fn inventory(src: &Connection) -> Result<()> {
         ),
         ("prompts", "worker_prompts WHERE NOT closed"),
         ("external_pending", "external_events WHERE delivered=0"),
-        ("subscriptions", "github_intake"),
+
         ("schedules", "schedules"),
         ("sessions", "desk_conversations"),
     ] {
@@ -429,6 +455,7 @@ fn verify(store: &Store) -> Result<()> {
     ensure!(store.active_workers()?.is_empty() && store.active_turns()?.is_empty());
     store.read(|db| {
         check(db)?;
+        ensure!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == 24);
         ensure!(!db.query_row(
             "SELECT EXISTS(SELECT 1 FROM events GROUP BY thread_id
             HAVING min(cursor)!=1 OR max(cursor)!=count(*))",
@@ -446,6 +473,7 @@ fn verify(store: &Store) -> Result<()> {
             "external_events",
             "github_intake",
             "github_inbox",
+            "github_posted_comments",
             "desk_conversations",
             "unopened_chat_documents",
             "github_issue_links",
@@ -501,15 +529,26 @@ pub fn import_history(
         .context("scratch")?;
     let from = root.join("server");
     let raw = tempfile::tempdir_in(scratch.path()).context("snapshot directory")?;
-    let (src, wal) = snapshot(&from, raw.path()).context("offline snapshot or schema")?;
-    inventory(&src).context("inventory")?;
+    let (src, wal) = snapshot(&from, raw.path()).context("offline snapshot")?;
+    check(&src).context("source identity or integrity")?;
     let data = scratch.path().join("data");
     let to = data.join("server");
     fs::create_dir_all(&to).context("server stage")?;
-    preferences(&root.join("client-state"), &data.join("profile"))
-        .context("display preferences")?;
     let path = to.join(DATABASE);
     let store = Store::open(&path).context("fresh schema")?;
+    let (schema, marker) = store
+        .read(|db| source_schema(&src, db))
+        .context("source schema")?;
+    let database_bytes = regular(&from.join(DATABASE)).context("offline snapshot")?;
+    let wal_bytes = if wal {
+        regular(&from.join(WAL)).context("offline snapshot")?
+    } else {
+        0
+    };
+    println!("schema={schema} marker={marker} wal={wal} database_bytes={database_bytes} wal_bytes={wal_bytes}");
+    inventory(&src, schema).context("inventory")?;
+    preferences(&root.join("client-state"), &data.join("profile"))
+        .context("display preferences")?;
     let mut phase = "records or workspace mapping";
     let copied = store.write(|tx| {
         records(&src, tx, workspace)?;

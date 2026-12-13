@@ -105,6 +105,41 @@ name="windows"
                                                       if k != "config.toml"})
         self.assertRaises(h.Stop, self.exercise)
 
+    def test_importer_diagnostics(self):
+        for mode in ("--dry-run", "--import"):
+            for stderr, suffix in (
+                (b"Import stopped (source schema)\n", " (source schema)"),
+                (b"Import stopped (events or referenced attachment)\n", " (events or referenced attachment)"),
+                (b"Import stopped (source schema)\nprivate", ""),
+                (b"Import stopped (private)\n", ""),
+                (b"private\xff", ""),
+            ):
+                result = subprocess.CompletedProcess([], 1, b"private", stderr)
+                with self.assertRaises(h.Stop) as error:
+                    h.importer_inventory(result, mode, mode == "--import")
+                self.assertEqual(str(error.exception), mode + " failed" + suffix)
+            result = subprocess.CompletedProcess([], 0, b"private\xff")
+            with self.assertRaises(h.Stop) as error:
+                h.importer_inventory(result, mode, mode == "--import")
+            self.assertEqual(str(error.exception), mode + " invalid inventory")
+
+    def test_inventory_versions(self):
+        fields = {f"source_{key}": 0 for key in h.SOURCE}
+        fields.update({f"selected_{key}": 0 for key in h.SELECTED})
+        fields.update({p: "false" for p in h.PREFS})
+        fields.update(wal="false", staged="false", database_bytes=512, wal_bytes=0,
+                      source_threads=1, selected_threads=1, excluded_events=0,
+                      interrupted_closed=0, verified_attachment_bytes=0, pending_work=0)
+        for schema, marker, subscriptions in ((23, 23, 0), (24, 14, 2), (24, 24, 1),
+                                               (23, 23, 1), (23, 24, 0), (24, 23, 0),
+                                               (23, 14, 0), (22, 22, 0), (25, 25, 0)):
+            fields.update(schema=schema, marker=marker, source_subscriptions=subscriptions)
+            output = " ".join(f"{k}={v}" for k, v in fields.items())
+            if (schema, marker, subscriptions) in {(23, 23, 0), (24, 14, 2), (24, 24, 1)}:
+                self.assertEqual(h.inventory(output, False)["schema"], schema)
+            else:
+                self.assertRaises(h.Stop, h.inventory, output, False)
+
     def test_route(self):
         self.assertRaises(h.Stop, self.exercise, workspace="wrong")
         self.assertRaises(h.Stop, self.exercise, answers=["client-state"])
