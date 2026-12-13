@@ -104,7 +104,8 @@ pub fn optional(tex: &str, offset: usize) -> usize {
     argument(tex, offset, '[', ']').map_or(offset, |(_, end)| end)
 }
 
-pub(super) fn document(tex: &str) -> Option<(Range<usize>, Range<usize>)> {
+/// Find the opening and closing document commands outside comments and verbatim.
+pub fn document(tex: &str) -> Option<(Range<usize>, Range<usize>)> {
     let mut begin = None;
     for token in tokens(tex) {
         let command = &tex[token.clone()];
@@ -120,4 +121,27 @@ pub(super) fn document(tex: &str) -> Option<(Range<usize>, Range<usize>)> {
         }
     }
     None
+}
+
+/// Find top-level literal TeX inputs and their full command ranges.
+pub fn literal_inputs(tex: &str) -> impl Iterator<Item = (Range<usize>, &str)> + '_ {
+    let mut braces = 0usize;
+    let mut consumed = 0;
+    tokens(tex).filter_map(move |token| {
+        if token.start < consumed {
+            return None;
+        }
+        let command = &tex[token.clone()];
+        match command {
+            "{" => braces += 1,
+            "}" => braces = braces.saturating_sub(1),
+            r"\input" | r"\include" if braces == 0 => {
+                let (name, end) = super::input_name(tex, token.end, command)?;
+                consumed = end;
+                return Some((token.start..end, name));
+            }
+            _ => {}
+        }
+        None
+    })
 }

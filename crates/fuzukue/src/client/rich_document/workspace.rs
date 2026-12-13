@@ -185,6 +185,7 @@ impl Viewer {
                 workspace.format = format(&self.path);
                 if is_tex || workspace.format == Format::Tex {
                     self.tex_preview = None;
+                    self.tex_task = None;
                     self.figures.clear();
                 }
                 self.watch(window, cx);
@@ -277,12 +278,18 @@ impl Viewer {
         if !self.is_editable_text()
             || self.saving()
             || self.rename_pending
-            || !self.workspace.as_ref().is_some_and(|workspace| workspace.source.is_none())
+            || self.workspace.is_none()
             || self.document.source.get(range.clone()).is_none()
         {
             return;
         }
-        self.start_source(window, cx);
+        if let Some(input) = self.workspace.as_ref().and_then(Workspace::source_input) {
+            if input.read(cx).text() != self.document.source.as_str() {
+                return;
+            }
+        } else {
+            self.start_source(window, cx);
+        }
         let input = self.workspace.as_ref().and_then(Workspace::source_input).unwrap();
         input.update(cx, |input, cx| {
             let text = input.text();
@@ -395,6 +402,7 @@ impl Viewer {
         self.release_remote(window, cx);
         self.close_origin(window, cx);
         self.workspace = None;
+        self.tex_task = None;
         self.edit = None;
     }
 

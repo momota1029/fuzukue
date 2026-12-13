@@ -15,6 +15,7 @@ pub(super) struct Remote {
     pub(super) file: DocumentFile,
     pub(super) locale: Locale,
     revision: Option<String>,
+    tex_location: Option<SourceLocation>,
     read_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     read_notice: Option<String>,
@@ -62,6 +63,7 @@ impl Viewer {
             file,
             locale,
             revision: None,
+            tex_location: None,
             read_task: None,
             save_task: None,
             read_notice: None,
@@ -273,7 +275,39 @@ impl Viewer {
             remote.revision = Some(revision);
             remote.image = Some(data);
         }
+        self.apply_tex_location(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn open_tex_source(
+        &mut self,
+        location: SourceLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(remote) = self.remote.as_mut().filter(|remote| remote.file.id == location.document_id) {
+            remote.tex_location = Some(location);
+            self.apply_tex_location(window, cx);
+        }
+    }
+
+    fn apply_tex_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = &mut self.remote else {
+            return;
+        };
+        let Some(revision) = &remote.revision else {
+            return;
+        };
+        let Some(location) = remote.tex_location.take() else {
+            return;
+        };
+        let matches_revision = *revision == location.revision;
+        if matches_revision && !self.source_is_dirty(cx) {
+            self.edit_tex_range(location.range, window, cx);
+        } else {
+            self.notice = Some(self.locale().text("fuzukue-client-document-read-changed").to_owned());
+            cx.notify();
+        }
     }
 
     pub(super) fn apply_latest_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {

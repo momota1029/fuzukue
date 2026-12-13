@@ -68,7 +68,7 @@ fn read_response_error(response: Response) -> anyhow::Error {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct DocumentFile {
     pub id: String,
     pub locator: DocumentLocator,
@@ -130,11 +130,18 @@ impl DocumentFile {
         } else {
             list_folder(address, &locator.toryo_id, folder).await?
         };
-        let id = entries.into_iter()
-            .find(|entry| entry.relative_path == locator.relative_path)
-            .and_then(|entry| entry.document_id)
+        let windows_path = locator.root_id == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT
+            && (locator.relative_path.starts_with("//")
+                || locator.relative_path.as_bytes().get(1..3) == Some(b":/"));
+        let (id, relative_path) = entries.into_iter()
+            .find_map(|entry| {
+                let matches_path = entry.relative_path == locator.relative_path
+                    || (windows_path && entry.relative_path.eq_ignore_ascii_case(&locator.relative_path));
+                matches_path.then_some(entry.document_id).flatten()
+                    .map(|id| (id, entry.relative_path))
+            })
             .with_context(|| locator.relative_path.clone())?;
-        Ok(Self { id, locator })
+        Ok(Self { id, locator: DocumentLocator { relative_path, ..locator } })
     }
 
     pub async fn read(
@@ -144,20 +151,7 @@ impl DocumentFile {
         svg_renderer: SvgRenderer,
     ) -> Result<Content> {
         match self.media() {
-            Media::Text => {
-                let request = Request::ReadDocument {
-                    document_id: self.id.clone(),
-                };
-                match wire::command(address, &request).await? {
-                    Response::DocumentRead {
-                        document_id,
-                        snapshot,
-                    } if document_id == self.id && snapshot.is_valid() => {
-                        Ok(Content::Text(snapshot))
-                    }
-                    response => Err(read_response_error(response)),
-                }
-            }
+            Media::Text => Ok(Content::Text(self.read_text(address).await?)),
             media => {
                 // A file can change between chunks. Start over with a fresh first chunk.
                 for _ in 0..3 {
@@ -177,6 +171,15 @@ impl DocumentFile {
                 }
                 anyhow::bail!("{}", locale.text("fuzukue-client-document-read-changed"))
             }
+        }
+    }
+
+    pub async fn read_text(&self, address: SocketAddr) -> Result<DocumentSnapshot> {
+        let request = Request::ReadDocument { document_id: self.id.clone() };
+        match wire::command(address, &request).await? {
+            Response::DocumentRead { document_id, snapshot }
+                if document_id == self.id && snapshot.is_valid() => Ok(snapshot),
+            response => Err(read_response_error(response)),
         }
     }
 

@@ -1,0 +1,21 @@
+[package]
+name = "sudare-gpui"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A source-backed LaTeX editor view for GPUI"
+
+[dependencies]
+gpui-kit.workspace = true
+ratex-katex-fonts = "=0.1.16"
+ratex-layout = "=0.1.16"
+ratex-parser.workspace = true
+ratex-types = "=0.1.16"
+sudare-core = { path = "../sudare-core" }
+sudare-math = { path = "../sudare-math" }
+ttf-parser = "0.25"
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["test-support"] }
