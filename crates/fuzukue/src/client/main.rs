@@ -421,9 +421,36 @@ impl Client {
             self.install_history_page(&opening, page, window, cx);
             cursor
         });
+        // Drafts get focus immediately, even offline. Restored or newly
+        // opened conversations also reach this point without a prefetched
+        // page. Use an existing control socket before falling back to the
+        // subscription connection for their first page.
+        let initial_read = if start.is_none()
+            && self.tab_session.as_ref().is_some_and(|s| s.can_read_page(address))
+        {
+            let pending = self.drafts[&id].post.as_ref().map(|post| post.id.clone());
+            self.tab_session.take().map(|session| (session, pending))
+        } else {
+            None
+        };
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
             let mut cursor = start;
+            if let Some((mut session, pending)) = initial_read {
+                if let Ok(page) = session.read_page(&id, pending).await {
+                    cursor = Some(page.thread.events.last().map_or(0, |event| event.cursor));
+                    if view.update_in(cx, |this, window, cx| {
+                        if this.selected_opening.as_ref() != Some(&opening) { return false; }
+                        if !this.tab_busy {
+                            this.tab_session.get_or_insert(session);
+                        }
+                        this.install_history_page(&opening, page, window, cx);
+                        true
+                    }).ok() != Some(true) {
+                        return;
+                    }
+                }
+            }
             let mut history = None;
             let mut document_events = true;
             let mut durable = cursor.is_some();

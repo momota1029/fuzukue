@@ -245,11 +245,29 @@ impl Runner {
             (view.address, view.tabs[1].opening.clone())
         })?;
         let mut other = wire::Connection::connect(address).await?;
+        let draft = self.update(cx, |view, window, cx| {
+            let id = view.selected.clone().unwrap();
+            view.drafts[&id].input.update(cx, |input, cx| {
+                input.set_value("Unsent", window, cx);
+            });
+            id
+        })?;
         self.click(cx, "tab-1")?;
         self.click(cx, "tab-2")?;
         self.wait(cx, "last click wins", |view| {
             !view.tab_busy && view.active_tab == Some(2)
         }).await?;
+
+        let start = Instant::now();
+        self.click(cx, "tab-0")?;
+        self.wait(cx, "history behind unsent draft", |view| {
+            view.selected.as_ref() == Some(&draft)
+                && view.transcript.as_ref().is_some_and(|t| t.cursor == 43200)
+        }).await?;
+        eprintln!("tab_draft content_ms={}", start.elapsed().as_millis());
+        ensure!(self.update(cx, |view, _, cx| {
+            view.drafts[&draft].input.read(cx).value().as_ref() == "Unsent"
+        })?, "Lost unsent draft");
 
         // Commit an event after the page arrived, while the new subscription
         // is still connecting over the delayed link.
@@ -277,12 +295,14 @@ impl Runner {
             client_request_id: "latency-other-close".into(),
         }).await?;
         ensure!(matches!(result, Response::EditorTabChanged { tab: Some(_) }));
+        let start = Instant::now();
         self.click(cx, "tab-1")?;
         self.wait(cx, "recovered expired generation", |view| {
             !view.tab_busy && view.selected_opening.as_ref().is_some_and(|tab| {
                 tab.target == opening.target && tab.generation > opening.generation
             }) && view.transcript.as_ref().is_some_and(|t| t.cursor == 43201)
         }).await?;
+        eprintln!("tab_reopen content_ms={}", start.elapsed().as_millis());
         eprintln!("tab_stress latest_click=ok replay=ok reopen=ok");
         Ok(())
     }
