@@ -3,10 +3,13 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufReader, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
+mod native;
+
 pub(crate) struct Store {
+    native: native::NativeLog,
     pub(crate) root: PathBuf,
     lock: File,
 }
@@ -35,19 +38,26 @@ impl Store {
         }
 
         fs::create_dir_all(root.join("jobs"))?;
-        let state = match File::open(root.join("state.json")) {
+        let mut state = match File::open(root.join("state.json")) {
             Ok(file) => serde_json::from_reader(BufReader::new(file))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => State::default(),
             Err(error) => return Err(error.into()),
         };
-        Ok((Self { root, lock }, state))
+        let native = native::NativeLog::open(&root, &mut state)?;
+        Ok((Self { root, lock, native }, state))
     }
 
     pub(crate) fn save(&self, state: &State) -> Result<(), Error> {
         write_json(&self.root.join("state.json"), state)?;
         // The replacement is already visible. Keep memory in step with it if the
         // platform cannot flush the directory entry.
-        let _ = sync_directory(&self.root);
+        // Keep the log if the replacement was not durably linked. Cursors
+        // make replay safe even if truncation is delayed until the next save.
+        if sync_directory(&self.root).is_ok() {
+            if let Err(error) = self.native.checkpointed() {
+                eprintln!("Toryo: could not truncate checkpointed native events: {error}");
+            }
+        }
         Ok(())
     }
 
@@ -71,8 +81,11 @@ impl Store {
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Error> {
     let parent = path.parent().ok_or(Error::Unavailable)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut temporary, value)?;
-    temporary.flush()?;
+    {
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut temporary);
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
     temporary.as_file().sync_all()?;
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(())

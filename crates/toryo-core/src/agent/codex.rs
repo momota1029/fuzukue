@@ -707,6 +707,7 @@ async fn follow_turn(
     use tokio::time::{interval, Instant};
     let mut questions: Vec<PendingQuestion> = Vec::new();
     let mut poll = interval(Duration::from_millis(40));
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut interrupt_deadline = None;
     loop {
         let message = tokio::select! {
@@ -835,8 +836,9 @@ async fn follow_turn(
         ) {
             // Deltas are retained only in the expiring activity journal.
             if method != "item/commandExecution/outputDelta" {
-                serde_json::to_writer(&mut *log, &message).map_err(|e| Failure::Turn(e.to_string()))?;
-                writeln!(log).map_err(|e| Failure::Turn(e.to_string()))?;
+                let mut line = serde_json::to_vec(&message).map_err(|e| Failure::Turn(e.to_string()))?;
+                line.push(b'\n');
+                log.write_all(&line).map_err(|e| Failure::Turn(e.to_string()))?;
             }
             run.native(AgentEvent::Native {
                 command,
@@ -844,6 +846,8 @@ async fn follow_turn(
                 details: params.clone(),
             })
             .map_err(|e| Failure::Turn(e.to_string()))?;
+            // The MCP listener shares this thread with the provider stream.
+            tokio::task::yield_now().await;
         }
         if method == "model/rerouted" {
             effective.model = params["toModel"].as_str().map(str::to_owned);

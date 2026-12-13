@@ -85,7 +85,7 @@ impl Inner {
 fn purge_output(entry: &mut JobEntry, directory: &Path, now: Time) -> Result<(), Error> {
     let agent = entry.agent.as_mut().expect("agent job");
     let mut codex_deltas = false;
-    for event in &mut agent.events {
+    for event in agent.events.edit() {
         let AgentEvent::Native {
             method, details, ..
         } = event
@@ -197,7 +197,7 @@ mod tests {
                 "claude/stream",
                 json!({"type":"shell_result","id":"two","command":"fixture-failed-cmd","content":"fixture-claude-output","is_error":true}),
             ),
-        ];
+        ].into();
         entry.agent = Some(agent);
         let directory = core.inner.store.job(&entry);
         fs::create_dir(&directory)?;

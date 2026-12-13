@@ -483,6 +483,7 @@ impl Turn<'_> {
                                 .map_err(|error| (JobEnd::Exit(1), error.to_string()))?,
                         })
                         .map_err(state_failure)?;
+                        tokio::task::yield_now().await;
                     }
                 }
             }

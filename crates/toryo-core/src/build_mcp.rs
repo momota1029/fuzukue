@@ -174,11 +174,13 @@ async fn handle(
             json!({"tools":tool_catalog(tools.build.as_ref().map(|build| &build.test))})
         }
         (Some("tools/call"), Some(name @ ("report_milestone" | "report_outcome"))) => {
-            let report = tools.inner.record_worker_report(
-                &tools.job,
-                name,
-                &input["params"]["arguments"],
-            );
+            let name = name.to_owned();
+            let args = input["params"]["arguments"].clone();
+            let report = tokio::task::spawn_blocking(move || {
+                tools.inner.record_worker_report(&tools.job, &name, &args)
+            })
+            .await
+            .unwrap_or_else(|_| Err(Error::Unavailable.into()));
             let (failed, content) = match report {
                 Ok(()) => (false, json!({"accepted":true})),
                 Err(error) => (true, json!({"code":error.code(),"message":error.to_string()})),
@@ -196,34 +198,29 @@ async fn handle(
 async fn run_tests(tool: BuildTool) -> Value {
     let inner = tool.inner.clone();
     let job = tool.entry.job.id.clone();
-    let report = tokio::task::spawn_blocking(move || {
+    let task = tokio::task::spawn_blocking(move || {
         let dir = tool.inner.store.job(&tool.entry);
-        tool.inner.test_tree(
+        let report = tool.inner.test_tree(
             &tool.entry,
             &dir.join("work"),
             &dir.join("tests"),
             &tool.test,
             &tool.stop,
             tool.allow_network,
-        ).map(|(report, _copy)| report)
-    })
-    .await;
-    let (failed, message) = match report {
-        Ok(Ok(report)) => {
-            let result = (!report.passed, json!(report).to_string());
-            match inner.record_configured_test(&job, Some(report)) {
-                Ok(()) => result,
-                Err(error) => (true, error.to_string()),
-            }
-        }
-        error => {
-            let _ = inner.record_configured_test(&job, None);
-            let message = match error {
-                Ok(Err(error)) => error.to_string(),
-                Err(error) => error.to_string(),
-                Ok(Ok(_)) => unreachable!("build report handled above"),
-            };
-            (true, message)
+        ).map(|(report, _copy)| report);
+        let result = match &report {
+            Ok(report) => (!report.passed, json!(report).to_string()),
+            Err(error) => (true, error.to_string()),
+        };
+        tool.inner.record_configured_test(&tool.entry.job.id, report.ok())?;
+        Ok::<_, Error>(result)
+    }).await;
+    let (failed, message) = match task {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => (true, error.to_string()),
+        Err(error) => {
+            let _ = tokio::task::spawn_blocking(move || inner.record_configured_test(&job, None)).await;
+            (true, error.to_string())
         }
     };
     json!({"content":[{"type":"text","text":message}],"isError":failed})

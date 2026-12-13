@@ -3,6 +3,7 @@
 mod claude;
 mod codex;
 mod common;
+mod history;
 mod model;
 mod session;
 
@@ -319,7 +320,7 @@ pub(crate) struct AgentEntry {
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
     pub(crate) questions: BTreeMap<AgentInputId, AgentQuestion>,
-    pub(crate) events: Vec<AgentEvent>,
+    pub(crate) events: history::History,
     last_state: Option<(JobState, Option<SlotRef>)>,
     pub(crate) active: Option<(AgentInputId, AgentPermissionRevision)>,
     commands: Vec<AgentCommandResult>,
@@ -350,7 +351,7 @@ impl AgentEntry {
             events: vec![AgentEvent::State {
                 state: JobState::Queued,
                 slot: None,
-            }],
+            }].into(),
             last_state: Some((JobState::Queued, None)),
             active: None,
             commands: Vec::new(),
@@ -1201,7 +1202,20 @@ impl AgentRun<'_> {
     }
 
     pub(crate) fn native(&self, event: AgentEvent) -> Result<(), Error> {
-        self.update(|saved| saved.events.push(event))
+        // Persist a single event before making its cursor observable. Every
+        // other mutation checkpoints this tail with the full state.
+        let mut runtime = self.inner.lock()?;
+        let job = &self.entry.job.id;
+        let saved = agent_mut(&mut runtime.state, job);
+        if let Err(error) = self.inner.store.append_native(job, saved.events.len(), &event) {
+            // Do not append anything after a possibly partial record.
+            runtime.storage_fault = true;
+            self.inner.notify_changed();
+            return Err(error);
+        }
+        saved.events.push(event);
+        self.inner.notify_changed();
+        Ok(())
     }
 
     #[cfg(any(unix, windows))]
