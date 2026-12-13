@@ -57,6 +57,7 @@ struct EventReplay {
     document_events: bool,
     durable_replay: bool,
     desk_reply_preview: bool,
+    include_work: bool,
 }
 
 fn compatible_event(event: &mut fuzukue_server_protocol::Event, document_events: bool, desk_reply_preview: bool) {
@@ -549,6 +550,7 @@ impl Server {
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
         let mut file_stream = false;
+        let mut tab_work_events = false;
         let mut chat_title_updates = false;
         let mut desk_reply_preview = false;
         loop {
@@ -627,6 +629,7 @@ impl Server {
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
                         negotiation::FILE_STREAM,
+                        negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
                     ];
                     if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
@@ -642,6 +645,7 @@ impl Server {
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
+                    tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
@@ -741,7 +745,7 @@ impl Server {
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay, desk_reply_preview }), None)
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay, desk_reply_preview, include_work: false }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
@@ -758,7 +762,7 @@ impl Server {
                         _ => unreachable!(),
                     };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay, desk_reply_preview }), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay, desk_reply_preview, include_work: document_events && tab_work_events }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -1381,8 +1385,7 @@ impl Server {
                     Some(replay) if replay.after > last => {
                         send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
                     }
-                    Some(replay) => self.subscribe(reader, writer, &id, replay, &mut changed).await,
-                    None => self.watch_open_work(reader, writer, &id, &mut changed).await,
+                    replay => self.subscribe(reader, writer, &id, replay, &mut changed).await,
                 }
             } => result,
         }
@@ -1399,42 +1402,6 @@ impl Server {
                 return Ok(());
             }
             changed.changed().await?;
-        }
-    }
-
-    async fn watch_open_work(
-        &self,
-        reader: &mut BufReader<impl AsyncRead + Unpin>,
-        writer: &mut (impl AsyncWrite + Unpin),
-        id: &str,
-        changed: &mut watch::Receiver<()>,
-    ) -> Result<()> {
-        let mut previous = None;
-        let mut refresh = tokio::time::interval(std::time::Duration::from_secs(30));
-        refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            changed.borrow_and_update();
-            let work = self.store.open_work(id)?;
-            if previous.as_ref() != Some(&work) {
-                let mut snapshot = work.clone();
-                snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
-                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: snapshot }).await?;
-                previous = Some(work.clone());
-            }
-            tokio::select! {
-                result = changed.changed() => result?,
-                _ = reader.fill_buf() => return Ok(()),
-                result = async {
-                    refresh.tick().await;
-                    crate::jobs::refresh_stopped_integrations(self, id, &work).await
-                }, if work["jobs"].as_array().is_some_and(|jobs| {
-                    jobs.iter().any(|job| job["integration"]["status"] == "stopped")
-                }) => {
-                    if let Err(error) = result {
-                        eprintln!("fuzukue-server integration status: {error:#}");
-                    }
-                },
-            }
         }
     }
 
@@ -1474,46 +1441,84 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: &str,
-        replay: EventReplay,
+        replay: Option<EventReplay>,
         changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
         // The receiver was installed before the first query, so a racing commit either
         // appears in the rows or wakes the next query.
-        let mut after = replay.after;
+        let mut after = replay.as_ref().map_or(0, |r| r.after);
+        let mut previous = None;
+        let mut refresh = interval(Duration::from_secs(30));
+        refresh.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             changed.borrow_and_update();
-            let events = self.store.events_after(id, after)?;
-            if events.is_empty() {
-                tokio::select! {
-                    result = changed.changed() => result?,
-                    _ = reader.fill_buf() => return Ok(()),
+            if let Some(replay) = &replay {
+                let events = self.store.events_after(id, after)?;
+                if !events.is_empty() {
+                    // Preserve newline framing and cursor order while sharing
+                    // writes across the events already fetched by one query.
+                    let mut buffer = Vec::new();
+                    for mut event in events {
+                        if replay.durable_replay && event.cursor.checked_sub(1) != Some(after) {
+                            let Some(mut thread) = self.store.get(id)? else {
+                                return send(writer, missing()).await;
+                            };
+                            for event in &mut thread.events {
+                                compatible_event(event, replay.document_events, replay.desk_reply_preview);
+                            }
+                            let cursor = thread.events.last().map_or(0, |event| event.cursor);
+                            writer.write_all(&buffer).await?;
+                            buffer.clear();
+                            send(writer, Response::CursorExpired {
+                                code: "cursor_expired".into(), thread, cursor,
+                            }).await?;
+                            after = cursor;
+                            break;
+                        }
+                        after = event.cursor;
+                        compatible_event(&mut event, replay.document_events, replay.desk_reply_preview);
+                        serde_json::to_writer(&mut buffer, &Response::Event {
+                            thread_id: id.to_owned(), event,
+                        })?;
+                        buffer.push(b'\n');
+                        if buffer.len() >= 64 * 1024 {
+                            writer.write_all(&buffer).await?;
+                            buffer.clear();
+                        }
+                    }
+                    writer.write_all(&buffer).await?;
+                    // Drain the backlog before computing a current work snapshot.
+                    continue;
+                }
+                if !replay.include_work {
+                    tokio::select! {
+                        result = changed.changed() => result?,
+                        _ = reader.fill_buf() => return Ok(()),
+                    }
+                    continue;
                 }
             }
-            for mut event in events {
-                if replay.durable_replay && event.cursor.checked_sub(1) != Some(after) {
-                    let Some(mut thread) = self.store.get(id)? else {
-                        return send(writer, missing()).await;
-                    };
-                    for event in &mut thread.events {
-                        compatible_event(event, replay.document_events, replay.desk_reply_preview);
+            let work = self.store.open_work(id)?;
+            if previous.as_ref() != Some(&work) {
+                let mut snapshot = work.clone();
+                snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
+                send(writer, Response::OpenWork { thread_id: id.to_owned(), work: snapshot }).await?;
+                previous = Some(work);
+            }
+            let work = previous.as_ref().unwrap();
+            tokio::select! {
+                result = changed.changed() => result?,
+                _ = reader.fill_buf() => return Ok(()),
+                result = async {
+                    refresh.tick().await;
+                    crate::jobs::refresh_stopped_integrations(self, id, work).await
+                }, if work["jobs"].as_array().is_some_and(|jobs| {
+                    jobs.iter().any(|job| job["integration"]["status"] == "stopped")
+                }) => {
+                    if let Err(error) = result {
+                        eprintln!("fuzukue-server integration status: {error:#}");
                     }
-                    let cursor = thread.events.last().map_or(0, |event| event.cursor);
-                    send(writer, Response::CursorExpired {
-                        code: "cursor_expired".into(), thread, cursor,
-                    }).await?;
-                    after = cursor;
-                    break;
-                }
-                after = event.cursor;
-                compatible_event(&mut event, replay.document_events, replay.desk_reply_preview);
-                send(
-                    writer,
-                    Response::Event {
-                        thread_id: id.to_owned(),
-                        event,
-                    },
-                )
-                .await?;
+                },
             }
         }
     }

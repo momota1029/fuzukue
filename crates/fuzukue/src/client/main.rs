@@ -413,7 +413,9 @@ impl Client {
         self.work_overview.reset(0);
         self.chat_image_limit = None;
         self.chat_role_models = None;
-        self.watch_progress(cx);
+        self.work_watch = None;
+        let (limit, initial) = futures::channel::oneshot::channel();
+        self.install_image_limit(id.clone(), async move { initial.await.unwrap_or(None) }, cx);
         // Install an authoritative suffix before opening the dedicated stream.
         // Replay starts at its cursor, including events committed during connect.
         let start = page.map(|page| {
@@ -435,6 +437,7 @@ impl Client {
         };
         // Dropping the old task closes its dedicated connection and discards its queued updates.
         self.watch = Some(cx.spawn_in(window, async move |view, cx| {
+            let mut limit = Some(limit);
             let mut cursor = start;
             if let Some((mut session, pending)) = initial_read {
                 if let Ok(page) = session.read_page(&id, pending).await {
@@ -523,6 +526,21 @@ impl Client {
                         }
                         unsaved = 0;
                     }
+                    let combined = document_events && documents == Some(true)
+                        && stream.supports(negotiation::TAB_WORK_EVENTS) == Some(true);
+                    view.update_in(cx, |this, _, cx| {
+                        if combined {
+                            this.work_watch = None;
+                        } else if this.work_watch.is_none() {
+                            this.watch_progress(cx);
+                        }
+                    })?;
+                    let settings = limit.take().and_then(|send| {
+                        chat_settings::image_limit_request(&stream, id.clone()).map(|req| (send, req))
+                    });
+                    if let Some((_, request)) = &settings {
+                        stream.send(request).await?;
+                    }
                     let after = cursor.unwrap_or(0);
                     let request = if document_events {
                         Request::SubscribeEditorTabWithDocumentEvents {
@@ -534,12 +552,24 @@ impl Client {
                         }
                     };
                     stream.send(&request).await?;
+                    if let Some((send, _)) = settings {
+                        let response = stream.bounded_receive().await?;
+                        let _ = send.send(chat_settings::image_limit(response).ok().flatten());
+                    }
                     view.update_in(cx, |this, _, cx| {
                         this.stream_error = None;
                         cx.notify();
                     })?;
                     loop {
                         match stream.receive().await? {
+                            Response::OpenWork { thread_id, work } if combined && thread_id == id => {
+                                view.update_in(cx, |this, _, cx| {
+                                    if this.selected_opening.as_ref() == Some(&opening) {
+                                        this.set_open_work(work);
+                                        cx.notify();
+                                    }
+                                })?;
+                            }
                             Response::Event { thread_id, event } if thread_id == id => {
                                 if cursor.is_some_and(|last| event.cursor <= last) {
                                     continue;
@@ -673,28 +703,13 @@ impl Client {
             return;
         };
         let address = self.address;
-        // Read model settings on the progress connection before it becomes
-        // a stream. A later settings change cancels just the initial limit task.
-        let (limit, initial) = futures::channel::oneshot::channel();
-        self.install_image_limit(work_id.clone(), async move { initial.await.unwrap_or(None) }, cx);
+        // Older peers use a dedicated work subscription.
         self.work_watch = Some(cx.spawn(async move |view, cx| {
-            let mut initial = Some(limit);
             loop {
                 let result: Result<()> = async {
-                    let mut stream = wire::Connection::connect(address).await?;
-                    let settings = initial.take().and_then(|send| {
-                        chat_settings::image_limit_request(&stream, work_id.clone()).map(|req| (send, req))
-                    });
-                    if let Some((_, request)) = &settings {
-                        stream.send(request).await?;
-                    }
-                    stream.send(&Request::WatchEditorTabOpenWork {
+                    let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork {
                         tab: work_tab.clone(), thread_id: work_id.clone(),
                     }).await?;
-                    if let Some((send, _)) = settings {
-                        let response = stream.bounded_receive().await?;
-                        let _ = send.send(chat_settings::image_limit(response).ok().flatten());
-                    }
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {

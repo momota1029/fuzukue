@@ -23,6 +23,9 @@ pub const CHAT_TITLE_UPDATES: &str = "chat_title_updates";
 pub const CONVERSATION_ALERTS: &str = "conversation_alerts";
 pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";
 pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
+/// SubscribeEditorTabWithDocumentEvents also carries OpenWork snapshots.
+/// Snapshots have no event cursor and are never replayed as history.
+pub const TAB_WORK_EVENTS: &str = "tab_work_events";
 pub const FILE_STREAM: &str = "file_stream";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

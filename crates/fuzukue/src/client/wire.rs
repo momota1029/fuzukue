@@ -87,6 +87,7 @@ impl Connection {
             negotiation::CHAT_TITLE_UPDATES,
             negotiation::THREAD_HISTORY_PAGES,
             negotiation::FILE_STREAM,
+            negotiation::TAB_WORK_EVENTS,
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,

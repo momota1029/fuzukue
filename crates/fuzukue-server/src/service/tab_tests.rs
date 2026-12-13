@@ -180,6 +180,41 @@ async fn document(server: &Arc<Server>, thread: &str) -> Result<Value> {
 }
 
 #[tokio::test]
+async fn tab_work_shares_an_opted_in_stream_without_using_event_cursors() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Shared stream")?.id;
+    let tab = open(&server, &json!({"type":"conversation", "thread_id":thread}), "open").await?;
+    let offer = Hello::local(&[negotiation::TAB_WORK_EVENTS, negotiation::DOCUMENT_EVENTS,
+        negotiation::DURABLE_REPLAY]);
+    let mut peer = connection(&server, serde_json::to_value(Request::Hello { offer })?).await?;
+    assert_eq!(frame(&mut peer).await?.unwrap()["type"], "hello_ack");
+    let mode = fuzukue_server_protocol::PermissionMode::Plan;
+    server.store.set_permission_mode(&thread, mode)?;
+    server.store.set_permission_mode(&thread, fuzukue_server_protocol::PermissionMode::Confirm)?;
+    let request = json!({"op":"subscribe_editor_tab_with_document_events",
+        "thread_id":thread,"tab":tab,"after":0});
+    peer.get_mut().write_all(format!("{request}\n").as_bytes()).await?;
+    for cursor in 1..=2 {
+        let event = frame(&mut peer).await?.unwrap();
+        assert_eq!(event["type"], "event");
+        assert_eq!(event["event"]["cursor"], cursor);
+    }
+    let first = frame(&mut peer).await?.unwrap();
+    assert_eq!(first["type"], "open_work");
+    server.store.todo_add(&thread, "Work without a chat event")?;
+    server.announce_changes();
+    let work = frame(&mut peer).await?.unwrap();
+    assert_eq!(work["work"]["todo_counts"]["total"], 1);
+    server.store.set_permission_mode(&thread, mode)?;
+    server.announce_changes();
+    assert_eq!(frame(&mut peer).await?.unwrap()["event"]["cursor"], 3);
+    close(&server, &tab, "close").await?;
+    assert!(frame(&mut peer).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn sidebar_conversation_rename_persists_the_title() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);
