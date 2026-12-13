@@ -1,0 +1,37 @@
+\documentclass[aspectratio=169]{beamer}
+\usepackage[absolute,overlay]{textpos}
+\begin{document}
+\begin{frame}{Overview}
+Alpha $x+1$ % keep formula
+
+Bravo
+
+Charlie
+\begin{textblock*}{35mm}(92mm,55mm)
+Pinned
+\end{textblock*}
+\end{frame}
+% keep this divider
+\begin{frame}
+\frametitle{Details}
+\begin{columns}
+\begin{column}{.48\textwidth}
+\begin{itemize}
+\item<1-> Mercury
+\item<2-> Venus
+\end{itemize}
+\end{column}
+\begin{column}{.48\textwidth}
+\begin{block}{Result}
+Two planets
+\end{block}
+\begin{exampleblock}<2->{Evidence}
+Orbital periods
+\end{exampleblock}
+\end{column}
+\end{columns}
+\begin{alertblock}<3->{Note}
+Preliminary data
+\end{alertblock}
+\end{frame}
+\end{document}

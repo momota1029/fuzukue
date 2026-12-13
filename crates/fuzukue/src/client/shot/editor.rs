@@ -7,14 +7,15 @@ use std::{
 use anyhow::{ensure, Context as _, Result};
 use fuzukue_server_protocol::{DocumentRecoveryNotice, DocumentWriteOutcome};
 use gpui_kit::{
-    point, AppContext as _, AsyncApp, Bounds, ClipboardItem, MouseButton, MouseDownEvent,
-    EntityInputHandler as _, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TouchPhase,
+    point, AppContext as _, AsyncApp, Bounds, ClipboardItem, EntityInputHandler as _, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, TouchPhase,
 };
 
 use crate::rich_document::Viewer;
 
 use super::Runner;
 
+const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
 const PAPER_SECTION: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-section.tex");
 const PAPER_EXAMPLE: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-example.tex");
@@ -39,6 +40,7 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
         dir.join("average.rs"),
         "fn average(a: f64, b: f64) -> f64 {\n    (a + b) / 2.0\n}\n",
     )?;
+    fs::write(dir.join("slides.tex"), SLIDES)?;
     fs::write(dir.join("paper-editor.tex"), PAPER)?;
     fs::write(dir.join("paper-editor-section.tex"), PAPER_SECTION)?;
     fs::write(dir.join("paper-editor-example.tex"), PAPER_EXAMPLE)?;
@@ -61,11 +63,7 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
 }
 
 impl Runner {
-    pub(super) async fn verify_editor_workspace(
-        &self,
-        introduction: &Path,
-        cx: &mut AsyncApp,
-    ) -> Result<()> {
+    pub(super) async fn verify_editor_workspace(&self, introduction: &Path, cx: &mut AsyncApp) -> Result<()> {
         let dir = introduction
             .parent()
             .context("Missing editor fixture directory")?
@@ -106,8 +104,7 @@ impl Runner {
 
         self.click(cx, "toggle-document-source")?;
         ensure!(
-            self.update(cx, |_, _, cx| intro_viewer.read(cx).shot_working_source(cx))?
-                == INTRODUCTION,
+            self.update(cx, |_, _, cx| intro_viewer.read(cx).shot_working_source(cx))? == INTRODUCTION,
             "Source mode did not preserve the complete original text"
         );
         self.click(cx, "toggle-document-source")?;
@@ -288,9 +285,7 @@ impl Runner {
         .await?;
         fs::write(
             &pdf,
-            include_bytes!(
-                "../../../../../tests/fixtures/reading-companion/synthetic/note/main.pdf"
-            ),
+            include_bytes!("../../../../../tests/fixtures/reading-companion/synthetic/note/main.pdf"),
         )?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "document-reference-recovered.png")?;
@@ -301,8 +296,7 @@ impl Runner {
         fs::create_dir(dir.join(".fuzukue-recovery-fixture"))?;
         fs::write(dir.join(recovery_path), &external)?;
         let outcome_file = PathBuf::from(
-            std::env::var_os("FUZUKUE_SHOT_SAVE_OUTCOME")
-                .context("Missing recovery outcome fixture")?,
+            std::env::var_os("FUZUKUE_SHOT_SAVE_OUTCOME").context("Missing recovery outcome fixture")?,
         );
         let outcome = DocumentWriteOutcome::RecoveryNeeded {
             notice: DocumentRecoveryNotice {
@@ -337,12 +331,9 @@ impl Runner {
 
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "average.rs").await?;
-        self.wait(cx, "source-only document", |view| {
-            view.active_tab == Some(2)
-        })
-        .await?;
-        self.wait_document_button(cx, "document-source-editor")
+        self.wait(cx, "source-only document", |view| view.active_tab == Some(2))
             .await?;
+        self.wait_document_button(cx, "document-source-editor").await?;
         ensure!(
             self.editor_element(cx, "document-source-editor")?,
             "Code did not open in source mode"
@@ -366,12 +357,219 @@ impl Runner {
         self.wait(cx, "PDF tab", |view| view.active_tab == Some(5))
             .await?;
         self.wait_editor(cx, "PDF tab rendered", |viewer, cx| {
-            viewer
-                .remote_pdf()
-                .is_some_and(|pdf| pdf.read(cx).page_ready(0))
+            viewer.remote_pdf().is_some_and(|pdf| pdf.read(cx).page_ready(0))
         })
         .await?;
         self.capture(cx, "document-pdf-tab.png")?;
+        self.verify_slides(&dir, cx).await?;
+        Ok(())
+    }
+
+    async fn verify_slides(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        use gpui_kit::{px, Point};
+        let previous = self.update(cx, |_, window, _| {
+            let old = window.viewport_size();
+            window.resize(gpui_kit::size(px(1180.), px(1040.)));
+            old
+        })?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, dir, "slides.tex").await?;
+        self.wait(cx, "slides", |v| v.active_tab == Some(6)).await?;
+        self.wait_document_button(cx, "beamer-free").await?;
+        let viewer = self
+            .update(cx, |v, _, _| v.tabs[6].viewer.clone())?
+            .context("Missing slide viewer")?;
+        let source = |cx: &mut AsyncApp| self.update(cx, |_, _, cx| viewer.read(cx).shot_working_source(cx));
+        let drag = |cx: &mut AsyncApp,
+                    start: Point<Pixels>,
+                    end: Point<Pixels>,
+                    capture: Option<&str>|
+         -> Result<()> {
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: start,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: end,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }),
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: end,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            ] {
+                let moving = matches!(event, PlatformInput::MouseMove(_));
+                cx.update_window(self.handle, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                    window.draw(cx).clear(cx);
+                })?;
+                ensure!(
+                    self.update(cx, |_, _, cx| viewer
+                        .read(cx)
+                        .shot_tex_state(cx)
+                        .is_some_and(|(active, _)| active.is_none()))?,
+                    "Slide gesture opened a formula"
+                );
+                if moving {
+                    if let Some(name) = capture {
+                        self.capture(cx, name)?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let grip = |r: Bounds<Pixels>| point(r.left() - px(22.), r.top() + px(20.));
+        let alpha = self.wait_tex_fragment(cx, "Alpha").await?;
+        let charlie = self.wait_tex_fragment(cx, "Charlie").await?;
+        self.wait_tex_fragment(cx, "Mercury").await?;
+        self.capture(cx, "beamer-slides.png")?;
+        let formula = self.wait_tex_fragment(cx, "$x+1$").await?;
+        drag(cx, formula.center(), charlie.center(), None)?;
+        ensure!(source(cx)? == SLIDES, "Normal selection mutated the slide");
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, formula.center())
+        })?;
+        self.wait_editor(cx, "slide formula edit", |v, cx| {
+            v.shot_tex_state(cx) == Some((Some("$x+1$"), ""))
+        })
+        .await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, alpha.center())
+        })?;
+        self.key(cx, "home")?;
+        self.paste_editor(cx, "Draft ")?;
+        ensure!(
+            source(cx)? == SLIDES.replace("Alpha", "Draft Alpha"),
+            "Slide prose edit"
+        );
+        self.key(cx, "ctrl-z")?;
+        self.wait_tex_fragment(cx, "$x+1$").await?;
+        drag(cx, grip(alpha), charlie.center(), Some("beamer-move.png"))?;
+        let moved = SLIDES.replace(
+            "Alpha $x+1$ % keep formula\n\nBravo\n\nCharlie",
+            "Bravo\n\nCharlie\n\nAlpha $x+1$ % keep formula",
+        );
+        ensure!(source(cx)? == moved, "Paragraph move damaged source");
+        self.key(cx, "ctrl-z")?;
+        ensure!(source(cx)? == SLIDES, "Move undo");
+        self.key(cx, "ctrl-y")?;
+        ensure!(source(cx)? == moved, "Move redo");
+        let bravo = self.wait_tex_fragment(cx, "Bravo").await?;
+        let alpha = self.wait_tex_fragment(cx, "Alpha").await?;
+        drag(
+            cx,
+            grip(bravo),
+            alpha.center() + point(px(380.), px(0.)),
+            Some("beamer-swap.png"),
+        )?;
+        ensure!(
+            source(cx)?.contains("Alpha $x+1$ % keep formula\n\nCharlie\n\nBravo"),
+            "Swap"
+        );
+        let pinned = self.wait_tex_fragment(cx, "Pinned").await?;
+        drag(cx, grip(pinned), grip(pinned) + point(px(36.), px(14.)), None)?;
+        ensure!(
+            !source(cx)?.contains("(92mm,55mm)"),
+            "Existing position unchanged"
+        );
+        let bravo = self.wait_tex_fragment(cx, "Bravo").await?;
+        drag(cx, grip(bravo), grip(bravo), None)?;
+        self.click(cx, "beamer-free")?;
+        ensure!(
+            source(cx)?.matches("textblock*").count() == 4,
+            "Conversion failed"
+        );
+        let floated = self.wait_tex_fragment(cx, "Bravo").await?;
+        ensure!(
+            (floated.top() - bravo.top()).abs() < px(1.) && (floated.left() - bravo.left()).abs() < px(1.),
+            "Conversion moved paragraph"
+        );
+        let converted = source(cx)?;
+        drag(cx, grip(floated), grip(floated) + point(px(138.), px(52.)), None)?;
+        let relocated = self.wait_tex_fragment(cx, "Bravo").await?;
+        ensure!(
+            (relocated.left() - floated.left() - px(138.)).abs() < px(1.),
+            "Converted paragraph could not be moved"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(source(cx)? == converted, "Coordinate undo");
+        self.key(cx, "ctrl-y")?;
+        self.wait_tex_fragment(cx, "Bravo").await?;
+        self.capture(cx, "beamer-positioned.png")?;
+        let mercury = self.wait_tex_fragment(cx, "Mercury").await?;
+        let venus = self.wait_tex_fragment(cx, "Venus").await?;
+        drag(cx, grip(mercury) - point(px(22.), px(0.)), venus.center(), None)?;
+        ensure!(
+            source(cx)?.contains("\\item<2-> Venus\n\\item<1-> Mercury"),
+            "Item move lost overlay"
+        );
+        let block = self.wait_tex_fragment(cx, "Result").await?;
+        let second = self.wait_tex_fragment(cx, "Evidence").await?;
+        drag(cx, grip(block), second.center(), None)?;
+        ensure!(
+            source(cx)?.find("Evidence") < source(cx)?.find("Result"),
+            "Block move failed"
+        );
+        let note = self.wait_tex_fragment(cx, "Note").await?;
+        let before = source(cx)?;
+        let venus = self.wait_tex_fragment(cx, "Venus").await?;
+        drag(cx, grip(note), venus.center(), None)?;
+        ensure!(source(cx)? == before, "Incompatible drop wrote source");
+        drag(cx, grip(note), grip(note), None)?;
+        self.click(cx, "beamer-free")?;
+        let free_note = self.wait_tex_fragment(cx, "Note").await?;
+        ensure!(
+            (free_note.top() - note.top()).abs() < px(1.)
+                && source(cx)?.contains(
+                    "\\begin{alertblock}<3->{Note}\nPreliminary data\n\\end{alertblock}\n\\end{textblock*}"
+                ),
+            "Block conversion lost position, overlay or wrapper"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(source(cx)? == before, "Conversion undo");
+        let title = self.wait_tex_fragment(cx, "Overview").await?;
+        let details = self.wait_tex_fragment(cx, "Details").await?;
+        let page = self
+            .editor_bounds(cx, "document-tex-manuscript")?
+            .context("Slide width")?;
+        drag(
+            cx,
+            point(page.right() - px(46.), title.center().y),
+            details.center(),
+            None,
+        )?;
+        let saved = source(cx)?;
+        ensure!(
+            saved.find("Details") < saved.find("Overview") && saved.contains("% keep this divider"),
+            "Frame reorder failed"
+        );
+        ensure!(
+            fs::read_to_string(dir.join("slides.tex"))? == SLIDES,
+            "Early save"
+        );
+        self.key(cx, "ctrl-s")?;
+        self.wait_editor(cx, "slide save", |v, cx| {
+            !v.saving() && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        ensure!(
+            fs::read_to_string(dir.join("slides.tex"))? == saved,
+            "Slide save mismatch"
+        );
+        self.close_sidebar_tab(cx, 6).await?;
+        self.wait(cx, "closed slides", |v| !v.tab_busy && v.tabs.len() == 6)
+            .await?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, dir, "slides.tex").await?;
+        self.wait_editor(cx, "saved slides", |v, cx| v.shot_working_source(cx) == saved)
+            .await?;
+        self.wait_tex_fragment(cx, "Pinned").await?;
+        self.capture(cx, "beamer-reopened.png")?;
+        self.update(cx, |_, window, _| window.resize(previous))?;
         Ok(())
     }
 
@@ -384,9 +582,13 @@ impl Runner {
         })?;
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, dir, "paper-editor.tex").await?;
-        self.wait(cx, "TeX document", |view| view.active_tab == Some(3)).await?;
+        self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
+            .await?;
         self.wait_document_button(cx, "toggle-document-source").await?;
-        ensure!(!self.editor_element(cx, "document-source-editor")?, "TeX opened in source mode");
+        ensure!(
+            !self.editor_element(cx, "document-source-editor")?,
+            "TeX opened in source mode"
+        );
         let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
         self.wait_tex_fragment(cx, &before).await?;
         self.wait_tex_fragment(cx, r"\(\len{u+v}\)").await?;
@@ -401,8 +603,9 @@ impl Runner {
         let bounds = self.wait_tex_fragment(cx, &before).await?;
         let left = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
         let right = point(bounds.right() - bounds.size.width / 4., bounds.center().y);
-        let paper =
-            self.update(cx, |view, _, _| view.tabs[3].viewer.clone())?.context("Missing manuscript")?;
+        let paper = self
+            .update(cx, |view, _, _| view.tabs[3].viewer.clone())?
+            .context("Missing manuscript")?;
         let parent_time = fs::metadata(dir.join("paper-editor.tex"))?.modified()?;
         let sibling_time = fs::metadata(dir.join("paper-editor-example.tex"))?.modified()?;
 
@@ -450,18 +653,25 @@ impl Runner {
         self.capture(cx, "paper-editor-selection.png")?;
         self.key(cx, "ctrl-c")?;
         ensure!(
-            self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))?.as_deref()
+            self.update(cx, |_, _, cx| cx
+                .read_from_clipboard()
+                .and_then(|item| item.text()))?
+                .as_deref()
                 == Some(before.as_str()),
             "Copy lost the formula delimiters"
         );
         self.key(cx, "left")?;
         self.key(cx, "shift-right")?;
         ensure!(
-            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx) == Some((None, &before)))?,
+            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx)
+                == Some((None, &before)))?,
             "Keyboard selection opened the formula"
         );
         self.key(cx, "left")?;
-        let shift = gpui_kit::Modifiers { shift: true, ..Default::default() };
+        let shift = gpui_kit::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
         for event in [
             PlatformInput::MouseDown(MouseDownEvent {
                 position: right,
@@ -469,7 +679,11 @@ impl Runner {
                 click_count: 1,
                 ..Default::default()
             }),
-            PlatformInput::MouseUp(MouseUpEvent { position: right, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: right,
+                click_count: 1,
+                ..Default::default()
+            }),
             PlatformInput::LongPress(gpui_kit::LongPressEvent {
                 phase: TouchPhase::Started,
                 start_position: left,
@@ -518,7 +732,11 @@ impl Runner {
                 pressed_button: Some(MouseButton::Left),
                 ..Default::default()
             }),
-            PlatformInput::MouseUp(MouseUpEvent { position: right, click_count: 1, ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: right,
+                click_count: 1,
+                ..Default::default()
+            }),
         ] {
             cx.update_window(self.handle, |_, window, cx| {
                 window.dispatch_event(event, cx);
@@ -526,7 +744,10 @@ impl Runner {
             })?;
             ensure!(
                 self.update(cx, |_, _, cx| {
-                    paper.read(cx).shot_tex_state(cx).is_some_and(|(active, _)| active.is_none())
+                    paper
+                        .read(cx)
+                        .shot_tex_state(cx)
+                        .is_some_and(|(active, _)| active.is_none())
                 })?,
                 "Returning drag opened the formula"
             );
@@ -540,9 +761,12 @@ impl Runner {
 
         // Edit prose directly and undo it before the child-only formula save.
         let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
-        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
-        let manuscript =
-            self.update(cx, |_, _, cx| paper.read(cx).shot_manuscript())?.context("Missing mixed editor")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, prose.center())
+        })?;
+        let manuscript = self
+            .update(cx, |_, _, cx| paper.read(cx).shot_manuscript())?
+            .context("Missing mixed editor")?;
         cx.update_window(self.handle, |_, window, cx| {
             manuscript.update(cx, |editor, cx| {
                 editor.replace_and_mark_text_in_range(None, "ほんぶん", Some(4..4), window, cx);
@@ -557,7 +781,9 @@ impl Runner {
             "A provisional IME edit changed the draft or triggered a save"
         );
         cx.update_window(self.handle, |_, window, cx| {
-            manuscript.update(cx, |editor, cx| editor.replace_text_in_range(None, "本文", window, cx));
+            manuscript.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "本文", window, cx)
+            });
         })?;
         ensure!(
             self.update(cx, |_, _, cx| paper.read(cx).has_unsaved_changes(cx))?,
@@ -589,7 +815,11 @@ impl Runner {
         for phase in [TouchPhase::Started, TouchPhase::Ended] {
             cx.update_window(self.handle, |_, window, cx| {
                 window.dispatch_event(
-                    PlatformInput::Touch(gpui_kit::TouchEvent { phase, position: tap, ..Default::default() }),
+                    PlatformInput::Touch(gpui_kit::TouchEvent {
+                        phase,
+                        position: tap,
+                        ..Default::default()
+                    }),
                     cx,
                 );
                 window.draw(cx).clear(cx);
@@ -597,7 +827,10 @@ impl Runner {
             let active = (phase == TouchPhase::Ended).then_some(inline);
             ensure!(
                 self.update(cx, |_, _, cx| {
-                    paper.read(cx).shot_tex_state(cx).is_some_and(|(open, _)| open == active)
+                    paper
+                        .read(cx)
+                        .shot_tex_state(cx)
+                        .is_some_and(|(open, _)| open == active)
                 })?,
                 "Tap activated TeX at the wrong phase"
             );
@@ -608,7 +841,10 @@ impl Runner {
         self.wait_tex_fragment(cx, inline).await?;
         ensure!(
             self.update(cx, |_, window, cx| {
-                paper.read(cx).edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
+                paper
+                    .read(cx)
+                    .edit_focus(cx)
+                    .is_some_and(|focus| focus.is_focused(window))
             })?,
             "Returning from source did not focus the manuscript"
         );
@@ -625,7 +861,10 @@ impl Runner {
                 && self.update(cx, |view, window, cx| {
                     view.active_tab == Some(3)
                         && view.tabs.len() == 4
-                        && paper.read(cx).edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
+                        && paper
+                            .read(cx)
+                            .edit_focus(cx)
+                            .is_some_and(|focus| focus.is_focused(window))
                 })?,
             "Clicking a formula left the manuscript or lost focus"
         );
@@ -660,10 +899,13 @@ impl Runner {
         })
         .await?;
         let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
-        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, prose.center())
+        })?;
         self.wait_tex_fragment(cx, &edited).await?;
         ensure!(
-            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx) == Some((None, "")))?,
+            self.update(cx, |_, _, cx| paper.read(cx).shot_tex_state(cx)
+                == Some((None, "")))?,
             "Leaving the formula did not re-typeset it"
         );
         self.capture(cx, "paper-editor-retypeset.png")?;
@@ -714,7 +956,9 @@ impl Runner {
         // The next save must compare against the child's own revision. A watch
         // update must not replace a draft while the conflict is outstanding.
         let prose = self.wait_tex_fragment(cx, "perpendicular").await?;
-        cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, prose.center()))?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, prose.center())
+        })?;
         self.paste_editor(cx, "local")?;
         let external = saved.replace(&edited, r"\[t=42\]");
         fs::write(dir.join("paper-editor-section.tex"), &external)?;
@@ -768,7 +1012,8 @@ impl Runner {
     }
 
     async fn select_fixture_toryo(&self, cx: &mut AsyncApp) -> Result<()> {
-        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
+        self.wait_document_button(cx, "document-toryo:fixture-toryo")
+            .await?;
         self.click(cx, "document-toryo:fixture-toryo")
     }
 
@@ -823,7 +1068,10 @@ impl Runner {
         ensure!(status.success(), "Failed to focus the Xvfb editor window");
         let start = Instant::now();
         while !cx.update_window(self.handle, |_, window, _| window.is_window_active())? {
-            ensure!(start.elapsed() < Duration::from_secs(3), "Editor window stayed inactive");
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "Editor window stayed inactive"
+            );
             smol::Timer::after(Duration::from_millis(15)).await;
         }
         Ok(())
@@ -836,11 +1084,16 @@ impl Runner {
                 window.draw(cx).clear(cx);
                 let preview = window.shot_element_bounds("document-tex-preview")?;
                 let client = self.view.read(cx);
-                client.active_tab
+                client
+                    .active_tab
                     .and_then(|index| client.tabs[index].viewer.as_ref())
                     .and_then(|viewer| viewer.read(cx).shot_tex_bounds(source, cx))
-                    .filter(|b| b.top() >= preview.top() && b.bottom() <= preview.bottom()
-                        && b.left() >= preview.left() && b.right() <= preview.right())
+                    .filter(|b| {
+                        b.top() >= preview.top()
+                            && b.bottom() <= preview.bottom()
+                            && b.left() >= preview.left()
+                            && b.right() <= preview.right()
+                    })
             })?;
             if let Some(bounds) = bounds {
                 return Ok(bounds);
@@ -858,9 +1111,7 @@ impl Runner {
         loop {
             let pane = self.editor_bounds(cx, "document-reference-pane")?;
             if self.update(cx, |view, _, cx| {
-                let viewer = view
-                    .active_tab
-                    .and_then(|index| view.tabs[index].viewer.as_ref());
+                let viewer = view.active_tab.and_then(|index| view.tabs[index].viewer.as_ref());
                 viewer
                     .zip(pane)
                     .is_some_and(|(viewer, pane)| viewer.read(cx).shot_pdf_ready(pane, cx))

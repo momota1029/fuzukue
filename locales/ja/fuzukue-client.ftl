@@ -336,3 +336,6 @@ fuzukue-client-files-preview-too-large = ファイルが大きすぎてプレビ
 fuzukue-client-files-preview-unavailable = このファイルを利用できません。
 fuzukue-client-files-preview-main = メインペインでプレビュー
 fuzukue-client-files-preview-right = 右ペインでプレビュー
+fuzukue-client-beamer-free = 選択要素を自由配置
+fuzukue-client-beamer-hint = ≡ を移動先の左半分へドラッグで移動、右半分で交換。右端の番号でページ移動。
+fuzukue-client-beamer-flow = ≡ で移動・交換。自由配置には absolute,overlay 指定の textpos が必要です。

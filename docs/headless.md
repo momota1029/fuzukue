@@ -298,3 +298,5 @@ Windows へのサインイン時にサーバーを起動できます。初期値
 Windows 実機では、標準ユーザーでタスクの登録と解除、ログオン直後のサーバー起動、
 ウィンドウを閉じた後のジョブ継続、サーバー PID を維持した再接続、
 更新後の接続までを確認してください。
+
+同じ `--fuzukue-client-editor` シナリオの最後で [Beamer 編集](beamer.md) も検証します。使い捨ての slides.tex で段落の移動と交換、項目の移動、既存の自由配置と変換した段落のドラッグ、取り消しとやり直し、ページ順変更、保存と再オープンを行います。出力は `beamer-slides.png`、`beamer-move.png`、`beamer-swap.png`、`beamer-positioned.png`、`beamer-reopened.png` です。Windows 実機ではスワイプと長押しドラッグの区別、ペン操作、IME の確定位置も確認します。

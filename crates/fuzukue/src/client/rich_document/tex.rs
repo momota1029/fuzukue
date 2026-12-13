@@ -27,6 +27,73 @@ struct Manuscript {
 }
 
 impl Manuscript {
+    fn beamer(&self) -> Option<(f32, f32, bool)> {
+        let (begin, _) = scan::document(&self.text)?;
+        let pre = &self.text[..begin.start];
+        let mut paper = None;
+        let mut absolute = false;
+        let mut packages = 0;
+        let mut depth = 0usize;
+        for token in scan::tokens(pre) {
+            let command = &pre[token.clone()];
+            match command {
+                "{" => depth += 1,
+                "}" => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+            if depth != 0 || !matches!(command, "\\documentclass" | "\\usepackage") {
+                continue;
+            }
+            let (opts, end) = scan::argument(pre, token.end, '[', ']').unwrap_or(("", token.end));
+            let (name, finish) = scan::argument(pre, end, '{', '}')?;
+            let options: Vec<_> = opts.split(',').map(str::trim).collect();
+            if command == "\\documentclass" {
+                if name != "beamer" || paper.is_some() {
+                    return None;
+                }
+                paper = Some(
+                    match options.iter().find_map(|s| s.strip_prefix("aspectratio=")) {
+                        None | Some("43") => (128., 96.),
+                        Some("169") => (160., 90.),
+                        Some("1610") => (160., 100.),
+                        _ => return None,
+                    },
+                );
+            }
+            if name.split(',').any(|s| s.trim() == "textpos") {
+                packages += 1;
+                absolute = options.len() == 2
+                    && options.contains(&"absolute")
+                    && options.contains(&"overlay")
+                    && command == "\\usepackage"
+                    && pre[..token.start].rsplit('\n').next()?.trim().is_empty()
+                    && pre[finish..]
+                        .split('\n')
+                        .next()?
+                        .split('%')
+                        .next()?
+                        .trim()
+                        .is_empty();
+            }
+        }
+        let (w, h) = paper?;
+        let custom = [
+            "\\textblockorigin",
+            "\\TP",
+            "\\geometry",
+            "\\paperwidth",
+            "\\paperheight",
+            "\\usepackage{geometry}",
+            "\\PassOptionsToPackage",
+            "\\if",
+        ];
+        Some((
+            w,
+            h,
+            absolute && packages == 1 && !custom.iter().any(|s| self.text.contains(s)),
+        ))
+    }
+
     // SudaRe treats a document class or package as an opaque tail, and a
     // document environment as a single node. Mask just the wrappers in the
     // preview, keeping macro definitions and every UTF-8 byte offset intact.
@@ -38,11 +105,7 @@ impl Manuscript {
         let directives = sudare_math::core::preamble_directives(&self.text[..begin.start]);
         let mut bytes = std::mem::take(&mut self.text).into_bytes();
         let finish = end.start;
-        for span in directives
-            .into_iter()
-            .map(|d| d.start..d.end)
-            .chain([begin, end])
-        {
+        for span in directives.into_iter().map(|d| d.start..d.end).chain([begin, end]) {
             for byte in &mut bytes[span] {
                 if !matches!(*byte, b'\n' | b'\r') {
                     *byte = b' ';
@@ -201,8 +264,7 @@ impl Assembly {
                 self.manuscript.text.push_str("\n\n");
             }
             let start = self.manuscript.text.len();
-            Box::pin(self.expand(&input.file, &input.text, Some(&input.file.id), stack))
-                .await;
+            Box::pin(self.expand(&input.file, &input.text, Some(&input.file.id), stack)).await;
             if include {
                 self.manuscript.text.push_str("\n\n");
             } else if self.manuscript.text.len() > start && !self.manuscript.text.ends_with('\n') {
@@ -272,7 +334,9 @@ impl SourceMap {
             EditAction::Replace(affinity) => {
                 let mut hits = self.segments.iter().enumerate().filter(|(_, s)| covers(s));
                 let (first, _) = hits.next()?;
-                let Some((second, _)) = hits.next() else { return Some(first) };
+                let Some((second, _)) = hits.next() else {
+                    return Some(first);
+                };
                 if hits.next().is_some() {
                     return None;
                 }
@@ -353,11 +417,14 @@ pub(super) struct Preview {
 impl Viewer {
     pub(super) fn tex_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
         let preview = self.tex_preview.as_ref()?;
-        self.is_editable_text().then(|| preview.view.read(cx).focus_handle(cx))
+        self.is_editable_text()
+            .then(|| preview.view.read(cx).focus_handle(cx))
     }
 
     pub(super) fn tex_composing(&self, cx: &App) -> bool {
-        self.tex_preview.as_ref().is_some_and(|preview| preview.view.read(cx).is_composing())
+        self.tex_preview
+            .as_ref()
+            .is_some_and(|preview| preview.view.read(cx).is_composing())
     }
 
     fn replace_tex(
@@ -370,11 +437,19 @@ impl Viewer {
     ) -> bool {
         if !self.is_editable_text()
             || self.rename_pending
-            || self.workspace.as_ref().and_then(Workspace::source_input).is_some()
+            || self
+                .workspace
+                .as_ref()
+                .and_then(Workspace::source_input)
+                .is_some()
         {
             return false;
         }
-        let Some(preview) = self.tex_preview.as_mut().filter(|p| &p.view == view && !p.loading) else {
+        let Some(preview) = self
+            .tex_preview
+            .as_mut()
+            .filter(|p| &p.view == view && !p.loading)
+        else {
             return false;
         };
         let map = &mut preview.map;
@@ -411,10 +486,29 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let beamer = manuscript
+            .beamer()
+            .map(|(width_mm, height_mm, absolute)| sudare_gpui::Beamer {
+                width_mm,
+                height_mm,
+                absolute,
+                convert: self.locale().text("fuzukue-client-beamer-free").into(),
+                hint: self
+                    .locale()
+                    .text(if absolute {
+                        "fuzukue-client-beamer-hint"
+                    } else {
+                        "fuzukue-client-beamer-flow"
+                    })
+                    .into(),
+            });
         let range = manuscript.prepare_preview();
         let Manuscript { text, segments } = manuscript;
         if self.tex_preview.as_ref().is_some_and(|p| {
-            p.loading == loading && p.view.read(cx).source() == text && p.map.segments == segments
+            p.loading == loading
+                && p.view.read(cx).beamer() == beamer.as_ref()
+                && p.view.read(cx).source() == text
+                && p.map.segments == segments
         }) {
             return;
         }
@@ -438,6 +532,7 @@ impl Viewer {
             } else {
                 SudaRe::preview(text, range, SudaReOptions::default(), cx)
             }
+            .with_beamer(beamer)
         });
         if editable {
             cx.subscribe_in(&view, window, |this, view, _: &SourceEdit, window, cx| {
@@ -460,7 +555,14 @@ impl Viewer {
         if focused {
             view.read(cx).focus_handle(cx).focus(window, cx);
         }
-        self.tex_preview = Some(Preview { view, map: SourceMap { segments, ..Default::default() }, loading });
+        self.tex_preview = Some(Preview {
+            view,
+            map: SourceMap {
+                segments,
+                ..Default::default()
+            },
+            loading,
+        });
         cx.notify();
     }
 
@@ -485,9 +587,19 @@ impl Viewer {
             let mut assembly = Assembly::new(address, file.locator.clone());
             assembly.drafts = drafts;
             assembly.expand(&file, &source, None, &mut Vec::new()).await;
-            let Assembly { manuscript, lookups, drafts, unresolved, .. } = assembly;
+            let Assembly {
+                manuscript,
+                lookups,
+                drafts,
+                unresolved,
+                ..
+            } = assembly;
             let mut files = HashMap::new();
-            for input in lookups.into_values().flatten().filter(|input| input.file.id != file.id) {
+            for input in lookups
+                .into_values()
+                .flatten()
+                .filter(|input| input.file.id != file.id)
+            {
                 files.insert(input.file.id.clone(), input);
             }
             let applied = viewer.update_in(cx, |this, window, cx| {
@@ -499,7 +611,9 @@ impl Viewer {
                     return false;
                 }
                 let conflict = drafts.iter().any(|(id, input)| {
-                    files.get(id).is_none_or(|current| current.base.revision != input.base.revision)
+                    files
+                        .get(id)
+                        .is_none_or(|current| current.base.revision != input.base.revision)
                 });
                 if conflict {
                     this.notice = Some(this.locale().text("fuzukue-client-document-save-conflict").into());
@@ -526,9 +640,12 @@ impl Viewer {
             let watches = files
                 .into_values()
                 .map(|input| {
-                    Box::pin(
-                        async move { input.file.wait_for_change(address, input.base.revision.clone()).await },
-                    )
+                    Box::pin(async move {
+                        input
+                            .file
+                            .wait_for_change(address, input.base.revision.clone())
+                            .await
+                    })
                 })
                 .collect::<Vec<_>>();
             if watches.is_empty() && !unresolved {
@@ -565,20 +682,29 @@ impl Viewer {
     pub(super) fn tex_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.ensure_manuscript(window, cx);
         let view = self.tex_preview.as_ref().unwrap().view.clone();
-        let theme = if cx.theme().mode.is_dark() { Theme::dark() } else { Theme::light() };
+        let theme = if cx.theme().mode.is_dark() {
+            Theme::dark()
+        } else {
+            Theme::light()
+        };
         if *view.read(cx).theme() != theme {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
         div().flex_1().min_h_0().min_w_0().child(
-            div().id("document-tex-preview").size_full().flex().justify_center().child(
-                div()
-                    .id("document-tex-manuscript")
-                    .w_full()
-                    .h_full()
-                    .max_w(MANUSCRIPT_WIDTH)
-                    .min_h(crate::sizes::TOUCH_TARGET)
-                    .child(view),
-            ),
+            div()
+                .id("document-tex-preview")
+                .size_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("document-tex-manuscript")
+                        .w_full()
+                        .h_full()
+                        .max_w(MANUSCRIPT_WIDTH)
+                        .min_h(crate::sizes::TOUCH_TARGET)
+                        .child(view),
+                ),
         )
     }
 
@@ -611,6 +737,32 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn beamer_requires_literal_class_and_opt_in_positioning() {
+        let config = |class: &str, extra: &str| {
+            Manuscript {
+                text: format!("\\documentclass{{{class}}}\n{extra}\n\\begin{{document}}\n\\end{{document}}"),
+                ..Default::default()
+            }
+            .beamer()
+        };
+        let package = r"\usepackage[absolute,overlay]{textpos}";
+        assert!(config("article", package).is_none());
+        assert_eq!(config("beamer", package), Some((128., 96., true)));
+        for other in [
+            r"% \usepackage[absolute,overlay]{textpos}",
+            r"\usepackage{ textpos }",
+            r"\usepackage[absolute]{textpos}",
+            r"\def\dummy{\usepackage[absolute,overlay]{textpos}}",
+        ] {
+            assert_eq!(config("beamer", other), Some((128., 96., false)));
+        }
+        assert_eq!(
+            config("beamer", &format!("{package}\n\\textblockorigin{{1mm}}{{1mm}}")),
+            Some((128., 96., false))
+        );
+    }
+
     fn file(id: &str) -> DocumentFile {
         DocumentFile {
             id: id.into(),
@@ -639,12 +791,21 @@ mod tests {
         smol::block_on(assembly.expand(&parent, root, None, &mut Vec::new()));
         assembly.manuscript.prepare_preview();
         let Manuscript { text, segments } = assembly.manuscript;
-        (text, SourceMap { segments, ..Default::default() })
+        (
+            text,
+            SourceMap {
+                segments,
+                ..Default::default()
+            },
+        )
     }
 
     fn replacement(display: &str, needle: &str, value: &str) -> SourceEdit {
         let at = display.rfind(needle).unwrap();
-        SourceEdit { range: SourceRange::new(at, at + needle.len()), replacement: value.into() }
+        SourceEdit {
+            range: SourceRange::new(at, at + needle.len()),
+            replacement: value.into(),
+        }
     }
 
     const TYPE: EditAction = EditAction::Replace(Affinity::After);
@@ -673,7 +834,13 @@ mod tests {
             map.replace(&display, &edit, TYPE, index, source).unwrap();
             edit.apply_to(&mut display).unwrap();
         }
-        assert_eq!(root, original.replace('題', "見出し").replace("{A}", "{著者}").replace("after", "後"));
+        assert_eq!(
+            root,
+            original
+                .replace('題', "見出し")
+                .replace("{A}", "{著者}")
+                .replace("after", "後")
+        );
         assert_eq!(part, "本文です $x^2$\r\n");
         let start = display.find("before").unwrap();
         let end = display.find("$y$").unwrap();
@@ -712,7 +879,8 @@ mod tests {
             replacement: "子".into(),
         };
         assert_eq!(map.owner(undo.range, EditAction::Undo), Some(i));
-        map.replace(&display, &undo, EditAction::Undo, i, &mut source).unwrap();
+        map.replace(&display, &undo, EditAction::Undo, i, &mut source)
+            .unwrap();
         assert_eq!(source, "子");
         assert_eq!(map.owner(delete.range, EditAction::Redo), Some(i));
     }

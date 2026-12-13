@@ -336,3 +336,6 @@ fuzukue-client-files-preview-too-large = This file is too large to preview.
 fuzukue-client-files-preview-unavailable = This file is unavailable.
 fuzukue-client-files-preview-main = Preview in main pane
 fuzukue-client-files-preview-right = Preview in right pane
+fuzukue-client-beamer-free = Float selection
+fuzukue-client-beamer-hint = Drag ≡ to move (left) or swap (right). Drag the page number to reorder.
+fuzukue-client-beamer-flow = Drag ≡ to move or swap. Floating requires absolute,overlay textpos.

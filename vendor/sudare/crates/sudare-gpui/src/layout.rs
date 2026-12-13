@@ -1,3 +1,6 @@
+mod slides;
+pub(crate) use slides::Drag;
+type Slides = (Rc<crate::slides::Deck>, crate::Beamer);
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{
@@ -28,25 +31,42 @@ pub(crate) fn formula_preview(body: String, theme: Theme) -> impl IntoElement {
         .bg(theme.preview_background)
         .border_t_1()
         .border_color(theme.border)
-        .child(div().flex_none().text_sm().text_color(theme.preview_text).child("Formula preview"))
-        .child(div().flex_1().size_full().overflow_hidden().child(
-            canvas(
-                move |_, window, _| {
-                    Formula::new(&body, 17., theme.formula_ink, false, window, &mut GlyphFonts::default())
-                },
-                |bounds, formula, window, cx| {
-                    if let Some(formula) = formula {
-                        let top = ((bounds.size.height - formula.size.height) / 2.).max(px(0.));
-                        formula.paint(bounds.origin + point(px(0.), top), window, cx);
-                    }
-                },
-            ).size_full(),
-        ))
+        .child(
+            div()
+                .flex_none()
+                .text_sm()
+                .text_color(theme.preview_text)
+                .child("Formula preview"),
+        )
+        .child(
+            div().flex_1().size_full().overflow_hidden().child(
+                canvas(
+                    move |_, window, _| {
+                        Formula::new(
+                            &body,
+                            17.,
+                            theme.formula_ink,
+                            false,
+                            window,
+                            &mut GlyphFonts::default(),
+                        )
+                    },
+                    |bounds, formula, window, cx| {
+                        if let Some(formula) = formula {
+                            let top = ((bounds.size.height - formula.size.height) / 2.).max(px(0.));
+                            formula.paint(bounds.origin + point(px(0.), top), window, cx);
+                        }
+                    },
+                )
+                .size_full(),
+            ),
+        )
 }
 
 pub(crate) struct DocumentElement {
     pub view: Entity<SudaRe>,
     pub parts: Rc<[Part]>,
+    pub slides: Option<Slides>,
     pub wrap: bool,
     pub theme: Theme,
 }
@@ -84,6 +104,7 @@ impl Element for DocumentElement {
         style.size.width = relative(1.).into();
         style.flex_shrink = 0.;
         let parts = self.parts.clone();
+        let slides = self.slides.clone();
         let wrap = self.wrap;
         let theme = self.theme;
         let measured: Measured = Rc::new(RefCell::new(None));
@@ -99,7 +120,14 @@ impl Element for DocumentElement {
                 let layout = match measured.as_ref() {
                     Some((previous, layout)) if *previous == width => layout.clone(),
                     _ => {
-                        let layout = Rc::new(DocumentLayout::new(&parts, width, wrap, theme, window));
+                        let layout = Rc::new(DocumentLayout::build(
+                            &parts,
+                            width,
+                            wrap,
+                            theme,
+                            window,
+                            slides.as_ref(),
+                        ));
                         *measured = Some((width, layout.clone()));
                         layout
                     }
@@ -125,7 +153,14 @@ impl Element for DocumentElement {
             .filter(|(width, _)| *width == bounds.size.width)
             .map(|(_, layout)| layout.clone())
             .unwrap_or_else(|| {
-                Rc::new(DocumentLayout::new(&self.parts, bounds.size.width, self.wrap, self.theme, window))
+                Rc::new(DocumentLayout::build(
+                    &self.parts,
+                    bounds.size.width,
+                    self.wrap,
+                    self.theme,
+                    window,
+                    self.slides.as_ref(),
+                ))
             })
     }
 
@@ -150,22 +185,37 @@ impl Element for DocumentElement {
         // Keep tracking the drag even when it temporarily leaves this element.
         let owner = self.view.clone();
         window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
-            if phase.capture() && owner.read(cx).press.is_some() {
+            if phase.capture() && (owner.read(cx).press.is_some() || owner.read(cx).drag.is_some()) {
                 owner.update(cx, |view, cx| view.mouse_move(event, window, cx));
             }
         });
         let owner = self.view.clone();
         let clip = window.content_mask().bounds;
         window.on_mouse_event(move |event: &gpui_kit::LongPressEvent, phase, window, cx| {
-            if phase.bubble() && (window.has_long_press_capture(&owner)
-                || clip.contains(&event.start_position) && bounds.contains(&event.start_position))
+            if phase.bubble()
+                && (window.has_long_press_capture(&owner)
+                    || clip.contains(&event.start_position) && bounds.contains(&event.start_position))
             {
                 owner.update(cx, |view, cx| view.long_press(event, window, cx));
             }
         });
+        if let Some(board) = layout.board() {
+            board.paint(
+                bounds.origin,
+                view.theme,
+                view.selected_unit,
+                view.read_only,
+                view.drag,
+                window,
+                cx,
+            );
+        }
         layout.paint(bounds.origin, selection, marked, cursor, window, cx);
         self.view.update(cx, |view, _| {
-            view.geometry = Some(Geometry { bounds, layout: Some(layout.clone()) });
+            view.geometry = Some(Geometry {
+                bounds,
+                layout: Some(layout.clone()),
+            });
         });
     }
 }
@@ -176,6 +226,7 @@ pub(crate) struct Geometry {
 }
 
 pub(crate) struct DocumentLayout {
+    board: Option<slides::Board>,
     rows: Vec<Row>,
     size: Size<Pixels>,
     theme: Theme,
@@ -247,8 +298,16 @@ impl Row {
             }
             return match &fragment.content {
                 Content::Math { spans, .. } => {
-                    let side = if local < width / 2. { Side::Start } else { Side::End };
-                    if extend { spans.outside(side) } else { spans.inside(side) }
+                    let side = if local < width / 2. {
+                        Side::Start
+                    } else {
+                        Side::End
+                    };
+                    if extend {
+                        spans.outside(side)
+                    } else {
+                        spans.inside(side)
+                    }
                 }
                 Content::Text { line, .. } => {
                     let offset = line.closest_index_for_x(local).min(line.text.len());
@@ -283,18 +342,26 @@ impl Fragment {
                 line.x_for_index(offset)
             }
             Content::Math { formula, .. } => {
-                if byte <= self.span.start { px(0.) } else { formula.size.width }
+                if byte <= self.span.start {
+                    px(0.)
+                } else {
+                    formula.size.width
+                }
             }
         }
     }
 }
 
 impl DocumentLayout {
-    pub(crate) fn new(
-        parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window,
-    ) -> Self {
+    pub(crate) fn new(parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window) -> Self {
         let first = parts.first().map_or(0, |part| part.span.start);
-        let mut flow = Flow { rows: vec![Row::new(first)], width, wrap, block_end: false, theme };
+        let mut flow = Flow {
+            rows: vec![Row::new(first)],
+            width,
+            wrap,
+            block_end: false,
+            theme,
+        };
         let mut fonts = GlyphFonts::default();
         for part in parts {
             if part.block || flow.block_end && !part.text.starts_with(['\r', '\n']) {
@@ -306,7 +373,13 @@ impl DocumentLayout {
                     if let Some(formula) =
                         Formula::new(body, BODY_SIZE, theme.formula_ink, part.block, window, &mut fonts)
                     {
-                        flow.push(part.span, Content::Math { formula, spans: *spans });
+                        flow.push(
+                            part.span,
+                            Content::Math {
+                                formula,
+                                spans: *spans,
+                            },
+                        );
                         if part.block {
                             let remaining = width - flow.row().width;
                             flow.row().x = remaining.max(px(0.)) / 2.;
@@ -326,10 +399,32 @@ impl DocumentLayout {
             height += row.height();
             content_width = content_width.max(row.x + row.width + px(2.));
         }
-        Self { rows: flow.rows, size: size(content_width, height), theme }
+        Self {
+            board: None,
+            rows: flow.rows,
+            size: size(content_width, height),
+            theme,
+        }
     }
 
-    fn row_at_y(&self, y: Pixels) -> usize {
+    fn row_at(&self, p: Point<Pixels>) -> usize {
+        let y = p.y;
+        if self.board.is_some() {
+            return self
+                .rows
+                .iter()
+                .enumerate()
+                .rev()
+                .min_by(|(_, a), (_, b)| {
+                    let distance = |r: &Row| {
+                        let dx = (r.x - p.x).max(p.x - r.x - r.width).max(px(0.));
+                        let dy = (r.top - y).max(y - r.top - r.height()).max(px(0.));
+                        f32::from(dx).hypot(f32::from(dy))
+                    };
+                    distance(a).total_cmp(&distance(b))
+                })
+                .map_or(0, |(i, _)| i);
+        }
         self.rows.partition_point(|row| row.top <= y).saturating_sub(1)
     }
 
@@ -341,20 +436,28 @@ impl DocumentLayout {
     }
 
     pub(crate) fn point_at(&self, position: Point<Pixels>, extend: bool) -> SourcePoint {
-        self.rows[self.row_at_y(position.y)].point_at(position.x, extend)
+        self.rows[self.row_at(position)].point_at(position.x, extend)
     }
 
     pub(crate) fn source_at(&self, position: Point<Pixels>) -> Option<(SourcePoint, SourceRange)> {
         if position.y < px(0.) || position.y >= self.size.height {
             return None;
         }
-        let row = self.rows.get(self.row_at_y(position.y))?;
+        let row = self.rows.get(self.row_at(position))?;
+        if position.y < row.top || position.y > row.top + row.height() {
+            return None;
+        }
         let fragment = row.fragments.iter().find(|fragment| {
             let (width, _, _) = fragment.content.metrics();
             let x = row.x + fragment.x;
             x <= position.x && position.x <= x + width
         })?;
         Some((row.point_at(position.x, false), fragment.span))
+    }
+
+    pub(crate) fn line_edge(&self, from: SourcePoint, end: bool) -> SourcePoint {
+        let row = &self.rows[self.row_for_point(from)];
+        row.point_at(if end { px(f32::MAX) } else { px(-1.) }, true)
     }
 
     pub(crate) fn move_vertically(
@@ -365,7 +468,11 @@ impl DocumentLayout {
         extend: bool,
     ) -> Option<(SourcePoint, Pixels)> {
         let current = self.row_for_point(from);
-        let next = if down { current.checked_add(1)? } else { current.checked_sub(1)? };
+        let next = if down {
+            current.checked_add(1)?
+        } else {
+            current.checked_sub(1)?
+        };
         let x = desired_x.unwrap_or_else(|| self.rows[current].x_for(from.byte));
         Some((self.rows.get(next)?.point_at(x, extend), x))
     }
@@ -382,9 +489,9 @@ impl DocumentLayout {
 
     pub(crate) fn has_formula(&self, span: SourceRange) -> bool {
         self.rows.iter().any(|row| {
-            row.fragments.iter().any(|fragment| {
-                fragment.span == span && matches!(fragment.content, Content::Math { .. })
-            })
+            row.fragments
+                .iter()
+                .any(|fragment| fragment.span == span && matches!(fragment.content, Content::Math { .. }))
         })
     }
 
@@ -432,9 +539,8 @@ impl DocumentLayout {
                 }
                 match &fragment.content {
                     Content::Text { line, .. } => {
-                        let _ = line.paint(
-                            point(x, top), ascent + descent, TextAlign::Left, None, window, cx,
-                        );
+                        let _ =
+                            line.paint(point(x, top), ascent + descent, TextAlign::Left, None, window, cx);
                     }
                     Content::Math { formula, .. } => formula.paint(point(x, top), window, cx),
                 }
@@ -523,7 +629,10 @@ impl Flow {
             return;
         }
         if !self.wrap {
-            self.push(SourceRange::new(at, at + text.len()), shape(text, style, self.theme, window));
+            self.push(
+                SourceRange::new(at, at + text.len()),
+                shape(text, style, self.theme, window),
+            );
             return;
         }
         for word in text.split_word_bounds() {
@@ -534,7 +643,10 @@ impl Flow {
             } else {
                 for grapheme in word.graphemes(true) {
                     let end = at + grapheme.len();
-                    self.push(SourceRange::new(at, end), shape(grapheme, style, self.theme, window));
+                    self.push(
+                        SourceRange::new(at, end),
+                        shape(grapheme, style, self.theme, window),
+                    );
                     at = end;
                 }
             }
@@ -584,6 +696,11 @@ fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content
         underline: None,
         strikethrough: None,
     }];
-    let line = window.text_system().shape_line(text.to_owned().into(), px(font_size), &runs, None);
-    Content::Text { line, source: style == TextStyle::Source }
+    let line = window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(font_size), &runs, None);
+    Content::Text {
+        line,
+        source: style == TextStyle::Source,
+    }
 }

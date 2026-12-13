@@ -383,7 +383,7 @@ else
 fi
 client=$client_target/debug/$client_bin
 # Another Toryo job can replace the shared client while we build the fixture server.
-if [[ $stem == fuzukue-client && $client_target == /build/target && -z $attachment_address ]]; then
+if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
     pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
     ln -f -- "$client" "$pinned_client"
     client=$pinned_client
@@ -588,3 +588,8 @@ PY
         "${capture[@]}"
     fi
 )
+if [[ $editor_fixture == true && ${FUZUKUE_SHOT_FILES:-} != 1 ]]; then
+    for stage in slides move swap positioned reopened; do
+        [[ -s $out/beamer-$stage.png ]] || { echo "Missing Beamer capture $stage" >&2; exit 1; }
+    done
+fi

@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+mod slides;
+pub use slides::Beamer;
 mod input;
 mod layout;
 mod math;
@@ -12,17 +14,17 @@ mod projection;
 mod theme;
 
 use gpui_kit::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Subscription,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Rgba, Subscription,
     Window, div, prelude::*, px,
 };
 
 pub use sudare_core::{Affinity, EditError, Selection, SourceEdit, SourcePoint, SourceRange};
-pub use theme::{CursorColors, Theme};
 use sudare_core::{EditBuffer, NodeKind};
+pub use theme::{CursorColors, Theme};
 
-use layout::{DocumentElement, DocumentLayout, Geometry};
 use input::Composition;
+use layout::{DocumentElement, DocumentLayout, Geometry};
 
 /// Selects approximate typesetting or a verbatim view of the full source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,7 +45,10 @@ pub struct SudaReOptions {
 
 impl Default for SudaReOptions {
     fn default() -> Self {
-        Self { math_preview: true, wrap: true }
+        Self {
+            math_preview: true,
+            wrap: true,
+        }
     }
 }
 
@@ -67,6 +72,12 @@ struct Press {
 
 /// A GPUI view that owns its source and reports each effective replacement as a [SourceEdit].
 pub struct SudaRe {
+    beamer: Option<Beamer>,
+    deck: Option<Rc<slides::Deck>>,
+    slide_snapshot: Option<sudare_core::Snapshot>,
+    selected_unit: Option<usize>,
+    drag: Option<layout::Drag>,
+    structural: bool,
     buffer: EditBuffer,
     mode: ViewMode,
     options: SudaReOptions,
@@ -93,6 +104,12 @@ impl SudaRe {
             cx.set_global(RegisteredFonts);
         }
         Self {
+            beamer: None,
+            deck: None,
+            slide_snapshot: None,
+            selected_unit: None,
+            drag: None,
+            structural: false,
             buffer: EditBuffer::new(source),
             mode: ViewMode::Mixed,
             options,
@@ -119,8 +136,11 @@ impl SudaRe {
         options: SudaReOptions,
         cx: &mut Context<Self>,
     ) -> Self {
-        let range =
-            range.slice(&source).is_some().then_some(range).unwrap_or(SourceRange::new(0, source.len()));
+        let range = range
+            .slice(&source)
+            .is_some()
+            .then_some(range)
+            .unwrap_or(SourceRange::new(0, source.len()));
         let mut view = Self::new(source, options, cx);
         // At the top of a manuscript the first painted byte may be inside a
         // heading (including a generated title). Home and initial input belong
@@ -166,23 +186,32 @@ impl SudaRe {
         self.composition.is_some()
     }
 
+    fn projection_snapshot(&self) -> &sudare_core::Snapshot {
+        self.slide_snapshot.as_ref().unwrap_or(self.buffer.snapshot())
+    }
+
     fn visible(&self) -> SourceRange {
-        self.visible_range.unwrap_or(SourceRange::new(0, self.source().len()))
+        self.visible_range
+            .unwrap_or(SourceRange::new(0, self.source().len()))
     }
 
     /// Returns the layout hit and the source span of the painted fragment.
     pub fn source_at(&self, position: gpui_kit::Point<Pixels>) -> Option<(SourcePoint, SourceRange)> {
         let geometry = self.geometry.as_ref()?;
-        geometry.layout.as_ref()?.source_at(position - geometry.bounds.origin)
+        geometry
+            .layout
+            .as_ref()?
+            .source_at(position - geometry.bounds.origin)
     }
 
     /// Returns the window bounds of the first painted row for a range.
     pub fn source_bounds(&self, range: SourceRange) -> Option<gpui_kit::Bounds<Pixels>> {
         range.slice(self.source())?;
         let geometry = self.geometry.as_ref()?;
-        let mut bounds = geometry.layout.as_ref()?.bounds(
-            SourcePoint::new(range.start, Affinity::After), range.end,
-        );
+        let mut bounds = geometry
+            .layout
+            .as_ref()?
+            .bounds(SourcePoint::new(range.start, Affinity::After), range.end);
         bounds.origin += geometry.bounds.origin;
         Some(bounds)
     }
@@ -232,6 +261,7 @@ impl SudaRe {
         if self.visible_range.is_some() {
             self.visible_range = Some(SourceRange::new(0, self.source().len()));
         }
+        self.refresh_deck();
         self.desired_x = None;
         cx.notify();
     }
@@ -241,7 +271,18 @@ impl SudaRe {
         !self.read_only
             && edit.range.start >= visible.start
             && edit.range.end <= visible.end
-            && self.accept_edit.as_ref().is_none_or(|accept| accept(self.source(), edit, action, cx))
+            && (self.structural
+                || !matches!(action, EditAction::Replace(_))
+                || self.deck.as_ref().is_none_or(|deck| {
+                    deck.0
+                        .iter()
+                        .flat_map(slides::Unit::visible)
+                        .any(|s| s.start <= edit.range.start && s.end >= edit.range.end)
+                }))
+            && self
+                .accept_edit
+                .as_ref()
+                .is_none_or(|accept| accept(self.source(), edit, action, cx))
     }
 
     fn changed(&mut self, event: SourceEdit, cx: &mut Context<Self>) {
@@ -249,13 +290,13 @@ impl SudaRe {
         if let Some(range) = &mut self.visible_range {
             range.end = range.end.saturating_add_signed(delta);
         }
+        self.refresh_deck();
         self.open_formula = self.open_formula.and_then(|span| {
             if event.range.start < span.start || event.range.end > span.end {
                 return None;
             }
             let end = span.end.saturating_add_signed(delta);
-            self.buffer
-                .snapshot()
+            self.projection_snapshot()
                 .nodes()
                 .iter()
                 .find(|node| {
@@ -316,7 +357,10 @@ impl SudaRe {
             return;
         };
         let selection = if extend {
-            Selection { head: point, ..self.selection }
+            Selection {
+                head: point,
+                ..self.selection
+            }
         } else {
             collapsed(point)
         };
@@ -329,29 +373,56 @@ impl SudaRe {
             byte: point.byte.clamp(visible.start, visible.end),
             ..point
         };
-        let mut selection = Selection { head: clamp(selection.head), anchor: clamp(selection.anchor) };
+        let mut selection = Selection {
+            head: clamp(selection.head),
+            anchor: clamp(selection.anchor),
+        };
+        if let Some(deck) = &self.deck
+            && selection.head.byte == selection.anchor.byte
+        {
+            let at = selection.head.byte;
+            if let Some(s) = deck
+                .0
+                .iter()
+                .flat_map(slides::Unit::visible)
+                .min_by_key(|s| at.abs_diff(at.clamp(s.start, s.end)))
+            {
+                if at < s.start || at > s.end {
+                    selection = collapsed(SourcePoint::new(at.clamp(s.start, s.end), Affinity::After));
+                }
+            }
+        }
         if self.visible_range.is_some() && selection.head.byte == selection.anchor.byte {
             // An undo or a platform selection can leave the caret in the
             // interior of a closed formula. Never type into invisible TeX.
             let at = selection.head.byte;
-            let nodes = self.buffer.snapshot().nodes();
+            let nodes = self.projection_snapshot().nodes();
             if let Some(node) = nodes.get(nodes.partition_point(|node| node.span.end <= at))
-                && node.span.start < at && Some(node.span) != self.open_formula
+                && node.span.start < at
+                && Some(node.span) != self.open_formula
                 && node.math_has_supported_syntax()
-                && self.painted_layout().is_none_or(|layout| layout.has_formula(node.span))
+                && self
+                    .painted_layout()
+                    .is_none_or(|layout| layout.has_formula(node.span))
             {
                 selection = collapsed(clamp(SourcePoint::new(node.span.end, Affinity::After)));
             }
         }
         if self.open_formula.is_some_and(|span| {
-            selection.range().start < span.start || selection.range().end > span.end
-                || (selection.anchor.byte == selection.head.byte && !projection::contains(span, selection.head))
+            selection.range().start < span.start
+                || selection.range().end > span.end
+                || (selection.anchor.byte == selection.head.byte
+                    && !projection::contains(span, selection.head))
         }) {
             self.close_formula(cx);
         }
         let previous = self.selection;
-        if self.visible_range.is_none() && self.mode == ViewMode::Mixed && self.painted_layout().is_some() && previous != selection {
-            let nodes = self.buffer.snapshot().nodes();
+        if self.visible_range.is_none()
+            && self.mode == ViewMode::Mixed
+            && self.painted_layout().is_some()
+            && previous != selection
+        {
+            let nodes = self.projection_snapshot().nodes();
             let changes_projection = [previous.head, previous.anchor, selection.head, selection.anchor]
                 .into_iter()
                 .any(|point| {
@@ -359,7 +430,9 @@ impl SudaRe {
                         node.span.end < point.byte
                             || node.span.end == point.byte && point.affinity == Affinity::After
                     });
-                    let Some(node) = nodes.get(index) else { return false };
+                    let Some(node) = nodes.get(index) else {
+                        return false;
+                    };
                     let active = |selection: Selection| projection::active(node.span, selection);
                     active(previous) != active(selection)
                         && (matches!(node.kind, NodeKind::Heading(_))
@@ -374,13 +447,7 @@ impl SudaRe {
         cx.notify();
     }
 
-    fn move_horizontally(
-        &mut self,
-        forward: bool,
-        extend: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_horizontally(&mut self, forward: bool, extend: bool, window: &Window, cx: &mut Context<Self>) {
         let range = self.selection.range();
         if !extend && range.start != range.end {
             let point = if forward {
@@ -393,8 +460,13 @@ impl SudaRe {
         }
 
         let formula_entry = self.layout_for_navigation(window).and_then(|layout| {
-            self.buffer.snapshot().nodes().iter().find_map(|node| {
-                let next = projection::math_step(node, self.selection, forward, extend || self.visible_range.is_some())?;
+            self.projection_snapshot().nodes().iter().find_map(|node| {
+                let next = projection::math_step(
+                    node,
+                    self.selection,
+                    forward,
+                    extend || self.visible_range.is_some(),
+                )?;
                 layout.has_formula(node.span).then_some(next)
             })
         });
@@ -403,11 +475,29 @@ impl SudaRe {
     }
 
     fn adjacent(&self, from: SourcePoint, forward: bool) -> SourcePoint {
+        if let Some(deck) = &self.deck {
+            let mut previous = None;
+            for span in deck.0.iter().flat_map(slides::Unit::visible) {
+                if !forward && from.byte == span.start {
+                    return SourcePoint::new(previous.unwrap_or(from.byte), Affinity::Before);
+                }
+                if forward && from.byte < span.start {
+                    return SourcePoint::new(span.start, Affinity::After);
+                }
+                if from.byte < span.end {
+                    break;
+                }
+                previous = Some(span.end);
+            }
+        }
         if self.visible_range.is_some() {
-            if let Some(node) = self.buffer.snapshot().nodes().iter().find(|node| {
+            if let Some(node) = self.projection_snapshot().nodes().iter().find(|node| {
                 (if forward { node.span.start } else { node.span.end }) == from.byte
-                    && node.math_has_supported_syntax() && Some(node.span) != self.open_formula
-                    && self.painted_layout().is_none_or(|layout| layout.has_formula(node.span))
+                    && node.math_has_supported_syntax()
+                    && Some(node.span) != self.open_formula
+                    && self
+                        .painted_layout()
+                        .is_none_or(|layout| layout.has_formula(node.span))
             }) {
                 return if forward {
                     SourcePoint::new(node.span.end, Affinity::After)
@@ -423,15 +513,14 @@ impl SudaRe {
         }
     }
 
-    fn move_vertically(
-        &mut self,
-        down: bool,
-        extend: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_vertically(&mut self, down: bool, extend: bool, window: &Window, cx: &mut Context<Self>) {
         let next = self.layout_for_navigation(window).and_then(|layout| {
-            layout.move_vertically(self.selection.head, down, self.desired_x, extend || self.visible_range.is_some())
+            layout.move_vertically(
+                self.selection.head,
+                down,
+                self.desired_x,
+                extend || self.visible_range.is_some(),
+            )
         });
         if let Some((point, x)) = next {
             self.set_head(point, extend, cx);
@@ -445,7 +534,8 @@ impl SudaRe {
             let adjacent = self.adjacent(self.selection.head, forward).byte;
             range = SourceRange::new(range.start.min(adjacent), range.end.max(adjacent));
         }
-        self.replace_range(range, String::new(), cx).expect("valid selection");
+        self.replace_range(range, String::new(), cx)
+            .expect("valid selection");
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
@@ -459,11 +549,17 @@ impl SudaRe {
         if self.cancel_composition(cx) {
             return;
         }
-        let Some(edit) = self.buffer.history_edit(redo) else { return };
+        let Some(edit) = self.buffer.history_edit(redo) else {
+            return;
+        };
         if !self.accepts(edit, if redo { EditAction::Redo } else { EditAction::Undo }, cx) {
             return;
         }
-        let event = if redo { self.buffer.redo() } else { self.buffer.undo() };
+        let event = if redo {
+            self.buffer.redo()
+        } else {
+            self.buffer.undo()
+        };
         if let Some(event) = event {
             self.changed(event, cx);
         }
@@ -473,6 +569,8 @@ impl SudaRe {
         if !self.focus.is_focused(window) {
             return;
         }
+        self.drag = None;
+        self.selected_unit = None;
         self.press = None;
         if self.read_only {
             let key = &event.keystroke;
@@ -496,10 +594,13 @@ impl SudaRe {
         if (modifiers.control || modifiers.platform) && !modifiers.alt {
             match key {
                 "a" => {
-                    self.set_selection(Selection {
-                        anchor: SourcePoint::new(0, Affinity::Before),
-                        head: SourcePoint::new(self.source().len(), Affinity::After),
-                    }, cx);
+                    self.set_selection(
+                        Selection {
+                            anchor: SourcePoint::new(0, Affinity::Before),
+                            head: SourcePoint::new(self.source().len(), Affinity::After),
+                        },
+                        cx,
+                    );
                 }
                 "c" => self.copy(cx),
                 "x" => {
@@ -531,9 +632,7 @@ impl SudaRe {
                 "down" => self.move_vertically(true, extend, window, cx),
                 "home" | "end" => {
                     if let Some(layout) = self.layout_for_navigation(window) {
-                        let caret = layout.bounds(self.selection.head, self.selection.head.byte);
-                        let x = if key == "home" { px(-1.) } else { px(f32::MAX) };
-                        let point = layout.point_at(gpui_kit::point(x, caret.top()), true);
+                        let point = layout.line_edge(self.selection.head, key == "end");
                         self.set_head(point, extend, cx);
                     }
                 }
@@ -556,23 +655,40 @@ impl SudaRe {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.press = None;
+        self.drag = None;
+        if event.modifiers.number_of_modifiers() == 0 && self.start_slide(event.position, cx) {
+            return;
+        }
         let Some(geometry) = &self.geometry else { return };
         let extend = event.modifiers.shift;
-        let point = self.locate(geometry, event.position, extend || self.visible_range.is_some(), window);
-        let point = self.composition.as_ref().map_or(point, |mark| mark.to_source(point));
+        let point = self.locate(
+            geometry,
+            event.position,
+            extend || self.visible_range.is_some(),
+            window,
+        );
+        let point = self
+            .composition
+            .as_ref()
+            .map_or(point, |mark| mark.to_source(point));
         let candidate = if self.accept_edit.is_some()
             && self.composition.is_none()
             && event.click_count == 1
             && event.modifiers.number_of_modifiers() == 0
         {
-            self.source_at(event.position)
-                .filter(|(_, span)| self.painted_layout().is_some_and(|layout| layout.has_formula(*span)))
+            self.source_at(event.position).filter(|(_, span)| {
+                self.painted_layout()
+                    .is_some_and(|layout| layout.has_formula(*span))
+            })
         } else {
             None
         };
         self.cancel_composition(cx);
         self.set_head(point, extend, cx);
-        self.press = Some(Press { position: event.position, candidate });
+        self.press = Some(Press {
+            position: event.position,
+            candidate,
+        });
         window.notify_text_selection_changed(&self.focus);
     }
 
@@ -587,6 +703,13 @@ impl SudaRe {
         if event.pressed_button != Some(MouseButton::Left) {
             return;
         }
+        if let Some(d) = &mut self.drag
+            && let Some(g) = &self.geometry
+        {
+            d.now = event.position - g.bounds.origin;
+            cx.notify();
+            return;
+        }
         let Some(press) = &mut self.press else { return };
         // A drag can return to its origin, even with an empty final selection.
         if event.position != press.position || event.modifiers.number_of_modifiers() != 0 {
@@ -596,6 +719,9 @@ impl SudaRe {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_slide(event.position, cx) {
+            return;
+        }
         let Some(press) = self.press.take() else { return };
         let delta = event.position - press.position;
         if delta.x.abs() > px(3.) || delta.y.abs() > px(3.) {
@@ -609,7 +735,9 @@ impl SudaRe {
             && event.click_count == 1
             && self.selection.head.byte == self.selection.anchor.byte
             && (event.position == press.position
-                || self.source_at(event.position).is_some_and(|hit| hit == (inside, span)))
+                || self
+                    .source_at(event.position)
+                    .is_some_and(|hit| hit == (inside, span)))
         {
             self.open_formula = Some(span);
             self.invalidate_layout();
@@ -622,11 +750,23 @@ impl SudaRe {
         use gpui_kit::TouchPhase;
         if event.phase == TouchPhase::Started {
             self.press = None;
-            let Some((_, span)) = self.source_at(event.start_position) else { return };
+            if self.start_slide(event.start_position, cx) {
+                window.capture_long_press(&cx.entity());
+                window.prevent_default();
+                window.focus(&self.focus, cx);
+                return;
+            }
+            let Some((_, span)) = self.source_at(event.start_position) else {
+                return;
+            };
             window.capture_long_press(&cx.entity());
             window.prevent_default();
             window.focus(&self.focus, cx);
-            let original = |point| self.composition.as_ref().map_or(point, |mark| mark.to_source(point));
+            let original = |point| {
+                self.composition
+                    .as_ref()
+                    .map_or(point, |mark| mark.to_source(point))
+            };
             let selection = Selection {
                 anchor: original(SourcePoint::new(span.start, Affinity::After)),
                 head: original(SourcePoint::new(span.end, Affinity::Before)),
@@ -634,6 +774,22 @@ impl SudaRe {
             self.cancel_composition(cx);
             self.set_selection(selection, cx);
             window.notify_text_selection_changed(&self.focus);
+        } else if self.drag.is_some() && window.has_long_press_capture(&cx.entity()) {
+            match event.phase {
+                TouchPhase::Moved => {
+                    if let (Some(d), Some(g)) = (&mut self.drag, &self.geometry) {
+                        d.now = event.position - g.bounds.origin;
+                        cx.notify()
+                    }
+                }
+                TouchPhase::Ended => {
+                    self.finish_slide(event.position, cx);
+                }
+                _ => {
+                    self.drag = None;
+                    cx.notify()
+                }
+            }
         } else if window.has_long_press_capture(&cx.entity())
             && matches!(event.phase, TouchPhase::Moved | TouchPhase::Ended)
             && event.position != event.start_position
@@ -641,11 +797,13 @@ impl SudaRe {
             self.extend_to(event.position, window, cx);
         }
     }
-
 }
 
 fn collapsed(point: SourcePoint) -> Selection {
-    Selection { anchor: point, head: point }
+    Selection {
+        anchor: point,
+        head: point,
+    }
 }
 
 impl Focusable for SudaRe {
@@ -663,9 +821,12 @@ impl SudaRe {
 
     fn layout_for_navigation(&self, window: &Window) -> Option<Rc<DocumentLayout>> {
         let geometry = self.geometry.as_ref()?;
-        Some(geometry.layout.clone().unwrap_or_else(|| {
-            Rc::new(self.measure(geometry.bounds.size.width, window))
-        }))
+        Some(
+            geometry
+                .layout
+                .clone()
+                .unwrap_or_else(|| Rc::new(self.measure(geometry.bounds.size.width, window))),
+        )
     }
 
     fn invalidate_layout(&mut self) {
@@ -675,7 +836,16 @@ impl SudaRe {
     }
 
     fn measure(&self, width: Pixels, window: &Window) -> DocumentLayout {
-        DocumentLayout::new(&self.display_parts(), width, self.options.wrap, self.theme, window)
+        if let Some((parts, slides)) = self.slide_parts() {
+            return DocumentLayout::build(&parts, width, true, self.theme, window, Some(&slides));
+        }
+        DocumentLayout::new(
+            &self.display_parts(),
+            width,
+            self.options.wrap,
+            self.theme,
+            window,
+        )
     }
 
     fn locate(
@@ -689,7 +859,8 @@ impl SudaRe {
         if let Some(layout) = &geometry.layout {
             layout.point_at(position, extend)
         } else {
-            self.measure(geometry.bounds.size.width, window).point_at(position, extend)
+            self.measure(geometry.bounds.size.width, window)
+                .point_at(position, extend)
         }
     }
 
@@ -700,24 +871,33 @@ impl SudaRe {
         // The preedit takes the style of the first source part it replaces.
         let at = self.composition.as_ref().map_or(self.selection.head, |mark| {
             let range = mark.source_range;
-            let affinity = if range.start == range.end { self.selection.head.affinity } else { Affinity::After };
+            let affinity = if range.start == range.end {
+                self.selection.head.affinity
+            } else {
+                Affinity::After
+            };
             SourcePoint::new(range.start, affinity)
         });
-        self.theme.mixed_cursor(self.buffer.snapshot().nodes(), at)
+        self.theme.mixed_cursor(self.projection_snapshot().nodes(), at)
     }
 
     fn display_parts(&self) -> Vec<projection::Part> {
         let mixed = self.mode == ViewMode::Mixed;
         let mut parts = if let Some(range) = self.visible_range {
             let mut parts = projection::project(
-                self.buffer.snapshot(), mixed, self.options.math_preview,
+                self.projection_snapshot(),
+                mixed,
+                self.options.math_preview,
                 |span| Some(span) == self.open_formula,
             );
             projection::clip(&mut parts, self.source(), range);
             parts
         } else {
             projection::parts(
-                self.buffer.snapshot(), self.selection, mixed, self.options.math_preview,
+                self.projection_snapshot(),
+                self.selection,
+                mixed,
+                self.options.math_preview,
                 self.composition.as_ref().map(|mark| mark.source_range),
             )
         };
@@ -732,20 +912,64 @@ impl Render for SudaRe {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.blur.is_none() {
             self.blur = Some(cx.on_blur(&self.focus, window, |view, _, cx| {
+                view.drag = None;
                 view.press = None;
                 view.cancel_composition(cx);
                 view.close_formula(cx);
             }));
         }
-        let preview = if self.visible_range.is_none() && self.mode == ViewMode::Mixed && self.options.math_preview {
-            projection::open_formula_body(
-                self.buffer.snapshot(),
-                self.selection,
-                self.composition.as_ref().map(|mark| (mark, self.input_text())),
-            )
-        } else {
-            None
+        let preview =
+            if self.visible_range.is_none() && self.mode == ViewMode::Mixed && self.options.math_preview {
+                projection::open_formula_body(
+                    self.projection_snapshot(),
+                    self.selection,
+                    self.composition.as_ref().map(|mark| (mark, self.input_text())),
+                )
+            } else {
+                None
+            };
+        let (parts, slides) = match self.slide_parts() {
+            Some((p, s)) => (p, Some(s)),
+            None => (self.display_parts(), None),
         };
+        let toolbar = slides.as_ref().filter(|_| !self.read_only).map(|(_, cfg)| {
+            let enabled = self
+                .selected_unit
+                .is_some_and(|i| self.deck.as_ref().is_some_and(|deck| deck.0[i].can_float()))
+                && cfg.absolute;
+            div()
+                .flex()
+                .items_center()
+                .min_h(px(44.))
+                .flex_shrink_0()
+                .gap_2()
+                .text_sm()
+                .text_color(self.theme.text)
+                .child(
+                    div()
+                        .id("beamer-free")
+                        .min_h(px(44.))
+                        .min_w(px(44.))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .bg(if enabled {
+                            self.theme.selection
+                        } else {
+                            self.theme.preview_background
+                        })
+                        .child(cfg.convert.clone())
+                        .when(enabled, |el| {
+                            el.cursor_pointer().on_click(cx.listener(|view, _, window, cx| {
+                                if let Some(edit) = view.conversion() {
+                                    view.apply_slide(edit, cx);
+                                    window.focus(&view.focus, cx)
+                                }
+                            }))
+                        }),
+                )
+                .child(cfg.hint.clone())
+        });
         let document = div()
             .id("sudare")
             .flex_1()
@@ -759,10 +983,18 @@ impl Render for SudaRe {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, _| view.press = None))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    view.press = None;
+                    view.drag = None;
+                    cx.notify()
+                }),
+            )
             .child(DocumentElement {
                 view: cx.entity(),
-                parts: self.display_parts().into(),
+                parts: parts.into(),
+                slides,
                 wrap: self.options.wrap,
                 theme: self.theme,
             });
@@ -770,6 +1002,7 @@ impl Render for SudaRe {
             .flex()
             .flex_col()
             .size_full()
+            .children(toolbar)
             .child(document)
             .children(preview.map(|body| layout::formula_preview(body, self.theme)))
     }
