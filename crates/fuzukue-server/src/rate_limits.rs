@@ -197,23 +197,24 @@ fn codex_rollout(path: &Path) -> Option<RateLimits> {
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(CACHE_BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity((length - start) as usize);
     file.take(CACHE_BYTES).read_to_end(&mut bytes).ok()?;
+    let mut tail = bytes.as_slice();
     if start > 0 {
         // Skip the partial first line when the read starts inside a frame.
-        let end = bytes.iter().position(|&byte| byte == b'\n')?;
-        bytes.drain(..=end);
+        tail = &tail[memchr::memchr(b'\n', tail)? + 1..];
     }
     let mut limits = RateLimits::empty(ConversationBackend::Codex);
-    for line in bytes.split(|&byte| byte == b'\n') {
-        if line
-            .windows(b"\"rate_limits\"".len())
-            .any(|part| part == b"\"rate_limits\"")
-        {
-            if let Ok(frame) = serde_json::from_slice(line) {
-                limits.merge(RateLimits::codex_session(&frame));
-            }
+    // Most frames are unrelated. Search the entire tail once, parsing each
+    // candidate line at most once even if it mentions the key several times.
+    let key = memchr::memmem::Finder::new(b"\"rate_limits\"");
+    while let Some(hit) = key.find(tail) {
+        let begin = memchr::memrchr(b'\n', &tail[..hit]).map_or(0, |i| i + 1);
+        let end = memchr::memchr(b'\n', &tail[hit..]).map_or(tail.len(), |i| hit + i + 1);
+        if let Ok(frame) = serde_json::from_slice(&tail[begin..end]) {
+            limits.merge(RateLimits::codex_session(&frame));
         }
+        tail = &tail[end..];
     }
     (!limits.windows.is_empty()).then_some(limits)
 }

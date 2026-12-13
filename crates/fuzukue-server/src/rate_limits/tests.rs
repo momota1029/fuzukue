@@ -97,6 +97,30 @@ fn codex_rollout_uses_each_windows_last_observation() {
 }
 
 #[test]
+fn codex_cache_skips_unrelated_frames_and_partial_lines_in_large_tails() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = dir.path().join("2029/12/31");
+    fs::create_dir_all(&day).unwrap();
+    let unrelated = format!("{{\"text\":\"{}\"}}\n", "x".repeat(4096));
+    let frames = include_str!("fixtures/codex-rollout.jsonl").trim_end();
+    let body = format!(
+        "{}{{\"rate_limits\":invalid}}\n{frames}",
+        unrelated.repeat(130)
+    );
+    for index in 0..12 {
+        fs::write(day.join(format!("rollout-{index}.jsonl")), &body).unwrap();
+    }
+    let start = Instant::now();
+    let limits = codex_cache(dir.path(), OBSERVED).unwrap();
+    eprintln!(
+        "rate_cache files=12 elapsed_ms={:.3}",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    assert_eq!(limits.windows.len(), 2);
+    assert_eq!(limits.tightest(OBSERVED).unwrap().remaining_percent, 62);
+}
+
+#[test]
 fn expired_windows_cannot_set_headroom_or_keep_a_provider_visible() {
     let limits = RateLimits::claude_cache(&parse(include_str!("fixtures/claude-cache.json")));
     assert_eq!(
