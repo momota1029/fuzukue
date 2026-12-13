@@ -113,8 +113,8 @@ impl Client {
             .min_w_0()
             .flex_1()
             .justify_between()
-            .gap(TARGET_GAP)
-            .child(h_flex().id("title-menu-controls").h_full().min_w_0().gap(TARGET_GAP).occlude()
+            .gap(title_gap(window))
+            .child(h_flex().id("title-menu-controls").h_full().min_w_0().gap(title_gap(window)).occlude()
                 .child(title_icon(
                     "title-main-menu",
                     self.locale.text("menu-button"),
@@ -150,7 +150,7 @@ impl Client {
                         .child(self.title_add(cx))
                 }))
             .child(title_drag_region(window, cx))
-            .child(h_flex().h_full().gap(TARGET_GAP).occlude()
+            .child(h_flex().h_full().gap(title_gap(window)).occlude()
                 .child(title_icon(
                     "search-tabs",
                     self.locale.text("fuzukue-client-search"),
@@ -623,6 +623,11 @@ pub(super) fn title_drag_region(window: &mut Window, cx: &mut App) -> impl IntoE
         })
 }
 
+fn title_gap(window: &Window) -> Pixels {
+    // Keep all 44 px controls separate when rate limits stack vertically.
+    if window.viewport_size().width < px(620.) { px(2.) } else { TARGET_GAP }
+}
+
 pub(super) fn touch_title_bar(
     content: impl IntoElement,
     window: &Window,
@@ -632,9 +637,9 @@ pub(super) fn touch_title_bar(
     let bar = h_flex()
         .h(CONTROL_HEIGHT)
         .flex_none()
-        .gap(TARGET_GAP)
-        .pl(if cfg!(target_os = "macos") { px(80.) } else { TARGET_GAP })
-        .pr(TARGET_GAP)
+        .gap(title_gap(window))
+        .pl(if cfg!(target_os = "macos") { px(80.) } else { title_gap(window) })
+        .pr(title_gap(window))
         .bg(cx.theme().sidebar)
         .child(content);
 
@@ -656,7 +661,7 @@ pub(super) fn touch_title_bar(
             .child(button)
     };
     bar.child(h_flex()
-        .gap(TARGET_GAP)
+        .gap(title_gap(window))
         .flex_none()
         .when(supported.minimize, |row| {
             row.child(control(

@@ -465,6 +465,7 @@ impl Runner {
         })??;
         self.capture(cx, "fuzukue-client-work-closed.png")?;
         let saved_post = self.update(cx, |view, _, cx| {
+            view.open_work["context_used_percent"] = serde_json::json!(85);
             let draft = view.drafts.get_mut(&review).expect("review draft");
             let saved = draft.post.take();
             draft.post = Some(super::Post {
@@ -487,11 +488,15 @@ impl Runner {
         }
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
+            let add = window.shot_element_bounds("title-add").context("Missing add button")?;
+            let search = window.shot_element_bounds("search-tabs").context("Missing search button")?;
+            ensure!(add.right() <= search.left(), "Narrow title bar buttons overlap");
             check_chat_status_layout(window, true)
         })??;
         self.capture(cx, "fuzukue-client-status-narrow.png")?;
         self.update(cx, |view, window, cx| {
             view.drafts.get_mut(&review).expect("review draft").post = saved_post;
+            view.open_work["context_used_percent"] = serde_json::json!(42);
             window.resize(status_wide);
             cx.notify();
         })?;
