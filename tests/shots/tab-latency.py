@@ -1,6 +1,7 @@
 """Measure actual tab clicks against a disposable production server over delayed loopback."""
 import asyncio
 from collections import Counter
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -84,27 +85,43 @@ def stop_during_seed(*_):
     raise SystemExit(0)
 
 
-signal.signal(signal.SIGTERM, stop_during_seed)
-with subprocess.Popen([sys.argv[1], "serve", "--home", home], stderr=subprocess.PIPE, text=True) as service:
-    diagnostics = None
-    try:
-        for address in service.stderr:
-            if "listening on 127.0.0.1:" in address:
-                break
-            print(address, end="", file=sys.stderr)
-        else:
-            raise RuntimeError("Server exited before listening")
-        # Keep diagnostics from blocking the measured server on a full pipe.
-        def drain():
-            for message in service.stderr:
-                print(message, end="", file=sys.stderr)
+@contextmanager
+def serve(trace):
+    # Do not probe the developer's GitHub account or read live usage logs.
+    env = {"HOME": str(home), "PATH": str(home / "empty-bin")}
+    if trace and os.getenv("FUZUKUE_TRACE_MS") == "1":
+        env["FUZUKUE_TRACE_MS"] = "1"
+    with subprocess.Popen(
+        [sys.argv[1], "serve", "--home", home], stderr=subprocess.PIPE, text=True, env=env,
+    ) as service:
+        diagnostics = None
+        try:
+            for address in service.stderr:
+                if "listening on 127.0.0.1:" in address:
+                    break
+                print(address, end="", file=sys.stderr)
+            else:
+                raise RuntimeError("Server exited before listening")
 
-        diagnostics = threading.Thread(target=drain)
-        diagnostics.start()
-        port = int(address.split(":")[-1])
-        seed(home)
-        asyncio.run(run())
-    finally:
-        service.terminate()
-        if diagnostics is not None:
-            diagnostics.join()
+            # Keep diagnostics from blocking the measured server on a full pipe.
+            def drain():
+                for message in service.stderr:
+                    print(message, end="", file=sys.stderr)
+
+            diagnostics = threading.Thread(target=drain)
+            diagnostics.start()
+            yield int(address.split(":")[-1])
+        finally:
+            service.terminate()
+            if diagnostics is not None:
+                diagnostics.join()
+
+
+signal.signal(signal.SIGTERM, stop_during_seed)
+# Initialize the production schema, then insert the test data offline.
+# Otherwise the independent 86,400-row write contends with the live dispatcher.
+with serve(trace=False):
+    pass
+seed(home)
+with serve(trace=True) as port:
+    asyncio.run(run())

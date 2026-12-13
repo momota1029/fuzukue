@@ -28,6 +28,8 @@
 
 `FUZUKUE_SHOT_TAB_STRESS=1` を付けると、計測後に連続クリック、購読開始前後の更新、別端末で閉じたタブの再オープンも検証します。接続数にはこの追加操作も含まれます。
 
+`FUZUKUE_SHOT_IO_PROFILE=1` でメモの連続読み取りと 4 MiB の添付の送受信を追加できます。`FUZUKUE_TRACE_MS=1` で通信とデータベースの所要時間を記録し、`python3 scripts/latency-report.py --buckets <ログファイル>` で 1 ms ごとに集計します。測定条件と読み方は [通信と操作の遅延](communication-latency.md) を参照してください。
+
 文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。Toryo 上の架空の文書、PDF、画像を使い、上部ツールバー、ソース表示、資料ペインの文書別設定、タブを閉じて開き直したときの復元を検証します。クライアント側にコピーのないパスを `--document` で開き、保存時の競合、復旧通知、資料の再読み込みも確認します。
 
 同じシナリオはファイル一覧から `paper-editor.tex` を開き、SudaRe が `\input` と `\include` の両方の数式を表示することを確認します。右ペインに PDF を開いた原稿を `paper-editor-preview.png` に、別行立て数式をクリックして `\input` 先のタブで TeX が選択された画面を `paper-editor-click-to-edit.png` に撮影します。書き換えて Ctrl+S で保存した後、選択範囲だけが変わり、主原稿と `\include` 先が変わらないことを検査します。開いたままの主原稿のタブに戻り、更新された数式と別ファイルの例題がそろった画面を `paper-editor-saved.png` に撮影します。
