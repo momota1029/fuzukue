@@ -59,6 +59,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Cr
 
 ## オフラインテスト
 
-リポジトリのルートで `python3 scripts/test-bootstrap-dev.py` を実行します。macOS / Linux の疑似端末、一時 Git リポジトリ、偽の gh と wsl.exe を使います。pwsh がない場合、PowerShell のケースはスキップされます。
+リポジトリのルートで `bash scripts/test-dev-self-build.sh` を実行します。Git、Python 3.11 以上、疑似端末を使える POSIX 環境が必要です。Linux の CI では `pwsh` の存在も確認してから実行します。手元に `pwsh` がない場合は、PowerShell の単体テスト 12 件と結合テスト 1 件がスキップされます。
 
-テスト用インストーラーは呼び出しのたびに記録を追記します。引き継ぎが 1 回であること、引数と終了コード、失敗時に再試行しないことを検証します。成功時のショートカット作成と初回起動はログで模擬するだけです。実際のビルド、ショートカット作成、起動、公開 URL、GitHub 操作、Windows 実機の WSL2、#140 との結合は別途確認が必要です。
+最初に `scripts/test-bootstrap-dev.py` がテスト用インストーラーで選択肢や失敗時の終了コードを確認します。続く結合テストは一時 Git リポジトリと一時ホームで、実際の起動スクリプト、インストーラー、ランチャー登録処理を通します。初回だけ起動を要求し、同じ HEAD で再実行するとビルド済みの版を再利用することを確認します。PowerShell では Windows 側と WSL 側で異なる空白入りパスを使い、両方のスクリプトを通して引数を確認します。
+
+WSL2 内の既存の作業ツリーには、WSL 側の対話端末で `sh scripts/bootstrap-dev.sh` を実行し、3 を選んで Linux 側の絶対パスを入力できます。コミット済みのローカル HEAD を使うため、事前の push や Windows 側への別途の clone は不要です。テストでは GitHub、ビルドツール、OS の判定、WSL 連携、デスクトップ操作を模擬します。実機での動作確認や実アプリの起動は含みません。

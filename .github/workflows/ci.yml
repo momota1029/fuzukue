@@ -33,6 +33,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install --profile minimal
+      - name: Test developer setup with PowerShell and POSIX offline fixtures
+        run: |
+          command -v pwsh
+          bash scripts/test-dev-self-build.sh
       - name: Test source installer with offline fixtures
         run: python3 scripts/release/test-setup-unix.py
       - uses: actions/cache@v4

@@ -304,6 +304,7 @@ for _ in range(500):
     # First installation uses the actual POSIX entry point in a clean fork.
     # Simulate system probes, Rust, signing and Windows interop in PATH only.
     import shutil
+    import pty
     fork = base / "trusted fork"
     fork.mkdir()
     git("init", "-q", "-b", "work", cwd=fork)
@@ -324,14 +325,47 @@ for _ in range(500):
         path.chmod(0o700)
 
     stub("git", f"""
-assert not set(sys.argv[1:]) & set("clone fetch merge push pull stash reset rebase".split())
+if sys.argv[1] == "clone":
+    url = "https://github.com/contributor/fuzukue.git"
+    assert sys.argv[2:] == ["--origin", "origin", url, os.environ["CLONE_DEST"]]
+    sys.argv[1:1] = ["-c", "url." + os.environ["SEED"] + ".insteadOf=" + url]
+assert not set(sys.argv[1:]) & set("fetch merge push pull stash reset rebase".split())
 os.execv({original_git!r}, sys.argv)
+""")
+    stub("gh", """
+args = sys.argv[1:3]
+if args == ["api", "user"]:
+    print("contributor")
+elif args == ["api", "--paginate"]:
+    print("contributor/fuzukue\\ttrue")
+elif args == ["api", "repos/contributor/fuzukue"]:
+    print("momota1029/fuzukue")
+else:
+    sys.exit(2)
+""")
+    stub("wsl.exe", """
+args = sys.argv[1:]
+distro = ["--distribution", "Ubuntu-Fixture"]
+checkout = os.environ["LINUX_PATH"]
+if args == ["--list", "--verbose"]:
+    print("* Other Running 2")
+    print("  Ubuntu-Fixture Running 2")
+elif args == distro + ["--cd", os.environ["HOST_PATH"], "--exec", "/bin/pwd", "-P"]:
+    print(checkout)
+else:
+    assert args == distro + ["--exec", "/bin/sh", checkout + "/scripts/install-dev.sh",
+                             "--trusted-checkout", checkout, "--windows-wsl2"], args
+    os.execv("/bin/sh", args[3:])
 """)
     stub("python3", """
 import runpy, types
 if sys.argv[1:3] == ['-I', '-c']:
     sys.exit(0)
 sys.argv = sys.argv[2:]
+if os.getenv("HANDOFF"):
+    import json
+    with (Path.home() / "handoffs").open("a") as log:
+        print(json.dumps(sys.argv), file=log)
 entry = runpy.run_path(sys.argv[0])
 if os.environ['FAKE_OS'] == 'darwin':
     sys.platform = 'darwin'
@@ -459,6 +493,8 @@ for _ in range(1500):
         stub(name, r"""
 sha = os.environ['FUZUKUE_CLIENT_BUILD_ID']
 assert Path('tracked').read_text() == os.environ['EXPECTED_TREE']
+if os.getenv("HANDOFF"):
+    assert Path("local-only").read_text() == os.environ["FAKE_OS"]
 assert not Path('.git').exists()
 assert '--locked' in sys.argv
 if os.environ['FAKE_OS'] == 'linux':
@@ -485,11 +521,60 @@ for i, arg in enumerate(sys.argv):
                           '; else exec runtime ' + name + ' ' + sha + ' "$@"; fi\n')
         binary.chmod(0o700)
 """)
+    # Keep switch checks even on hosts where the PowerShell tests cannot run.
     ps = (fork / "scripts/install-dev.ps1").read_text()
     for fragment in ["$NoLaunch", "'--no-launch'", "SupportsShouldProcess", "$WhatIfPreference", "'--dry-run'", "'--rollback'",
                      "'--distribution', $Distro", "'--trusted-checkout', $TrustedCheckout",
                      "'--windows-wsl2'", "$LASTEXITCODE"]:
         assert fragment in ps
+
+    def handoff(env, relative, tree, *, fresh=False, powershell=False):
+        # The desktop mock records the actual launch request after lock release.
+        kind = "pwsh" if powershell else "clone" if fresh else "existing"
+        home = base / (kind + "-" + Path(env["HOME"]).name)
+        home.mkdir()
+        dest = home / "new fork" if fresh else fork
+        host = dest
+        command = ["/bin/sh", str(Path("scripts/bootstrap-dev.sh").resolve())]
+        if powershell:
+            # The Windows-visible path and the physical WSL path must differ.
+            host = home / "Windows view"
+            host.symlink_to(dest, target_is_directory=True)
+            command = [shutil.which("pwsh"), "-NoProfile", "-File",
+                       str(Path("scripts/bootstrap-dev.ps1").resolve()), "-Distro", "Ubuntu-Fixture"]
+        child = dict(env, HOME=str(home), XDG_DATA_HOME=str(home / "XDG Data"),
+                     HANDOFF="1", TERM="dumb", SEED=str(fork), CLONE_DEST=str(dest),
+                     HOST_PATH=str(host), LINUX_PATH=str(dest))
+        if powershell:
+            child.update(OS="Windows_NT", PROCESSOR_ARCHITECTURE="AMD64",
+                         POWERSHELL_TELEMETRY_OPTOUT="1")
+        expected = [str(dest / "scripts/dev-self-build.py"), "--install",
+                    "--trusted-checkout", str(dest)]
+        if powershell:
+            expected.append("--windows-wsl2")
+        state = home / ".fuzukue-dev/versions.json"
+        for count, mode in enumerate([2 if fresh else 3, 3], 1):
+            master, slave = pty.openpty()
+            try:
+                os.write(master, f"{mode}\n{host}\n".encode())
+                result = sp.run(command, cwd=home, env=child, stdin=slave, timeout=60,
+                                capture_output=True, text=True)
+            finally:
+                os.close(master)
+                os.close(slave)
+            assert result.returncode == 0, result.stderr + result.stdout
+            assert [json.loads(line) for line in (home / "handoffs").read_text().splitlines()] == [expected] * count
+            assert (home / relative).exists()
+            assert (home / "opened").read_text().splitlines() == [str(home / relative)]
+            assert (home / "builds").read_text().splitlines() == [tree, tree]
+            if count == 1:
+                initial = json.loads(state.read_text())
+                assert initial["checkout"] == str(dest) and initial["desktop_installed"]
+                assert initial["pending"]["commit"] == tree and initial["next"] == "pending"
+            else:
+                assert json.loads(state.read_text()) == initial
+        print(f"#142 -> #140 -> #143 {env['FAKE_OS']} {kind} {env['EXPECTED_SOURCE']}: "
+              "one launch across two runs passed")
 
     for system, maintainer in [("linux", False), ("darwin", False), ("windows", False), ("windows", True)]:
         if maintainer:
@@ -529,6 +614,17 @@ for i, arg in enumerate(sys.argv):
         launcher = root / "fuzukue-dev"
         builds = home / "builds"
         tree = git("rev-parse", "HEAD", cwd=fork)
+        handoff(env, relative, tree)
+        if system == "linux":
+            handoff(env, relative, tree, fresh=True)
+        if system == "windows" and not maintainer:
+            if shutil.which("pwsh"):
+                handoff(env, relative, tree, powershell=True)
+            else:
+                print("SKIP #142 -> #140 -> #143 PowerShell integration: pwsh unavailable")
+        assert git("rev-parse", "HEAD", cwd=fork) == tree
+        assert git("rev-list", "--count", "origin/main..HEAD", cwd=fork) == "1"
+        assert (fork / ".git/config").read_bytes() == config
         preview = setup("--dry-run")
         assert tree in preview and f"{sync} → momota1029/fuzukue" in preview
         assert not root.exists() and not builds.exists() and not (home / "Windows Local").exists()
