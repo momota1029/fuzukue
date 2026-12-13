@@ -33,6 +33,7 @@ mod document_content;
 mod document_paths;
 mod document_rename;
 mod files_tab;
+mod font_preferences;
 mod fonts;
 mod github;
 mod memo;

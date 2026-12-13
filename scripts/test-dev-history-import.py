@@ -157,6 +157,10 @@ def exercise(base):
     (client / "appearance.json").write_text('"dark"')
     (client / "right-pane-width.json").write_text('300')
     (client / "connections.json").write_text(PRIVATE)
+    fonts = client / "fonts.json"
+    other_profile = root / "client"
+    other_profile.mkdir()
+    (other_profile / fonts.name).write_text(json.dumps({"ui": {"family": PRIVATE}}))
     for name in ("codex", "claude", "gh", "toryo", "toryo-server"):
         fake = base / name
         fake.write_text('#!/bin/sh\necho invoked >> "$HOME/called"\nexit 1\n')
@@ -209,12 +213,53 @@ def exercise(base):
     (client / "appearance.json").write_text('"dark"')
     run(ok=False, mapping="missing")
     run(ok=False, target=root / "inside")
+
+    no_fonts = base / "no-fonts"
+    assert "fonts.json=false" in run("--dry-run", target=no_fonts)
+    assert not no_fonts.exists()
+    assert "fonts.json=false" in run(target=no_fonts)
+    assert not (no_fonts / "data/profile/fonts.json").exists()
+    for invalid in ('{"ui":', '[]', '{"ui":[]}', '{"editing":{"size":"18"}}',
+                    '{"ui":{"family":{}}}', '{"ui":{"size":256}}', " " * 4097):
+        fonts.write_text(invalid)
+        before = hashes(root)
+        run("--dry-run", ok=False)
+        run(ok=False)
+        assert not stage.exists() and hashes(root) == before
+    fonts.unlink()
+    external_fonts = base / "external-fonts.json"
+    fonts.symlink_to(external_fonts)
+    run(ok=False)
+    external_fonts.write_text('{"ui":{"family":"Outside"}}')
+    run(ok=False)
+    fonts.unlink()
+    fonts.hardlink_to(external_fonts)
+    run(ok=False)
+    fonts.unlink()
+    assert not stage.exists()
+
+    fonts.write_text(json.dumps({
+        "ui": {"family": f"C:\\{PRIVATE}\\font.ttf", "size": 18},
+        "editing": {"family": f"../{PRIVATE}.ttf", "size": 17},
+    }))
+    filtered = base / "filtered-fonts"
+    run(target=filtered)
+    assert json.loads((filtered / "data/profile/fonts.json").read_text()) == {"ui": {"size": 18}}
+
+    expected_fonts = {"ui": {"family": "テスト UI", "size": 16},
+                      "editing": {"family": None, "size": 22}}
+    fonts.write_text(json.dumps({
+        "ui": dict(expected_fonts["ui"], file=f"/{PRIVATE}/font.ttf"),
+        "editing": expected_fonts["editing"],
+        "files": {"family": PRIVATE, "size": 24},
+        "endpoint": PRIVATE,
+    }))
     before = hashes(root)
     assert "selected_unmapped=3" in run("--dry-run", mapping=None)
     dry = run("--dry-run")
     assert not stage.exists() and "marker=14 wal=true" in dry and "source_retries=1" in dry
     assert "source_drafts=1" in dry
-    assert "selected_unmapped=1" in dry and "selected_open=1" in dry
+    assert "selected_unmapped=1" in dry and "selected_open=1" in dry and "fonts.json=true" in dry
     assert run() == dry.replace("staged=false", "staged=true")
     assert hashes(root) == before
     saved = hashes(stage)
@@ -224,8 +269,14 @@ def exercise(base):
     assert not (home / (DB + "-wal")).exists()
     frozen = hashes(root)
     assert not (dest / "fixture-key").exists()
-    assert set(p.name for p in (data / "profile").iterdir()) == {"appearance.json", "right-pane-width.json"}
-    assert json.loads((data / "profile/appearance.json").read_text()) == "dark"
+
+    def verify_profile(profile):
+        assert {p.name for p in profile.iterdir()} == {"appearance.json", "right-pane-width.json", "fonts.json"}
+        assert json.loads((profile / "appearance.json").read_text()) == "dark"
+        assert json.loads((profile / "right-pane-width.json").read_text()) == 300
+        assert json.loads((profile / "fonts.json").read_text()) == expected_fonts
+
+    verify_profile(data / "profile")
     assert hashes(dest / "attachments") == hashes(files)
     assert {p.name for p in dest.iterdir()} == {DB, "attachments"}
     assert (dest / DB).stat().st_ino != (home / DB).stat().st_ino
@@ -262,9 +313,13 @@ def exercise(base):
         assert base64.b64decode(chunk["data"]) == PAYLOAD
     verify()
     # Roll back by retiring the entire independent stage, then rebuild without a WAL.
-    stage.rename(base / "retired")
+    retired = stage.rename(base / "retired")
+    assert not stage.exists()
+    verify_profile(retired / "data/profile")
+    assert hashes(root) == frozen
     run()
     verify()
+    verify_profile(data / "profile")
     assert hashes(dest / "attachments") == hashes(files)
     stage.rename(base / "independent")
     assert hashes(root) == frozen
@@ -277,7 +332,7 @@ def exercise(base):
         broken.commit()
     run(ok=False)
     assert not stage.exists()
-    print("PASS offline snapshot, selective import, idle server readback, cleanup and rollback")
+    print("PASS offline snapshot, selective import, font projection, idle server readback, cleanup and rollback")
 
 
 with tempfile.TemporaryDirectory() as tmp:

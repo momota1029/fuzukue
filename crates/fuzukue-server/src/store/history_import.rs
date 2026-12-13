@@ -3,6 +3,7 @@ use super::{attachments, PendingWork, Store, SCHEMA_VERSION};
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::{Attachment, EventBody as E, MAX_ATTACHMENT_SIZE};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OpenFlags};
+use serde_json::{Map, Value as JsonValue};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -12,6 +13,7 @@ use std::path::Path;
 
 const DATABASE: &str = "conversations.sqlite3";
 const WAL: &str = "conversations.sqlite3-wal";
+const FONTS: &str = "fonts.json";
 
 fn regular(path: &Path) -> Result<u64> {
     let meta = path.symlink_metadata()?;
@@ -115,25 +117,84 @@ fn unchanged(home: &Path, scratch: &Path, wal: bool) -> Result<()> {
     Ok(())
 }
 
+fn read_preference(path: &Path, limit: u64) -> Result<Option<JsonValue>> {
+    ensure!(!path.is_symlink());
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    ensure!(regular(path)? <= limit);
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= limit);
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
+fn write_preference(profile: &Path, name: &str, value: Option<JsonValue>) -> Result<()> {
+    if let Some(value) = &value {
+        serde_json::to_writer(File::create_new(profile.join(name))?, value)?;
+    }
+    println!("{name}={}", value.is_some());
+    Ok(())
+}
+
+fn safe_font_family(name: &str) -> bool {
+    name.len() <= 256
+        && !matches!(name.trim(), "" | "." | "..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+}
+
+fn select_fonts(value: JsonValue) -> Result<Option<JsonValue>> {
+    // Fixed allowlist for the client's FontChoice and Preferences in font_preferences.rs.
+    const SIZES: [u8; 7] = [12, 14, 16, 18, 20, 22, 24];
+    let fonts = value.as_object().context("font preferences object")?;
+    let mut selected = Map::new();
+    for target in ["ui", "editing"] {
+        let Some(choice) = fonts.get(target) else {
+            continue;
+        };
+        let choice = choice.as_object().context("font choice object")?;
+        let mut fields = Map::new();
+        if let Some(family) = choice.get("family") {
+            if family.is_null() || safe_font_family(family.as_str().context("font family")?) {
+                fields.insert("family".into(), family.clone());
+            }
+        }
+        if let Some(size) = choice.get("size") {
+            let pixels: Option<u8> = serde_json::from_value(size.clone()).context("font size")?;
+            if pixels.is_none_or(|n| SIZES.contains(&n)) {
+                fields.insert("size".into(), size.clone());
+            }
+        }
+        if !fields.is_empty() {
+            selected.insert(target.into(), JsonValue::Object(fields));
+        }
+    }
+    Ok((!selected.is_empty()).then_some(JsonValue::Object(selected)))
+}
+
 fn preferences(client: &Path, profile: &Path) -> Result<()> {
     fs::create_dir(profile)?;
+    ensure!(!client.is_symlink());
     if client.try_exists()? {
         directory(client)?;
     }
     for name in ["appearance.json", "right-pane-width.json"] {
-        let path = client.join(name);
-        let found = path.try_exists()?;
-        if found {
-            ensure!(regular(&path)? <= 1024);
-            let value: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        let value = read_preference(&client.join(name), 1024)?;
+        if let Some(value) = &value {
             match name {
                 "appearance.json" => ensure!(matches!(value.as_str(), Some("light" | "dark"))),
                 _ => ensure!(value.as_f64().is_some_and(|n| (220.0..=620.0).contains(&n))),
             }
-            fs::write(profile.join(name), serde_json::to_vec(&value)?)?;
         }
-        println!("{name}={found}");
+        write_preference(profile, name, value)?;
     }
+    let fonts = match read_preference(&client.join(FONTS), 4096)? {
+        Some(value) => select_fonts(value)?,
+        None => None,
+    };
+    write_preference(profile, FONTS, fonts)?;
     Ok(())
 }
 
@@ -483,3 +544,7 @@ pub fn import_history(
     println!("staged={publish}");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "history_import_tests.rs"]
+mod tests;

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use fuzukue_i18n::{FluentArgs, Locale};
 use gpui_kit::{
     base::{Selectable as _, StyledExt as _},
@@ -14,23 +12,16 @@ use gpui_kit::{
     px, uniform_list, App, Context, Entity, Global, Pixels, SharedString, UniformListScrollHandle,
     WeakEntity, Window,
 };
-use serde::{Deserialize, Serialize};
 
+pub(super) use super::font_preferences::FontChoice;
+use super::font_preferences::{Preferences, SIZES};
 use super::{files_tab::FilesTab, preferences};
 use crate::sizes::{dialog_title, touch_button, TARGET_GAP, TOUCH_TARGET};
 
-const SIZES: [u8; 7] = [12, 14, 16, 18, 20, 22, 24];
 const DEFAULT_FONT: FontChoice = FontChoice {
     family: None,
     size: None,
 };
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-pub(super) struct FontChoice {
-    family: Option<String>,
-    size: Option<u8>,
-}
 
 impl FontChoice {
     pub(super) fn styled<E: Styled + IntoElement>(&self, element: E) -> E {
@@ -48,13 +39,6 @@ impl FontChoice {
     }
 }
 
-#[derive(Default, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(default)]
-struct Preferences {
-    ui: FontChoice,
-    editing: FontChoice,
-}
-
 struct Fonts {
     preferences: Preferences,
     theme_family: SharedString,
@@ -63,14 +47,10 @@ struct Fonts {
 
 impl Global for Fonts {}
 
-fn path() -> PathBuf {
-    super::client_state_dir().join("fonts.json")
-}
-
 pub(super) fn restore(cx: &mut App) {
     if !cx.has_global::<Fonts>() {
         cx.set_global(Fonts {
-            preferences: preferences::load(&path()).unwrap_or_default(),
+            preferences: Preferences::load(&super::client_state_dir()).unwrap_or_default(),
             theme_family: cx.theme().font_family.clone(),
             theme_size: cx.theme().font_size,
         });
@@ -185,7 +165,8 @@ impl Target {
             Self::Editing => prefs.editing = choice,
             Self::Files(_) => unreachable!(),
         }
-        if let Err(error) = preferences::save(&path(), prefs) {
+        if let Err(error) = preferences::save(&Preferences::path(&super::client_state_dir()), prefs)
+        {
             eprintln!("Could not save font preferences: {error:#}");
         }
         apply_ui(cx);
@@ -374,11 +355,12 @@ impl Render for FontPicker {
 #[cfg(test)]
 #[test]
 fn font_preferences_round_trip() -> anyhow::Result<()> {
-    let profile = tempfile::tempdir()?;
-    let path = profile.path().join("client/fonts.json");
-    assert!(preferences::load::<Preferences>(&path).is_none());
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("client");
+    let path = Preferences::path(&profile);
+    assert!(Preferences::load(&profile).is_none());
     preferences::save(&path, &serde_json::json!({"ui":{"family":"Inter"}}))?;
-    let mut prefs: Preferences = preferences::load(&path).unwrap();
+    let mut prefs = Preferences::load(&profile).unwrap();
     assert_eq!(
         prefs.ui,
         FontChoice {
@@ -394,6 +376,6 @@ fn font_preferences_round_trip() -> anyhow::Result<()> {
         size: Some(20),
     };
     preferences::save(&path, &prefs)?;
-    assert_eq!(preferences::load::<Preferences>(&path), Some(prefs));
+    assert_eq!(Preferences::load(&profile), Some(prefs));
     Ok(())
 }
