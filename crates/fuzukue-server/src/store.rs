@@ -27,6 +27,13 @@ const SCHEMA_VERSION: u32 = 23;
 
 pub struct Store(Mutex<Connection>);
 
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct PendingWork {
+    pub external: bool,
+    pub turns: bool,
+    pub workers: bool,
+}
+
 fn model_backend(runtime: Option<&str>) -> Option<ConversationBackend> {
     match runtime {
         Some("codex") => Some(ConversationBackend::Codex),
@@ -354,6 +361,10 @@ impl Store {
             jobs::migrate_conflict_resolution(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS runnable_workers ON worker_jobs(id)
+             WHERE outcome IS NULL OR json_extract(remote, '$.integration_retry') = 1;",
+        )?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -405,6 +416,12 @@ impl Store {
         now: i64,
         deadlines: &[(String, String, toryo_core::Time)],
     ) -> Result<()> {
+        if deadlines.is_empty() && !self.read(|conn| Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM running_work_cursors WHERE expires_at <= ?1)",
+            [now], |row| row.get::<_, bool>(0),
+        )?))? {
+            return Ok(());
+        }
         self.write(|tx| {
             let mut update = tx.prepare(
                 "UPDATE running_work_cursors SET expires_at = ?3 WHERE host = ?1 AND job_id = ?2",
@@ -860,6 +877,35 @@ impl Store {
                 return Ok(ExternalEventAdmission::Missing);
             }
             enqueue_external_event(tx, thread, key, text)
+        })
+    }
+
+    // The periodic wake-up is a safety net for durable work. Use a single
+    // read-only probe before opening transactions or decoding checkpoints.
+    // The normal dispatch queries still revalidate everything after a hit.
+    pub(crate) fn pending_work(
+        &self,
+        running: &std::collections::HashSet<String>,
+        running_workers: &std::collections::HashSet<String>,
+    ) -> Result<PendingWork> {
+        let turns = serde_json::to_string(running)?;
+        let workers = serde_json::to_string(running_workers)?;
+        self.read(|conn| {
+            Ok(conn.prepare_cached(
+                "SELECT
+                 EXISTS (SELECT 1 FROM external_events AS event
+                    WHERE delivered = 0 AND NOT EXISTS (
+                        SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0)),
+                 EXISTS (SELECT 1 FROM turns WHERE finished = 0
+                    AND thread_id NOT IN (SELECT value FROM json_each(?1))),
+                 EXISTS (SELECT 1 FROM worker_jobs AS job INDEXED BY runnable_workers
+                    WHERE (job.outcome IS NULL OR json_extract(job.remote, '$.integration_retry') = 1)
+                      AND job.id NOT IN (SELECT value FROM json_each(?2))
+                      AND NOT EXISTS (SELECT 1 FROM worker_job_drafts d
+                                      WHERE d.job_id = job.id AND d.start_origin IS NULL))"
+            )?.query_row(params![turns, workers], |row| Ok(PendingWork {
+                external: row.get(0)?, turns: row.get(1)?, workers: row.get(2)?,
+            }))?)
         })
     }
 
@@ -1792,6 +1838,44 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_probe_ignores_completed_and_running_work_but_finds_retries() -> Result<()> {
+        let db = Store::open(Path::new(":memory:"))?;
+        let empty = Default::default();
+        assert_eq!(db.pending_work(&empty, &empty)?, PendingWork::default());
+        let thread = db.create("Idle queue")?.id;
+        db.admit(&thread, "start", "work")?;
+        let active = std::collections::HashSet::from([thread.clone()]);
+        assert!(db.pending_work(&empty, &empty)?.turns);
+        db.write(|tx| {
+            tx.execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 3000)
+                INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec, remote, outcome)
+                SELECT cast(x AS TEXT), ?1, 1, 'fixture', json_object('id', x),
+                    json_object('output',printf('%04096d',x)), 'completed' FROM n", [&thread])?;
+            Ok(())
+        })?;
+        let start = std::time::Instant::now();
+        let count = db.read(|conn| Ok(conn.query_row(
+            "SELECT count(*) FROM worker_jobs NOT INDEXED WHERE outcome IS NULL
+             OR json_extract(remote, '$.integration_retry') = 1", [], |row| row.get::<_, i64>(0),
+        )?))?;
+        let scan = start.elapsed();
+        assert_eq!(count, 0);
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(db.pending_work(&active, &empty)?, PendingWork::default());
+        }
+        eprintln!("dispatch completed=3000 full_scan_ms={:.3} probe_mean_ms={:.3}",
+            scan.as_secs_f64() * 1000., start.elapsed().as_secs_f64() * 10.);
+        db.write(|tx| {
+            tx.execute("UPDATE worker_jobs SET remote = json_object('integration_retry',1) WHERE id='99'", [])?;
+            Ok(())
+        })?;
+        assert!(db.pending_work(&active, &empty)?.workers);
+        assert!(!db.pending_work(&active, &["99".to_owned()].into())?.workers);
+        Ok(())
+    }
+
+    #[test]
     fn external_events_wait_in_order_and_are_idempotent_across_restart() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("conversations.sqlite3");
@@ -1802,6 +1886,7 @@ mod tests {
         assert_eq!(db.enqueue_external_event(&id, "first", "one")?, ExternalEventAdmission::Accepted);
         assert_eq!(db.enqueue_external_event(&id, "second", "two")?, ExternalEventAdmission::Accepted);
         assert_eq!(db.enqueue_external_event(&id, "first", "changed")?, ExternalEventAdmission::Conflict);
+        assert!(!db.pending_work(&Default::default(), &Default::default())?.external);
         assert!(!db.admit_external_events()?);
         drop(db);
 
@@ -1813,6 +1898,7 @@ mod tests {
             let turn = turns.pop().unwrap();
             assert_eq!(turn.text, expected);
             db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+            assert_eq!(db.pending_work(&Default::default(), &Default::default())?.external, expected != "two");
             assert_eq!(db.admit_external_events()?, expected != "two");
         }
         drop(db);

@@ -453,13 +453,16 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = self.wake_jobs.notified() => {
-                    if self.store.admit_external_events()? {
+                    let pending = self.store.pending_work(&running, &running_workers)?;
+                    let admitted = pending.external && self.store.admit_external_events()?;
+                    if admitted {
                         self.changed.send_replace(());
                     }
                     if let Err(error) = self.desk.release_closed(&self.store).await {
                         eprintln!("fuzukue-server tab cleanup: {error:#}");
                     }
-                    for turn in self.store.active_turns()? {
+                    let turns = if admitted || pending.turns { self.store.active_turns()? } else { Vec::new() };
+                    for turn in turns {
                         if running.insert(turn.thread_id.clone()) {
                             let server = Arc::clone(&self);
                             let thread = turn.thread_id.clone();
@@ -472,7 +475,7 @@ impl Server {
                             });
                         }
                     }
-                    if *pause_workers.borrow() {
+                    if *pause_workers.borrow() || !pending.workers {
                         continue;
                     }
                     for job in self.store.active_workers()? {

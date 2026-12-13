@@ -1150,6 +1150,7 @@ mod tests {
         let spec = json!({"instruction": "work", "closes": [todo]});
         let (id, created) = db.delegate_with_start(&thread, "project", &spec, 4, false, None)?;
         assert!(created);
+        assert!(!db.pending_work(&Default::default(), &Default::default())?.workers);
         assert_eq!(
             db.delegate_with_start(&thread, "project", &spec, 4, false, None)?,
             (id.clone(), false),
@@ -1175,6 +1176,7 @@ mod tests {
         assert!(db.start_draft("other", &id, origin).is_err());
         assert!(db.start_draft(&thread, &id, turn.cursor).is_err());
         db.start_draft(&thread, &id, origin)?;
+        assert!(db.pending_work(&Default::default(), &Default::default())?.workers);
         assert!(db.start_draft(&thread, &id, origin).is_err());
         let job = db.active_workers()?.pop().unwrap();
         assert_eq!(db.worker_origin(&job)?.permission_mode, PermissionMode::Confirm);
