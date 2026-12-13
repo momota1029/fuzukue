@@ -14,7 +14,9 @@ use super::Runner;
 
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
 const PAPER_SECTION: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-section.tex");
+const PAPER_EXAMPLE: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-example.tex");
 const PAPER_FORMULA: &str = "a^2 + b^2 = c^2";
+const EXAMPLE_FORMULA: &str = r"\(3^2+4^2=5^2\)";
 
 const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みながら文章を組み立てる作業に注目する。関連する議論を整理し、問題の位置づけを明らかにする。\n\n<fuzukue:markdown id=\"question\" origin=\"reference.md#L3\">\nまず先行研究の観点を確認し、次に本稿で扱う問いを述べる。\n</fuzukue:markdown>\n\n数式の例：$a^2 + b^2 = c^2$\n\n## 調査の構成\n\n- 関連する資料から論点を抜き出す。\n- 問いを整理し、次節で比較の方法を述べる。\n";
 
@@ -36,6 +38,7 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
     )?;
     fs::write(dir.join("paper-editor.tex"), PAPER)?;
     fs::write(dir.join("paper-editor-section.tex"), PAPER_SECTION)?;
+    fs::write(dir.join("paper-editor-example.tex"), PAPER_EXAMPLE)?;
     let mut noise = 42u32;
     let image = image::RgbImage::from_fn(640, 400, |x, y| {
         noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -347,6 +350,12 @@ impl Runner {
         );
         self.capture(cx, "stage2-source-only.png")?;
 
+        // Keep the last included example in frame with the reference PDF open.
+        let previous_size = self.update(cx, |_, window, _| {
+            let previous = window.viewport_size();
+            window.resize(gpui_kit::size(gpui_kit::px(1140.), gpui_kit::px(880.)));
+            previous
+        })?;
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "paper-editor.tex").await?;
         self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
@@ -364,6 +373,7 @@ impl Runner {
         self.click(cx, "pick-document-reference")?;
         self.pick_editor_file(cx, &dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
+        self.wait_tex_formula(cx, EXAMPLE_FORMULA).await?;
         self.capture(cx, "paper-editor-preview.png")?;
 
         let bounds = self.wait_tex_formula(cx, &before).await?;
@@ -404,12 +414,15 @@ impl Runner {
         .await?;
         ensure!(fs::read_to_string(dir.join("paper-editor-section.tex"))? == saved, "TeX save changed bytes outside the selected range");
         ensure!(fs::read_to_string(dir.join("paper-editor.tex"))? == PAPER, "TeX save changed the main manuscript");
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "paper-editor.tex").await?;
+        ensure!(fs::read_to_string(dir.join("paper-editor-example.tex"))? == PAPER_EXAMPLE, "TeX save changed a sibling include");
+        // Switch back to the existing preview without reopening the manuscript.
+        self.click(cx, "tab-3")?;
         self.wait(cx, "main TeX tab", |view| view.active_tab == Some(3)).await?;
         self.wait_tex_formula(cx, edited).await?;
+        self.wait_tex_formula(cx, EXAMPLE_FORMULA).await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "paper-editor-saved.png")?;
+        self.update(cx, |_, window, _| window.resize(previous_size))?;
 
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, &dir, "reference.png").await?;
@@ -524,10 +537,13 @@ impl Runner {
         loop {
             let bounds = cx.update_window(self.handle, |_, window, cx| {
                 window.draw(cx).clear(cx);
+                let preview = window.shot_element_bounds("document-tex-preview")?;
                 let client = self.view.read(cx);
                 client.active_tab
                     .and_then(|index| client.tabs[index].viewer.as_ref())
                     .and_then(|viewer| viewer.read(cx).shot_tex_bounds(source, cx))
+                    .filter(|b| b.top() >= preview.top() && b.bottom() <= preview.bottom()
+                        && b.left() >= preview.left() && b.right() <= preview.right())
             })?;
             if let Some(bounds) = bounds {
                 return Ok(bounds);
