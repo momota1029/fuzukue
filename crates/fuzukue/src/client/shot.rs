@@ -148,6 +148,12 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "client-update-available.png")?;
+        self.update(cx, |view, _, _| {
+            view.client_update.distribution = Some(self.output.clone());
+        })?;
+        self.click(cx, "client-update-apply")?;
+        self.capture(cx, "client-update-deferred.png")?;
+        self.click(cx, "client-update-dismiss")?;
         self.click(cx, "client-update-dismiss")?;
         self.assert_visible(cx, "client-update-popup", false)?;
         self.update(cx, |view, _, cx| {

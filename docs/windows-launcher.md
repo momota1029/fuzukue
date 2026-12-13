@@ -1,5 +1,7 @@
 # Windows launcher and self-update enrollment
 
+GitHub Releases からの新規導入は [v2 配布手順](v2-github-release.md) を参照してください。配布用 Install.ps1 は公開鍵とタグを固定し、初回に署名済み feed を取得します。検証済みの次版を別の場所に保管し、次の通常起動または「再起動して更新」で適用します。常駐サーバーや両方の Toryo が作業中のときは保留します。以下はローカル feed と既存ランチャーの説明です。
+
 TODO #77 and TODO #76 use the same per-user installation. The stable Windows
 GUI launcher lives under update-bootstrap. It derives the root from its
 location, so the installer can select a different root without changing a

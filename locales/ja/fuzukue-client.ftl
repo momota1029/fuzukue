@@ -266,6 +266,8 @@ fuzukue-client-update-retry = 更新を再試行
 fuzukue-client-update-waiting = 実行中のジョブが終わり次第、再起動する
 fuzukue-client-update-dismiss = 閉じる
 fuzukue-client-update-downloading = クライアントの更新をダウンロードして検証しています…
+fuzukue-client-update-deferred-title = 更新を保留しました
+fuzukue-client-update-deferred = 作業を保存し、実行中の処理が終わってから再試行してください。安全を確認できるまで更新を保留します。
 fuzukue-client-update-error = クライアントを更新できませんでした
 
 

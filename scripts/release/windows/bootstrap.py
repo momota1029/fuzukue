@@ -51,6 +51,11 @@ def verified_files(feed, key):
     """Yield only the signed Windows/Linux pair, never walk a publisher directory."""
     raw, offer = channel(feed, key)
     yield HEAD, raw
+    yield from release_files(feed, offer)
+
+
+def release_files(feed, offer):
+    """Check the payload separately so offline assembly can validate before signing."""
     directory = Path("releases") / offer["revision"]
     manifest = directory / "manifest.json"
     data = metadata(feed / manifest)
@@ -124,12 +129,13 @@ def stage_upgrade(staged, feed, key, offer):
     (staged / HEAD).replace(feed / HEAD)
 
 
-def install(kit, win, linux, profile, source, key):
+def install(kit, win, linux, profile, source, key, github=None):
     require(len(key) == 32, "Expected a 32-byte Ed25519 public key")
     feed = win / "update-feed"
     roots = (win, linux)
     existing = any(os.path.lexists(root) for root in roots)
     if existing:
+        require(github is None, "GitHub installer requires a fresh installation")
         for root in roots:
             require(not root.is_symlink() and (root / "bootstrap-v2").is_file()
                     and (root / "bootstrap-v2").read_text() == "1", "Existing or partial installation preserved")
@@ -185,6 +191,11 @@ def install(kit, win, linux, profile, source, key):
                 shutil.copyfile(kit / name, linux / "update-bootstrap" / name)
             for name in ("self-update-setup.lock", "self-update-session.lock", "session.lock"):
                 (win / name).touch()
+            if github:
+                for name in ("github_v2.py", "bootstrap.py", "activate_v2.py"):
+                    shutil.copyfile(kit / name, linux / "update-bootstrap" / name)
+                (win / "github-distribution").touch()
+                (linux / "github-v2.json").write_text(json.dumps(github))
             (linux / "worker.lock").touch()
             (linux / ".self-update-state").touch()
             (win / "self-update.json").write_text(json.dumps(profile))
@@ -212,13 +223,23 @@ def main():
     linux = Path.home() / ".local/state/fuzukue"
     for name in ("fuzukue-self-update", "fuzukue-dogfood", "fuzukue.wsl-root-migration"):
         require(not os.path.lexists(linux.parent / name), f"Existing WSL installation or migration: {name}")
-    require(len(sys.argv) == 5 and sys.argv[2] in ("fresh", "upgrade"), "Run Install.ps1")
+    require(len(sys.argv) in (5, 7) and sys.argv[2] in ("fresh", "upgrade"), "Run Install.ps1")
     win = Path(subprocess.check_output(["wslpath", "-u", sys.argv[1]], text=True).strip())
     require(win.name == "fuzukue" and win.is_absolute(), "Cannot locate Windows destination")
     require(os.path.lexists(win) == (sys.argv[2] == "upgrade"), "Installation changed during setup")
     profile = dict(distro=distro, user=user, state=str(linux), repository=str(linux / "workspace"),
                    windows_repository=sys.argv[1] + r"\workspace", port=49964, tailscale=False)
     os.umask(0o077)
+    if len(sys.argv) == 7:
+        require(sys.argv[2] == "fresh", "GitHub installer is for first installation only")
+        kit = Path(__file__).resolve().parent
+        sys.path.insert(0, str(kit))
+        import github_v2
+        with tempfile.TemporaryDirectory(dir=kit) as tmp:
+            identity = github_v2.discover(Path(tmp), github_v2.WIN, sys.argv[5], sys.argv[4],
+                                          requested=sys.argv[6])
+            install(kit, win, linux, profile, Path(tmp) / "feed", bytes.fromhex(sys.argv[4]), identity)
+        return
     source = Path(subprocess.check_output(["wslpath", "-u", sys.argv[3]], text=True).strip())
     install(Path(__file__).parent, win, linux, profile, source, bytes.fromhex(sys.argv[4]))
 

@@ -10,6 +10,11 @@ name: Desktop release
         description: Existing v-prefixed SemVer tag. Leave empty for an untagged dry run.
         required: false
         type: string
+      v2:
+        description: Build unsigned paired inputs or verify externally signed draft assets (stable tag only)
+        type: choice
+        options: [classic, inputs, preflight]
+        default: classic
       dry-run:
         description: Build and retain workflow artifacts without creating a release
         type: boolean
@@ -36,9 +41,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+          V2: ${{ inputs.v2 }}
           DRY_RUN: ${{ inputs['dry-run'] }}
         run: |
           set -euo pipefail
+          if [[ $V2 == inputs || $V2 == preflight ]]; then
+            [[ $DRY_RUN == true && -n $TAG && $TAG != *-* && $GITHUB_REPOSITORY == momota1029/fuzukue ]]
+          fi
           if [[ -z $TAG ]]; then
             [[ $DRY_RUN == true ]] || { echo 'Creating a draft requires an existing tag.' >&2; exit 2; }
             printf 'tag=v0.0.0-dryrun.%s\ncommit=%s\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
@@ -65,6 +74,7 @@ jobs:
           printf 'tag=%s\ncommit=%s\n' "$TAG" "$sha" >> "$GITHUB_OUTPUT"
 
   linux:
+    if: inputs.v2 != 'preflight'
     needs: source
     runs-on: ubuntu-24.04
     permissions:
@@ -83,6 +93,9 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
       - name: Test Linux one-line install and update
         run: python3 scripts/release/test-one-line-linux.py
+      - name: Exercise offline release and installer fixtures
+        if: inputs.v2 == 'inputs'
+        run: /usr/bin/python3 scripts/release/test-v2-github-release.py
       - name: Build server and client tarballs
         env:
           TAG: ${{ needs.source.outputs.tag }}
@@ -96,7 +109,28 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Package WSL x64 at the resolved tag commit
+        if: inputs.v2 == 'inputs'
+        env:
+          REV: ${{ needs.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          export FUZUKUE_MANUSCRIPT_FONT_DIR="$RUNNER_TEMP/fonts"
+          sh scripts/release/fetch-pdf-fonts.sh "$FUZUKUE_MANUSCRIPT_FONT_DIR"
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path crates/fuzukue/Cargo.toml
+          cargo build --locked --release -p toryo-core --features developer-release --bin fuzukue-release
+          scripts/build-update-linux.sh --source "$PWD" "$REV" "$RUNNER_TEMP/paired" "$CARGO_TARGET_DIR/release/fuzukue-release"
+      - uses: actions/upload-artifact@v4
+        if: inputs.v2 == 'inputs'
+        with:
+          name: v2-linux-x64-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/paired/linux-x64-${{ needs.source.outputs.commit }}
+          if-no-files-found: error
+
   windows:
+    if: inputs.v2 != 'preflight'
     needs: source
     runs-on: windows-2022
     permissions:
@@ -120,7 +154,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Package Windows x64 at the resolved tag commit
+        if: inputs.v2 == 'inputs'
+        env:
+          REV: ${{ needs.source.outputs.commit }}
+        run: |
+          $env:FUZUKUE_MANUSCRIPT_FONT_DIR = Join-Path $env:RUNNER_TEMP 'fonts'
+          $bash = Join-Path (& git --exec-path) '../../../bin/bash.exe'
+          & $bash --noprofile --norc scripts/release/fetch-pdf-fonts.sh ($env:FUZUKUE_MANUSCRIPT_FONT_DIR.Replace('\','/'))
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fetch --locked --manifest-path crates/fuzukue/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/build-update-windows.ps1 -Source $env:GITHUB_WORKSPACE -Revision $env:REV -BuildRoot "$env:RUNNER_TEMP/paired"
+      - uses: actions/upload-artifact@v4
+        if: inputs.v2 == 'inputs'
+        with:
+          name: v2-windows-x64-${{ needs.source.outputs.commit }}
+          path: ${{ runner.temp }}/paired/windows-x64-${{ needs.source.outputs.commit }}
+          if-no-files-found: error
+
   macos:
+    if: inputs.v2 != 'preflight'
     needs: source
     permissions:
       contents: write
@@ -166,9 +222,36 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-release-assets
-          path: dist/
+          path: |
+            dist/
+            !dist/Install.ps1
           if-no-files-found: error
           compression-level: 0
+
+  v2-preflight:
+    needs: source
+    if: inputs.v2 == 'preflight'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - name: Check draft bytes with independent repository public pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.source.outputs.tag }}
+          REV: ${{ needs.source.outputs.commit }}
+          INDEX_KEY: ${{ vars.V2_INDEX_PUBLIC_HEX }}
+          FEED_KEY: ${{ vars.V2_FEED_PUBLIC_HEX }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease | jq -e '.isDraft and (.isPrerelease | not)'
+          gh release download "$TAG" -D checked -p "fuzukue-v2-*" -p Install.ps1 -p install.sh -p 'v2-release.json*'
+          /usr/bin/python3 scripts/release/package_v2.py preflight checked --tag "$TAG" --commit "$REV" \
+            --index-key "$INDEX_KEY" --feed-key "$FEED_KEY"
 
   draft:
     needs: [source, manifest]

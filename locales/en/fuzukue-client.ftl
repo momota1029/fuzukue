@@ -266,6 +266,8 @@ fuzukue-client-update-retry = Retry update
 fuzukue-client-update-waiting = Waiting for running jobs before restarting
 fuzukue-client-update-dismiss = Dismiss
 fuzukue-client-update-downloading = Downloading and verifying the client update…
+fuzukue-client-update-deferred-title = Update deferred
+fuzukue-client-update-deferred = Save your work and wait for running jobs to finish. The update will wait until it is safe to restart.
 fuzukue-client-update-error = Could not update the client
 
 

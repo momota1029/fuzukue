@@ -132,6 +132,13 @@ $openResidentClient = Join-Path $root 'open-resident-client'
 $residentSupported = $FollowUpdates -and !$NoClient -and $env:FUZUKUE_RESIDENT_LAUNCHER -eq '1' -and
     (Test-Path -LiteralPath (Join-Path $root 'start-self-update-windows.ps1') -PathType Leaf)
 $clientReady = Join-Path $root 'update-client-ready'
+$githubBuild = $SelfUpdateToryo -and $FollowUpdates -and !$KeepToryo -and !$NoClient -and
+    (Test-Path -LiteralPath (Join-Path $root 'github-distribution') -PathType Leaf)
+$githubReady = Join-Path $root 'github-ready.json'
+$githubRestart = Join-Path $root 'github-restart'
+$githubResume = Join-Path $root 'github-resume'
+$githubHelper = @('--distribution', $Distro, '--user', $WslUser, '--exec', '/usr/bin/python3',
+    '-I', "$WslState/update-bootstrap/activate_v2.py")
 if (!$WindowsRepository) { $WindowsRepository = Join-Path $env:USERPROFILE 'fuzukue' }
 $repo = [IO.Path]::GetFullPath($WindowsRepository)
 $nativeState = Join-Path $root 'windows'
@@ -360,7 +367,50 @@ function Get-ManagedLaunchArguments {
     $arguments
 }
 
+function Test-GitHubIdle {
+    foreach ($role in 'server','toryo','wsl') {
+        $path = Join-Path $root "github-$role.idle"
+        if (![IO.File]::Exists($path)) { return $false }
+        $age = ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($path)).TotalSeconds
+        if ($age -lt 0 -or $age -ge 2) { return $false }
+    }
+    return $true
+}
+
+function Restore-GitHubFeed {
+    $step = Invoke-UpdateCommand 'wsl.exe' ($githubHelper + @('recover', $WslState))
+    if (!$step.Succeeded) { throw 'Cannot confirm the previous paired installation.' }
+}
+
+function Start-GitHubTrial([string]$Selected) {
+    if (![IO.File]::Exists($githubReady)) { return }
+    $nativeIdle = Invoke-UpdateCommand $updateToryo @('update', 'idle', $updateInstall)
+    $workerIdle = Invoke-UpdateCommand 'wsl.exe' ($updateWslArgs + @('idle'))
+    if (!$nativeIdle.Succeeded -or !$workerIdle.Succeeded) { return }
+    $params = $githubHelper + @('begin', $WslState)
+    if ($Selected) { $params += $Selected }
+    $step = Invoke-UpdateCommand 'wsl.exe' $params
+    $offered = @($step.Output -match '^\d+$')
+    if (!$step.Succeeded -or $offered.Count -ne 1) {
+        Restore-GitHubFeed
+        return
+    }
+    $sequence = $offered[0]
+    [IO.File]::WriteAllText($startupFile, $sequence, $encoding)
+    $env:FUZUKUE_UPDATE_EXPECT_SEQUENCE = $sequence
+    try {
+        $result = Invoke-SupervisedUpdate
+    } finally {
+        Remove-Item Env:FUZUKUE_UPDATE_EXPECT_SEQUENCE -ErrorAction SilentlyContinue
+    }
+    if ($result -ne 'completed') {
+        Undo-SupervisedUpdate ([uint64]$sequence)
+        Complete-RemoteUpdate $result
+    }
+}
+
 function Complete-RemoteUpdate([string]$Result) {
+    if ($githubBuild -and $Result -ne 'completed') { Restore-GitHubFeed }
     Add-Content -LiteralPath $remoteLog -Value ('{0:o} {1}' -f [DateTime]::UtcNow, $Result)
     $temporary = "$remoteResult.new"
     [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Result -Compress), $encoding)
@@ -515,7 +565,12 @@ if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
             if (Test-Path -LiteralPath $startupFile) { Undo-SupervisedUpdate (Get-Json $startupFile) }
             Complete-RemoteUpdate 'interrupted'
         }
-        if ($env:FUZUKUE_UPDATE_ON_START -eq '1' -and $SelfUpdateToryo -and !$KeepToryo) {
+        if ($githubBuild) {
+            Restore-GitHubFeed
+            Remove-Item Env:FUZUKUE_UPDATE_ON_START -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $githubResume,$githubRestart -ErrorAction SilentlyContinue
+            if (!$Background -or [IO.File]::Exists($openResidentClient)) { Start-GitHubTrial '' }
+        } elseif ($env:FUZUKUE_UPDATE_ON_START -eq '1' -and $SelfUpdateToryo -and !$KeepToryo) {
             Remove-Item Env:FUZUKUE_UPDATE_ON_START
             $check = Invoke-UpdateCommand $updateToryo @('update', 'check-sequence', $updateInstall, $updateFeed, $updateChannel)
             $offered = @($check.Output -match '^\d+$')
@@ -544,11 +599,19 @@ if ($supervised -and $Action -eq 'Start' -and !$RemoteUpdateChild) {
             if ((Test-Path -LiteralPath $startupFile) -and !$stopped) {
                 Undo-SupervisedUpdate (Get-Json $startupFile)
                 Complete-RemoteUpdate 'failed'
+                if ($githubBuild) { [IO.File]::WriteAllText($openResidentClient, '', $encoding) }
                 continue
             }
             if (!$stopped -and $exitCode -ne 0) {
                 if (Test-Path -LiteralPath $remoteRequest) { Complete-RemoteUpdate 'failed' }
                 throw "Managed Dogfood exited ($exitCode). See $remoteLog"
+            }
+            if ($githubBuild -and !$stopped -and [IO.File]::Exists($githubResume)) {
+                $selected = [IO.File]::ReadAllText($githubResume).Trim()
+                Remove-Item -LiteralPath $githubResume
+                Start-GitHubTrial $selected
+                [IO.File]::WriteAllText($openResidentClient, '', $encoding)
+                continue
             }
             if (!(Test-Path -LiteralPath $remoteRequest)) { break }
             if ($stopped) {
@@ -720,6 +783,7 @@ try {
             $nativeExe = Join-Path $toryoBin 'toryo-server.exe'
             $nativeArgs = '"{0}" fuzukue-dogfood --agent-owner --owner-key-file "{1}"' -f $management, $key
             if ($SelfUpdateToryo) { $nativeArgs += ' --windows-test-runner unelevated' }
+            if ($githubBuild) { $env:FUZUKUE_V2_IDLE = Join-Path $root 'github-toryo.idle' }
             $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $nativeDrain
             $native = Start-LoggedProcess $nativeExe $nativeArgs toryo-windows $nativeState
             for ($i = 0; !(Test-Path -LiteralPath $endpoint); $i++) {
@@ -901,6 +965,7 @@ approval_mode = "approve"
     }
     [IO.File]::WriteAllText($serverConfig, $legacyConfig, $encoding)
     $env:FUZUKUE_ENVIRONMENT_ROUTES = $environmentRoutes
+    if ($githubBuild) { $env:FUZUKUE_V2_IDLE = Join-Path $root 'github-server.idle' }
     $env:FUZUKUE_IDLE_SHUTDOWN_FILE = $serverDrain
     if ($Tailscale -and $LoopbackWithTailscale) {
         $env:FUZUKUE_DOGFOOD_TAILSCALE_LISTEN = $tailscaleAddress
@@ -924,11 +989,26 @@ approval_mode = "approve"
         $null = New-Item -ItemType File -Force -Path (Join-Path $wslShare 'start-client')
     }
     function Start-SessionClient {
+        if ($githubBuild) {
+            Remove-Item -LiteralPath $githubRestart -ErrorAction SilentlyContinue
+            $env:FUZUKUE_V2_PROFILE = $root
+        }
         if ($managed) { $env:FUZUKUE_MANAGED_CLIENT = '1' }
         if ($residentSupported) { $env:FUZUKUE_RESIDENT_PROFILE = $root }
         if (Test-Path -LiteralPath $clientReady) { Remove-Item -LiteralPath $clientReady }
         $env:FUZUKUE_CLIENT_UPDATE_READY = $clientReady
         Start-LoggedProcess $clientExe "${listenAddress}:$port" client $root
+    }
+    if ($githubBuild -and [IO.File]::Exists($startupFile)) {
+        if (!$native -or $native.HasExited -or !$wsl -or $wsl.HasExited -or !$wslReady -or $wslReady.run -ne $run) {
+            throw 'Updated workers did not become ready.'
+        }
+        # Exercise the candidate client handshake before exposing an editable window.
+        $probe = Invoke-UpdateCommand $clientExe @('--v2-health', "${listenAddress}:$port")
+        $expected = (Get-Json (Join-Path $updateInstall 'state.json')).current.client.revision
+        if (!$probe.Succeeded -or $expected -cnotin $probe.Output -or $server.HasExited) {
+            throw 'The candidate client did not connect.'
+        }
     }
     if (!$NoClient -and (!$Background -or (Test-Path -LiteralPath $openResidentClient))) {
         Remove-Item -LiteralPath $openResidentClient -ErrorAction SilentlyContinue
@@ -951,6 +1031,14 @@ approval_mode = "approve"
                 Start-Sleep -Milliseconds 250
             }
         }
+        if ($githubBuild) {
+            if (!$client -or $client.HasExited -or $native.HasExited -or $server.HasExited -or $wsl.HasExited) {
+                throw 'Incomplete startup after the client handshake.'
+            }
+            $sequence = [IO.File]::ReadAllText($startupFile).Trim()
+            $commit = Invoke-UpdateCommand 'wsl.exe' ($githubHelper + @('commit', $WslState, $sequence))
+            if (!$commit.Succeeded) { throw 'Could not confirm the updated pair.' }
+        }
         Complete-RemoteUpdate 'completed'
     }
     if ($KeepToryo) {
@@ -970,6 +1058,22 @@ approval_mode = "approve"
         }
         $resident = $residentSupported -and (Test-Path -LiteralPath $residentSetting -PathType Leaf)
         $updatePending = $RemoteUpdateChild -and (Test-Path -LiteralPath $remoteRequest)
+        if ($githubBuild -and !$draining -and !$updatePending -and (!$client -or $client.HasExited) -and
+            ([IO.File]::Exists($githubRestart) -or [IO.File]::Exists($openResidentClient))) {
+            $selected = ''
+            if ([IO.File]::Exists($githubRestart)) {
+                $selected = [IO.File]::ReadAllText($githubRestart).Trim()
+                Remove-Item -LiteralPath $githubRestart
+            }
+            if ([IO.File]::Exists($githubReady) -and (Test-GitHubIdle)) {
+                [IO.File]::WriteAllText($githubResume, $selected, $encoding)
+                $null = New-Item -ItemType File -Force -Path $serverDrain
+                $draining = $true
+            } else {
+                Remove-Item -LiteralPath $openResidentClient -ErrorAction SilentlyContinue
+                $client = Start-SessionClient
+            }
+        }
         if ($residentSupported -and !$draining -and !$updatePending -and
             (Test-Path -LiteralPath $openResidentClient)) {
             Remove-Item -LiteralPath $openResidentClient
@@ -1010,8 +1114,27 @@ approval_mode = "approve"
 } finally {
     try {
         if ($client -and !$client.HasExited) {
-            $null = $client.CloseMainWindow()
+            # Never close a distribution window because a trial timed out.
+            if (!$githubBuild -or ![IO.File]::Exists($startupFile)) {
+                $null = $client.CloseMainWindow()
+            }
             if ($managed) { $client.WaitForExit() }
+        }
+        if ($githubBuild -and [IO.File]::Exists($startupFile)) {
+            # A failed probe may race a scheduled job. Let the candidate stop
+            # admitting work and drain before releasing the leases for rollback.
+            if ($server -and !$server.HasExited) {
+                [IO.File]::WriteAllText($serverDrain, '', $encoding)
+                $server.WaitForExit()
+            }
+            if ($native -and !$native.HasExited) {
+                [IO.File]::WriteAllText($nativeDrain, '', $encoding)
+                $native.WaitForExit()
+            }
+            while ($wsl -and !$wsl.HasExited) {
+                & wsl.exe @wslArgs drain
+                $null = $wsl.WaitForExit(1000)
+            }
         }
         Stop-LoggedProcess $gitWatch
         Stop-LoggedProcess $server

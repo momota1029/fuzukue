@@ -11,7 +11,7 @@ use gpui_kit::{
     base::StyledExt as _,
     component::{
         button::ButtonVariants as _,
-        h_flex, v_flex, ActiveTheme as _,
+        h_flex, v_flex, ActiveTheme as _, WindowExt as _,
     },
     div,
     prelude::*,
@@ -35,6 +35,8 @@ pub(super) struct Panel {
     failed_sequence: Option<u64>,
     busy: bool,
     managed: bool,
+    deferred: bool,
+    pub(super) distribution: Option<std::path::PathBuf>,
     pub(super) error: Option<String>,
 }
 
@@ -58,6 +60,7 @@ impl Panel {
     }
 
     fn dismiss(&mut self) {
+        self.deferred = false;
         if self.error.take().is_none() {
             self.dismissed = self.offer.as_ref().map(|update| update.sequence);
         }
@@ -90,11 +93,58 @@ pub(super) fn startup_error() -> Option<String> {
     install::startup_error()
 }
 
+// A local offer is only a hint. The launcher independently authenticates the
+// exact staged bytes after this process has released its runtime lease.
+fn local_offer(root: &std::path::Path) -> Option<ClientUpdate> {
+    let bytes = std::fs::read(root.join("github-ready.json")).ok()?;
+    let hint: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let revision = hint["commit"].as_str()?;
+    if revision == install::BUILD_ID || hint["installed"].as_str()? != install::BUILD_ID {
+        return None;
+    }
+    Some(ClientUpdate {
+        platform: fuzukue_server_protocol::signed_update::Platform::native().ok()?,
+        sequence: hint["sequence"].as_u64()?,
+        revision: revision.into(),
+        sha256: hint["manifest"].as_str()?.into(),
+        location: String::new(),
+    })
+}
+
+fn idle(root: &std::path::Path) -> bool {
+    ["server", "toryo", "wsl"].iter().all(|role| {
+        if *role == "wsl" && !cfg!(windows) {
+            return true;
+        }
+        std::fs::metadata(root.join(format!("github-{role}.idle")))
+            .and_then(|meta| meta.modified()).ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(2))
+    })
+}
+
 pub(super) fn watch(
     address: SocketAddr,
     window: &mut Window,
     cx: &mut Context<Client>,
 ) -> Task<()> {
+    if let Some(profile) = std::env::var_os("FUZUKUE_V2_PROFILE") {
+        let root = std::path::PathBuf::from(profile);
+        return cx.spawn_in(window, async move |view, cx| loop {
+            let offer = local_offer(&root);
+            if view.update_in(cx, |client, _, cx| {
+                let panel = &mut client.client_update;
+                if panel.offer != offer {
+                    panel.distribution = Some(root.clone());
+                    panel.offer = offer;
+                    cx.notify();
+                }
+            }).is_err() {
+                break;
+            }
+            smol::Timer::after(Duration::from_secs(3)).await;
+        });
+    }
     cx.spawn_in(window, async move |view, cx| loop {
         let result: Result<()> = async {
             let identity = install::identity()?;
@@ -151,6 +201,38 @@ impl Client {
             return;
         };
         if self.client_update.busy {
+            return;
+        }
+        if let Some(root) = &self.client_update.distribution {
+            // Do not yield between the last draft check and quitting.
+            let protected = cx.windows().len() != 1 || window.has_active_dialog(cx)
+                || self.tab_busy || self.close_request.is_some() || self.list_error.is_some()
+                || self.activating.is_some() || !self.pending_created_tabs.is_empty()
+                || self.edit_reviews.values().any(|review| review.busy)
+                || self.stream_error.is_some() || self.fetching || self.closing_tab.is_some()
+                || self.tabs.iter().any(|tab| self.tab_has_draft(tab, cx))
+                || self.drafts.values().any(|draft| {
+                    draft.post.is_some() || draft.action_pending || draft.picking_attachments
+                        || !draft.attachments.pending.is_empty() || !draft.input.read(cx).value().is_empty()
+                        || super::composing(&draft.input, window, cx)
+                })
+                || self.document_commands.values().any(|command| command.sending
+                    || !command.input.read(cx).value().is_empty()
+                    || super::composing(&command.input, window, cx));
+            if protected || !idle(root) || local_offer(root) != self.client_update.offer {
+                self.client_update.deferred = true;
+                self.client_update.error = Some(self.locale.text("fuzukue-client-update-deferred").into());
+                cx.notify();
+                return;
+            }
+            let request = root.join("github-restart");
+            match std::fs::write(request, sequence.to_string()) {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    self.client_update.error = Some(error.to_string());
+                    cx.notify();
+                }
+            }
             return;
         }
         self.client_update.busy = true;
@@ -210,7 +292,9 @@ impl Client {
         if panel.error.is_none() && offer.is_none() {
             return None;
         }
-        let title = self.locale.text(if panel.error.is_some() {
+        let title = self.locale.text(if panel.deferred {
+            "fuzukue-client-update-deferred-title"
+        } else if panel.error.is_some() {
             "fuzukue-client-update-error"
         } else if panel.busy && panel.managed {
             "fuzukue-client-update-waiting"

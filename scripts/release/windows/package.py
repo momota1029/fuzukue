@@ -13,14 +13,16 @@ HELPERS = [HERE / "bootstrap.py"] + [
 ]
 
 
-def render(key):
+def render(key, index="", tag=""):
     entries = []
-    for source in HELPERS:
+    extra = [HERE.parent / "github_v2.py", HERE.parent / "activate_v2.py"] if index else []
+    for source in HELPERS + extra:
         text = source.read_text(encoding="ascii")
         require(not any(line.startswith("'@") for line in text.splitlines()),
                 f"PowerShell here-string terminator in {source.name}")
         entries.append(f"        '{source.name}' = @'\n{text}\n'@")
     template = (HERE / "Install.ps1.in").read_text(encoding="ascii")
+    template = template.replace("__INDEX__", index).replace("__TAG__", tag)
     return template.replace("__PUBLIC_KEY_HEX__", key.hex()).replace(
         "__HELPERS__", "\n".join(entries)).encode("ascii")
 

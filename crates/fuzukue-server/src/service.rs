@@ -287,6 +287,7 @@ impl Server {
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
+        let idle_hint = std::env::var_os("FUZUKUE_V2_IDLE").map(PathBuf::from);
         let idle_file = match native {
             Some(native) => Some(native.root.join("native-drain")),
             None => std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from),
@@ -417,6 +418,14 @@ impl Server {
                             return Ok(());
                         }
                         (native.check_workers)()?;
+                    }
+                    if let Some(path) = &idle_hint {
+                        fuzukue_server_protocol::update::report_idle(path, || {
+                            let Ok(_gate) = requests.try_write() else { return false };
+                            jobs.is_empty() && workers.is_empty()
+                                && self.store.active_turns().is_ok_and(|turns| turns.is_empty())
+                                && self.store.active_workers().is_ok_and(|jobs| jobs.is_empty())
+                        });
                     }
                     let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
                     if update_pending && keep_toryo {

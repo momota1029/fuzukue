@@ -348,6 +348,13 @@ impl ToryoCore {
         Ok(core)
     }
 
+    /// Advisory only. The actual drain must still take the runtime lock again.
+    pub fn idle_for_update(&self) -> Result<bool, Error> {
+        let runtime = self.inner.lock()?;
+        Ok(!runtime.storage_fault && !runtime.shutting_down && runtime.active.is_empty()
+            && runtime.integrating.is_empty() && runtime.active_pushes.is_empty())
+    }
+
     /// Stop dispatching once active jobs, integrations and pushes have finished.
     /// Queued commands remain durable for the next launch.
     pub fn shutdown_if_idle(&self) -> Result<bool, Error> {
