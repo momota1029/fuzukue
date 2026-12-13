@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
+import shutil
 import socket
 import socketserver
 import sqlite3
@@ -13,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import patch
 
 BIN = Path(sys.argv[1]).resolve()
 DB = "conversations.sqlite3"
@@ -148,6 +151,46 @@ def hashes(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def exercise_handoff(base, root):
+    """Reuse the frozen fixture with the real importer and no Windows interop."""
+    handoff = runpy.run_path(str(Path(__file__).with_name("dev-history-handoff.py")))
+    home, local = base / "home", base / "local"
+    dev = home / ".fuzukue-dev"
+    dev.mkdir(parents=True)
+    (local / "fuzukue-dev").mkdir(parents=True)
+    original = local / "fuzukue"
+    shutil.copytree(root, original)
+    server = original / "server"
+    (server / "config.toml").write_text('''[[toryo]]
+name="wsl"
+project_workspace="fixture"
+[[toryo]]
+name="windows"
+''')
+    # Freeze a distinct pair with the new scopes committed only in the WAL.
+    fixture = base / DB
+    shutil.copyfile(server / DB, fixture)
+    with contextlib.closing(sqlite3.connect(fixture)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("UPDATE memory_items SET scope='workspace:wsl' WHERE scope='workspace:project'")
+        db.execute("UPDATE memory_items SET scope='workspace:windows' WHERE scope='workspace:other'")
+        db.commit()
+        for name in (DB, DB + "-wal"):
+            shutil.copyfile(base / name, server / name)
+    assert (server / (DB + "-wal")).stat().st_size > 32
+    before = hashes(original)
+    with patch("builtins.input", side_effect=["client-state", "wsl=developer,windows=windows", "PLACE"]):
+        handoff["handoff"](BIN / "dev-history-import", home, local, "self-update", "fixture", lambda: None)
+    assert before == hashes(original)
+    run, = home.glob("history-141-*")
+    assert json.loads((run / "verified.json").read_text())["inventory"]["wal"]
+    assert hashes(run / "backup/server")[Path(DB + "-wal")] == before[Path("server", DB + "-wal")]
+    assert hashes(dev / "server/attachments") == hashes(server / "attachments")
+    assert handoff["scopes"](dev / "server") == {
+        7: "global", 8: "workspace:developer", 9: "workspace:developer", 10: "workspace:windows"}
+
+
 def exercise(base):
     root = base / "windows"
     home = root / "server"
@@ -268,6 +311,7 @@ def exercise(base):
     source.close()
     assert not (home / (DB + "-wal")).exists()
     frozen = hashes(root)
+    exercise_handoff(base / "handoff", root)
     assert not (dest / "fixture-key").exists()
 
     def verify_profile(profile):

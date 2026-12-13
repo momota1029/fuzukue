@@ -1,6 +1,26 @@
 # Windows dogfood の履歴を開発版用に選択する（#141 B / #145）
 
-これは WSL2 で手動実行するオフラインツールです。通常のインストールや起動からは呼びません。作成するのは確認用の新しいディレクトリまでです。実データの選択、配置、切替は別作業の #141 です。既存の Dev への追加・同期、Windows 版と WSL 版で同じ SQLite を開く運用には使えません。
+WSL2 で手動実行します。単体の `dev-history-import` はステージ作成まで、以下の #141 用スクリプトは確認後の配置までを行います。通常のインストールや起動からは呼びません。既存の Dev への追加・同期、Windows 版と WSL 版で同じ SQLite を開く運用には使えません。
+
+## #141 B の実行手順（本人用）
+
+**この会話も移行元のサーバー上にあります。手順を手元に保存し、以後は独立した端末で操作してください。** 旧版の入口・状態と WSL の従来版はそのまま残します。
+
+1. 使っていた入口を確認します。`start-self-update-windows.ps1` が環境変数で `client-state` を指定する場合は `self-update`、ネイティブ起動で指定がなく `update-install/client-profile` を使っていた場合だけ `native` です。別の指定や不明な場合は中止します。両方ある場合も更新日時だけで決めません。
+2. [Dev の手順](dev-self-build.md)で信頼する checkout とディストリビューションを確認し、`-WhatIf`、初回の `-NoLaunch` までに留めます。Dev はまだ開きません。全作業・更新の終了を待ち、旧版を正常終了し、自動起動・同期も休止します。Windows と各 WSL のクライアント、サーバー、Toryo、監督プロセスが終了したことを確認します。途中で再起動しないでください。
+3. 停止後、`%LOCALAPPDATA%\fuzukue\server\config.toml` の `[[toryo]]` で `wsl` の `project_workspace` が Dev と同じプロジェクトを指し、`windows` が別にあることを確認します。下の `WORKSPACE_ID` をその ID に置き換えます。設定全文や鍵を共有しないでください。本人専用の WSL のホーム（ローカルの `/home` 配下）に十分な空きを確保し、同じ checkout のルートで実行します。Python 3.11 以上、オフラインビルド用キャッシュが必要です。
+
+```bash
+umask 077
+cargo build --locked --offline -p fuzukue-server --features dev-history-import --bin dev-history-import &&
+python3 -I scripts/dev-history-handoff.py "${CARGO_TARGET_DIR:-target}/debug/dev-history-import" \
+  --launcher self-update --wsl-workspace 'WORKSPACE_ID'
+```
+
+4. 入口に合わせて候補の設定ファイル一覧と実際の使用先を照合し、相対パスを入力します。表示された `~/history-141-*` の場所を控えます。`backup` は停止中の DB・存在する WAL・全添付・選んだ表示設定だけの専用コピーです。設定はコピー内だけで `client-state` に揃えます。元 DB は開かず、コピー前後と配置前に SHA-256 を照合します。プロセス検査は Windows と現在の WSL の既知の名前が対象で、全書き手の排他保証はありません。
+5. 下記の件数説明に沿って会話・添付・記憶・共有範囲・TODO・設定と除外件数を照合します。`pending_work=0`、`selected_unmapped` が windows の記憶件数と一致し、意図どおりなら `wsl=developer,windows=windows` を入力します。全項目と変換後の記憶 ID・範囲を検証した後、配置先を確認し `PLACE` で新規配置します。空入力で中止できます。成功表示後も起動は別操作です。
+
+**中断・復旧**　失敗時は Dev を起動せず、作業ディレクトリを非公開で保管します。`verified.json` は配置前の内容と SHA-256 の記録で、完了印ではありません。Windows の `profile` 新設・照合、WSL の `server` 移動の順です。出力と記録で今回作成したと判別できるものだけを同じ親の未使用名に退避します。途中のコピー、競合先など帰属が不明なら触れずに中止します。原本を復元コピーする必要はありません。旧入口に戻るか、原因を除き最初から新しい作業ディレクトリでやり直します。初回起動後の確認・撤回は下記の手順 3、4 を参照してください。
 
 ## 対象と前提
 
@@ -53,7 +73,7 @@ stage="$HOME/history-review-01"
 
 ジョブ、下書き、再試行、承認、外部イベント、GitHub 購読、スケジュール、タブ、モデルのセッション ID、認証・鍵・接続先・サーバー設定を移しません。起動時の `Store::pending_work`、実行対象のターンとワーカーが空であることを検証します。文章や添付の中に書かれた秘密や URL は自動で伏せません。記憶は共有設定に従って後の作業に使われます。出力とバックアップは入力同様に保護してください。
 
-## #141 の配置、確認、取り消し
+## 手動配置、確認、取り消し（スクリプトで配置済みなら 3 から）
 
 1. 別途 [開発版の手順](dev-self-build.md) の `-WhatIf` と `-NoLaunch` を使い、初回起動前に止めます。WSL の `~/.fuzukue-dev/server`、`~/.fuzukue-dev/toryo`、Windows の `%LOCALAPPDATA%\fuzukue-dev\profile` のいずれかがすでにある場合は配置を中止します。既存 Dev の統合は対象外です。
 2. WSL の `$stage/data/server` を同じファイルシステム内で `~/.fuzukue-dev/server` に上書き禁止で移動します。Windows では `\\wsl.localhost\Ubuntu\home\alice\history-review-01\data\profile` を専用の新しい `%LOCALAPPDATA%\fuzukue-dev\profile` にコピーします。ディストリビューションと名前を読み替え、コピー後にファイルと内容を照合します。ステージ全体や従来版のフォルダーを配置しません。2 か所の配置は一括ではありません。片側の失敗時は起動せず今回の配置分だけを別名に退避します。
@@ -61,5 +81,7 @@ stage="$HOME/history-review-01"
 4. 撤回時は開発版を閉じ、作業終了を待ち、今回新設した Dev の状態を両 OS で別名に退避して従来の入口に戻ります。Dev 側の新しい内容は逆同期されません。`--rollback` は実行ファイル用です。再試行には新しいステージ名を使います。通常の失敗時は一時領域を破棄します。強制終了やディスク障害後は保存先の親に残った `.history-*`（元 DB を含み得ます）や未完成のステージを確認し、他の実行がないことを確かめて隔離します。
 
 ## 合成データでの検証
+
+`python3 -IB scripts/test-dev-history-handoff.py` は一時領域と模擬インポーターだけで、両プロファイル、WAL、誤った対応付け、件数不一致、改変、書き手・既存データの拒否、片側配置後の競合を検証します。以下のスイートでは実際のインポーターを使った配置も検証します。
 
 `bash scripts/test-dev-history-import.sh` は Rust と Python 3.11 以上でオフラインビルドし、一時ホーム、ローカルの模擬 Toryo、ダミー CLI、ループバックのサーバーを使います。フォント設定の欠落・不正・正常の各ケース、dry-run、クライアントと同じ読み込み処理でのステージ確認、ステージ退避による取り消しを合成データで検証します。実データ、Windows のドライブ変換・権限、GUI、実機での切替は検証範囲外です。
