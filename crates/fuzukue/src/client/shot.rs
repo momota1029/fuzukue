@@ -80,7 +80,9 @@ pub(super) fn run(
                     view,
                     output,
                 };
-                let result = if std::env::var_os("FUZUKUE_SHOT_HISTORY_PROFILE").is_some() {
+                let result = if std::env::var_os("FUZUKUE_SHOT_TAB_PROFILE").is_some() {
+                    runner.profile_tab_switches(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_HISTORY_PROFILE").is_some() {
                     runner.profile_history(address, cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await

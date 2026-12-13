@@ -7,6 +7,7 @@ usage() {
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-rename [out-dir]" >&2
@@ -24,6 +25,7 @@ second_project=
 mode=fixture
 check_deps=false
 attachment_address=
+latency_fixture=false
 tabs_fixture=false
 editor_fixture=false
 rename_fixture=false
@@ -67,6 +69,12 @@ while [[ $# -gt 0 ]]; do
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=fuzukue-client
             editor_fixture=true
+            shift
+            break
+            ;;
+        --fuzukue-client-latency)
+            mode=fuzukue-client
+            latency_fixture=true
             shift
             break
             ;;
@@ -121,6 +129,7 @@ if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     [[ $# -le 1 ]] || usage
     stem=$mode
     if [[ ${reader_fixture:-false} == true || -n $reader_corpus ]]; then stem=rich-document-reader; fi
+    if [[ $latency_fixture == true ]]; then stem=fuzukue-client-latency; fi
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
     if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
     if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
@@ -204,6 +213,7 @@ cleanup() {
         done
         kill -KILL -- "$server_group" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
+        if [[ $latency_fixture == true ]]; then grep "^tab_transport" "$run/server.log" >&2 || true; fi
         if (( result != 0 )); then cat "$run/server.log" >&2; fi
     fi
     if (( result != 0 )) && [[ -s $run/xvfb.log ]]; then tail -n 20 "$run/xvfb.log" >&2; fi
@@ -385,6 +395,12 @@ if [[ $mode == fixture ]]; then
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
     address=$attachment_address
+elif [[ $latency_fixture == true ]]; then
+    bash "$root/scripts/worker-cargo.sh" build --locked -p fuzukue-server >&2
+    export FUZUKUE_SHOT_TAB_PROFILE=1
+    python3 "$root/tests/shots/tab-latency.py" "$client_target/debug/fuzukue-server" "$run" >"$run/server.log" 2>&1 &
+    server=$!
+    server_group=$server
 elif [[ $restart_fixture == true ]]; then
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
         -p fuzukue-server -p toryo-core --bins >&2

@@ -198,3 +198,42 @@ impl Runner {
         Ok(())
     }
 }
+
+impl Runner {
+    pub(super) async fn profile_tab_switches(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.wait(cx, "seeded tabs", |view| {
+            !view.tab_busy && !view.fetching && view.tabs.len() == 3
+                && view.transcript.as_ref().is_some_and(|t| t.cursor == 43200)
+        }).await?;
+        for (turn, index) in [1, 0, 2, 1, 2, 0, 1, 2, 0].into_iter().enumerate() {
+            let start = Instant::now();
+            self.click(cx, &format!("tab-{index}"))?;
+            self.wait(cx, "active tab", |view| view.active_tab == Some(index)).await?;
+            let active = start.elapsed();
+            self.wait(cx, "correct tab contents", |view| {
+                if index == 2 {
+                    view.tabs[index].memo.as_ref().is_some_and(|m| m.saved_text() == "Notes")
+                } else {
+                    view.paged_history.is_some()
+                        && view.transcript.as_ref().is_some_and(|t| {
+                            t.cursor == 43200 && t.lines.last().is_some_and(|line| {
+                                line.text == format!("Reply {index}/14400")
+                            })
+                        })
+                }
+            }).await?;
+            let ready = start.elapsed();
+            cx.update_window(self.handle, |_, window, cx| window.draw(cx).clear(cx))?;
+            eprintln!("tab_switch trial={turn} index={index} active_ms={} content_ms={} draw_ms={}",
+                active.as_millis(), ready.as_millis(), start.elapsed().as_millis());
+            if turn == 0 {
+                self.capture(cx, "remote-chat.png")?;
+            }
+            if turn == 2 {
+                self.capture(cx, "remote-memo.png")?;
+            }
+            smol::Timer::after(Duration::from_millis(150)).await;
+        }
+        Ok(())
+    }
+}
