@@ -1187,7 +1187,6 @@ impl Client {
             .w_full()
             .min_w_0()
             .min_h_0()
-            .pt_5()
             .child(
                 list(self.scroll.clone(), cx.processor(|this, index, window, cx| {
                     this.conversation_row(index, window, cx)

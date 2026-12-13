@@ -109,6 +109,7 @@ impl Client {
         let context = self.open_work["context_used_percent"].as_u64().map(|percent| {
             args.set("percent", percent.to_string());
             div().id("chat-status-context").min_w_0().flex_shrink(1.).px(px(6.)).truncate()
+                .text_sm().text_color(cx.theme().muted_foreground)
                 .when(percent > 80, |d| d.text_color(cx.theme().warning))
                 .child(self.locale.format("fuzukue-client-status-context", &args))
         });
@@ -123,7 +124,7 @@ impl Client {
                 .flex_none().max_w(px(140.)).overflow_hidden().whitespace_nowrap().child(text)))
             .child(div().flex_1().min_w_0())
             .child(touch_button("work-toggle").ghost()
-                .label(todo)
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(todo))
                 .text_color(cx.theme().muted_foreground)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_right_area(RightArea::Progress, cx);

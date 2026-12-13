@@ -15,7 +15,7 @@ use gpui_kit::{
     canvas, div,
     prelude::*,
     px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, StyleRefinement, Window,
 };
 
 use super::{
@@ -558,6 +558,7 @@ impl Client {
         let rename_name = locale.format("fuzukue-client-rename-tab", &args);
         let menu = Popover::new(format!("tab-actions-{opening:?}"))
             .anchor(Anchor::TopRight)
+            .trigger_style(StyleRefinement::default().size(TOUCH_TARGET).flex_none())
             .trigger(icon_button(
                 format!("tab-menu-{index}"),
                 &locale.format("fuzukue-client-tab-menu", &args),
@@ -631,17 +632,19 @@ impl Client {
                     .tooltip(tooltip)
                     .child(
                         h_flex()
+                            .id(format!("tab-content-{index}"))
                             .w_full()
                             .min_w_0()
                             .gap_2()
                             .child(
-                                icon(icon_for(&target))
-                                    .with_size(crate::sizes::ICON_SIZE)
+                                div().id(format!("tab-icon-{index}"))
                                     .flex_none()
-                                    .text_color(foreground.opacity(0.7)),
+                                    .child(icon(icon_for(&target))
+                                        .with_size(crate::sizes::ICON_SIZE)
+                                        .text_color(foreground.opacity(0.7))),
                             )
                             .child(
-                                div()
+                                div().id(format!("tab-title-{index}"))
                                     .flex_1()
                                     .min_w_0()
                                     .line_height(relative(1.5))
@@ -782,7 +785,7 @@ impl Client {
     }
 
     pub(super) fn tab_label(&self, tab: &Tab, cx: &Context<Self>) -> String {
-        match &tab.opening.target {
+        let label = match &tab.opening.target {
             EditorTabTarget::Conversation { thread_id } => self
                 .threads
                 .iter()
@@ -799,6 +802,16 @@ impl Client {
                 || self.locale.text("fuzukue-client-untitled-memo").to_owned(),
                 |editor| memo::title(&editor.input.read(cx).value(), self.locale).to_owned(),
             ),
+        };
+        if label.trim().is_empty() {
+            let fallback = match &tab.opening.target {
+                EditorTabTarget::Conversation { .. } => "fuzukue-client-conversation",
+                EditorTabTarget::Document { .. } => "fuzukue-client-document",
+                EditorTabTarget::Memo { .. } => "fuzukue-client-untitled-memo",
+            };
+            self.locale.text(fallback).to_owned()
+        } else {
+            label
         }
     }
 }

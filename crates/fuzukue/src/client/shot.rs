@@ -662,6 +662,17 @@ impl Runner {
             ensure!(window.shot_element_bounds("open-tabs").is_some());
             ensure!(window.shot_element_bounds("tab-0").is_some());
             ensure!(window.shot_element_bounds("tab-1").is_some());
+            for index in 0..self.view.read(cx).tabs.len() {
+                let bounds = |part: &str| window.shot_element_bounds(&format!("tab-{part}-{index}"))
+                    .with_context(|| format!("Missing tab {index} {part}"));
+                let icon = bounds("icon")?;
+                let title = bounds("title")?;
+                let button = window.shot_element_bounds(&format!("tab-{index}"))
+                    .with_context(|| format!("Missing tab {index}"))?;
+                ensure!(icon.size.width >= px(20.) && title.size.width > px(0.)
+                    && icon.left() >= button.left() && title.right() <= button.right(),
+                    "Tab {index} must leave visible space for its icon and title");
+            }
             ensure!(window.shot_element_bounds("chat-title").is_none());
             let menu = window.shot_element_bounds("main-menu-bar").context("Missing menu bar")?;
             let history = window.shot_element_bounds("history").context("Missing conversation")?;
