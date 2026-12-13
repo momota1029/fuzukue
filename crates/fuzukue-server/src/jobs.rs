@@ -23,6 +23,7 @@ use toryo_core::AgentOutcome;
 mod document_edits;
 mod native;
 pub(crate) mod overview;
+mod prompt_context;
 pub(crate) mod tools;
 mod transfer;
 use native::NativePrompt;
@@ -202,6 +203,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     input["memory_index"] =
         serde_json::to_value(server.store.memory_index(&scopes, memory_query)?)?;
     input["open_todos"] = serde_json::to_value(server.store.todo_list(&turn.thread_id, false)?)?;
+    prompt_context::compact(&mut input);
     input["request_source"] = json!(turn.source());
     input["permission_mode"] = json!(turn.permission_mode);
     input["environments"] = json!(server.settings.available_environments().await.iter().map(|root| &root.name).collect::<Vec<_>>());
