@@ -28,7 +28,10 @@ def main():
     parser.add_argument("--macos", action="store_true", help="generate supplemental macOS metadata")
     parser.add_argument("--include-intel", action="store_true", help="require macOS Intel packages as well")
     parser.add_argument("--with-app", action="store_true", help="require macOS app bundle packages")
+    parser.add_argument("--with-v2", action="store_true", help="require the v2 macOS bundle")
     args = parser.parse_args()
+    if args.with_v2 and not args.with_app:
+        parser.error("--with-v2 requires --macos --with-app")
     if args.macos == (args.secretaire is not None) or ((args.include_intel or args.with_app) and not args.macos):
         parser.error("provide either the Linux server binary or --macos")
     if args.macos and not args.with_app and "-" not in args.tag:
@@ -83,6 +86,8 @@ def main():
         ]
         if args.with_app:
             packages.extend(("macos-app", "fuzukue-app", platform, "tar.gz") for platform in platforms)
+        if args.with_v2:
+            packages.extend(("macos-v2", "fuzukue-v2", platform, "tar.gz") for platform in platforms)
     for kind, binary, platform, extension in packages:
         name = f"{binary}-{args.tag}-{platform}.{extension}"
         spec["artifacts"].append({

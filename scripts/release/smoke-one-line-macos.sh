@@ -52,10 +52,13 @@ cleanup() {
             if [[ -f $log ]]; then tail -80 "$log"; fi
         done
     fi
+    if [[ -d $v2_base && -e $v2_app ]]; then sh "$root/install.sh" --v2 --uninstall "${flags[@]}" || result=1; fi
     if [[ -d $base ]]; then sh "$root/install.sh" --uninstall "${flags[@]}" || result=1; fi
     rm -rf "$work"
     exit "$result"
 }
+v2_base="$HOME/Library/Application Support/fuzukue/v2"
+v2_app="$HOME/Applications/fuzukue-v2.app"
 trap cleanup EXIT
 
 offline_index() {
@@ -104,6 +107,42 @@ exit 1
 SH
     chmod 755 "$HOME/.local/bin/$backend"
 done
+
+# Exercise the bundled v2 service even without a GUI launchd domain.
+sh "$root/install.sh" --v2 "${flags[@]}"
+cmp "$root/install.sh" "$v2_app/Contents/Resources/install.sh"
+python3 - "$gui" "$port" "$v2_app" "$v2_base" <<'PY'
+import json, os, signal, socket, subprocess, sys, time
+
+gui, port, app, base = sys.argv[1:]
+child = None
+if gui == "false":
+    child = subprocess.Popen(["/bin/sh", app + "/Contents/Resources/start-v2.sh", base],
+                             start_new_session=True)
+try:
+    for attempt in range(60):
+        if child and child.poll() is not None:
+            raise RuntimeError("Packaged v2 service exited")
+        try:
+            stream = socket.create_connection(("127.0.0.1", int(port)), timeout=5)
+            break
+        except ConnectionRefusedError:
+            time.sleep(1)
+    else:
+        raise RuntimeError("Packaged v2 service did not listen")
+    with stream, stream.makefile("rb") as replies:
+        stream.sendall(b'{"op":"list_threads"}\n')
+        assert json.loads(replies.readline())["type"] == "threads"
+finally:
+    if child:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=30)
+PY
+sh "$root/install.sh" --v2 --uninstall "${flags[@]}"
+[[ ! -e $v2_app && -s $v2_base/config.toml ]]
 
 case $(uname -m) in arm64) gh_arch=arm64 ;; x86_64) gh_arch=amd64 ;; esac
 gh_package="gh_2.105.0_macOS_$gh_arch"

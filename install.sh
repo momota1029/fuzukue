@@ -13,15 +13,16 @@ install_fuzukue() (
     }
     fail() { say "$@" >&2; exit 1; }
     usage() {
-        say '使い方：引数なしでインストール、--uninstall で削除、--no-auto-update で更新通知を停止。' \
-            'Run without arguments to install, with --uninstall to remove, or with --no-auto-update to pause update notices.'
+        say '使い方：Mac の v2 は --v2、従来版は引数なしでインストール、--uninstall で削除、--no-auto-update で更新通知を停止。' \
+            'Use --v2 on Mac for v2, no arguments for the classic installer, with --uninstall to remove, or with --no-auto-update to pause update notices.'
     }
 
-    mode=install fixture= stage_only=false skip_agents=false port=7878 requested=
+    mode=install v2=false fixture= stage_only=false skip_agents=false port=7878 requested=
     progress() { if [ "$mode" = apply-package ]; then printf '%s\n' "$1" || :; fi; }
     while [ "$#" -gt 0 ]; do
         case $1 in
             --uninstall|--update|--no-auto-update|--resume-auto-update|--guide) mode=${1#--} ;;
+            --v2) v2=true ;;
             --start-server) mode=start-server ;;
             --check-package) mode=check-package ;;
             --apply-package) mode=apply-package; shift; requested=${1:-}; [ -n "$requested" ] || exit 2 ;;
@@ -79,6 +80,18 @@ install_fuzukue() (
     project="$HOME/fuzukue-project"
     server_label=com.fuzukue.desktop.server
     update_label=com.fuzukue.desktop.update
+    bundle_id=com.fuzukue.desktop
+    if "$v2"; then
+        [ "$os" = Darwin ] || { usage >&2; exit 2; }
+        case $mode in install|uninstall) ;; *) usage >&2; exit 2 ;; esac
+        bundle_id=com.fuzukue.v2
+        base="$HOME/Library/Application Support/fuzukue/v2"
+        app="$applications/fuzukue-v2.app"
+        project="$HOME/fuzukue-v2-project"
+        server_label=$bundle_id.server
+        update_label=$bundle_id.update
+        logs="$logs/v2"
+    fi
     server_unit="$agents/$server_label.plist"
     update_unit="$agents/$update_label.plist"
     domain="gui/$uid"
@@ -135,7 +148,7 @@ install_fuzukue() (
     # Apple’s JavaScript for Automation reads real JSON, including GitHub's null fields.
     metadata() {
         if [ "$os" = Linux ]; then linux_metadata "$@"; return; fi
-        osascript -l JavaScript - "$@" <<'JXA'
+        osascript -l JavaScript - "$@" "$v2" <<'JXA'
 ObjC.import("Foundation");
 
 function readJSON(path) {
@@ -182,7 +195,8 @@ function compareVersions(a, b) {
     return compare(x.length, y.length);
 }
 
-function packageNames(tag, platform) {
+function packageNames(tag, platform, v2) {
+    if (v2) return ["fuzukue-v2-" + tag + "-" + platform + ".tar.gz"];
     return ["secretaire-" + tag + "-" + platform + ".tar.gz",
             "fuzukue-app-" + tag + "-" + platform + ".tar.gz"];
 }
@@ -190,6 +204,7 @@ function packageNames(tag, platform) {
 function run(args) {
     const [action, path, first, second, third] = args;
     const data = readJSON(path);
+    const v2 = args[args.length - 1] === "true";
     switch (action) {
     case "releases": {
         const [platform, current, previousBest] = [first, second, third];
@@ -202,7 +217,7 @@ function run(args) {
             if (!match || match[0] !== tag || release.draft !== false ||
                 release.prerelease !== !!match[4]) continue;
             if (installed && !installed[4] && match[4]) continue;
-            const names = packageNames(tag, platform).concat([manifestName, sumsName]);
+            const names = packageNames(tag, platform, v2).concat([manifestName, sumsName]);
             if (!Array.isArray(release.assets) ||
                 !names.every(name => release.assets.filter(asset => asset.name === name).length === 1)) continue;
             if ((!current || compareVersions(tag, current) >= 0) &&
@@ -226,8 +241,8 @@ function run(args) {
             [data.min_client_protocol, data.min_server_protocol].every(n =>
                 Number.isSafeInteger(n) && n > 0 && n <= data.protocol));
         requireValue(Array.isArray(data.artifacts));
-        return packageNames(tag, platform).map((name, i) => {
-            const kind = i ? "macos-app" : "server";
+        return packageNames(tag, platform, v2).map((name, i) => {
+            const kind = v2 ? "macos-v2" : i ? "macos-app" : "server";
             const items = data.artifacts.filter(x => x.kind === kind && x.platform === platform);
             requireValue(items.length === 1);
             const item = items[0];
@@ -384,6 +399,10 @@ PYTHON
                 fail 'Linux x86_64 向けの公開版がまだありません。GitHub Releases で公開状況を確認してください。' \
                      'There is no published one-line package for Linux x86_64 yet. Check GitHub Releases.'
             fi
+            if "$v2"; then
+                fail "この Mac ($platform) 向けの v2 配布版が見つかりません。GitHub Releases で公開状況を確認してください。" \
+                     "No eligible v2 package for $platform. Check GitHub Releases."
+            fi
             fail 'この Mac 向けの公開版がまだありません。GitHub Releases でベータ版の公開を待ってください。' \
                  'There is no published package for this Mac yet. Check GitHub Releases for the beta.'
         fi
@@ -441,14 +460,18 @@ $packages
 PACKAGES
     }
     unpack() {
-        archive="$work/secretaire-$tag-$platform.tar.gz"
-        tar -tvzf "$archive" > "$work/entries" 2>/dev/null || verify_error
-        awk '$NF == "secretaire" { if (substr($0,1,1) != "-") exit 1; n++ }
-            END { if (n != 1) exit 1 }' "$work/entries" || verify_error
-        tar -xzf "$archive" -C "$work" secretaire 2>/dev/null || verify_error
-        [ -f "$work/secretaire" ] && [ ! -L "$work/secretaire" ] && [ -x "$work/secretaire" ] || verify_error
+        if "$v2"; then
+            archive="$work/fuzukue-v2-$tag-$platform.tar.gz"
+        else
+            archive="$work/secretaire-$tag-$platform.tar.gz"
+            tar -tvzf "$archive" > "$work/entries" 2>/dev/null || verify_error
+            awk '$NF == "secretaire" { if (substr($0,1,1) != "-") exit 1; n++ }
+                END { if (n != 1) exit 1 }' "$work/entries" || verify_error
+            tar -xzf "$archive" -C "$work" secretaire 2>/dev/null || verify_error
+            [ -f "$work/secretaire" ] && [ ! -L "$work/secretaire" ] && [ -x "$work/secretaire" ] || verify_error
 
-        archive="$work/fuzukue-app-$tag-$platform.tar.gz"
+            archive="$work/fuzukue-app-$tag-$platform.tar.gz"
+        fi
         tar -tzf "$archive" > "$work/names" 2>/dev/null &&
             tar -tvzf "$archive" > "$work/entries" 2>/dev/null || verify_error
         # Release archives have simple ASCII paths, no links, and exactly one bundle.
@@ -457,15 +480,27 @@ PACKAGES
         awk 'substr($0,1,1) !~ /^[-d]$/ || / link to / { exit 1 }' "$work/entries" || verify_error
         tar -xzf "$archive" -C "$work" 2>/dev/null || verify_error
         bundle="$work/fuzukue.app"
-        [ "$(plist CFBundleIdentifier "$bundle/Contents/Info.plist")" = com.fuzukue.desktop ] &&
+        [ "$(plist CFBundleIdentifier "$bundle/Contents/Info.plist")" = "$bundle_id" ] &&
             [ "$(plist CFBundleIconFile "$bundle/Contents/Info.plist")" = fuzukue.icns ] &&
             [ "$(plist FuzukueReleaseTag "$bundle/Contents/Info.plist")" = "$tag" ] &&
             [ "$(plist FuzukueReleaseCommit "$bundle/Contents/Info.plist")" = "$commit" ] &&
             [ -s "$bundle/Contents/Resources/fuzukue.icns" ] &&
             [ -f "$bundle/Contents/Resources/install.sh" ] &&
             [ -x "$bundle/Contents/Resources/bin/git" ] &&
-            [ -x "$bundle/Contents/MacOS/fuzukue" ] &&
-            codesign --verify --strict "$bundle" 2>/dev/null &&
+            codesign --verify --strict "$bundle" 2>/dev/null || verify_error
+        if "$v2"; then
+            [ "$(plist CFBundleExecutable "$bundle/Contents/Info.plist")" = fuzukue-client ] &&
+                [ -s "$bundle/Contents/Resources/start-v2.sh" ] || verify_error
+            for binary in fuzukue-client fuzukue-server toryo-server toryo fuzukue-git-watch; do
+                exe="$bundle/Contents/MacOS/$binary"
+                [ -f "$exe" ] && [ -x "$exe" ] && codesign --verify --strict "$exe" 2>/dev/null || verify_error
+                if [ "$binary" != fuzukue-git-watch ]; then
+                    [ "$("$exe" --build-id)" = "$commit" ] || verify_error
+                fi
+            done
+            return 0
+        fi
+        [ -x "$bundle/Contents/MacOS/fuzukue" ] &&
             codesign --verify --strict "$work/secretaire" 2>/dev/null || verify_error
         bundled_server="$bundle/Contents/MacOS/secretaire"
         if [ "$mode" = apply-package ] || [ -e "$bundled_server" ]; then
@@ -500,6 +535,10 @@ PACKAGES
     }
     healthy_pid() {
         pid=$(job_pid) || return 1
+        if "$v2"; then
+            [ -n "$pid" ] && lsof -nP -a -p "$pid" -iTCP@127.0.0.1:"$port" -sTCP:LISTEN -t
+            return
+        fi
         [ -n "$pid" ] && [ "$(loopback self-update/health)" = "$pid" ] && printf '%s\n' "$pid"
     }
     wait_healthy() {
@@ -511,21 +550,32 @@ PACKAGES
         done
     }
 
+    server_arguments() {
+        if "$v2"; then
+            plutil -insert ProgramArguments -json '["/bin/sh", "", ""]' "$file" &&
+                plutil -replace ProgramArguments.1 -string "$app/Contents/Resources/start-v2.sh" "$file" &&
+                plutil -replace ProgramArguments.2 -string "$base" "$file"
+        else
+            plutil -insert ProgramArguments -json '["", ""]' "$file" &&
+                plutil -replace ProgramArguments.0 -string "$base/secretaire" "$file" &&
+                plutil -replace ProgramArguments.1 -string "$project" "$file"
+        fi
+    }
     write_server_unit() {
         file=$1
         plutil -create xml1 "$file" &&
             plutil -insert Label -string "$server_label" "$file" &&
             plutil -insert FuzukueInstaller -string one-line "$file" &&
-            plutil -insert ProgramArguments -json '["", ""]' "$file" &&
-            plutil -replace ProgramArguments.0 -string "$base/secretaire" "$file" &&
-            plutil -replace ProgramArguments.1 -string "$project" "$file" &&
+            server_arguments &&
             plutil -insert WorkingDirectory -string "$project" "$file" &&
             plutil -insert EnvironmentVariables -json '{}' "$file" &&
             plutil -insert EnvironmentVariables.HOME -string "$HOME" "$file" &&
             plutil -insert EnvironmentVariables.PATH -string "$app/Contents/Resources/bin:$cli_path" "$file" &&
-            plutil -insert EnvironmentVariables.FUZUKUE_ADDR -string "127.0.0.1:$port" "$file" &&
-            plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE -string 1 "$file" &&
-            plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE_TRIAL -string "$trial" "$file" &&
+            { "$v2" || {
+                plutil -insert EnvironmentVariables.FUZUKUE_ADDR -string "127.0.0.1:$port" "$file" &&
+                plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE -string 1 "$file" &&
+                plutil -insert EnvironmentVariables.FUZUKUE_MACOS_PACKAGE_TRIAL -string "$trial" "$file"
+            }; } &&
             plutil -insert RunAtLoad -bool YES "$file" &&
             plutil -insert KeepAlive -json '{"SuccessfulExit":false}' "$file" &&
             plutil -insert ExitTimeOut -integer 75 "$file" &&
@@ -1227,8 +1277,8 @@ APPLESCRIPT
     fi
 
     [ ! -L "$base" ] && [ ! -L "$app" ] && [ ! -L "$server_unit" ] && [ ! -L "$update_unit" ] || local_error
-    if [ -e "$app" ] && [ "$(plist CFBundleIdentifier "$app/Contents/Info.plist")" != com.fuzukue.desktop ] &&
-        { [ ! -f "$base/release" ] || [ ! -f "$support_script" ]; }; then
+    if [ -e "$app" ] && [ "$(plist CFBundleIdentifier "$app/Contents/Info.plist")" != "$bundle_id" ] &&
+        { "$v2" || [ ! -f "$base/release" ] || [ ! -f "$support_script" ]; }; then
         fail '同じ名前のアプリがすでにあります。ホームの「アプリケーション」でそのアプリを移動してください。' \
              'An app with that name already exists. Move it out of Applications in your home folder.'
     fi
@@ -1270,11 +1320,13 @@ APPLESCRIPT
             if "$app_moved"; then
                 { [ ! -e "$app" ] && mv "$app_stage/previous.app" "$app"; } || recovery_failed=true
             fi
-            restore "$transaction/old-secretaire" "$base/secretaire" || recovery_failed=true
+            if ! "$v2"; then
+                restore "$transaction/old-secretaire" "$base/secretaire" || recovery_failed=true
+                restore "$transaction/old-update.plist" "$update_unit" || recovery_failed=true
+            fi
             restore "$transaction/old-release" "$base/release" || recovery_failed=true
             restore "$transaction/old-cli-path" "$base/cli-path" || recovery_failed=true
             restore "$transaction/old-server.plist" "$server_unit" || recovery_failed=true
-            restore "$transaction/old-update.plist" "$update_unit" || recovery_failed=true
             if "$server_stopped" && "$server_was_loaded"; then
                 launchctl bootstrap "$domain" "$server_unit" >/dev/null 2>&1 || :
             fi
@@ -1342,6 +1394,8 @@ APPLESCRIPT
             [ -z "$running" ] ||
                 fail '先に fuzukue で作業を終え、サーバーを停止してからインストーラーを実行してください。' \
                      'Finish work in fuzukue and stop the server before running the installer.'
+        elif "$v2"; then
+            if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null; then occupied_error; fi
         elif loopback self-update/health >/dev/null; then
             occupied_error
         fi
@@ -1355,23 +1409,43 @@ APPLESCRIPT
     if [ -f "$base/cli-path" ]; then IFS= read -r saved_path < "$base/cli-path" || :; fi
     if [ "$mode" = install ]; then
         cli_path_for "$incoming_path:$saved_path"
-        require_git
-        require_gh
-        require_cli
-        setup_project_git || exit 1
+        if "$v2"; then
+            if [ ! -e "$base/config.toml" ]; then
+                if "$skip_agents" || probe_cli codex --version; then
+                    adapter=codex model=gpt-6.2-sol
+                elif probe_cli claude --version; then
+                    adapter=claude model=sonnet
+                else
+                    fail 'Codex CLI または Claude Code を導入してログイン後、再実行してください。' \
+                         'Install and sign in to Codex CLI or Claude Code, then retry.'
+                fi
+                printf 'port = %s\n[desk]\nadapter = "%s"\n[models]\nfront = "%s"\n' \
+                    "$port" "$adapter" "$model" > "$transaction/config.toml" &&
+                    printf 'project_adapter = "%s"\nproject_model = "%s"\n' "$adapter" "$model" > "$transaction/project-model.toml" &&
+                    mv "$transaction/project-model.toml" "$base/project-model.toml" &&
+                    mv "$transaction/config.toml" "$base/config.toml" || local_error
+            fi
+        else
+            require_git
+            require_gh
+            require_cli
+            setup_project_git || exit 1
+        fi
     else
         cli_path_for "$saved_path"
     fi
     printf '%s\n' "$cli_path" > "$transaction/cli-path" || local_error
     printf '%s\n' "$tag" > "$transaction/release" || local_error
-    if [ -x "$bundled_server" ]; then
+    if "$v2"; then
+        : # All v2 executables move together in the bundle.
+    elif [ -x "$bundled_server" ]; then
         ln -s "$app/Contents/MacOS/secretaire" "$transaction/secretaire" || local_error
     else
         mv "$work/secretaire" "$transaction/secretaire" || local_error
     fi
     mv "$bundle" "$app_stage/fuzukue.app" || local_error
     write_server_unit "$transaction/server.plist" >/dev/null 2>&1 || local_error
-    write_update_unit "$transaction/update.plist" >/dev/null 2>&1 || local_error
+    "$v2" || write_update_unit "$transaction/update.plist" >/dev/null 2>&1 || local_error
     backup "$base/secretaire" "$transaction/old-secretaire" &&
         backup "$base/release" "$transaction/old-release" &&
         backup "$base/cli-path" "$transaction/old-cli-path" &&
@@ -1390,29 +1464,42 @@ APPLESCRIPT
     fi
     mv "$app_stage/fuzukue.app" "$app" || local_error
     new_app=true
-    mv -f "$transaction/secretaire" "$base/secretaire" &&
+    { "$v2" || mv -f "$transaction/secretaire" "$base/secretaire"; } &&
         mv -f "$transaction/server.plist" "$server_unit" &&
         mv -f "$transaction/cli-path" "$base/cli-path" || local_error
     if ! "$stage_only"; then
         launchctl bootstrap "$domain" "$server_unit" >/dev/null 2>&1 || local_error
         server_started=true
-        wait_healthy ||
+        if ! wait_healthy; then
+            if "$v2"; then
+                fail "v2 サーバーが起動しませんでした。ログを確認してください。 $logs/desktop-server.err.log" \
+                     "The v2 server failed to start. Check $logs/desktop-server.err.log"
+            fi
             fail 'fuzukue を起動できませんでした。Mac を再起動してから、同じインストールコマンドをもう一度実行してください。' \
                  'fuzukue could not start. Restart your Mac and run the same install command again.'
+        fi
     fi
-    mv -f "$transaction/update.plist" "$update_unit" || local_error
-    if ! "$stage_only" && ! loaded "$update_label"; then
+    "$v2" || mv -f "$transaction/update.plist" "$update_unit" || local_error
+    if ! "$v2" && ! "$stage_only" && ! loaded "$update_label"; then
         launchctl bootstrap "$domain" "$update_unit" >/dev/null 2>&1 || local_error
         update_started=true
     fi
     mv -f "$transaction/release" "$base/release" || local_error
-    if [ "$mode" = install ] && [ ! -f "$transaction/old-release" ]; then
+    if ! "$v2" && [ "$mode" = install ] && [ ! -f "$transaction/old-release" ]; then
         "$app/Contents/MacOS/fuzukue" --configure-external >/dev/null 2>&1 ||
             fail 'アプリの接続設定を保存できませんでした。fuzukue を閉じてから、もう一度実行してください。' \
                  'The app’s connection settings could not be saved. Quit fuzukue and try again.'
     fi
     rollback=false
 
+    if "$v2"; then
+        say "fuzukue v2 を導入しました。接続先は 127.0.0.1:$port です。" \
+            "Installed fuzukue v2. Connect to 127.0.0.1:$port."
+        if [ -z "$fixture" ]; then
+            open "$app" --args "127.0.0.1:$port" || fail "Finder から $app を開いてください。" "Open $app from Finder."
+        fi
+        exit 0
+    fi
     if [ "$mode" = install ]; then
         bundle=$app
         say 'インストールできました。ホームの「アプリケーション」にある fuzukue を開けます。' \
