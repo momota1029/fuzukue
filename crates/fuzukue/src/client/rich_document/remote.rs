@@ -326,6 +326,7 @@ impl Viewer {
     fn replace_source(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
         self.update_document(source);
         if self.reading_only() {
+            self.reader_focus.get_or_insert_with(|| cx.focus_handle());
             self.close_source_editor();
         } else if let Some(input) = self
             .workspace
@@ -412,6 +413,9 @@ impl Viewer {
                     .id("original-text")
                     .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.body)
+                    .focusable()
+                    .on_key_down(cx.listener(Self::scroll_body_line))
                     .p_4()
                     .child(raw(&text, cx))
                     .into_any_element(),

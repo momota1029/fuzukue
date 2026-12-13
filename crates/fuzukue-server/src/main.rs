@@ -245,6 +245,18 @@ fn handle(s: &mut State, q: Q) -> R {
             Some(_) => error("busy", "Change permissions between desk turns"),
             None => error("not_found", "thread not found"),
         },
+        // The keyboard-scroll fixture adds a local suffix and asks for the
+        // preceding events. The small fixture history fits in one response.
+        Q::GetThreadPage { thread_id, before: Some(before), pending_request: None } => {
+            let Some(mut thread) = s.threads.iter().find(|t| t.id == thread_id).cloned() else {
+                return error("not_found", "thread not found");
+            };
+            thread.events.retain(|event| event.cursor < before);
+            R::ThreadPage { page: fuzukue_server_protocol::ThreadPage {
+                thread, older: None, worker_context: Vec::new(),
+                unopened_documents: Vec::new(), confirmed_post: None,
+            } }
+        }
         Q::GetThread { thread_id } | Q::GetThreadWithDocumentEvents { thread_id } => match s.threads.iter().find(|t| t.id == thread_id) {
             Some(t) => R::Thread { thread: t.clone() },
             None => error("not_found", "thread not found"),

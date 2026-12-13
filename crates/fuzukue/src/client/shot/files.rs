@@ -58,7 +58,11 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
 
+        // Starting at the first file, Up selects the folder. Down must
+        // return to the file before Enter opens its text preview.
         self.click(cx, "files-main-row-field-notes2.txt")?;
+        self.key(cx, "up")?;
+        self.key(cx, "down")?;
         self.key(cx, "enter")?;
         self.wait_visible(cx, "files-main-preview-text").await?;
         self.click(cx, "files-main-refresh")?;

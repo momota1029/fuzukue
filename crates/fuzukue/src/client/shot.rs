@@ -1,3 +1,4 @@
+mod arrows;
 mod chat_diagrams;
 mod document_rename;
 mod editor;
@@ -729,6 +730,7 @@ impl Runner {
             Ok::<_, anyhow::Error>(())
         })??;
         self.capture(cx, "dogfood-unified-title-bar.png")?;
+        self.verify_arrows(cx).await?;
 
         self.update(cx, |view, window, cx| {
             let input = &view.drafts[&review].input;
