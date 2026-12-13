@@ -89,6 +89,11 @@ def stop_during_seed(*_):
 def serve(trace):
     # Do not probe the developer's GitHub account or read live usage logs.
     env = {"HOME": str(home), "PATH": str(home / "empty-bin")}
+    if trace and os.getenv("FUZUKUE_SHOT_MODEL_PROFILE") == "1":
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "crates/fuzukue-server/tests"))
+        from model_latency import install_fixtures
+        install_fixtures(home, env)
     if trace and os.getenv("FUZUKUE_TRACE_MS") == "1":
         env["FUZUKUE_TRACE_MS"] = "1"
     with subprocess.Popen(

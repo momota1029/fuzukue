@@ -265,6 +265,49 @@ impl Runner {
             eprintln!("memo_total elapsed_ms={}", start.elapsed().as_millis());
             crate::attachments::profile_transfer(address, &thread).await?;
         }
+        if std::env::var("FUZUKUE_SHOT_MODEL_PROFILE").as_deref() == Ok("1") {
+            self.profile_models(cx).await?;
+        }
+        Ok(())
+    }
+
+    async fn profile_models(&self, cx: &mut AsyncApp) -> Result<()> {
+        for run in ["cold", "warm"] {
+            let start = Instant::now();
+            self.click(cx, "chat-settings")?;
+            self.wait_visible(cx, "chat-model-front-model").await?;
+            let current = start.elapsed();
+            let mut first = None;
+            loop {
+                let (count, discovering) = self.update(cx, |view, _, cx| {
+                    let panel = view.chat_role_models.as_ref().unwrap().read(cx);
+                    (panel.settings.as_ref().unwrap().catalog.len(), panel.discovering)
+                })?;
+                if count > 0 && first.is_none() {
+                    first = Some(start.elapsed());
+                    if run == "cold" {
+                        ensure!(count == 2 && discovering, "First provider blocked on the other CLI");
+                        self.capture(cx, "model-settings-partial.png")?;
+                    }
+                }
+                if !discovering {
+                    ensure!(count == 4, "Incomplete model list");
+                    break;
+                }
+                ensure!(start.elapsed().as_secs() < 12, "Model discovery timed out");
+                smol::Timer::after(Duration::from_millis(5)).await;
+            }
+            eprintln!("model_settings run={run} current_ms={} first_ms={} all_ms={}",
+                current.as_millis(), first.unwrap().as_millis(), start.elapsed().as_millis());
+            self.click(cx, "chat-model-front-model")?;
+            self.wait_visible(cx, "chat-model-front-model-option-4").await?;
+            if run == "cold" {
+                self.capture(cx, "model-settings-ready.png")?;
+            }
+            self.key(cx, "escape")?;
+            self.key(cx, "escape")?;
+            self.wait(cx, "model settings closed", |view| view.chat_role_models.is_none()).await?;
+        }
         Ok(())
     }
 

@@ -17,6 +17,12 @@ Keep per-conversation overrides in the server; map the existing per-conversation
 - ターンやジョブの開始時に設定を解決する。実行中に選択が変わっても、開始済みの処理には影響しない。Codex のモデルまたは推論強度が変わった場合は、履歴を引き継いで新しいセッションを開始する。Claude には次のターンから新しいモデルと推論強度を渡す。
 - 選択肢は Codex と Claude の CLI から取得する。モデルを変更したときは、変更先でも利用できる推論強度を引き継ぐ。利用できない場合は CLI の既定値に戻す。
 
+## モデル一覧の段階的な取得
+
+`role_model_stream` を合意した接続では `stream_role_model_settings` に対して保存済みの全体設定と会話の上書きを先に返す。両 CLI のキャッシュが有効なら `catalog` も含めて完了する。`catalog` が null なら `role_model_catalog` が取得完了順に各 CLI から 1 回ずつ続く。取得失敗や未ログインの場合は対応する一覧を空にする。後続の一覧は表示中の設定値や、その間に保存した変更を上書きしない。旧版は `get_role_model_settings` の単一応答を使う。
+
+単体の所要時間と再取得回数は `python3 crates/fuzukue-server/tests/model_latency.py target/debug/fuzukue-server` で測定する。`--installed` を付けるとインストール済み CLI に一覧を問い合わせる。どちらも会話ターンを開始しない。
+
 ## 推測
 
 - 既存の会話単位のモデル選択は「応対役」の上書きとして引き継ぐ。他の役割は既定値を継承する。

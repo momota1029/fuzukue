@@ -23,6 +23,8 @@ def samples(lines):
             name = fields.get("reply", "")
         elif kind == "history_profile":
             name = fields.get("mode", "")
+        elif kind == "model_settings":
+            name = fields.get("run", "")
         elif kind in ("wire_connect", "wire_frame", "tab_switch", "tab_draft",
                       "tab_reopen", "attachment_transfer", "memo_read", "memo_total",
                       "pdf_bridge", "result_link", "dispatch", "work_snapshot", "rate_cache"):
