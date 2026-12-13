@@ -17,6 +17,7 @@ import tempfile
 import tomllib
 
 DB = "conversations.sqlite3"
+DOGFOOD_V23 = "2bc2275e8fbc70761af070d4d9275f72d6f9ddd0"
 PROFILES = {"self-update": "client-state", "native": "update-install/client-profile"}
 PREFS = ("appearance.json", "right-pane-width.json", "fonts.json")
 SOURCE = """threads archived events attachments memory shared global archived_memory drafts
@@ -68,16 +69,16 @@ def copy(src, dst):
 WINDOWS = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-if (Get-Process | Where-Object { $_.ProcessName -match '^(fuzukue|toryo)(-|$)' }) { throw 'writer' }
+if (Get-Process | Where-Object { $_.ProcessName -match '^(fuzukue|toryo)(-|$)' }) { exit 20 }
 $hosts = Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'"
 foreach ($p in $hosts) {
     if ($p.ProcessId -ne $PID -and $p.CommandLine -match '(dogfood|self-update)-windows\.ps1') {
-        throw 'supervisor'
+        exit 21
     }
 }
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 function Check-Path($path) {
-    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { exit 22 }
 }
 for ($dir = [IO.DirectoryInfo]::new($local); $dir; $dir = $dir.Parent) { Check-Path $dir.FullName }
 $root = Join-Path $local 'fuzukue'
@@ -88,7 +89,7 @@ foreach ($name in 'server','update-install','client-state','update-install/clien
     if (Test-Path -LiteralPath $dir) {
         Check-Path $dir
         foreach ($item in (Get-ChildItem -Force -LiteralPath $dir)) {
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 22 }
         }
     }
 }
@@ -97,9 +98,14 @@ $local
 
 
 def quiet_windows():
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS],
-                            capture_output=True, timeout=60)
-    require(result.returncode == 0, "Windows writer, reparse point or inspection failure")
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WINDOWS],
+                                capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Stop("Windows inspection failure") from None
+    if result.returncode:
+        reasons = {20: "Windows writer", 21: "Windows supervisor", 22: "Windows reparse point"}
+        raise Stop(reasons.get(result.returncode, "Windows inspection failure"))
     local = result.stdout.decode().strip()
     require(re.fullmatch(r"[A-Za-z]:\\[^\r\n]+", local), "Windows profile unavailable")
     return Path(subprocess.check_output(["wslpath", "-u", local], text=True).strip())
@@ -128,6 +134,23 @@ def preflight(dev, desktop, profile_created=False):
                 directory(root / name)
                 continue
             require(not present(root / name), "existing Dev data")
+
+
+def server_revision(root):
+    # A reopened v23 and a v24 missing github_intake can both have marker 14.
+    # Only the installed server revision can select v23 in that case.
+    directory(root)
+    install = root / "update-install"
+    if not present(install):
+        return None
+    directory(install)
+    path = install / "state.json"
+    if not present(path):
+        return None
+    regular(path)
+    state = json.loads(path.read_text(encoding="utf-8-sig"))
+    require(state.get("transaction") is None, "Windows update in progress")
+    return state["current"]["server"]["revision"]
 
 
 def inputs(root, profile, workspace):
@@ -206,7 +229,7 @@ def verify_snapshot(source, backup, frozen):
         require(digest(original) == digest(backup / path), "original changed")
 
 
-def inventory(output, staged):
+def inventory(output, staged, source_v23=False):
     fields = {}
     flags = {"wal", "staged", *PREFS}
     numbers = {"schema", "marker", "database_bytes", "wal_bytes", "excluded_events",
@@ -224,7 +247,8 @@ def inventory(output, staged):
             fields[key] = int(value)
     require(fields.keys() == flags | numbers and fields.pop("staged") == staged
             and fields["pending_work"] == 0, "incomplete inventory or pending work")
-    require((fields["schema"], fields["marker"]) in {(23, 23), (24, 14), (24, 24)}
+    allowed = {(23, 23), (23, 14)} if source_v23 else {(23, 23), (24, 14), (24, 24)}
+    require((fields["schema"], fields["marker"]) in allowed
             and (fields["schema"] != 23 or fields["source_subscriptions"] == 0),
             "unsupported source schema or subscriptions")
     require(fields["source_threads"] == fields["selected_threads"] > 0
@@ -235,7 +259,7 @@ def inventory(output, staged):
     return fields
 
 
-def importer_inventory(result, mode, publish):
+def importer_inventory(result, mode, publish, source_v23=False):
     # Match the complete CLI diagnostic. Never echo arbitrary stdout or stderr.
     if result.returncode:
         for phase in (
@@ -251,7 +275,7 @@ def importer_inventory(result, mode, publish):
                 raise Stop(f"{mode} failed ({phase})")
         raise Stop(mode + " failed")
     try:
-        return inventory(result.stdout.decode("ascii"), publish)
+        return inventory(result.stdout.decode("ascii"), publish, source_v23)
     except (ValueError, Stop):
         raise Stop(mode + " invalid inventory") from None
 
@@ -292,10 +316,15 @@ def handoff(tool, home, local, launcher, workspace, quiet):
         quiet()
         preflight(dev, desktop, profile_created)
 
+    guard()
+    revision = server_revision(root) if launcher == "self-update" else None
+    source_v23 = revision == DOGFOOD_V23
+
     def source():
+        if launcher == "self-update":
+            require(server_revision(root) == revision, "Windows server version changed")
         return inputs(root, profile, workspace)
 
-    guard()
     for candidate in PROFILES.values():
         path = root / candidate
         if present(path):
@@ -322,10 +351,11 @@ def handoff(tool, home, local, launcher, workspace, quiet):
         guard()
         mode = "--import" if publish else "--dry-run"
         try:
-            result = subprocess.run([tool, mode, backup, stage, "wsl"], capture_output=True)
+            options = ["--source-v23"] if source_v23 else []
+            result = subprocess.run([tool, mode, *options, backup, stage, "wsl"], capture_output=True)
         except OSError:
             raise Stop(mode + " could not start importer") from None
-        fields = importer_inventory(result, mode, publish)
+        fields = importer_inventory(result, mode, publish, source_v23)
         require(manifest(backup) == frozen and present(stage) == publish, "backup or stage mismatch")
         wal = backup / "server" / (DB + "-wal")
         require(fields["selected_unmapped"] == windows

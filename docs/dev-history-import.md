@@ -22,6 +22,10 @@ python3 -I scripts/dev-history-handoff.py "${CARGO_TARGET_DIR:-target}/debug/dev
 
 **中断・復旧**　失敗時は Dev を起動せず、作業ディレクトリを非公開で保管します。`verified.json` は配置前の内容と SHA-256 の記録で、完了印ではありません。Windows の `profile` 新設・照合、WSL の `server` 移動の順です。出力と記録で今回作成したと判別できるものだけを同じ親の未使用名に退避します。途中のコピー、競合先など帰属が不明なら触れずに中止します。原本を復元コピーする必要はありません。旧入口に戻るか、原因を除き最初から新しい作業ディレクトリでやり直します。初回起動後の確認・撤回は下記の手順 3、4 を参照してください。
 
+**Windows の検査で停止した場合**　`Windows writer` は fuzukue または Toryo、`Windows supervisor` は起動・更新を監督する PowerShell が動いています。旧版の「常駐する」をオフにし、クライアントを閉じて作業の完了と正常終了を待ちます。`Windows reparse point` はリンクやジャンクションなど、`Windows inspection failure` は PowerShell の実行やファイル属性などの検査に失敗したことを示します。リンクの削除や検査の省略はせず、保存先や WSL 相互運用を確認します。
+
+**すでに Dev を起動した場合**　`existing Dev data` や `expected first -NoLaunch installation from this checkout` で停止します。新規にやり直す場合は Dev を完全に終了し、WSL の `~/.fuzukue-dev` と Windows の `%LOCALAPPDATA%\fuzukue-dev` をそれぞれ同じ親の未使用名に丸ごと退避してから手順 2 に戻ります。旧版の `fuzukue` や `versions.json` の中身は変更しません。退避した Dev の履歴は新しい Dev に統合されません。
+
 ## 対象と前提
 
 - 入力は Windows の自己更新版の状態ルート（通常は `%LOCALAPPDATA%\fuzukue`）。`scripts/dogfood-windows.ps1` の `server/conversations.sqlite3` とその WAL、`server/attachments`、`scripts/start-self-update-windows.ps1` の `client-state` が対象です。WSL の従来版の Toryo 状態や、別プロファイルの `client` は読みません。
@@ -31,10 +35,12 @@ python3 -I scripts/dev-history-handoff.py "${CARGO_TARGET_DIR:-target}/debug/dev
 
 | 出力の `schema`（入力形式） | `marker`（入力の `user_version`） | GitHub 関連の検査 |
 | --- | --- | --- |
-| 23 | 23 | `github_issue_links`、`github_inbox`、`github_posted_comments` の 3 テーブルを要求し、`github_intake` がないことを確認します。`source_subscriptions=0` とします。 |
+| 23 | 23 または旧版と確認した 14 | `github_issue_links`、`github_inbox`、`github_posted_comments` の 3 テーブルを要求し、`github_intake` がないことを確認します。`source_subscriptions=0` とします。 |
 | 24 | 24 または 14 | 4 テーブルすべてを要求し、`github_intake` の行数を `source_subscriptions` に表示します。 |
 
-`document_renames::migrate` が再オープン時にマーカーを 14 に戻すため、24 の構成が揃っている場合だけ 14 も受け付けます。旧来の 14、部分的な更新、マーカーと構成の不一致は停止します。マーカーの書き換えやテーブルの追加・削除で検査を通そうとしないでください。
+`document_renames::migrate` は 23 と 24 のどちらでも再オープン時にマーカーを 14 に戻すことがあります。`self-update` の手順では `update-install/state.json` の `current.server.revision` が旧版 `2bc2275e` の完全なコミット ID と一致し、更新中でない場合に `--source-v23` を付けて 23 の構成を要求します。このファイルはバックアップや配置先にコピーしません。
+
+単体ツールでは、入力がこの旧版に由来することを別途確認できた場合に限り、`--dry-run` と `--import` の直後にそれぞれ `--source-v23` を指定できます。指定がなければ 14 には 24 の完全な構成を要求します。`github_intake` の欠落だけでは旧版と判別できません。旧来の 14、部分的な更新、指定した形式と構成の不一致は停止します。マーカーの書き換えやテーブルの追加・削除で検査を通そうとしないでください。
 
 **停止箇所の読み方**　スクリプトは `--dry-run` または `--import` と、認識した固定のエラー名を表示します。`offline snapshot` は凍結コピーや WAL、`source identity or integrity` はアプリ ID・整合性・外部キー、`source schema` はマーカーの検査や構成の読み取り、`source tables` はテーブルの不足・余分なテーブル、`source columns` は列構成の不一致、`inventory` は件数の読み取りで停止したことを示します。`display preferences` は選択した表示設定、`events or referenced attachment` はイベントの読み取りや参照添付を点検します。未知の診断や生の標準エラーは表示しません。破損した DB・WAL の復旧機能はありません。
 

@@ -56,22 +56,26 @@ fn columns(db: &Connection) -> Result<Vec<(String, String)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn source_schema(src: &Connection, mut expected: Vec<(String, String)>) -> Result<(u32, u32)> {
+fn source_schema(
+    src: &Connection,
+    mut expected: Vec<(String, String)>,
+    source_v23: bool,
+) -> Result<(u32, u32)> {
     let marker: u32 = src
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .context("source schema")?;
-    // document_renames::migrate can reset a reopened v24 marker to 14.
-    ensure!(
-        SCHEMA_VERSION == 24 && matches!(marker, 14 | 23 | 24),
-        "source schema"
-    );
-    let schema = if marker == 23 {
+    // Both versions can reopen with marker 14. Never infer v23 just because
+    // github_intake is missing from what could be a damaged v24 database.
+    ensure!(SCHEMA_VERSION == 24, "source schema");
+    let schema = match (marker, source_v23) {
+        (23, _) | (14, true) => 23,
+        (24 | 14, false) => 24,
+        _ => anyhow::bail!("source schema"),
+    };
+    if schema == 23 {
         // v23 already had issue links, inbox and posted comments.
         expected.retain(|(name, _)| name != "github_intake");
-        23
-    } else {
-        24
-    };
+    }
     let actual = columns(src).context("source schema")?;
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {
@@ -446,7 +450,6 @@ fn inventory(src: &Connection, schema: u32) -> Result<()> {
         ),
         ("prompts", "worker_prompts WHERE NOT closed"),
         ("external_pending", "external_events WHERE delivered=0"),
-
         ("schedules", "schedules"),
         ("sessions", "desk_conversations"),
     ] {
@@ -520,6 +523,7 @@ pub fn import_history(
     stage: &Path,
     publish: bool,
     workspace: Option<&str>,
+    source_v23: bool,
 ) -> Result<()> {
     let parent = stage.parent().context("stage parent")?;
     directory(root).context("source directory")?;
@@ -543,7 +547,7 @@ pub fn import_history(
     let path = to.join(DATABASE);
     let store = Store::open(&path).context("fresh schema")?;
     let expected = store.read(columns).context("fresh schema")?;
-    let (schema, marker) = source_schema(&src, expected)?;
+    let (schema, marker) = source_schema(&src, expected, source_v23)?;
     let database_bytes = regular(&from.join(DATABASE)).context("offline snapshot")?;
     let wal_bytes = if wal {
         regular(&from.join(WAL)).context("offline snapshot")?

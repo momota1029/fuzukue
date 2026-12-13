@@ -134,13 +134,44 @@ name="windows"
                       interrupted_closed=0, verified_attachment_bytes=0, pending_work=0)
         for schema, marker, subscriptions in ((23, 23, 0), (24, 14, 2), (24, 24, 1),
                                                (23, 23, 1), (23, 24, 0), (24, 23, 0),
-                                               (23, 14, 0), (22, 22, 0), (25, 25, 0)):
+                                               (23, 14, 0), (23, 14, 1), (22, 22, 0), (25, 25, 0)):
             fields.update(schema=schema, marker=marker, source_subscriptions=subscriptions)
             output = " ".join(f"{k}={v}" for k, v in fields.items())
             if (schema, marker, subscriptions) in {(23, 23, 0), (24, 14, 2), (24, 24, 1)}:
                 self.assertEqual(h.inventory(output, False)["schema"], schema)
             else:
                 self.assertRaises(h.Stop, h.inventory, output, False)
+            if (schema, marker, subscriptions) in {(23, 23, 0), (23, 14, 0)}:
+                self.assertEqual(h.inventory(output, False, True)["schema"], schema)
+            else:
+                self.assertRaises(h.Stop, h.inventory, output, False, True)
+
+    def test_dogfood_revision(self):
+        state = self.root / "update-install/state.json"
+        self.assertIsNone(h.server_revision(self.root))
+        current = {"server": {"revision": h.DOGFOOD_V23}}
+        state.write_text(json.dumps({"current": current, "transaction": {}}))
+        self.assertRaises(h.Stop, h.server_revision, self.root)
+        state.write_text(json.dumps({"current": current}))
+        self.assertEqual(h.server_revision(self.root), h.DOGFOOD_V23)
+        state.write_text(json.dumps({"current": {"server": {"revision": h.DOGFOOD_V23[:8]}},
+                                     "previous": current}))
+        self.assertNotEqual(h.server_revision(self.root), h.DOGFOOD_V23)
+        state.unlink()
+        state.symlink_to(self.local / "launcher")
+        self.assertRaises(h.Stop, h.server_revision, self.root)
+
+    def test_revision_change_before_placement(self):
+        def change(word):
+            if word == "PLACE":
+                state = {"current": {"server": {"revision": h.DOGFOOD_V23}}}
+                (self.root / "update-install/state.json").write_text(json.dumps(state))
+
+        with patch.object(h, "confirm", change):
+            with self.assertRaisesRegex(h.Stop, "Windows server version changed"):
+                self.exercise("self-update")
+        self.assertFalse(self.profile.exists())
+        self.assertFalse((self.dev / "server").exists())
 
     def test_route(self):
         self.assertRaises(h.Stop, self.exercise, workspace="wrong")
@@ -158,8 +189,17 @@ name="windows"
         self.assertRaises(h.Stop, h.quiet_linux, proc.parent)
         (proc / "cmdline").write_bytes(b"bash\0")
         h.quiet_linux(proc.parent)
-        with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
-            self.assertRaises(h.Stop, h.quiet_windows)
+        for code, reason in ((20, "writer"), (21, "supervisor"), (22, "reparse point"),
+                             (1, "inspection failure")):
+            result = subprocess.CompletedProcess([], code, b"private", b"private")
+            with patch.object(h.subprocess, "run", return_value=result):
+                with self.assertRaises(h.Stop) as error:
+                    h.quiet_windows()
+                self.assertEqual(str(error.exception), "Windows " + reason)
+        for failure in (OSError("private"), subprocess.TimeoutExpired("private", 60)):
+            with patch.object(h.subprocess, "run", side_effect=failure):
+                with self.assertRaisesRegex(h.Stop, "^Windows inspection failure$"):
+                    h.quiet_windows()
 
     def test_refusals(self):
         for path in self.dev / "server", self.dev / "toryo", self.profile:

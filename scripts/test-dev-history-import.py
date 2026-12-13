@@ -174,6 +174,10 @@ def exercise_handoff(base, root, schema):
     shutil.copytree(root, original)
     if schema == 23:
         # Match the two-file client-state profile, including f32 JSON output.
+        (original / "update-install").mkdir()
+        (original / "update-install/state.json").write_text(json.dumps({
+            "current": {"server": {"revision": handoff["DOGFOOD_V23"]}},
+        }))
         (original / "client-state/fonts.json").unlink()
         (original / "client-state/right-pane-width.json").write_text("340.0")
     server = original / "server"
@@ -189,6 +193,8 @@ name="windows"
     with contextlib.closing(sqlite3.connect(fixture)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA wal_autocheckpoint=0")
+        if schema == 23:
+            db.execute("PRAGMA user_version=14")
         db.execute("UPDATE memory_items SET scope='workspace:wsl' WHERE scope='workspace:project'")
         db.execute("UPDATE memory_items SET scope='workspace:windows' WHERE scope='workspace:other'")
         db.commit()
@@ -202,6 +208,8 @@ name="windows"
     run, = home.glob("history-141-*")
     receipt = json.loads((run / "verified.json").read_text())
     assert receipt["inventory"]["wal"] and receipt["inventory"]["schema"] == schema
+    assert receipt["inventory"]["marker"] == 14
+    assert not (run / "backup/update-install").exists()
     assert receipt["inventory"]["source_subscriptions"] == int(schema == 24)
     assert receipt["backup"] == handoff["manifest"](run / "backup")
     assert hashes(run / "backup/server")[Path(DB + "-wal")] == before[Path("server", DB + "-wal")]
@@ -252,8 +260,9 @@ def exercise(base, schema):
     data = stage / "data"
     dest = data / "server"
 
-    def run(mode="--import", ok=True, target=stage, mapping="project", phase=None):
-        args = [BIN / "dev-history-import", mode, root, target]
+    def run(mode="--import", ok=True, target=stage, mapping="project", phase=None, source_v23=False):
+        options = ["--source-v23"] if source_v23 else []
+        args = [BIN / "dev-history-import", mode, *options, root, target]
         if mapping:
             args.append(mapping)
         result = sp.run(args,
@@ -289,7 +298,15 @@ def exercise(base, schema):
                         WHERE thread_id='z' AND cursor=1""")
     assert f"schema={schema} marker={schema}" in run("--dry-run")
     if schema == 24:
+        run("--dry-run", source_v23=True, ok=False, phase="source schema")
         source.execute("PRAGMA user_version=14")
+        run("--dry-run", source_v23=True, ok=False, phase="source tables")
+    else:
+        assert "schema=23 marker=23" in run("--dry-run", source_v23=True)
+        source.execute("PRAGMA user_version=14")
+        run("--dry-run", ok=False, phase="source tables")
+        assert "schema=23 marker=14" in run("--dry-run", source_v23=True)
+        source.execute("PRAGMA user_version=23")
     (client / "appearance.json").write_text(json.dumps({"endpoint": PRIVATE}))
     run(ok=False, phase="display preferences")
     (client / "appearance.json").write_text('"dark"')
@@ -443,6 +460,10 @@ def exercise(base, schema):
         run("--dry-run", ok=False, phase=phase)
         run(ok=False, phase=phase)
         assert hashes(root) == damaged and not stage.exists()
+        if schema == 23 and mutation.startswith(("DROP TABLE", "ALTER TABLE", "CREATE TABLE")):
+            with contextlib.closing(sqlite3.connect(home / DB)) as reopened:
+                reopened.execute("PRAGMA user_version=14")
+            run("--dry-run", source_v23=True, ok=False, phase=phase)
         shutil.copyfile(base / "clean", home / DB)
     wal = home / (DB + "-wal")
     wal.write_bytes(b"truncated")

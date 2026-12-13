@@ -30,7 +30,7 @@ fn staged_fonts_load_with_client_preferences() -> anyhow::Result<()> {
     preferences::save(&Preferences::path(&root.join("client-state")), &expected)?;
 
     let stage = parent.join("stage");
-    import_history(&root, &stage, true, None)?;
+    import_history(&root, &stage, true, None, false)?;
     assert_eq!(
         Preferences::load(&stage.join("data/profile")),
         Some(expected)
