@@ -203,6 +203,7 @@ if [[ -n ${TMPDIR:-} ]]; then
 fi
 server=
 server_group=
+pinned_client=
 cleanup() {
     local result=$?
     if [[ -n $server ]]; then
@@ -219,16 +220,19 @@ cleanup() {
         if (( result != 0 )); then cat "$run/server.log" >&2; fi
     fi
     if (( result != 0 )) && [[ -s $run/xvfb.log ]]; then tail -n 20 "$run/xvfb.log" >&2; fi
+    if [[ -n $pinned_client ]]; then rm -f -- "$pinned_client"; fi
     rm -rf -- "$run"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
-# The configured Toryo test discards /tmp at exit. Keep the synthetic editor
+# The configured Toryo test discards /tmp at exit. Keep the synthetic client
 # captures in the shared target so the worker can inspect the printed paths.
 if [[ $editor_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
     out=$(mktemp -d "$CARGO_TARGET_DIR/editor-shots.XXXXXXXX")
+elif [[ $stem == fuzukue-client && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target && -z $attachment_address ]]; then
+    out=$(mktemp -d "$CARGO_TARGET_DIR/client-shots.XXXXXXXX")
 fi
 if [[ $check_deps == false ]]; then mkdir -p "$out"; fi
 chmod 700 "$run/runtime"
@@ -378,6 +382,12 @@ else
             --features "$client_features" --bin "$client_bin" >&2
 fi
 client=$client_target/debug/$client_bin
+# Another Toryo job can replace the shared client while we build the fixture server.
+if [[ $stem == fuzukue-client && $client_target == /build/target && -z $attachment_address ]]; then
+    pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
+    ln -f -- "$client" "$pinned_client"
+    client=$pinned_client
+fi
 
 if [[ $mode == fixture ]]; then
     server_manifest=$root/Cargo.toml

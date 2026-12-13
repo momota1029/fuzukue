@@ -41,5 +41,8 @@ pub struct GitHubComment {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubInboxItem {
     pub issue: GitHubIssueLink,
+    /// Present for an opening post. The post shares the comment author/body fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_title: Option<String>,
     pub comment: GitHubComment,
 }

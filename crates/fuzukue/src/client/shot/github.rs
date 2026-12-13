@@ -20,6 +20,11 @@ impl Runner {
         self.click(cx, "github-issue-threads")?;
         self.wait_github_control(cx, "github-issue-example/fuzukue-72")
             .await?;
+        self.wait_github_control(cx, "github-intake-example/fuzukue")
+            .await?;
+        self.wait_github_control(cx, "github-intake-example/other")
+            .await?;
+        self.capture(cx, "fuzukue-client-github-intake.png")?;
         self.click(cx, "github-issue-example/fuzukue-72")?;
         self.wait_github_control(cx, "github-open-reply").await?;
         self.click(cx, "github-open-reply")?;
@@ -27,6 +32,15 @@ impl Runner {
         self.capture(cx, "fuzukue-client-github-issue-thread.png")?;
         self.key(cx, "escape")?;
         self.assert_visible(cx, "github-issue-detail", false)?;
+        self.wait_github_control(cx, "github-inbox-review-true-101")
+            .await?;
+        self.wait_github_control(cx, "github-inbox-link-101").await?;
+        self.capture(cx, "fuzukue-client-github-inbox.png")?;
+        self.click(cx, "github-inbox-review-true-101")?;
+        self.wait_github_control(cx, "github-inbox-forward").await?;
+        self.wait_github_control(cx, "github-inbox-browser").await?;
+        self.capture(cx, "fuzukue-client-github-review.png")?;
+        self.key(cx, "escape")?;
         Ok(())
     }
 

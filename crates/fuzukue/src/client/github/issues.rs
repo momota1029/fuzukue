@@ -33,6 +33,9 @@ struct IssueThreads {
     reference: Entity<InputState>,
     reply: Entity<TextareaState>,
     links: Vec<GitHubIssueLink>,
+    account_id: Option<u64>,
+    repositories: Vec<String>,
+    enabled: Vec<String>,
     detail: Option<Detail>,
     reply_open: bool,
     pending: bool,
@@ -70,6 +73,9 @@ impl Client {
                 reference,
                 reply,
                 links: Vec::new(),
+                account_id: self.github.account.as_ref().map(|a| a.id),
+                repositories: Vec::new(),
+                enabled: Vec::new(),
                 detail: None,
                 reply_open: false,
                 pending: false,
@@ -117,7 +123,13 @@ impl IssueThreads {
                         view.update(cx, |this, cx| {
                             this.pending = false;
                             match result {
-                                Ok(Response::GitHubIssues { links }) => {
+                                Ok(Response::GitHubIssues {
+                                    links,
+                                    repositories,
+                                    enabled,
+                                }) => {
+                                    this.repositories = repositories;
+                                    this.enabled = enabled;
                                     this.links = links;
                                     this.detail = None;
                                 }
@@ -331,6 +343,43 @@ impl IssueThreads {
         let label = locale.text("github-v2-reference");
         v_flex()
             .id("github-issue-links")
+            .children(self.repositories.iter().map(|repo| {
+                let enabled = self.enabled.contains(repo);
+                let repo = repo.clone();
+                let label = locale.text(if enabled {
+                    "github-v2-disable"
+                } else {
+                    "github-v2-enable"
+                });
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(div().text_sm().child(repo.clone()))
+                    .when(enabled, |row| {
+                        row.child(
+                            div()
+                                .font_semibold()
+                                .child(locale.text("github-v2-enabled")),
+                        )
+                    })
+                    .child(
+                        touch_button(format!("github-intake-{repo}"))
+                            .ghost()
+                            .label(label)
+                            .disabled(self.pending || (!enabled && self.account_id.is_none()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.send(
+                                    Request::SetGitHubIntake {
+                                        thread_id: this.thread.clone(),
+                                        repo: repo.clone(),
+                                        account_id: if enabled { None } else { this.account_id },
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+            }))
             .gap_3()
             .child(
                 v_flex().gap_1().child(label).child(

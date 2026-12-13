@@ -876,7 +876,7 @@ impl Server {
                 Ok(request @ (Request::GitHubStatus | Request::CreateGitHubReport { .. }
                     | Request::ListGitHubIssues { .. } | Request::LinkGitHubIssue { .. } | Request::UnlinkGitHubIssue { .. }
                     | Request::GetGitHubIssue { .. } | Request::ReplyToGitHubIssue { .. }
-                    | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. })) => {
+                    | Request::SetGitHubIntake { .. } | Request::ForwardGitHubIssue { .. } | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. })) => {
                     let response = crate::github::request(self, request).await.unwrap_or_else(|_| {
                         error("github_error", "The GitHub operation failed")
                     });
@@ -1273,7 +1273,7 @@ impl Server {
             }
             Request::ExternalEvent { thread_id, idempotency_key, text } => {
                 if idempotency_key.trim().is_empty() || idempotency_key.contains('\0') || text.trim().is_empty()
-                    || idempotency_key.starts_with(crate::github::COMMENT_EVENT_KEY) {
+                    || crate::github::reserved_key(&idempotency_key) {
                     return Ok(error("invalid_request", "An idempotency key and event text are required"));
                 }
                 match self.store.enqueue_external_event(&thread_id, &idempotency_key, &text)? {
@@ -1350,7 +1350,7 @@ impl Server {
             }
             Request::GitHubStatus | Request::CreateGitHubReport { .. } | Request::ListGitHubIssues { .. }
             | Request::LinkGitHubIssue { .. } | Request::UnlinkGitHubIssue { .. } | Request::GetGitHubIssue { .. }
-            | Request::ReplyToGitHubIssue { .. } | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. } => {
+            | Request::ReplyToGitHubIssue { .. } | Request::SetGitHubIntake { .. } | Request::ForwardGitHubIssue { .. } | Request::ListGitHubInbox { .. } | Request::ForwardGitHubComment { .. } => {
                 unreachable!("handled by the GitHub request handler")
             }
         };
