@@ -201,11 +201,14 @@ impl Client {
         let entire_prefix = entire_prefix || self.right_area_needs_history();
         self.history_page_task = Some(cx.spawn(async move |view, cx| {
             let result = async {
-                let mut stream = wire::Connection::connect(address).await?;
                 if entire_prefix {
+                    let mut stream = wire::Connection::connect(address).await?;
                     read_prefix(&mut stream, &id, before).await
                 } else {
-                    read_page(&mut stream, &id, Some(before), None).await
+                    let response = wire::command(address, &Request::GetThreadPage {
+                        thread_id: id.clone(), before: Some(before), pending_request: None,
+                    }).await?;
+                    validate_page(response, &id, Some(before))
                 }
             }
             .await;

@@ -1,4 +1,6 @@
-use std::{net::SocketAddr, time::Duration};
+mod pool;
+pub(crate) use pool::command;
+use std::{net::SocketAddr, time::{Duration, Instant}};
 
 use super::remote_enrollment;
 use anyhow::{bail, Context, Result};
@@ -21,6 +23,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> WireStream for T {}
 pub(crate) struct Connection {
     stream: BufReader<Box<dyn WireStream>>,
     peer: Option<HelloAck>,
+    enrolled: bool,
+    timing: Option<std::collections::VecDeque<(String, Instant, usize)>>,
 }
 
 impl Connection {
@@ -31,6 +35,7 @@ impl Connection {
     }
 
     pub(crate) async fn connect(address: SocketAddr) -> Result<Self> {
+        let start = Instant::now();
         let remote = remote_enrollment::configured();
         if let Some(remote) = remote {
             remote.wait(address).await?;
@@ -64,7 +69,12 @@ impl Connection {
         let mut connection = Self {
             stream: BufReader::new(stream),
             peer: None,
+            enrolled: remote.is_some(),
+            timing: fuzukue_server_protocol::trace_ms().then(Default::default),
         };
+        if connection.timing.is_some() {
+            eprintln!("wire_connect elapsed_ms={:.3}", start.elapsed().as_secs_f64() * 1000.);
+        }
         let offer = Hello::local(&[
             negotiation::DOCUMENT_EVENTS,
             negotiation::DURABLE_REPLAY,
@@ -109,6 +119,7 @@ impl Connection {
     }
 
     pub(crate) async fn send(&mut self, request: &Request) -> Result<()> {
+        let started = Instant::now();
         let legacy = self
             .peer
             .as_ref()
@@ -130,6 +141,14 @@ impl Connection {
             });
         let mut line = serde_json::to_vec(legacy.as_ref().unwrap_or(request))?;
         line.push(b'\n');
+        if let Some(queue) = &mut self.timing {
+            // Only the operation tag from our own serialized enum. Never
+            // include paths, credentials, document text or server messages.
+            let op = line.strip_prefix(b"{\"op\":\"")
+                .and_then(|tag| tag.split(|&b| b == b'"').next())
+                .and_then(|tag| std::str::from_utf8(tag).ok()).unwrap_or("unknown");
+            queue.push_back((op.to_owned(), started, line.len()));
+        }
         let stream = self.stream.get_mut();
         bounded(async {
             stream.write_all(&line).await?;
@@ -148,13 +167,19 @@ impl Connection {
             )
             .into());
         }
-        serde_json::from_str(&line).context("Reading a fuzukue-server response")
+        let received = Instant::now();
+        let response = serde_json::from_str(&line).context("Reading a fuzukue-server response")?;
+        if let Some(queue) = &mut self.timing {
+            if let Some((op, start, sent)) = queue.pop_front() {
+                eprintln!("wire_request op={op} sent_bytes={sent} received_bytes={} elapsed_ms={:.3} decode_ms={:.3}",
+                    line.len(), start.elapsed().as_secs_f64() * 1000., received.elapsed().as_secs_f64() * 1000.);
+            } else {
+                eprintln!("wire_frame received_bytes={} decode_ms={:.3}",
+                    line.len(), received.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        Ok(response)
     }
-}
-
-pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Response> {
-    let mut connection = Connection::open(address, request).await?;
-    connection.bounded_receive().await
 }
 
 pub(super) fn transient(error: &anyhow::Error) -> bool {

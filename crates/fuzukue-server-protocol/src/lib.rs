@@ -19,6 +19,13 @@ pub use github::*;
 
 /// Maximum raw bytes in one attachment transfer frame.
 pub const ATTACHMENT_CHUNK_SIZE: usize = 384 * 1024;
+
+/// Opt-in local diagnostics. Log durations, operation names and byte counts only.
+pub fn trace_ms() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("FUZUKUE_TRACE_MS").as_deref() == Ok("1"))
+}
+
 pub const MAX_ATTACHMENT_SIZE: u64 = 50 * 1024 * 1024;
 pub const CLAUDE_IMAGE_LIMIT: u64 = 5 * 1024 * 1024;
 pub const MAX_MESSAGE_ATTACHMENTS: usize = 8;
