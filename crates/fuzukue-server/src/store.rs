@@ -2032,3 +2032,6 @@ mod dogfood_model_tests {
         Ok(())
     }
 }
+
+#[cfg(all(target_os = "linux", feature = "dev-history-import"))]
+pub(crate) mod history_import;

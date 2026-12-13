@@ -12,3 +12,6 @@ pub mod enrollment_receiver;
 mod settings;
 mod store;
 mod running_work;
+
+#[cfg(all(target_os = "linux", feature = "dev-history-import"))]
+pub use store::history_import::import_history;

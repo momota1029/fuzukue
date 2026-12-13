@@ -29,3 +29,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 
 [build-dependencies]
 embed-resource = "3"
+
+[features]
+dev-history-import = []
+
+[[bin]]
+name = "dev-history-import"
+path = "src/history_cli.rs"
+required-features = ["dev-history-import"]

@@ -93,6 +93,8 @@ wsl.exe -d Ubuntu --exec /bin/sh -c 'exec ~/.fuzukue-dev/fuzukue-dev'
 
 ### メンテナーが既存版と並行して試す手順（#141）
 
+以下は空の状態で試す手順です。Windows dogfood の履歴を選択して引き継ぐ場合は、初回起動前に [選択移行の手順と制限（B / #145）](dev-history-import.md) を読み、初回インストールに `-NoLaunch` を指定します。通常のインストールでは履歴を移しません。
+
 1. 現在の起動方法と作業中のジョブを確認し、既存のショートカット、自動起動、更新設定を残します。Windows の `%LOCALAPPDATA%\fuzukue` と WSL の `~/.local/state/fuzukue` はそのままにします。移行スクリプトは実行しません。
 2. 未 push のコミットがある側を唯一のビルド元にします。例えば WSL の `~/fuzukue` が先行していれば PowerShell で `$checkout = '/home/alice/fuzukue'` を指定します。Windows 側が先行していれば、同じディストリビューションから見える `/mnt/c/Users/alice/fuzukue` などを指定します。WSL の Git からも状態がクリーンで、意図した SHA が見えることを確認してください。二つの checkout の HEAD を揃える必要はありません。
 3. 上のプレビューで本家の `origin/main` とローカルの SHA を照合し、開発版だけをインストールします。すでに #140 の開発版を使っている場合は、その終了後に同じ checkout で再実行し、起動用スクリプトも更新します。初回起動後は「HEAD をビルド」で先行コミットを試せます。取得・push・`upstream` の追加は不要です。WSL のサーバーと Toryo、Windows のクライアントには同じ SHA の追跡ファイルをローカルで展開・コピーし、ビルド ID を照合します。
