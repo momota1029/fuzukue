@@ -293,13 +293,14 @@ pub(super) struct RoleModels {
     client: WeakEntity<Client>,
     pub(super) settings: Option<ModelSettings>,
     pub(super) pending: bool,
+    pub(super) discovering: bool,
     error: Option<String>,
 }
 
 pub(super) struct ModelSettings {
     pub(super) defaults: BTreeMap<ModelRole, ConversationModelSelection>,
     pub(super) overrides: BTreeMap<ModelRole, ConversationModelSelection>,
-    catalog: Vec<ConversationModelOption>,
+    pub(super) catalog: Vec<ConversationModelOption>,
 }
 
 impl RoleModels {
@@ -312,13 +313,34 @@ impl RoleModels {
         let locale = client.locale;
         let owner = cx.weak_entity();
         cx.new(|cx: &mut Context<Self>| {
-            let request = Request::GetRoleModelSettings {
-                thread_id: thread.clone(),
-                discover: true,
-            };
+            let scope = thread.clone();
             cx.spawn(async move |view, cx| {
-                let result = role_command(address, &request).await;
-                let _ = view.update(cx, |this, cx| this.receive(result, cx));
+                let result = load_models(address, scope, |frame| {
+                    view.update(cx, |this, cx| {
+                        if let Response::RoleModelCatalog { models, .. } = frame {
+                            if let Some(settings) = this.settings.as_mut() {
+                                // A save may already have changed the selection.
+                                settings.catalog.extend(models);
+                                settings.catalog.sort_by_key(|m| m.backend == ConversationBackend::Claude);
+                                cx.notify();
+                            }
+                        } else {
+                            this.discovering = matches!(frame, Response::RoleModelSettings { catalog: None, .. });
+                            this.receive(Ok(frame), cx);
+                        }
+                    })?;
+                    Ok(())
+                }).await;
+                let _ = view.update(cx, |this, cx| {
+                    this.discovering = false;
+                    if result.is_err() {
+                        if this.settings.is_none() {
+                            this.pending = false;
+                        }
+                        this.error = Some(this.locale.text("fuzukue-client-models-unavailable").into());
+                    }
+                    cx.notify();
+                });
             })
             .detach();
             Self {
@@ -328,6 +350,7 @@ impl RoleModels {
                 client: owner,
                 settings: None,
                 pending: true,
+                discovering: false,
                 error: None,
             }
         })
@@ -515,13 +538,14 @@ impl RoleModels {
             .collect();
         let model_field = self.locale.text("fuzukue-client-model-field");
         let effort_field = self.locale.text("fuzukue-client-model-effort");
+        let label = model_label(
+            choice.backend,
+            model.map_or(choice.model.as_str(), |option| &option.label),
+        );
         let current = if editable {
-            model_label(
-                choice.backend,
-                model.map_or(choice.model.as_str(), |option| &option.label),
-            )
+            label
         } else {
-            inherit.to_string()
+            format!("{inherit} · {label}")
         };
 
         h_flex()
@@ -611,7 +635,7 @@ impl Render for RoleModels {
                     ModelRole::ALL.map(|role| self.role_row(role, settings, cx))
                 }),
             )
-            .when(self.settings.is_none() && self.pending, |panel| {
+            .when((self.settings.is_none() && self.pending) || self.discovering, |panel| {
                 panel.child(self.locale.text("fuzukue-client-models-loading"))
             })
             .children(
@@ -645,12 +669,67 @@ fn effort_label(locale: &Locale, effort: Option<&str>) -> String {
     locale.text(key).into()
 }
 
+async fn load_models(
+    address: SocketAddr,
+    thread_id: Option<String>,
+    mut receive: impl FnMut(Response) -> Result<()>,
+) -> Result<()> {
+    // Only retry a stale read before publishing the first frame.
+    let mut idle = super::wire::take_models(address);
+    let (mut connection, first) = loop {
+        let reused = idle.is_some();
+        let mut connection = match idle.take() {
+            Some(connection) => connection,
+            None => Connection::connect(address).await?,
+        };
+        let request = if connection.supports(negotiation::ROLE_MODEL_STREAM) == Some(true) {
+            Request::StreamRoleModelSettings { thread_id: thread_id.clone() }
+        } else {
+            Request::GetRoleModelSettings { thread_id: thread_id.clone(), discover: true }
+        };
+        match role_exchange(&mut connection, &request).await {
+            Ok(response) => break (connection, response),
+            Err(err) if reused && super::wire::transient(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let partial = matches!(first, Response::RoleModelSettings { catalog: None, .. })
+        && connection.supports(negotiation::ROLE_MODEL_STREAM) == Some(true);
+    receive(first)?;
+    if partial {
+        let mut previous = None;
+        for _ in 0..2 {
+            let page = model_reply(&mut connection).await?;
+            match &page {
+                Response::RoleModelCatalog { backend, models }
+                    if Some(*backend) != previous && models.iter().all(|m| m.backend == *backend) => {
+                        previous = Some(*backend);
+                    }
+                _ => bail!("Invalid model catalog response"),
+            }
+            receive(page)?;
+        }
+    }
+    super::wire::put_models(address, connection);
+    Ok(())
+}
+
 async fn role_command(address: SocketAddr, request: &Request) -> Result<Response> {
     let mut connection = Connection::connect(address).await?;
+    let reply = role_exchange(&mut connection, request).await?;
+    super::wire::put_models(address, connection);
+    Ok(reply)
+}
+
+async fn role_exchange(connection: &mut Connection, request: &Request) -> Result<Response> {
     if connection.supports(negotiation::ROLE_MODEL_SETTINGS) != Some(true) {
         bail!("The server does not support role model settings");
     }
     connection.send(request).await?;
+    model_reply(connection).await
+}
+
+async fn model_reply(connection: &mut Connection) -> Result<Response> {
     // Discovery may take up to eight seconds on the server.
     smol::future::race(connection.receive(), async {
         smol::Timer::after(Duration::from_secs(12)).await;

@@ -364,6 +364,9 @@ pub enum Request {
         toryo_slots_per_workspace: Option<u32>,
     },
     GetRoleModelSettings { thread_id: Option<String>, #[serde(default)] discover: bool },
+    /// First RoleModelSettings. A null catalog is followed by one
+    /// RoleModelCatalog per provider, in completion order, even on failure.
+    StreamRoleModelSettings { thread_id: Option<String> },
     SetRoleModel { thread_id: Option<String>, role: ModelRole, selection: Option<ConversationModelSelection> },
     /// Read the thread's model settings and optionally discover models through the CLIs.
     GetConversationModelSettings {
@@ -953,6 +956,10 @@ pub enum Response {
         defaults: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
         overrides: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
         catalog: Option<Vec<ConversationModelOption>>,
+    },
+    RoleModelCatalog {
+        backend: ConversationBackend,
+        models: Vec<ConversationModelOption>,
     },
     ConversationModelSettings {
         selection: Option<ConversationModelSelection>,

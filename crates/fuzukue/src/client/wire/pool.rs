@@ -1,4 +1,4 @@
-//! Reuse fully drained single-reply connections. A checked-out socket has
+//! Reuse fully drained connections. A checked-out socket has
 //! exactly one owner. Cancellation and all transport failures drop it.
 use std::{
     net::SocketAddr,
@@ -19,24 +19,53 @@ struct Idle {
     address: SocketAddr,
     enrolled: bool,
     since: Instant,
+    models: bool,
     socket: Connection,
 }
 
 fn take(address: SocketAddr) -> Option<Connection> {
+    take_for(address, false)
+}
+
+pub(crate) fn take_models(address: SocketAddr) -> Option<Connection> {
+    take_for(address, true)
+}
+
+fn take_for(address: SocketAddr, models: bool) -> Option<Connection> {
     let mut pool = IDLE.lock().unwrap();
     pool.retain(|entry| entry.since.elapsed() < MAX_IDLE);
     let enrolled = remote_enrollment::configured().is_some();
+    let matches = |entry: &Idle| entry.address == address && entry.enrolled == enrolled;
     let index = pool
         .iter()
-        .rposition(|entry| entry.address == address && entry.enrolled == enrolled)?;
+        .rposition(|entry| matches(entry) && entry.models == models)
+        .or_else(|| models.then(|| pool.iter().rposition(matches)).flatten())?;
     Some(pool.remove(index).socket)
 }
 
+pub(crate) fn put_models(address: SocketAddr, socket: Connection) {
+    put_for(address, socket, true);
+}
+
 fn put(address: SocketAddr, socket: Connection) {
+    put_for(address, socket, false);
+}
+
+fn put_for(address: SocketAddr, socket: Connection, models: bool) {
     if socket.peer.is_none() || !socket.stream.buffer().is_empty() {
         return;
     }
     let mut pool = IDLE.lock().unwrap();
+    // The click opening the settings also triggers RecordEditorTabUse.
+    // Leave at most one socket for the panel within the same idle budget.
+    if models {
+        for entry in pool
+            .iter_mut()
+            .filter(|e| e.address == address && e.enrolled == socket.enrolled)
+        {
+            entry.models = false;
+        }
+    }
     if pool.len() >= IDLE_BUDGET {
         pool.remove(0);
     }
@@ -44,6 +73,7 @@ fn put(address: SocketAddr, socket: Connection) {
         address,
         enrolled: socket.enrolled,
         since: Instant::now(),
+        models,
         socket,
     });
 }
@@ -155,7 +185,9 @@ mod tests {
                     ));
                     assert!(take("127.0.0.1:0".parse().unwrap()).is_none());
                 }
-                drop(take(address));
+                put_models(address, take(address).unwrap());
+                assert!(take(address).is_none());
+                drop(take_models(address).unwrap());
             };
             super::super::bounded(smol::future::zip(server, client))
                 .await

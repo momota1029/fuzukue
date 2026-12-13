@@ -554,6 +554,7 @@ impl Server {
         let mut thread_history_pages = false;
         let mut file_stream = false;
         let mut tab_work_events = false;
+        let mut role_model_stream = false;
         let mut chat_title_updates = false;
         let mut desk_reply_preview = false;
         loop {
@@ -626,6 +627,7 @@ impl Server {
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::CONVERSATION_MODEL_SETTINGS,
                         negotiation::ROLE_MODEL_SETTINGS,
+                        negotiation::ROLE_MODEL_STREAM,
                         negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS,
                         negotiation::REGENERATE_REPLY,
                         negotiation::CONVERSATION_ALERTS,
@@ -649,6 +651,7 @@ impl Server {
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
+                    role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
@@ -883,6 +886,9 @@ impl Server {
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
+                Ok(Request::StreamRoleModelSettings { thread_id }) if role_model_stream => {
+                    self.stream_role_models(thread_id.as_deref(), &mut output).await?;
+                }
                 Ok(request) => {
                     let request = match request {
                         Request::GetThreadWithDocumentEvents { thread_id }
@@ -957,6 +963,35 @@ impl Server {
             )?,
             |(thread_id, cursor)| Response::Accepted { thread_id, cursor },
         ))
+    }
+
+    async fn stream_role_models(
+        &self, thread: Option<&str>, output: &mut (impl AsyncWrite + Unpin),
+    ) -> Result<()> {
+        use fuzukue_server_protocol::ConversationBackend::{Claude, Codex};
+        let settings = self.role_model_settings(thread, self.desk.ready_catalog())?;
+        let cold = matches!(settings, Response::RoleModelSettings { catalog: None, .. });
+        send(output, settings).await?;
+        if cold {
+            let load = |backend| async move {
+                let models = self.desk.models(self, backend, true).await.unwrap_or_default();
+                Response::RoleModelCatalog { backend, models }
+            };
+            let codex = load(Codex);
+            let claude = load(Claude);
+            tokio::pin!(codex, claude);
+            tokio::select! {
+                page = &mut codex => {
+                    send(output, page).await?;
+                    send(output, claude.await).await?;
+                }
+                page = &mut claude => {
+                    send(output, page).await?;
+                    send(output, codex.await).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn role_model_settings(
@@ -1301,7 +1336,8 @@ impl Server {
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
             | Request::WatchConversationAlerts | Request::GetRateLimits
             | Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }
-            | Request::GetRoleModelSettings { .. } | Request::SetRoleModel { .. }
+            | Request::GetRoleModelSettings { .. } | Request::StreamRoleModelSettings { .. }
+            | Request::SetRoleModel { .. }
             | Request::GetConversationModelSettings { .. } | Request::SetConversationModelSettings { .. }
             | Request::WatchClientUpdates { .. } | Request::FetchClientUpdate { .. }
             | Request::ApplyManagedUpdate { .. } | Request::ManagedUpdateStatus

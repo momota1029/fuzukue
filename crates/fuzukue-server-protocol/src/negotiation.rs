@@ -17,6 +17,7 @@ pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
 pub const TORYO_WORKSPACE_SLOTS: &str = "toryo_workspace_slots";
 pub const CHAT_DEFAULTS: &str = "chat_defaults";
 pub const ROLE_MODEL_SETTINGS: &str = "role_model_settings";
+pub const ROLE_MODEL_STREAM: &str = "role_model_stream";
 pub const CONVERSATION_MODEL_SETTINGS: &str = "conversation_model_settings";
 pub const REGENERATE_REPLY: &str = "regenerate_reply";
 pub const CHAT_TITLE_UPDATES: &str = "chat_title_updates";

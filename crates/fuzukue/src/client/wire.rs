@@ -1,5 +1,6 @@
 mod pool;
 pub(crate) use pool::command;
+pub(crate) use pool::{put_models, take_models};
 use std::{net::SocketAddr, time::{Duration, Instant}};
 
 use super::remote_enrollment;
@@ -81,6 +82,7 @@ impl Connection {
             negotiation::CONVERSATION_MODEL_CHOICES,
             negotiation::CONVERSATION_MODEL_SETTINGS,
             negotiation::ROLE_MODEL_SETTINGS,
+            negotiation::ROLE_MODEL_STREAM,
             negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS,
             negotiation::REGENERATE_REPLY,
             negotiation::CONVERSATION_ALERTS,

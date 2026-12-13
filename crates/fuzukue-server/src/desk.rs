@@ -55,6 +55,14 @@ struct CachedModels {
 struct ModelCache(Mutex<Option<CachedModels>>);
 
 impl ModelCache {
+    // A provider may hold the lock for the entire CLI handshake. Never
+    // queue the display of already saved settings behind that work.
+    fn ready(&self) -> Option<ModelList> {
+        let cache = self.0.try_lock().ok()?;
+        let entry = cache.as_ref().filter(|entry| Instant::now() < entry.expires)?;
+        Some(entry.result.clone().unwrap_or_default())
+    }
+
     async fn get(&self, discover: impl Future<Output = Result<ModelList>>) -> Result<ModelList> {
         // Share an in-flight discovery with other requests for this provider only.
         let mut cache = self.0.lock().await;
@@ -121,6 +129,12 @@ fn preview(server: &Server, turn: &Turn, text: &str, replace: bool) -> Result<()
 impl Desk {
     pub(crate) fn runtime(adapter: Option<toryo_core::AgentAdapter>) -> &'static str {
         crate::model_roles::backend(adapter).as_str()
+    }
+
+    pub(crate) fn ready_catalog(&self) -> Option<ModelList> {
+        let mut models = self.codex_models.ready()?;
+        models.extend(self.claude_models.ready()?);
+        Some(models)
     }
 
     pub(crate) async fn catalog(&self, server: &Server, cached: bool) -> Vec<ConversationModelOption> {
@@ -452,7 +466,9 @@ mod model_cache_tests {
     #[tokio::test]
     async fn concurrent_requests_reuse_discovery_until_expiry() -> Result<()> {
         let cache = ModelCache::default();
+        assert!(cache.ready().is_none());
         let discover = async {
+            assert!(cache.ready().is_none(), "discovery must not block a settings preview");
             tokio::task::yield_now().await;
             Ok(vec![ConversationModelOption {
                 backend: ConversationBackend::Codex,
@@ -467,9 +483,12 @@ mod model_cache_tests {
         assert_eq!(concurrent?[0].model, "fixture-model");
         let warm = cache.get(async { panic!("provider was queried while cached") }).await?;
         assert_eq!(warm[0].efforts, ["low"]);
+        assert_eq!(cache.ready(), Some(warm));
 
         cache.0.lock().await.as_mut().unwrap().expires = Instant::now();
+        assert!(cache.ready().is_none());
         assert!(cache.get(async { Ok(Vec::new()) }).await?.is_empty());
+        assert_eq!(cache.ready(), Some(Vec::new()));
         Ok(())
     }
 }
