@@ -131,6 +131,16 @@ pub trait Runner: Send + Sync + 'static {
         self.run_shared(context, output)
     }
 
+    /// Run the owner's configured test on a private copy of the job's files.
+    fn run_configured_test(
+        &self,
+        context: RunContext<'_>,
+        output: &Path,
+        target: &Path,
+    ) -> RunOutcome {
+        self.run_cached(context, output, target)
+    }
+
     fn run_worker(&self, context: RunContext<'_>, _target: &Path) -> RunOutcome {
         self.run(context)
     }

@@ -160,8 +160,6 @@ impl Inner {
                 return RunOutcome::StartFailed;
             }
         }
-        #[cfg(not(windows))]
-        let _ = configured_test;
         #[cfg(target_os = "linux")]
         if !release {
             let cargo = worker.join("cargo");
@@ -172,7 +170,11 @@ impl Inner {
                 return RunOutcome::StartFailed;
             }
         }
-        self.runner.run_cached(context, output, &target)
+        if configured_test {
+            self.runner.run_configured_test(context, output, &target)
+        } else {
+            self.runner.run_cached(context, output, &target)
+        }
     }
 
     pub(crate) fn test_tree(

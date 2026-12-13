@@ -40,6 +40,10 @@ sudo apt install xvfb xauth x11-utils imagemagick python3 libvulkan1 mesa-vulkan
   fonts-ipaexfont-gothic fonts-ipaexfont-mincho fonts-dejavu-core fonts-dejavu-mono
 ```
 
+撮影前に、撮影と同じ環境で `bash scripts/shot.sh --check-deps` を実行できます。ビルドせずに、必要なコマンドと共有ライブラリ、ソケット、必須フォント 7 ファイルと Lavapipe の ICD の読み取り、専用 Xvfb への接続を確認します。Vulkan での描画は撮影時に確認します。
+
+Toryo の Linux 版で検証するときは、このコマンドをプロジェクトのテストに指定し、`run_tests` で実行します。設定したテストのサンドボックスでは、IPAex Gothic、IPAex Mincho、DejaVu の各ディレクトリ、XKB のデータと Lavapipe の ICD ファイルを読み取り専用でマウントします。WSL で読めるファイルがテスト内で見えない場合は、起動中の Toryo のバージョンを確認してください。`crates/toryo-core/src/linux.rs` の変更を反映するには、更新版の Toryo を起動してから再度確認します。
+
 ```sh
 scripts/shot.sh examples/lab tests/shots/chat.json
 scripts/shot.sh examples/lab tests/shots/chat-live.json

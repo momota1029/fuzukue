@@ -20,6 +20,19 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 const BUILD_RUNTIME: &[&str] = &["/etc/alternatives", "/usr/include", "/usr/libexec"];
 
+// Package data for scripts/shot.sh in owner-configured tests only. Keep the
+// mounts optional so machines without a graphical stack can run other tests.
+const TEST_RUNTIME: &[&str] = &[
+    "/usr/share/fonts/opentype/ipaexfont-gothic",
+    "/usr/share/fonts/opentype/ipaexfont-mincho",
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/X11/xkb",
+    "/usr/share/xkeyboard-config-2",
+    "/usr/share/vulkan/icd.d/lvp_icd.json",
+    "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+    "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+];
+
 const RUNTIME: &[&str] = &[
     "/usr/bin",
     "/usr/lib",
@@ -123,24 +136,39 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None, None)
+        self.execute(context, None, None, &[])
     }
 
     fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
-        self.execute(context, Some(cache), None)
+        self.execute(context, Some(cache), None, &[])
     }
 
     fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
-        self.execute(context, Some(output), Some(target))
-    }
-    fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
-        self.execute(context, None, Some(target))
+        self.execute(context, Some(output), Some(target), &[])
     }
 
+    fn run_configured_test(
+        &self,
+        context: RunContext<'_>,
+        output: &Path,
+        target: &Path,
+    ) -> RunOutcome {
+        self.execute(context, Some(output), Some(target), TEST_RUNTIME)
+    }
+
+    fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
+        self.execute(context, None, Some(target), &[])
+    }
 }
 
 impl LinuxSandboxRunner {
-    fn execute(&self, context: RunContext<'_>, cache: Option<&Path>, target: Option<&Path>) -> RunOutcome {
+    fn execute(
+        &self,
+        context: RunContext<'_>,
+        cache: Option<&Path>,
+        target: Option<&Path>,
+        extra_runtime: &[&str],
+    ) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
         }
@@ -162,8 +190,8 @@ impl LinuxSandboxRunner {
         };
         let mut command = sandbox(program, context.allow_network);
         if let Some(cache) = cache {
-            for directory in BUILD_RUNTIME {
-                command.args(["--ro-bind-try", directory, directory]);
+            for path in BUILD_RUNTIME.iter().chain(extra_runtime) {
+                command.args(["--ro-bind-try", path, path]);
             }
             if let Some(toolchain) = std::env::var_os("TORYO_RUST_TOOLCHAIN") {
                 command
@@ -274,6 +302,89 @@ fn probe(program: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 #[test]
+fn only_configured_tests_see_read_only_headless_data() {
+    let runner = LinuxSandboxRunner::default();
+    if let Some(reason) = runner.unavailable() {
+        assert!(std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(), "{reason}");
+        eprintln!("Skipping headless mount check: {reason}");
+        return;
+    }
+
+    // Test hosts may have only a subset of the capture packages installed.
+    let files = [
+        "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
+        "/usr/share/fonts/opentype/ipaexfont-mincho/ipaexm.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/X11/xkb/rules/evdev",
+        "/usr/share/vulkan/icd.d/lvp_icd.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+        "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json",
+    ];
+    for configured in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let work = root.join("work");
+        let output = root.join("output");
+        let target = root.join("target");
+        for path in [&work, &output, &target] {
+            fs::create_dir(path).unwrap();
+        }
+        let script = r#"
+import os, sys
+assert not os.path.exists('/usr/share/doc')
+for path in sys.argv[2:]:
+    if sys.argv[1] == 'test':
+        assert os.access(path, os.R_OK), path
+        assert os.statvfs(path).f_flag & os.ST_RDONLY, path
+    else:
+        assert not os.path.exists(path), path
+"#;
+        let kind = if configured { "test" } else { "build" };
+        let argv = ["/usr/bin/python3", "-I", "-S", "-c", script, kind]
+            .into_iter()
+            .chain(files.into_iter().filter(|path| Path::new(path).is_file()))
+            .map(str::to_owned)
+            .collect();
+        let context = RunContext {
+            job: &"job".into(),
+            input: &crate::Version {
+                id: "snapshot".into(),
+                ws: "workspace".into(),
+                source: crate::Source::Registered,
+                base_commit: None,
+                expires_at: crate::Time(0),
+            },
+            command: &crate::Command {
+                argv,
+                cwd: ".".into(),
+                mode: Mode::Writable,
+                placement: crate::Placement::SharedBuild,
+                timeout: 10_000,
+            },
+            skills: &crate::SkillSnapshot::default(),
+            mcp: &crate::McpSnapshot::default(),
+            allow_network: false,
+            allow_local_connections: false,
+            working_tree: &work,
+            cwd: &work,
+            scratch: &root.join("scratch"),
+            interruption: None,
+            stdout: &root.join("stdout"),
+            stderr: &root.join("stderr"),
+            stop: &StopToken::default(),
+        };
+        let outcome = if configured {
+            runner.run_configured_test(context, &output, &target)
+        } else {
+            runner.run_cached(context, &output, &target)
+        };
+        let stderr = fs::read_to_string(root.join("stderr")).unwrap();
+        assert_eq!(outcome, RunOutcome::Exit(0), "{kind}: {stderr}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 #[ignore = "diagnostic observation for native CI"]
 fn linux_startup_probe_diagnostics() {
     let runner = LinuxSandboxRunner::default();
@@ -376,6 +487,7 @@ pub(crate) fn overlaps_runtime(path: &Path) -> bool {
     RUNTIME
         .iter()
         .chain(BUILD_RUNTIME)
+        .chain(TEST_RUNTIME)
         .map(PathBuf::from)
         .chain(std::env::var_os("TORYO_RUST_TOOLCHAIN").map(PathBuf::from))
         .chain(std::env::var_os("TORYO_LEAN_TOOLCHAIN").map(PathBuf::from))

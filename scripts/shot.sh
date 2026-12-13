@@ -5,6 +5,7 @@ set -euo pipefail
 usage() {
     echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
     echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
+    echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -21,6 +22,7 @@ usage() {
 project=
 second_project=
 mode=fixture
+check_deps=false
 attachment_address=
 tabs_fixture=false
 editor_fixture=false
@@ -33,6 +35,13 @@ reader_corpus=
 workshop_fixture=false
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --check-deps)
+            [[ $# -eq 1 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
+            mode=fuzukue-client
+            check_deps=true
+            shift
+            break
+            ;;
         --fuzukue-client-attachments)
             [[ $# -ge 2 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=fuzukue-client
@@ -203,7 +212,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp} "$out"
+mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
+if [[ $check_deps == false ]]; then mkdir -p "$out"; fi
 chmod 700 "$run/runtime"
 copy_fixture() {
     local source=$1 destination_root=$2 destination link
@@ -280,9 +290,25 @@ for font in \
     /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf \
     /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; do
-    [[ -f $font ]] || { echo "Missing capture font $font. See docs/headless.md." >&2; exit 2; }
+    [[ -f $font && -r $font ]] || { echo "Missing or unreadable capture font $font. See docs/headless.md." >&2; exit 2; }
     ln -s "$font" "$run/fonts/"
 done
+
+# Check the software renderer before starting a build or fixture server.
+icd=${FUZUKUE_SHOT_VK_DRIVER:-}
+if [[ -z $icd ]]; then
+    for candidate in /usr/share/vulkan/icd.d/lvp*.json; do
+        if [[ -r $candidate ]]; then icd=$candidate; break; fi
+    done
+fi
+[[ -f $icd && -r $icd ]] || { echo "Mesa Lavapipe Vulkan ICD is missing. See docs/headless.md." >&2; exit 2; }
+capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp -noreset")
+if [[ $check_deps == true ]]; then
+    HOME="$run/home" TMPDIR="$run/tmp" "${capture[@]}" xdpyinfo >/dev/null
+    echo "Required capture fonts are readable, Lavapipe ICD found at $icd, Xvfb display ready."
+    exit 0
+fi
+
 for face in Sans-Oblique Sans-BoldOblique Serif-Italic Serif-BoldItalic SansMono-Bold SansMono-Oblique SansMono-BoldOblique; do
     font=/usr/share/fonts/truetype/dejavu/DejaVu$face.ttf
     if [[ -f $font ]]; then
@@ -448,15 +474,7 @@ else
     export FUZUKUE_SHOT_TOKEN
 fi
 
-# Force Mesa's software renderer when available and schedule Xvfb on its own
-# unused display. No user's DISPLAY or Wayland socket is used.
-icd=${FUZUKUE_SHOT_VK_DRIVER:-}
-if [[ -z $icd ]]; then
-    for candidate in /usr/share/vulkan/icd.d/lvp*.json; do
-        if [[ -r $candidate ]]; then icd=$candidate; break; fi
-    done
-fi
-[[ -r $icd ]] || { echo "Mesa Lavapipe Vulkan ICD is missing. See docs/headless.md." >&2; exit 2; }
+# No user's DISPLAY or Wayland socket is used.
 (
     unset FUZUKUE_CLIENT_STATE_DIR
     unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET FUZUKUE_SELECT FUZUKUE_AUTOPROMPT FUZUKUE_ISSUE FUZUKUE_PAPER FUZUKUE_READ FUZUKUE_PDF FUZUKUE_THEME
@@ -466,7 +484,6 @@ fi
     unset LABO_SELECT LABO_AUTOPROMPT LABO_ISSUE LABO_PAPER LABO_READ LABO_PDF LABO_THEME
     export FUZUKUE_SHOT_XVFB=1 FUZUKUE_SHOT_SETTINGS="$run/settings.toml"
     export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
-    capture=(xvfb-run -a -e "$run/xvfb.log" -s "-screen 0 3840x2160x24 -dpi 96 -nolisten tcp -noreset")
     if [[ $mode == fuzukue-client ]]; then
         capture+=(sh -c 'python3 "$1" || exit 1; shift; exec "$@"' shot-display
             "$root/tests/shots/x11-client-decorations.py" "$client")
