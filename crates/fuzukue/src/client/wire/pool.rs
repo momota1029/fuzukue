@@ -58,6 +58,7 @@ fn repeatable(request: &Request) -> bool {
             | Request::ListSidebarItems
             | Request::ListReferenceFolders
             | Request::ListGitHistory { .. }
+            | Request::ListGitHubInbox { .. }
             | Request::GetRateLimits
             | Request::GetMemo { .. }
             | Request::GetDocument { .. }
@@ -112,6 +113,9 @@ mod tests {
         }));
         assert!(!repeatable(&Request::WatchConversationAlerts));
         assert!(!repeatable(&Request::FinishAttachment));
+        assert!(repeatable(&Request::ListGitHubInbox {
+            thread_id: "local inbox".into(),
+        }));
         smol::block_on(async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
