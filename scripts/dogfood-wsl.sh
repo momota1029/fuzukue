@@ -86,13 +86,17 @@ start_worker() {
     fi
     rm -f -- "$state/ready.json" "$state/stop-worker" "$state/drain-worker" \
         "$state/start-client" "$state/client-ready" "$state/toryo.endpoint" "$socket" "$key"
-    if [[ ! -f $test_file ]]; then
+    if [[ -f $state/bootstrap-v2 && ! -f $test_file ]]; then
+        printf 'null\n' >"$test_file"
+    elif [[ ! -f $test_file ]]; then
         jq -n '{argv:["cargo","test","--locked","--offline","-p","fuzukue-i18n","supported_tags_and_plural_rules"],timeout:300000}' >"$test_file"
     fi
 
     export TMPDIR="$state/tmp" TMP="$state/tmp" TEMP="$state/tmp"
-    TORYO_RUST_TOOLCHAIN=$(dirname "$(dirname "$(rustup which rustc)")")
-    export TORYO_RUST_TOOLCHAIN
+    if [[ ! -f $state/bootstrap-v2 ]]; then
+        TORYO_RUST_TOOLCHAIN=$(dirname "$(dirname "$(rustup which rustc)")")
+        export TORYO_RUST_TOOLCHAIN
+    fi
     unset CODEX_HOME OPENAI_API_KEY CODEX_API_KEY
     FUZUKUE_IDLE_SHUTDOWN_FILE="$state/drain-worker" \
         "$bin/toryo-server" "$management" fuzukue-dogfood \
@@ -150,7 +154,7 @@ start_worker() {
         echo 'The default WSL project is unavailable. Toryo can still open paths on this host.' >&2
         workspace=
     fi
-    if [[ -n $workspace ]]; then
+    if [[ -n $workspace && ! -f $state/bootstrap-v2 ]]; then
         local repo_hash cargo_cache destination
         # Toryo keys shared builds by the bytes of the canonical repository path.
         repo_hash=$(realpath --zero -- "$repo" | tr -d '\000' | sha256sum)

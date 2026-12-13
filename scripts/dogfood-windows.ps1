@@ -727,7 +727,7 @@ try {
                 if ($native.HasExited -or $i -ge 120) { throw 'Native Toryo did not publish its endpoint.' }
                 Start-Sleep -Milliseconds 250
             }
-            Open-NativeWorkspace
+            if (!(Test-Path -LiteralPath (Join-Path $root 'bootstrap-v2'))) { Open-NativeWorkspace }
         } catch {
             Write-Warning "Windows default project setup did not finish. $_ See $root\toryo-windows.err"
         }
