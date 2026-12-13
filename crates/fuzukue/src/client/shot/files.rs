@@ -1,7 +1,10 @@
 use anyhow::{ensure, Context as _, Result};
-use gpui_kit::{component::WindowExt as _, px, AppContext as _, AsyncApp};
+use gpui_kit::{
+    component::{ActiveTheme as _, WindowExt as _},
+    px, AppContext as _, AsyncApp,
+};
 
-use super::Runner;
+use super::{super::fonts, Runner};
 
 impl Runner {
     pub(super) async fn verify_files(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -75,7 +78,12 @@ impl Runner {
         self.assert_visible(cx, "files-main-preview-text", true)?;
         self.capture(cx, "files-right.png")?;
 
-        self.click(cx, "files-right-close")?;
+        self.tap(cx, "files-right-columns")?;
+        self.wait_visible(cx, "files-right-font").await?;
+        self.tap(cx, "files-right-font")?;
+        self.tap(cx, "font-pane-size")?;
+        self.tap(cx, "font-pane-size-option-1")?;
+        self.update(cx, |_, window, cx| window.close_dialog(cx))?;
         self.tap(cx, "files-main-columns")?;
         self.wait_visible(cx, "files-main-font").await?;
         self.tap(cx, "files-main-font")?;
@@ -83,15 +91,21 @@ impl Runner {
         self.tap(cx, "font-pane-family-option-1")?;
         self.tap(cx, "font-pane-size")?;
         self.tap(cx, "font-pane-size-option-5")?;
-        ensure!(self.update(cx, |view, _, cx| {
-            view.files_panes
-                .main()
-                .and_then(|pane| pane.read(cx).font().size())
-                == Some(px(20.))
-        })?);
+        ensure!(
+            self.update(cx, |view, _, cx| {
+                let panes = &view.files_panes;
+                panes.main().and_then(|pane| pane.read(cx).font().size()) == Some(px(20.))
+                    && panes.right().and_then(|pane| pane.read(cx).font().size()) == Some(px(12.))
+                    && cx.theme().font_size == px(14.)
+                    && fonts::editing(cx).size() == Some(px(18.))
+            })?,
+            "File pane fonts must be independent of each other and the global fonts"
+        );
         self.update(cx, |_, window, cx| window.close_dialog(cx))?;
         self.wait_visible(cx, "files-main-preview-text").await?;
-        self.capture(cx, "files-font-override.png")
+        self.wait_visible(cx, "files-right-preview-text").await?;
+        self.capture(cx, "files-font-override.png")?;
+        self.click(cx, "files-right-close")
     }
 
     fn capture_font_settings(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -114,6 +128,31 @@ impl Runner {
             }
             Ok::<_, anyhow::Error>(())
         })??;
+        self.tap(cx, "font-ui-family")?;
+        self.tap(cx, "font-ui-family-option-1")?;
+        self.tap(cx, "font-ui-size")?;
+        self.tap(cx, "font-ui-size-option-2")?;
+        let ui_family = self.update(cx, |_, _, cx| cx.theme().font_family.clone())?;
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                cx.theme().font_size == px(14.)
+                    && *fonts::editing(cx) == fonts::FontChoice::default()
+            })?,
+            "Changing the UI font changed the editor font"
+        );
+        self.scroll_settings_to(cx, &controls)?;
+        self.tap(cx, "font-editing-family")?;
+        self.tap(cx, "font-editing-family-option-2")?;
+        self.tap(cx, "font-editing-size")?;
+        self.tap(cx, "font-editing-size-option-4")?;
+        ensure!(
+            self.update(cx, |_, _, cx| {
+                cx.theme().font_family == ui_family
+                    && cx.theme().font_size == px(14.)
+                    && fonts::editing(cx).size() == Some(px(18.))
+            })?,
+            "Changing the editor font changed the UI font"
+        );
         self.capture(cx, "global-font-settings.png")?;
         self.update(cx, |_, window, cx| window.close_dialog(cx))
     }
