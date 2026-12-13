@@ -883,6 +883,9 @@ async fn follow(
         let previous_overview = remote.overview.clone();
         let was_started = remote.started;
         if let Some(mut events) = project_progress(remote, &job.id, cursor, &frame["event"])? {
+            if is_text_delta(&frame) {
+                project_buffered_text(&mut stream, remote, &job.id, &mut events)?;
+            }
             if !was_started && remote.started {
                 events.push(Event::WorkerStatus { job_id: job.id.clone(), workspace: job.workspace.clone(),
                     status: "running".into(), title: None, model: None });
@@ -901,6 +904,29 @@ async fn follow(
         // The cursor and all projected events are committed before acknowledging.
         stream.acknowledge(remote.after.unwrap_or(0)).await?;
     }
+}
+
+fn is_text_delta(frame: &Value) -> bool {
+    let event = &frame["event"];
+    event["type"] == "native" && (event["method"] == "item/agentMessage/delta"
+        || (event["method"] == "claude/stream" && event["details"]["type"] == "text"))
+}
+
+// A burst of already received text needs just one durable checkpoint and
+// cumulative acknowledgement. Yield back to the control loop after 32 frames.
+fn project_buffered_text(
+    stream: &mut crate::bridge::Session, remote: &mut Remote, job: &str, events: &mut Vec<Event>,
+) -> Result<()> {
+    for _ in 1..32 {
+        let Some(cursor) = remote.after.unwrap_or(0).checked_add(1) else { break };
+        let Some(frame) = stream.take_buffered_progress(|frame| {
+            frame["cursor"].as_u64() == Some(cursor) && is_text_delta(frame)
+        }) else { break };
+        if let Some(next) = project_progress(remote, job, cursor, &frame["event"])? {
+            events.extend(next);
+        }
+    }
+    Ok(())
 }
 
 fn project_progress(remote: &mut Remote, job: &str, cursor: u64, event: &Value) -> Result<Option<Vec<Event>>> {
@@ -1554,6 +1580,67 @@ mod tests {
         assert!(!should_resolve_conflict(&job, &disabled, Conflict));
         job.resolves_job = Some("job-other".into());
         assert!(!should_resolve_conflict(&job, &enabled, Conflict));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn buffered_text_checkpoints_preserve_replay_and_stop_before_control_frames() -> Result<()> {
+        use crate::{bridge::Session, store::Store};
+        use std::io::Write;
+
+        let mut frames = Vec::new();
+        for cursor in 1..=314 {
+            let event = json!({"type":"native", "method":"item/agentMessage/delta",
+                "details":{"itemId":"reply", "delta":format!("token {cursor}\n")}});
+            writeln!(frames, "{}", json!({"type":"agent_progress","value":{"cursor":cursor,"event":event}}))?;
+        }
+        writeln!(frames, "{}", json!({"type":"agent_progress","value":{"cursor":315,"event":{"type":"question"}}}))?;
+        writeln!(frames, "{}", json!({"type":"end"}))?;
+
+        let mut reference = None;
+        for batch in [false, true] {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("conversations.sqlite3");
+            let store = Store::open(&path)?;
+            let thread = store.create("Replay")?.id;
+            store.admit(&thread, "user-request", "Work")?;
+            store.delegate(&thread, "fixture", &json!({"instruction":"Work"}), 1)?;
+            let job = store.active_workers()?.pop().unwrap();
+            let mut remote: Remote = serde_json::from_value(json!({
+                "host":"h", "request":"r", "input":{}, "job":"j", "after":null, "output":""
+            }))?;
+            let mut stream = Session::from_frames(frames.clone());
+            let mut saves = 0;
+            let start = std::time::Instant::now();
+            while remote.after != Some(314) {
+                let frame = stream.next().await?.expect("agent_progress")?;
+                let cursor = frame["cursor"].as_u64().unwrap();
+                assert!(is_text_delta(&frame));
+                let mut events = project_progress(&mut remote, &job.id, cursor, &frame["event"])?.unwrap();
+                if batch {
+                    project_buffered_text(&mut stream, &mut remote, &job.id, &mut events)?;
+                }
+                assert!(remote.after.unwrap() - cursor < 32 && events.is_empty());
+                store.checkpoint_worker(&job, Some(&serde_json::to_string(&remote)?), &events)?;
+                stream.acknowledge(remote.after.unwrap()).await?;
+                saves += 1;
+            }
+            eprintln!("text burst batch={batch} checkpoints={saves} elapsed={:?}", start.elapsed());
+            assert_eq!(stream.next().await?.value["event"]["type"], "question");
+            assert_eq!(stream.next().await?.kind, "end");
+            drop(store);
+            let job = Store::open(&path)?.active_workers()?.pop().unwrap();
+            let saved: Remote = serde_json::from_str(job.remote.as_deref().unwrap())?;
+            assert_eq!(saved.after, Some(314));
+            assert!(saved.draft.ends_with("token 314\n"));
+            if batch {
+                assert!(saves < 32);
+                assert_eq!(Some(saved.draft), reference);
+            } else {
+                assert_eq!(saves, 314);
+                reference = Some(saved.draft);
+            }
+        }
         Ok(())
     }
 

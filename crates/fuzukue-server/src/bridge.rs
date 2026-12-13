@@ -136,6 +136,32 @@ impl Session {
         read(&mut self.output).await
     }
 
+    // Never wait for another frame or consume a partial line, control message,
+    // or error. The normal reader owns those and enforces the frame limit.
+    pub(crate) fn take_buffered_progress(&mut self, accept: impl FnOnce(&Value) -> bool) -> Option<Value> {
+        let bytes = self.output.buffer();
+        let len = bytes.iter().position(|&byte| byte == b'\n')? + 1;
+        if len as u64 > MAX_FRAME {
+            return None;
+        }
+        let reply: Reply = serde_json::from_slice(&bytes[..len]).ok()?;
+        if reply.kind != "agent_progress" || !accept(&reply.value) {
+            return None;
+        }
+        self.output.consume(len);
+        Some(reply.value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_frames(frames: Vec<u8>) -> Self {
+        Self {
+            _child: None,
+            input: Box::new(tokio::io::sink()),
+            durable_replay: true,
+            output: BufReader::new(Box::new(std::io::Cursor::new(frames))),
+        }
+    }
+
     pub async fn acknowledge(&mut self, cursor: u64) -> Result<()> {
         if self.durable_replay {
             let frame = format!("{{\"op\":\"ack\",\"cursor\":{cursor}}}\n");
