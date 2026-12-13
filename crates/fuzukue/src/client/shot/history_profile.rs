@@ -206,26 +206,38 @@ impl Runner {
                 && view.transcript.as_ref().is_some_and(|t| t.cursor == 43200)
         }).await?;
         for (turn, index) in [1, 0, 2, 1, 2, 0, 1, 2, 0].into_iter().enumerate() {
+            // Timestamp GPUI notifications instead of rounding completion
+            // up to the next screenshot polling interval.
+            let (send, receive) = smol::channel::bounded(1);
+            let expected = format!("Reply {index}/14400");
+            let mut active = None;
+            let observe = cx.update(|cx| {
+                cx.observe(&self.view, move |view, cx| {
+                    let view = view.read(cx);
+                    if view.active_tab != Some(index) { return; }
+                    let first = *active.get_or_insert_with(Instant::now);
+                    let ready = if index == 2 {
+                        view.tabs[index].memo.as_ref().is_some_and(|m| m.saved_text() == "Notes")
+                    } else {
+                        view.paged_history.is_some() && view.transcript.as_ref().is_some_and(|t| {
+                            t.cursor == 43200 && t.lines.last().is_some_and(|line| line.text == expected)
+                        })
+                    };
+                    if ready {
+                        let _ = send.try_send((first, Instant::now()));
+                    }
+                })
+            });
             let start = Instant::now();
             self.click(cx, &format!("tab-{index}"))?;
-            self.wait(cx, "active tab", |view| view.active_tab == Some(index)).await?;
-            let active = start.elapsed();
-            self.wait(cx, "correct tab contents", |view| {
-                if index == 2 {
-                    view.tabs[index].memo.as_ref().is_some_and(|m| m.saved_text() == "Notes")
-                } else {
-                    view.paged_history.is_some()
-                        && view.transcript.as_ref().is_some_and(|t| {
-                            t.cursor == 43200 && t.lines.last().is_some_and(|line| {
-                                line.text == format!("Reply {index}/14400")
-                            })
-                        })
-                }
+            let (active, ready) = smol::future::race(async { Ok(receive.recv().await?) }, async {
+                smol::Timer::after(Duration::from_secs(12)).await;
+                anyhow::bail!("Timed out waiting for tab {index} and its content");
             }).await?;
-            let ready = start.elapsed();
+            drop(observe);
             cx.update_window(self.handle, |_, window, cx| window.draw(cx).clear(cx))?;
             eprintln!("tab_switch trial={turn} index={index} active_ms={} content_ms={} draw_ms={}",
-                active.as_millis(), ready.as_millis(), start.elapsed().as_millis());
+                (active - start).as_millis(), (ready - start).as_millis(), start.elapsed().as_millis());
             if turn == 0 {
                 self.capture(cx, "remote-chat.png")?;
             }

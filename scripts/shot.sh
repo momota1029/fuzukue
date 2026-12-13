@@ -213,7 +213,9 @@ cleanup() {
         done
         kill -KILL -- "$server_group" 2>/dev/null || true
         wait "$server" 2>/dev/null || true
-        if [[ $latency_fixture == true ]]; then grep "^tab_transport" "$run/server.log" >&2 || true; fi
+        if [[ $latency_fixture == true ]]; then
+            grep -E "^(tab_transport|store_access|toryo_call) " "$run/server.log" >&2 || true
+        fi
         if (( result != 0 )); then cat "$run/server.log" >&2; fi
     fi
     if (( result != 0 )) && [[ -s $run/xvfb.log ]]; then tail -n 20 "$run/xvfb.log" >&2; fi

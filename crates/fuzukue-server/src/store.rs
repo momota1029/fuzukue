@@ -603,23 +603,40 @@ impl Store {
         })
     }
 
-    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let conn = self
-            .0
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Conversation database lock poisoned"))?;
-        f(&conn)
-    }
-
-    pub(super) fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    #[track_caller]
+    fn access<T>(&self, operation: &str, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let start = fuzukue_server_protocol::trace_ms().then(std::time::Instant::now);
         let mut conn = self
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Conversation database lock poisoned"))?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = f(&tx)?;
-        tx.commit()?;
-        Ok(value)
+        let acquired = start.map(|_| std::time::Instant::now());
+        let result = f(&mut conn);
+        drop(conn);
+        if let (Some(start), Some(acquired)) = (start, acquired) {
+            let duration = acquired.elapsed();
+            let caller = std::panic::Location::caller();
+            let source = Path::new(caller.file()).file_name().and_then(|s| s.to_str()).unwrap_or("unknown");
+            eprintln!("store_access mode={operation} source={source} line={} lock_ms={:.3} work_ms={:.3} ok={}",
+                caller.line(), (acquired - start).as_secs_f64() * 1000.,
+                duration.as_secs_f64() * 1000., result.is_ok());
+        }
+        result
+    }
+
+    #[track_caller]
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.access("read", |conn| f(conn))
+    }
+
+    #[track_caller]
+    pub(super) fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        self.access("write", |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        })
     }
 
     #[cfg(test)]

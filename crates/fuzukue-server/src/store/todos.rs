@@ -137,14 +137,17 @@ fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Re
 
 impl Store {
     pub(crate) fn open_work(&self, thread: &str) -> Result<serde_json::Value> {
-        let conn = self.0.lock().unwrap();
+        self.read(|conn| Self::work_snapshot(conn, thread))
+    }
+
+    fn work_snapshot(conn: &rusqlite::Connection, thread: &str) -> Result<serde_json::Value> {
         let visible_todos = "WITH visible_todos AS (
             SELECT id FROM thread_todos WHERE thread_id = ?1 AND state != 'done'
             UNION
             SELECT link.todo_id FROM worker_jobs job JOIN todo_worker_jobs link ON link.job_id = job.id
             WHERE job.thread_id = ?1 AND job.outcome IS NULL AND NOT job.cancelled
         )";
-        let mut todos = conn.prepare(&format!("{visible_todos}
+        let mut todos = conn.prepare_cached(&format!("{visible_todos}
             SELECT todo.id,todo.text,
                 CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state, todo.spec
             FROM visible_todos visible JOIN thread_todos todo ON todo.id = visible.id
@@ -153,7 +156,7 @@ impl Store {
             "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?,
             "spec":r.get::<_,String>(3)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut jobs = conn.prepare(&format!(
+        let mut jobs = conn.prepare_cached(&format!(
             "{visible_todos}, visible_jobs AS (
                 SELECT id FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
                 UNION
@@ -247,20 +250,23 @@ impl Store {
             }
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let desk = conn.query_row(
-            "SELECT cursor, started_at_ms FROM turns WHERE thread_id = ?1 AND finished = 0",
+        let desk = conn.prepare_cached(
+            "SELECT cursor, started_at_ms FROM turns WHERE thread_id = ?1 AND finished = 0"
+        )?.query_row(
             [thread],
             |row| Ok(serde_json::json!({"cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?})),
         ).optional()?;
-        let todo_counts = conn.query_row(
+        let todo_counts = conn.prepare_cached(
             &format!("SELECT count(*) FILTER (WHERE todo.state = 'doing' OR {ACTIVE_JOB}), count(*)
-                      FROM thread_todos todo WHERE todo.thread_id = ?1 AND todo.state != 'done'"),
+                      FROM thread_todos todo WHERE todo.thread_id = ?1 AND todo.state != 'done'")
+        )?.query_row(
             [thread],
             |row| Ok(serde_json::json!({"doing": row.get::<_, i64>(0)?, "total": row.get::<_, i64>(1)?})),
         )?;
         let mut work = serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk,"todo_counts":todo_counts});
-        let percent: Option<u8> = conn.query_row(
-            "SELECT percent FROM desk_context_usage WHERE thread_id = ?1",
+        let percent: Option<u8> = conn.prepare_cached(
+            "SELECT percent FROM desk_context_usage WHERE thread_id = ?1"
+        )?.query_row(
             [thread],
             |row| row.get(0),
         ).optional()?;
@@ -423,6 +429,11 @@ mod tests {
         assert_eq!(work["jobs"][0]["state"], "queued");
         assert_eq!(work["jobs"][0]["model"], "actual-model");
         assert_eq!(work["jobs"][0]["plan_progress"], serde_json::json!([1, 3]));
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(db.open_work(&thread)?, work);
+        }
+        eprintln!("work_snapshot samples=100 mean_ms={:.3}", start.elapsed().as_secs_f64() * 10.);
         assert_eq!(work["jobs"][0]["activity"], serde_json::json!({"kind":"tests"}));
         let ids = work["todos"].as_array().unwrap().iter()
             .map(|todo| todo["id"].as_i64().unwrap()).collect::<Vec<_>>();

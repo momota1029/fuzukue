@@ -8,6 +8,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 
 setup = int(os.getenv("FUZUKUE_SHOT_CONNECT_MS", "240")) / 1000
 rtt = int(os.getenv("FUZUKUE_SHOT_RTT_MS", "80")) / 1000
@@ -85,12 +86,25 @@ def stop_during_seed(*_):
 
 signal.signal(signal.SIGTERM, stop_during_seed)
 with subprocess.Popen([sys.argv[1], "serve", "--home", home], stderr=subprocess.PIPE, text=True) as service:
+    diagnostics = None
     try:
-        address = service.stderr.readline()
-        if "listening on 127.0.0.1:" not in address:
-            raise RuntimeError(address)
+        for address in service.stderr:
+            if "listening on 127.0.0.1:" in address:
+                break
+            print(address, end="", file=sys.stderr)
+        else:
+            raise RuntimeError("Server exited before listening")
+        # Keep diagnostics from blocking the measured server on a full pipe.
+        def drain():
+            for message in service.stderr:
+                print(message, end="", file=sys.stderr)
+
+        diagnostics = threading.Thread(target=drain)
+        diagnostics.start()
         port = int(address.split(":")[-1])
         seed(home)
         asyncio.run(run())
     finally:
         service.terminate()
+        if diagnostics is not None:
+            diagnostics.join()
