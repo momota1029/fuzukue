@@ -76,7 +76,7 @@ impl Server {
             stop: run.stop.clone(),
             allow_network: command.grant.permissions.allow_network,
         });
-        let tools = tool_catalog(build.is_some())
+        let tools = tool_catalog(test)
             .into_iter()
             .map(|tool| tool["name"].as_str().expect("tool name").to_owned())
             .collect();
@@ -98,7 +98,7 @@ impl Server {
     }
 }
 
-fn tool_catalog(shared_tests: bool) -> Vec<Value> {
+fn tool_catalog(test: Option<&TestSpec>) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name":"report_milestone",
@@ -123,12 +123,29 @@ fn tool_catalog(shared_tests: bool) -> Vec<Value> {
                 }}
         }),
     ];
-    if shared_tests {
+    if let Some(test) = test {
         tools.push(json!({"name":"run_tests",
-            "description":"Run the owner-selected tests on a copy of this job's current files in the shared build environment.",
+            "description":format!(
+                "Run the owner-selected tests on a copy of this job's current files in the shared build environment. \
+                 Command timeout is {} ms, excluding the build queue and source copy.", test.timeout
+            ),
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     }
     tools
+}
+
+#[test]
+fn run_tests_discloses_the_pinned_timeout_without_an_override() {
+    let test = TestSpec {
+        argv: vec!["check".into()],
+        timeout: 600,
+    };
+    assert!(!tool_catalog(None).iter().any(|tool| tool["name"] == "run_tests"));
+    let tools = tool_catalog(Some(&test));
+    let tool = tools.iter().find(|tool| tool["name"] == "run_tests").unwrap();
+    assert!(tool["description"].as_str().unwrap().contains("600 ms"));
+    assert_eq!(tool["inputSchema"]["properties"], json!({}));
+    assert_eq!(tool["inputSchema"]["additionalProperties"], false);
 }
 
 async fn handle(
@@ -153,7 +170,9 @@ async fn handle(
             "serverInfo":{"name":"toryo","version":env!("CARGO_PKG_VERSION")}
         }),
         (Some("ping"), _) => json!({}),
-        (Some("tools/list"), _) => json!({"tools":tool_catalog(tools.build.is_some())}),
+        (Some("tools/list"), _) => {
+            json!({"tools":tool_catalog(tools.build.as_ref().map(|build| &build.test))})
+        }
         (Some("tools/call"), Some(name @ ("report_milestone" | "report_outcome"))) => {
             let report = tools.inner.record_worker_report(
                 &tools.job,

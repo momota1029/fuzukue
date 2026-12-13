@@ -143,6 +143,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     developer.push_str(desk::SOURCE_INSTRUCTIONS);
     developer.push_str("\n\n");
     developer.push_str(DELEGATION);
+    developer.push_str("\nSet delegate.test.timeout_ms in milliseconds. For a 600-second command use 600000. The MCP response deadline is separate.");
     developer.push_str("\n\n");
     developer.push_str(desk::memory::INSTRUCTIONS);
     developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. TODO text in todo_add and todo_edit is a short title; put details in the spec using todo_set_spec. Human-only checks or decisions belong in chat, not the list. For a new feature whose specification is not yet agreed, record it and consult the user before implementation; clear bug fixes and agreed work can proceed. Normally delegate actionable TODO work directly and link the job using closes. Use refs for related work that does not fulfill the TODO. Doing is derived from queued, running, and approval-waiting linked jobs. Let job completion update linked TODOs and preserve any manual state changes. For work you verify independently, use todo_set_state with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");
@@ -1053,6 +1054,17 @@ impl TestOutcome {
 
     fn from_report(report: toryo_core::BuildReport, completed: bool) -> Self {
         if !report.passed {
+            if report.outcome == "TimedOut" {
+                if let Some(timing) = report.timing {
+                    let command = timing.command_ms
+                        .map(|ms| format!(", command ran for {ms} ms"))
+                        .unwrap_or_default();
+                    return Self::Failed(format!(
+                        "TimedOut, command limit {} ms{command}, queue {} ms, source copy {} ms, total {} ms",
+                        timing.timeout_ms, timing.queue_ms, timing.source_copy_ms, timing.total_ms,
+                    ));
+                }
+            }
             Self::Failed(report.outcome)
         } else if completed && report.outcome == "Exit(0)" {
             Self::Passed
@@ -1631,6 +1643,23 @@ mod tests {
         assert!(requires_test(true, &json!(true)));
         assert!(requires_test(true, &Value::Null));
         assert!(!requires_test(false, &json!(true)));
+    }
+
+    #[test]
+    fn configured_test_timeout_distinguishes_command_time_from_total() -> Result<()> {
+        let mut item = test_item("failed", false, "TimedOut");
+        assert_eq!(TestOutcome::from_item(&item), Some(TestOutcome::Failed("TimedOut".into())));
+        let text = &mut item["result"]["content"][0]["text"];
+        let mut report: Value = serde_json::from_str(text.as_str().unwrap())?;
+        report["timing"] = json!({
+            "timeout_ms":600, "queue_ms":100, "source_copy_ms":9400, "command_ms":607, "total_ms":10271
+        });
+        *text = json!(report.to_string());
+        let outcome = TestOutcome::from_item(&item);
+        let reply = TestOutcome::failure_reply(outcome.as_ref()).unwrap();
+        assert!(reply.contains("command limit 600 ms, command ran for 607 ms"));
+        assert!(reply.contains("queue 100 ms, source copy 9400 ms, total 10271 ms"));
+        Ok(())
     }
 
     #[test]

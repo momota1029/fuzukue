@@ -136,15 +136,15 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None, None, &[])
+        self.execute(context, None, None, &[], &mut StartupTrace::default())
     }
 
     fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
-        self.execute(context, Some(cache), None, &[])
+        self.execute(context, Some(cache), None, &[], &mut StartupTrace::default())
     }
 
     fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
-        self.execute(context, Some(output), Some(target), &[])
+        self.execute(context, Some(output), Some(target), &[], &mut StartupTrace::default())
     }
 
     fn run_configured_test(
@@ -153,11 +153,22 @@ impl Runner for LinuxSandboxRunner {
         output: &Path,
         target: &Path,
     ) -> RunOutcome {
-        self.execute(context, Some(output), Some(target), TEST_RUNTIME)
+        self.run_configured_test_timed(context, output, target).0
+    }
+
+    fn run_configured_test_timed(
+        &self,
+        context: RunContext<'_>,
+        output: &Path,
+        target: &Path,
+    ) -> (RunOutcome, Option<Duration>) {
+        let mut trace = StartupTrace::default();
+        let outcome = self.execute(context, Some(output), Some(target), TEST_RUNTIME, &mut trace);
+        (outcome, trace.command_elapsed)
     }
 
     fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
-        self.execute(context, None, Some(target), &[])
+        self.execute(context, None, Some(target), &[], &mut StartupTrace::default())
     }
 }
 
@@ -168,6 +179,7 @@ impl LinuxSandboxRunner {
         cache: Option<&Path>,
         target: Option<&Path>,
         extra_runtime: &[&str],
+        trace: &mut StartupTrace,
     ) -> RunOutcome {
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
@@ -277,8 +289,8 @@ impl LinuxSandboxRunner {
             command,
             context.command.argv.iter().map(String::as_str),
             context.stop,
-            Duration::from_millis(context.command.timeout),
-            &mut StartupTrace::default(),
+            context.command_timeout(),
+            trace,
         )
     }
 }
@@ -374,7 +386,9 @@ for path in sys.argv[2:]:
             stop: &StopToken::default(),
         };
         let outcome = if configured {
-            runner.run_configured_test(context, &output, &target)
+            let (outcome, elapsed) = runner.run_configured_test_timed(context, &output, &target);
+            assert!(elapsed.is_some(), "the configured command must have started");
+            outcome
         } else {
             runner.run_cached(context, &output, &target)
         };
@@ -420,13 +434,14 @@ fn linux_startup_probe_diagnostics() {
                 .stdout(Stdio::null())
                 .stderr(stderr)
                 .spawn()?;
-            Ok(wait(
+            let (outcome, _) = wait(
                 &mut child,
                 &StopToken::default(),
                 HANDSHAKE_TIMEOUT,
                 |_| Ok(()),
                 stop_child,
-            ))
+            );
+            Ok(outcome)
         });
         println!(
             "{label}: {}",
@@ -556,13 +571,14 @@ fn run_sandbox<'a>(
     drop(gate);
 
     trace.stage = Some("payload");
-    let outcome = wait(
+    let (outcome, elapsed) = wait(
         &mut child,
         stop,
         timeout,
         |_| wait_for_exit(&namespace, 0),
         |child| stop_namespace(child, &namespace),
     );
+    trace.command_elapsed = Some(elapsed);
     trace.status = child.try_wait().ok().flatten().map(exit_code);
     outcome
 }

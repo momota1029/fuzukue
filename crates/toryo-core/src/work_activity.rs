@@ -117,6 +117,7 @@ impl ToryoCore {
                     "running_agent_turn":agent.active.is_some(),
                     "active_commands":active_commands,
                     "configured_test_argv":agent.shared_test.as_ref().map(|test| &test.argv),
+                    "configured_test_timeout_ms":agent.shared_test.as_ref().map(|test| test.timeout),
                     "questions":agent.questions.values().collect::<Vec<_>>(),
                 })),
                 open_questions: agent.questions.len(),

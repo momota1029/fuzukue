@@ -68,6 +68,13 @@ pub struct RunContext<'a> {
     pub stop: &'a StopToken,
 }
 
+#[cfg(unix)]
+impl RunContext<'_> {
+    pub(crate) fn command_timeout(&self) -> Duration {
+        Duration::from_millis(self.command.timeout)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunOutcome {
     Exit(i32),
@@ -139,6 +146,17 @@ pub trait Runner: Send + Sync + 'static {
         target: &Path,
     ) -> RunOutcome {
         self.run_cached(context, output, target)
+    }
+
+    /// Return the time measured by the command deadline clock when available.
+    /// Sandbox setup and termination are outside that interval.
+    fn run_configured_test_timed(
+        &self,
+        context: RunContext<'_>,
+        output: &Path,
+        target: &Path,
+    ) -> (RunOutcome, Option<std::time::Duration>) {
+        (self.run_configured_test(context, output, target), None)
     }
 
     fn run_worker(&self, context: RunContext<'_>, _target: &Path) -> RunOutcome {
@@ -221,13 +239,14 @@ impl ProcessRunner {
         let Ok(mut child) = spawn(&context, output, target) else {
             return RunOutcome::StartFailed;
         };
-        wait(
+        let (outcome, _) = wait(
             &mut child,
             context.stop,
-            Duration::from_millis(context.command.timeout),
+            context.command_timeout(),
             stop_group_after_exit,
             stop_child,
-        )
+        );
+        outcome
     }
 }
 
@@ -238,37 +257,73 @@ pub(crate) fn wait(
     timeout: Duration,
     confirm_exit: impl Fn(&Child) -> io::Result<()>,
     terminate: impl Fn(&mut Child) -> io::Result<()>,
-) -> RunOutcome {
+) -> (RunOutcome, Duration) {
     let began = Instant::now();
     loop {
-        match child.try_wait() {
+        let status = child.try_wait();
+        let elapsed = began.elapsed();
+        match status {
             Ok(Some(status)) => {
-                return if confirm_exit(child).is_ok() {
+                let outcome = if confirm_exit(child).is_ok() {
                     RunOutcome::Exit(exit_code(status))
                 } else {
                     let _ = terminate(child);
                     RunOutcome::Unknown { started: true }
                 };
+                return (outcome, elapsed);
             }
             Ok(None) => {}
             Err(_) => {
                 let _ = terminate(child);
-                return RunOutcome::Unknown { started: true };
+                return (RunOutcome::Unknown { started: true }, elapsed);
             }
         }
 
-        let stopped = stop.reason().is_some();
-        if stopped || began.elapsed() >= timeout {
+        if let Some(outcome) = stop_outcome(stop, elapsed, timeout) {
             if terminate(child).is_err() {
-                return RunOutcome::Unknown { started: true };
+                return (RunOutcome::Unknown { started: true }, elapsed);
             }
-            return if stopped {
-                RunOutcome::Stopped { started: true }
-            } else {
-                RunOutcome::TimedOut
-            };
+            return (outcome, elapsed);
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+fn stop_outcome(stop: &StopToken, elapsed: Duration, timeout: Duration) -> Option<RunOutcome> {
+    if stop.reason().is_some() {
+        Some(RunOutcome::Stopped { started: true })
+    } else {
+        (elapsed >= timeout).then_some(RunOutcome::TimedOut)
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn command_timeout_obeys_milliseconds_and_stop_takes_priority() {
+    let limit = Duration::from_secs(600);
+    let stop = StopToken::default();
+    for millis in [600, 10_271, 19_441, 599_999] {
+        assert_eq!(
+            stop_outcome(&stop, Duration::from_millis(millis), limit),
+            None
+        );
+    }
+    for deadline in [Duration::from_millis(600), limit] {
+        assert_eq!(
+            stop_outcome(&stop, deadline, deadline),
+            Some(RunOutcome::TimedOut)
+        );
+    }
+    for reason in [StopReason::Cancel, StopReason::Close] {
+        let stop = StopToken::default();
+        stop.request(reason);
+        for elapsed in [Duration::ZERO, limit] {
+            assert_eq!(
+                stop_outcome(&stop, elapsed, limit),
+                Some(RunOutcome::Stopped { started: true })
+            );
+        }
     }
 }
 

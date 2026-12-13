@@ -16,6 +16,19 @@ mod transport;
 #[cfg(any(unix, windows))]
 pub use transport::Server as CodexTransport;
 
+// Codex waits for a reply across admission, copying, execution and cleanup.
+// This allowance is never added to the command's millisecond limit.
+fn test_tool_timeout_sec(command_timeout_ms: u64) -> u64 {
+    const RESPONSE_ALLOWANCE_SEC: u64 = 600;
+    command_timeout_ms / 1_000 + RESPONSE_ALLOWANCE_SEC
+}
+
+#[test]
+fn configured_test_tool_timeout_is_separate_from_execution() {
+    assert_eq!(test_tool_timeout_sec(600), 600);
+    assert_eq!(test_tool_timeout_sec(600_000), 1_200);
+}
+
 #[derive(Clone, Debug)]
 pub struct CodexAdapter {
     executable: OsString,
@@ -435,7 +448,8 @@ async fn execute_turn(
             });
         }
         if let Some(test) = test {
-            params["config"]["mcp_servers"]["toryo"]["tool_timeout_sec"] = json!(test.timeout / 1000 + 600);
+            params["config"]["mcp_servers"]["toryo"]["tool_timeout_sec"] =
+                json!(test_tool_timeout_sec(test.timeout));
         }
         let instructions = [
             run.investigation,

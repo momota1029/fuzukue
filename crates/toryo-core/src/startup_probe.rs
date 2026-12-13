@@ -10,6 +10,8 @@ pub(crate) struct StartupTrace {
     pub(crate) stage: Option<&'static str>,
     pub(crate) status: Option<i32>,
     pub(crate) errno: Option<i32>,
+    #[cfg(target_os = "linux")]
+    pub(crate) command_elapsed: Option<std::time::Duration>,
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     pub(crate) cleanup_group_errno: Option<i32>,
 }

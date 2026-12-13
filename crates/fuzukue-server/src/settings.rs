@@ -190,6 +190,8 @@ pub struct Toryo {
 #[serde(deny_unknown_fields)]
 pub struct ProjectTest {
     pub argv: Vec<String>,
+    /// The desk advertises the unit. Saved jobs and Toryo use `timeout` in milliseconds.
+    #[serde(alias = "timeout_ms")]
     pub timeout: u64,
 }
 

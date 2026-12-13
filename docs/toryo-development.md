@@ -18,6 +18,12 @@ Linux / WSL で、登録済みの Git リポジトリにあるローカルブラ
 
 提出者がジョブごとにテストの引数列とミリ秒単位のタイムアウトを指定します。Codex は引数なしの MCP ツール `run_tests` でそのコマンドを起動できます。サーバーは共有ビルドの順番が来たら実装中のファイルを複製し、コピーのルートで実行します。明示的な `SharedBuild` コマンドと統合テストも同じ実行枠を使います。専用の MCP 接続に owner key は渡しません。
 
+応対役の `delegate` では `test.timeout_ms` にミリ秒を指定します。600 秒（10 分）なら `600000` です。従来の `test.timeout` もミリ秒のまま受け付けます。両方を同時には指定できません。保存済みジョブ、プロジェクト設定、Toryo の `develop` と統合テストでは従来どおり `test.timeout` を使い、`600` は 0.6 秒を意味します。
+
+Linux では Bubblewrap の起動ゲートを開いた後、単調時計でコマンドの実行時間を測ります。Codex が MCP の応答を待つ上限は別に設定され、実行上限を秒に切り捨てた値に 600 秒を加えます。実行上限が 600 秒なら、応答待ちは 1200 秒です。
+
+`run_tests` の応答と `result.json` の `timing` には、実行上限 `timeout_ms`、共有枠の取得時間 `queue_ms`、ソースの複製と記録にかかった `source_copy_ms`、実行時間 `command_ms`、準備と終了処理も含む合計 `total_ms` を記録します。コマンドが開始されなかった場合や実行時間を取得できない環境では `command_ms` を省略します。`started` と `finished` は準備を含む全体の時刻（Unix ミリ秒）です。古い記録には `timing` がありません。
+
 共有ビルドには、管理ディレクトリ内の `build-copies/copy-…` に個別の出力先を用意します。入力を複製するときは `target`、`node_modules`、`.lake`、`.toryo-latex` と `.aux`、`.fls`、`.fdb_latexmk`、`.synctex.gz` を除外します。
 
 | ツール | 出力先 |
@@ -27,7 +33,7 @@ Linux / WSL で、登録済みの Git リポジトリにあるローカルブラ
 | Lean | 各 Lake プロジェクトの `.lake` |
 | LaTeX | 実行ディレクトリの `.toryo-latex`。`latexmk` と主要 TeX エンジンを直接起動するときは出力先のオプションを補います。スクリプトから起動するときは `TORYO_LATEX_OUTPUT_DIR` を使えます。明示の出力先が指定されていればその指定を優先します。 |
 
-Linux の Cargo 依存キャッシュ `CARGO_HOME` は、従来どおりリポジトリごとに `build-cache` に保持します。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
+Linux の設定済みテストでは、ワークスペースごとに `build-cache` に保持する Cargo の依存キャッシュを `/cargo-home`、ビルド先を `/build/target` にマウントします。`CARGO_TARGET_DIR` と `CARGO_BUILD_BUILD_DIR` はこのビルド先を指します。リリース用のキャッシュは別に管理します。再利用できる成果物は Cargo が判定し、複製したローカルクレートは再ビルドされることがあります。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
 
 管理ディレクトリに `build-copies.toml` を置き、サーバーを再起動すると設定が反映されます。以下は既定値です。
 

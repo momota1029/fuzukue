@@ -262,7 +262,7 @@ pub(crate) fn call(
             if let Some(test) = &spec.test {
                 ensure!(test.argv.first().is_some_and(|arg| !arg.trim().is_empty())
                     && test.argv.iter().all(|arg| !arg.contains('\0')) && test.timeout > 0,
-                    "A job test needs a command and a positive timeout in milliseconds");
+                    "A job test needs a command and a positive timeout_ms in milliseconds (600000 for 600 seconds)");
             }
             if let Some(generation) = &spec.generation {
                 ensure!(generation.is_valid(), "Invalid document generation paths or main document");
@@ -404,8 +404,9 @@ pub(crate) fn definitions() -> Vec<Value> {
                  "instruction":{"type":"string","description":"Worker instructions in English. Start with a short task summary for the fallback result commit subject."},"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},
                  "test":{"type":"object","description":"Build or test command for this job's isolated working folder","properties":{
-                     "argv":{"type":"array","items":string,"minItems":1}, "timeout":{"type":"integer","minimum":1}
-                 },"required":["argv","timeout"],"additionalProperties":false},
+                     "argv":{"type":"array","items":string,"minItems":1},
+                     "timeout_ms":{"type":"integer","minimum":1,"description":"Command execution limit in milliseconds. Use 600000 for 600 seconds (10 minutes). Queueing and source copying are separate."}
+                 },"required":["argv","timeout_ms"],"additionalProperties":false},
                  "role":{"type":"string","enum":["light","heavy","bulk"],"default":"light"},"start":{"type":"boolean","default":true},
                  "commit_message":{"type":"string","description":"Explicit Git commit subject with an optional body separated by a blank line. Takes precedence over generated subjects."},
                  "closes":{"type":"array","items":{"type":"integer"}},
@@ -461,6 +462,38 @@ pub(crate) fn definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delegate_test_timeout_is_explicit_and_preserves_millisecond_limits() -> Result<()> {
+        let tools = definitions();
+        let schema = &tools.iter().find(|tool| tool["name"] == "delegate").unwrap()["inputSchema"];
+        let test = &schema["properties"]["test"];
+        assert_eq!(test["required"], json!(["argv", "timeout_ms"]));
+        assert_eq!(test["properties"]["timeout_ms"]["minimum"], 1);
+        assert!(test["properties"]["timeout_ms"]["description"].as_str().unwrap()
+            .contains("600000 for 600 seconds"));
+
+        for (field, millis) in [("timeout_ms", 600_000), ("timeout_ms", 1), ("timeout", 600)] {
+            let mut args = json!({"instruction":"Check", "test":{"argv":["cargo","check"]}});
+            args["test"][field] = json!(millis);
+            let spec: Delegate = serde_json::from_value(args)?;
+            let saved = serde_json::to_value(&spec)?;
+            assert_eq!(saved["test"], json!({"argv":["cargo","check"], "timeout":millis}));
+            let remote: super::super::Remote = serde_json::from_value(json!({
+                "host":"h", "request":"r", "input":{}, "job":"j", "after":null, "output":"",
+                "test":saved["test"]
+            }))?;
+            for reconcile in [false, true] {
+                let call = remote.submission(reconcile);
+                let pinned: toryo_core::TestSpec = serde_json::from_value(call["test"].clone())?;
+                assert_eq!(pinned.timeout, millis);
+            }
+        }
+        assert!(serde_json::from_value::<Delegate>(json!({
+            "instruction":"Check", "test":{"argv":["check"],"timeout":600,"timeout_ms":600000}
+        })).is_err());
+        Ok(())
+    }
 
     #[test]
     fn delegate_accepts_legacy_calls_and_lists_optional_todo_ids() -> Result<()> {
