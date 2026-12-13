@@ -121,6 +121,27 @@ impl Connection {
     }
 
     pub(crate) async fn send(&mut self, request: &Request) -> Result<()> {
+        self.send_batch(std::slice::from_ref(request)).await
+    }
+
+    /// Bundle only small, ordered requests. The caller owns all matching replies.
+    pub(crate) async fn send_batch(&mut self, requests: &[Request]) -> Result<()> {
+        let mut buffer = Vec::with_capacity(128 * requests.len());
+        for request in requests {
+            self.append_request(&mut buffer, request)?;
+        }
+        let stream = self.stream.get_mut();
+        bounded(async {
+            stream.write_all(&buffer).await?;
+            stream.flush().await
+        }).await??;
+        if self.timing.is_some() && requests.len() > 1 {
+            eprintln!("wire_batch requests={} bytes={}", requests.len(), buffer.len());
+        }
+        Ok(())
+    }
+
+    fn append_request(&mut self, buffer: &mut Vec<u8>, request: &Request) -> Result<()> {
         let started = Instant::now();
         let legacy = self
             .peer
@@ -141,9 +162,11 @@ impl Connection {
                 }),
                 _ => None,
             });
-        let mut line = serde_json::to_vec(legacy.as_ref().unwrap_or(request))?;
-        line.push(b'\n');
+        let offset = buffer.len();
+        serde_json::to_writer(&mut *buffer, legacy.as_ref().unwrap_or(request))?;
+        buffer.push(b'\n');
         if let Some(queue) = &mut self.timing {
+            let line = &buffer[offset..];
             // Only the operation tag from our own serialized enum. Never
             // include paths, credentials, document text or server messages.
             let op = line.strip_prefix(b"{\"op\":\"")
@@ -151,12 +174,6 @@ impl Connection {
                 .and_then(|tag| std::str::from_utf8(tag).ok()).unwrap_or("unknown");
             queue.push_back((op.to_owned(), started, line.len()));
         }
-        let stream = self.stream.get_mut();
-        bounded(async {
-            stream.write_all(&line).await?;
-            stream.flush().await
-        })
-        .await??;
         Ok(())
     }
 

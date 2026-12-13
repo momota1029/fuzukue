@@ -307,16 +307,21 @@ impl Client {
         cx.spawn_in(window, async move |view, cx| {
             let mut created = None;
             let result = async {
-                if let Some(title) = &title {
+                let response = if let Some(title) = &title {
                     let request = Request::CreateThread {
                         title: title.clone(),
                     };
-                    match wire::command(address, &request).await? {
+                    let mut stream = wire::Connection::connect(address).await?;
+                    stream.send_batch(&[request, Request::ListThreads]).await?;
+                    match stream.bounded_receive().await? {
                         Response::Thread { thread } => created = Some(thread),
                         response => return Err(unexpected(response)),
                     }
-                }
-                match wire::command(address, &Request::ListThreads).await? {
+                    stream.bounded_receive().await?
+                } else {
+                    wire::command(address, &Request::ListThreads).await?
+                };
+                match response {
                     Response::Threads { threads } => Ok(threads),
                     response => Err(unexpected(response)),
                 }
@@ -538,9 +543,6 @@ impl Client {
                     let settings = limit.take().and_then(|send| {
                         chat_settings::image_limit_request(&stream, id.clone()).map(|req| (send, req))
                     });
-                    if let Some((_, request)) = &settings {
-                        stream.send(request).await?;
-                    }
                     let after = cursor.unwrap_or(0);
                     let request = if document_events {
                         Request::SubscribeEditorTabWithDocumentEvents {
@@ -551,10 +553,12 @@ impl Client {
                             tab: opening.clone(), thread_id: id.clone(), after,
                         }
                     };
-                    stream.send(&request).await?;
-                    if let Some((send, _)) = settings {
+                    if let Some((send, settings)) = settings {
+                        stream.send_batch(&[settings, request]).await?;
                         let response = stream.bounded_receive().await?;
                         let _ = send.send(chat_settings::image_limit(response).ok().flatten());
+                    } else {
+                        stream.send(&request).await?;
                     }
                     view.update_in(cx, |this, _, cx| {
                         this.stream_error = None;

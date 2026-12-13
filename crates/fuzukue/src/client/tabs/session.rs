@@ -106,8 +106,8 @@ impl Session {
                 request,
                 Request::GetDocument { .. } | Request::GetMemo { .. }
             ));
-            socket.send(request).await?;
         }
+        socket.send_batch(requests).await?;
         let mut replies = Vec::with_capacity(requests.len());
         for _ in requests {
             replies.push(socket.bounded_receive().await?);
@@ -135,23 +135,23 @@ impl Session {
         pending_request: Option<String>,
     ) -> Result<(Response, Option<ThreadPage>)> {
         let mut socket = self.take().await?;
-        socket
-            .send(&Request::RecordEditorTabUse { tab: tab.clone() })
-            .await?;
+        let record = Request::RecordEditorTabUse { tab: tab.clone() };
         // Server dispatch is ordered. Pipeline the bounded suffix behind the
         // generation check, but never publish it if the opening has expired.
         let thread = match &tab.target {
             EditorTabTarget::Conversation { thread_id } if can_page(&socket) => {
-                socket
-                    .send(&Request::GetThreadPage {
-                        thread_id: thread_id.clone(),
-                        before: None,
-                        pending_request,
-                    })
-                    .await?;
+                let page = Request::GetThreadPage {
+                    thread_id: thread_id.clone(),
+                    before: None,
+                    pending_request,
+                };
+                socket.send_batch(&[record, page]).await?;
                 Some(thread_id)
             }
-            _ => None,
+            _ => {
+                socket.send(&record).await?;
+                None
+            }
         };
         let response = socket.bounded_receive().await?;
         let page = if let Some(id) = thread {
