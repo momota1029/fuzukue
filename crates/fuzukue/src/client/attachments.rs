@@ -748,6 +748,26 @@ fn media_type(name: &str, header: &[u8]) -> &'static str {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+pub(super) async fn profile_transfer(address: SocketAddr, thread: &str) -> Result<()> {
+    use std::time::Instant;
+    let bytes: Vec<_> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+    let start = Instant::now();
+    let file = upload(address, thread, "test.bin".into(), "application/octet-stream",
+        bytes.len() as u64, bytes.as_slice()).await?;
+    let upload_ms = start.elapsed().as_millis();
+    let mut received = Vec::new();
+    let start = Instant::now();
+    receive_file(address, &file, |chunk| {
+        received.extend_from_slice(chunk);
+        Ok(())
+    }).await?;
+    let download_ms = start.elapsed().as_millis();
+    ensure!(received == bytes, "Attachment content changed during transfer");
+    eprintln!("attachment_transfer bytes={} upload_ms={upload_ms} download_ms={download_ms}", bytes.len());
+    Ok(())
+}
+
 async fn upload(
     address: SocketAddr,
     thread: &str,

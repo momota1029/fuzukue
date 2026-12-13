@@ -237,6 +237,22 @@ impl Runner {
         if std::env::var("FUZUKUE_SHOT_TAB_STRESS").as_deref() == Ok("1") {
             self.verify_tab_races(cx).await?;
         }
+        if std::env::var("FUZUKUE_SHOT_IO_PROFILE").as_deref() == Ok("1") {
+            let (address, thread) = self.update(cx, |view, _, _| {
+                (view.address, view.selected.clone().unwrap())
+            })?;
+            let start = Instant::now();
+            for trial in 0..10 {
+                let read = Instant::now();
+                let response = wire::command(address, &Request::GetMemo {
+                    memo_id: "memo-local".into(),
+                }).await?;
+                ensure!(matches!(response, Response::Memo { memo } if memo.id == "memo-local"));
+                eprintln!("memo_read trial={trial} elapsed_ms={}", read.elapsed().as_millis());
+            }
+            eprintln!("memo_total elapsed_ms={}", start.elapsed().as_millis());
+            crate::attachments::profile_transfer(address, &thread).await?;
+        }
         Ok(())
     }
 
