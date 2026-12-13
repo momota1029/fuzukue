@@ -16,7 +16,7 @@
 `files-main.png` に、両方のペインを開いた状態を `files-right.png` に保存します。
 全体設定で UI フォントを 14 px、編集用フォントを 18 px に変更して `global-font-settings.png` に、メインペインを 20 px、右ペインを 12 px に設定した一覧とプレビューを `files-font-override.png` に保存します。
 
-同じコマンドは、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。
+同じコマンドは、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。新着 Issue の受信設定、受信箱、転送前の確認画面は、それぞれ `fuzukue-client-github-intake.png`、`fuzukue-client-github-inbox.png`、`fuzukue-client-github-review.png` に保存します。
 
 論文の閲覧レイアウトは `bash scripts/shot.sh --rich-document-reader <出力先>` で確認できます。架空の文書を使い、目次からの移動、折りたたみと参照位置の復元、狭幅の目次、ファイルが書き換わらないことを検証します。日本語の操作文言は `FUZUKUE_HARNESS_LANG=ja` で表示できます。
 
@@ -38,7 +38,7 @@
 
 同じ原稿タブで数式をクリックし、その式だけを TeX で表示した画面を `paper-editor-inline-tex.png` に撮影します。式の一部を選択して書き換え、取り消しとやり直しを経て、本文に戻った画面が `paper-editor-retypeset.png` です。Ctrl+S で保存した後は `\input` 先の変更範囲と、主原稿および `\include` 先の内容・更新時刻が変わらないことを検査し、`paper-editor-saved.png` に撮影します。ツールバーから明示的に開いたソースには、主原稿のプリアンブルと読み込み命令がそのまま残ります。最後に、子ファイルの外部変更があるときに保存しても下書きと外部の内容が保たれ、編集を取り消すと外部変更が反映されることを確認します。
 
-Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
+Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。同じ条件で `--fuzukue-client` のフィクスチャは `/build/target/client-shots.XXXXXXXX/` に保存します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
 ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
 

@@ -351,6 +351,8 @@ pub enum Request {
     UnlinkGitHubIssue { thread_id: String, link: GitHubIssueLink },
     GetGitHubIssue { thread_id: String, link: GitHubIssueLink },
     ReplyToGitHubIssue { thread_id: String, link: GitHubIssueLink, account_id: u64, body: String },
+    SetGitHubIntake { thread_id: String, repo: String, account_id: Option<u64> },
+    ForwardGitHubIssue { thread_id: String, issue_id: u64 },
     ListGitHubInbox { thread_id: String },
     ForwardGitHubComment { thread_id: String, comment_id: u64 },
     RetryIntegration { thread_id: String, job_id: String, stopped_at: u64 },
@@ -938,7 +940,13 @@ pub enum Response {
     GitHubStatus { account: Option<GitHubAccount>, report_repo: String },
     GitHubReportCreated { issue: GitHubIssueLink },
     GitHubReplyPosted { comment: GitHubComment },
-    GitHubIssues { links: Vec<GitHubIssueLink> },
+    GitHubIssues {
+        links: Vec<GitHubIssueLink>,
+        #[serde(default)]
+        repositories: Vec<String>,
+        #[serde(default)]
+        enabled: Vec<String>,
+    },
     GitHubIssue { issue: GitHubIssue, comments: Vec<GitHubComment>, account: GitHubAccount },
     GitHubInbox { items: Vec<GitHubInboxItem> },
     RunningWorkChallenge { nonce: [u8; 32] },

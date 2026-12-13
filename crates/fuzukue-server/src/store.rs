@@ -23,7 +23,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 23;
+const SCHEMA_VERSION: u32 = 24;
 
 pub struct Store(Mutex<Connection>);
 
@@ -316,8 +316,7 @@ impl Store {
         if version < history_pages::SCHEMA_VERSION {
             history_pages::migrate(&tx)?;
         }
-        if version < SCHEMA_VERSION {
-            github::migrate(&tx)?;
+        if version < 23 {
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('desk_conversations') WHERE name = 'resumable')",
                 [],
@@ -359,6 +358,9 @@ impl Store {
             )?;
             jobs::migrate_integration_status(&tx)?;
             jobs::migrate_conflict_resolution(&tx)?;
+        }
+        if version < SCHEMA_VERSION {
+            github::migrate(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         tx.execute_batch(
@@ -929,7 +931,7 @@ impl Store {
                     let cursor = append(tx, &thread, &body)?;
                     record_turn(tx, &thread, cursor, &format!("worker:{id}"), &text)?;
                 } else {
-                    let request = if key.starts_with(crate::github::COMMENT_EVENT_KEY) {
+                    let request = if crate::github::reserved_key(&key) {
                         tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [&thread])?;
                         format!("{}{id}", fuzukue_server_protocol::GITHUB_COMMENT_REQUEST_PREFIX)
                     } else {

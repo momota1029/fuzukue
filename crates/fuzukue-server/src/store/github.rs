@@ -1,4 +1,5 @@
 use super::{ExternalEventAdmission, Store, enqueue_external_event, title};
+use crate::github::Intake;
 use anyhow::Result;
 use fuzukue_server_protocol::{GitHubInboxItem, GitHubIssueLink};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -16,12 +17,124 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
             event_key TEXT NOT NULL, item TEXT NOT NULL,
             PRIMARY KEY (thread_id, event_key)
          );
+         CREATE TABLE IF NOT EXISTS github_intake (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            repo TEXT NOT NULL, account TEXT NOT NULL, repository TEXT NOT NULL,
+            activated TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+            watermark TEXT NOT NULL DEFAULT '', head TEXT NOT NULL DEFAULT '',
+            page INTEGER NOT NULL DEFAULT 1, checked INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(thread_id,repo)
+         );
          CREATE TABLE IF NOT EXISTS github_posted_comments (id TEXT PRIMARY KEY);",
     )?;
     Ok(())
 }
 
 impl Store {
+    pub(crate) fn set_intake(
+        &self,
+        thread: &str,
+        repo: &str,
+        identity: Option<(u64, u64)>,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            if title(tx, thread)?.is_none() {
+                return Ok(false);
+            }
+            if let Some((account, repository)) = identity {
+                tx.execute(
+                    "INSERT OR IGNORE INTO github_intake(thread_id,repo,account,repository)
+                     VALUES(?,?,?,?)",
+                    params![thread, repo, account.to_string(), repository.to_string()],
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM github_intake WHERE thread_id=? AND repo=?",
+                    params![thread, repo],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn intake_repos(&self, thread: &str) -> Result<Vec<String>> {
+        self.read(|db| {
+            let mut q =
+                db.prepare("SELECT repo FROM github_intake WHERE thread_id=? ORDER BY repo")?;
+            let rows = q.query_map([thread], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn intake_polls(&self) -> Result<Vec<Intake>> {
+        self.read(|db| {
+            let mut q = db.prepare(
+                "SELECT id,repo,account,repository,activated,watermark,page FROM github_intake i
+             WHERE NOT EXISTS(SELECT 1 FROM thread_archives a WHERE a.thread_id=i.thread_id)
+             ORDER BY checked,id",
+            )?;
+            let rows = q.query_map([], |r| {
+                Ok(Intake {
+                    id: r.get(0)?,
+                    repo: r.get(1)?,
+                    account: r.get(2)?,
+                    repository: r.get(3)?,
+                    activated: r.get(4)?,
+                    watermark: r.get(5)?,
+                    page: r.get(6)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn mark_intake_checked(&self, id: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE github_intake SET checked=unixepoch() WHERE id=?",
+                [id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn receive_issue_page(
+        &self,
+        watch: &Intake,
+        items: &[GitHubInboxItem],
+        head: &str,
+        more: bool,
+    ) -> Result<()> {
+        self.write(|tx| {
+            // A disable/re-enable creates a new id. Never deliver an in-flight old page.
+            let thread: Option<String> = tx
+                .query_row(
+                    "SELECT thread_id FROM github_intake i WHERE id=? AND page=?
+            AND NOT EXISTS(SELECT 1 FROM thread_archives a WHERE a.thread_id=i.thread_id)",
+                    params![watch.id, watch.page],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(thread) = thread else { return Ok(()) };
+            for item in items.iter().rev() {
+                let key = format!("{}{}", crate::github::ISSUE_EVENT_KEY, item.comment.id);
+                tx.execute(
+                    "INSERT OR IGNORE INTO github_inbox(thread_id,event_key,item) VALUES(?,?,?)",
+                    params![thread, key, serde_json::to_string(item)?],
+                )?;
+            }
+            tx.execute(
+                "UPDATE github_intake SET
+              watermark=CASE WHEN ?1 THEN watermark ELSE max(watermark,head,?2) END,
+              head=CASE WHEN ?1 THEN max(head,?2) ELSE '' END,
+              page=CASE WHEN ?1 THEN page+1 ELSE 1 END WHERE id=?3",
+                params![more, head, watch.id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn github_links(&self, thread: &str) -> Result<Vec<GitHubIssueLink>> {
         self.read(|conn| {
             let mut statement = conn.prepare(
@@ -134,8 +247,19 @@ impl Store {
         thread: &str,
         comment_id: u64,
     ) -> Result<ExternalEventAdmission> {
+        self.forward_post(thread, event_key(comment_id))
+    }
+
+    pub(crate) fn forward_github_issue(
+        &self,
+        thread: &str,
+        id: u64,
+    ) -> Result<ExternalEventAdmission> {
+        self.forward_post(thread, format!("{}{id}", crate::github::ISSUE_EVENT_KEY))
+    }
+
+    fn forward_post(&self, thread: &str, key: String) -> Result<ExternalEventAdmission> {
         self.write(|tx| {
-            let key = event_key(comment_id);
             let item: Option<String> = tx
                 .query_row(
                     "SELECT item FROM github_inbox WHERE thread_id = ?1 AND event_key = ?2",
@@ -162,6 +286,7 @@ mod tests {
 
     fn item(id: u64, created_at: &str) -> GitHubInboxItem {
         GitHubInboxItem {
+            issue_title: None,
             issue: GitHubIssueLink {
                 repo: "example/project".into(),
                 number: 72,

@@ -3,40 +3,43 @@ use std::{net::SocketAddr, time::Duration};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{GitHubInboxItem, Request, Response};
 use gpui_kit::{
+    AsyncWindowContext, Context, Render, WeakEntity, Window,
     base::{Disableable as _, StyledExt as _},
     component::{
-        button::ButtonVariants as _, h_flex, scroll::ScrollableElement as _, v_flex,
-        ActiveTheme as _, WindowExt as _,
+        ActiveTheme as _, WindowExt as _, button::ButtonVariants as _, h_flex,
+        scroll::ScrollableElement as _, v_flex,
     },
     div,
     prelude::*,
-    px, AsyncWindowContext, Context, Render, WeakEntity, Window,
+    px,
 };
 
 use super::{issues::comment_heading, literal_text, request, response_error};
 use crate::{
-    sizes::{dialog_title, touch_button},
     Client, RightArea,
+    sizes::{dialog_title, touch_button},
 };
 
 impl Client {
     pub(crate) fn watch_github_inbox(&mut self, cx: &mut Context<Self>) {
         self.github.inbox_task = (self.right_area == Some(RightArea::Inbox)).then(|| {
-            cx.spawn(async move |view, cx| loop {
-                smol::Timer::after(Duration::from_secs(10)).await;
-                let running = view
-                    .update(cx, |client, cx| {
-                        if client.right_area != Some(RightArea::Inbox) {
-                            return false;
-                        }
-                        if let Some(thread) = client.selected.clone() {
-                            client.refresh_github_inbox(&thread, cx);
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !running {
-                    break;
+            cx.spawn(async move |view, cx| {
+                loop {
+                    smol::Timer::after(Duration::from_secs(10)).await;
+                    let running = view
+                        .update(cx, |client, cx| {
+                            if client.right_area != Some(RightArea::Inbox) {
+                                return false;
+                            }
+                            if let Some(thread) = client.selected.clone() {
+                                client.refresh_github_inbox(&thread, cx);
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !running {
+                        break;
+                    }
                 }
             })
         });
@@ -86,6 +89,12 @@ impl Client {
             .map(|item| {
                 let item = item.clone();
                 let issue = format!("{} #{}", item.issue.repo, item.issue.number);
+                let opening = item.issue_title.is_some();
+                let review_key = if opening {
+                    "github-v2-review-issue"
+                } else {
+                    "github-v2-review"
+                };
                 let author = comment_heading(&item.comment);
                 let preview = item
                     .comment
@@ -105,13 +114,28 @@ impl Client {
                     .rounded_md()
                     .border_1()
                     .border_color(border)
-                    .child(div().text_sm().font_semibold().child(issue))
+                    .child(if opening {
+                        let url = item.issue.url();
+                        touch_button(format!("github-inbox-link-{}", item.comment.id))
+                            .ghost()
+                            .label(issue)
+                            .tooltip(url.clone())
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .into_any_element()
+                    } else {
+                        div().text_sm().font_semibold().child(issue).into_any_element()
+                    })
+                    .children(
+                        item.issue_title
+                            .clone()
+                            .map(|title| div().text_sm().font_semibold().child(title)),
+                    )
                     .child(div().text_xs().text_color(muted).child(author))
                     .child(div().text_sm().child(excerpt))
                     .child(
-                        touch_button(format!("github-inbox-review-{}", item.comment.id))
+                        touch_button(format!("github-inbox-review-{opening}-{}", item.comment.id))
                             .ghost()
-                            .label(locale.text("github-v2-review"))
+                            .label(locale.text(review_key))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(thread) = this.selected.clone() {
                                     this.review_github_comment(thread, item.clone(), window, cx);
@@ -135,6 +159,11 @@ impl Client {
         let locale = self.locale;
         let view = cx.weak_entity();
         let address = self.address;
+        let review_key = if item.issue_title.is_some() {
+            "github-v2-review-issue"
+        } else {
+            "github-v2-review"
+        };
         let review = cx.new(|_| Review {
             address,
             item,
@@ -150,7 +179,7 @@ impl Client {
                 .close_button(false)
                 .overlay_closable(false)
                 .title(dialog_title(
-                    locale.text("github-v2-review"),
+                    locale.text(review_key),
                     locale.text("fuzukue-client-close"),
                 ))
                 .on_ok(|_, _, _| false)
@@ -179,17 +208,22 @@ impl Review {
         let address = self.address;
         let thread = self.thread.clone();
         let comment_id = self.item.comment.id;
+        let opening = self.item.issue_title.is_some();
+        let operation = if opening {
+            Request::ForwardGitHubIssue {
+                thread_id: thread.clone(),
+                issue_id: comment_id,
+            }
+        } else {
+            Request::ForwardGitHubComment {
+                thread_id: thread.clone(),
+                comment_id,
+            }
+        };
         let review = cx.weak_entity();
         window
             .spawn(cx, async move |cx: &mut AsyncWindowContext| {
-                let result = request(
-                    address,
-                    &Request::ForwardGitHubComment {
-                        thread_id: thread.clone(),
-                        comment_id,
-                    },
-                )
-                .await;
+                let result = request(address, &operation).await;
                 let _ = cx.update(|window, cx| {
                     review.update(cx, |this, cx| {
                         this.pending = false;
@@ -199,10 +233,10 @@ impl Review {
                             {
                                 let _ = this.view.update(cx, |client, cx| {
                                     if let Some(draft) = client.drafts.get_mut(&thread) {
-                                        draft
-                                            .attachments
-                                            .github_inbox
-                                            .retain(|item| item.comment.id != comment_id);
+                                        draft.attachments.github_inbox.retain(|item| {
+                                            item.comment.id != comment_id
+                                                || item.issue_title.is_some() != opening
+                                        });
                                         client.refresh_github_inbox(&thread, cx);
                                     }
                                 });
@@ -225,7 +259,12 @@ impl Render for Review {
         let locale = self.locale;
         let muted = cx.theme().muted_foreground;
         let url = self.item.issue.url();
-        let comment_url = format!("{url}#issuecomment-{}", self.item.comment.id);
+        let opening = self.item.issue_title.is_some();
+        let comment_url = if opening {
+            url
+        } else {
+            format!("{url}#issuecomment-{}", self.item.comment.id)
+        };
         div()
             .id("github-inbox-comment")
             .w_full()
@@ -249,8 +288,13 @@ impl Render for Review {
                         div()
                             .text_sm()
                             .text_color(muted)
-                            .child(locale.text("github-v2-untrusted")),
+                            .child(locale.text(if opening {
+                                "github-v2-untrusted-issue"
+                            } else {
+                                "github-v2-untrusted"
+                            })),
                     )
+                    .children(self.item.issue_title.as_deref().map(literal_text))
                     .child(literal_text(&self.item.comment.body))
                     .children(self.error.map(|error| {
                         div()

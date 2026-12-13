@@ -100,7 +100,9 @@ impl Transcript {
                     let locale = self.locale.unwrap_or(Locale::JAPANESE);
                     let mut args = FluentArgs::new();
                     args.set("issue", format!("{} #{}", item.issue.repo, item.issue.number));
-                    let heading = locale.format("github-v2-forwarded", &args);
+                    let heading = if let Some(title) = item.issue_title {
+                        format!("{} · {title}",locale.format("github-v2-forwarded-issue",&args))
+                    } else {locale.format("github-v2-forwarded", &args)};
                     self.push(Role::Status, format!("{heading}\n{}\n\n{}", super::github::comment_heading(&item.comment), item.comment.body));
                 } else if regenerates.is_none() {
                     self.lines.push(Line { cursor: self.cursor, role: Role::User, text, attachments, result_id: None });

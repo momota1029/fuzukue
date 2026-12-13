@@ -21,7 +21,7 @@ pub fn handle(request: &Request) -> Option<Response> {
     };
     Some(match request {
         Request::GitHubStatus => Response::GitHubStatus { account: Some(account()), report_repo: link().repo },
-        Request::ListGitHubIssues { .. } => Response::GitHubIssues { links: vec![link()] },
+        Request::ListGitHubIssues { .. } => Response::GitHubIssues { links: vec![link()], repositories: vec![link().repo,"example/other".into()], enabled: vec![link().repo] },
         Request::GetGitHubIssue { .. } => Response::GitHubIssue {
             issue: GitHubIssue {
                 link: link(),
@@ -35,7 +35,9 @@ pub fn handle(request: &Request) -> Option<Response> {
             account: account(),
         },
         Request::ListGitHubInbox { .. } => Response::GitHubInbox {
-            items: vec![GitHubInboxItem { issue: link(), comment: comment() }],
+            items: vec![
+                GitHubInboxItem { issue: GitHubIssueLink{repo:link().repo,number:73}, issue_title: Some("Preserve the draft when switching chats".into()), comment:comment() },
+                GitHubInboxItem { issue: link(), issue_title: None, comment: comment() }],
         },
         Request::CreateGitHubReport { .. } => Response::GitHubReportCreated { issue: link() },
         Request::ReplyToGitHubIssue { body, .. } => Response::GitHubReplyPosted { comment: GitHubComment {
