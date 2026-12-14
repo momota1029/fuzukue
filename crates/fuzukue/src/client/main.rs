@@ -1120,6 +1120,15 @@ impl Client {
             }).into_any_element())
     }
 
+    fn chat_column_padding(&self, window: &Window) -> gpui_kit::Pixels {
+        let padding = window.rem_size() * 1.5;
+        if self.sidebar.visible() {
+            padding.max(sizes::TOUCH_TARGET / 2.)
+        } else {
+            padding
+        }
+    }
+
     fn conversation_row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(transcript) = self.transcript.as_ref() else { return div().into_any_element() };
         let Some(line) = transcript.lines.get(index) else { return div().into_any_element() };
@@ -1219,12 +1228,13 @@ impl Client {
             }
         };
         div().id(format!("conversation-row-{index}")).w_full().min_w_0()
-            .child(v_flex().w_full().min_w_0().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px_6()
+            .child(v_flex().w_full().min_w_0().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px(self.chat_column_padding(window))
                 .pb_5().child(row))
             .into_any_element()
     }
 
     fn conversation(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let padding = self.chat_column_padding(window);
         let theme = cx.theme();
         let send_tint = theme.button_primary.opacity(0.22);
         let background = theme.background;
@@ -1308,7 +1318,7 @@ impl Client {
                 approval.then(|| {
                     h_flex()
                         .gap_2()
-                        .px_6()
+                        .px(padding)
                         .pb_2()
                         .when(approval, |row| {
                             row.child(
@@ -1367,7 +1377,7 @@ impl Client {
                     .w_full()
                     .max_w(px(CHAT_COLUMN_WIDTH))
                     .mx_auto()
-                    .px_6()
+                    .px(padding)
                     .pb_2()
                     .when(answering_worker, |composer| {
                         composer.child(
@@ -1522,14 +1532,16 @@ impl Render for Client {
         let sidebar_visible = self.sidebar.visible();
         let sidebar_width = self.sidebar.width(window);
         let foreground = cx.theme().foreground;
-        let content = if let Some(search) = self.search_panel(cx) {
-            search
+        let (content, protect_sidebar_edge) = if let Some(search) = self.search_panel(cx) {
+            (search, true)
         } else if self.right_area == Some(RightArea::History) {
-            self.history_panel(cx)
+            (self.history_panel(cx), true)
         } else if let Some(files) = self.files_panes.main().filter(|_| self.files_panes.main_active) {
-            files.clone().into_any_element()
+            (files.clone().into_any_element(), true)
+        } else if let Some(memo) = self.active_memo(cx) {
+            (memo, true)
         } else {
-            self.active_memo(cx).unwrap_or_else(|| match self.active_document() {
+            match self.active_document() {
                 Some(Ok(viewer)) => {
                     if viewer.read(cx).horizontal_inset != sidebar_width {
                         viewer.update(cx, |viewer, cx| {
@@ -1537,7 +1549,7 @@ impl Render for Client {
                             cx.notify();
                         });
                     }
-                    v_flex().size_full()
+                    let document = v_flex().size_full()
                         .when(self.main_menu_open || self.close_request.is_some(), |content| {
                             content.capture_key_down(|event, _, cx| {
                                 if plain_arrow(event).is_some() {
@@ -1547,12 +1559,16 @@ impl Render for Client {
                         })
                         .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
                         .children(self.document_command(&viewer, cx))
-                        .into_any_element()
+                        .into_any_element();
+                    (document, true)
                 }
-                Some(Err(message)) => div().p_4().child(message).into_any_element(),
-                None => self.conversation(window, cx).into_any_element(),
-            })
+                Some(Err(message)) => (div().p_4().child(message).into_any_element(), false),
+                None => (self.conversation(window, cx).into_any_element(), false),
+            }
         };
+        let (sidebar_grip, sidebar_line) = sidebar_visible
+            .then(|| self.sidebar_divider(sidebar_width, protect_sidebar_edge, cx))
+            .unzip();
         let minor_notice = self.minor_notice(window, cx);
         let right_area = self.right_area_content(sidebar_width, window, cx);
         v_flex()
@@ -1567,21 +1583,28 @@ impl Render for Client {
                 }
             }))
             .child(self.title_bar(window, cx))
-            .child(h_flex().relative().flex_1().min_h_0().w_full()
-            .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
             .child(
-                v_flex()
+                h_flex()
+                    .relative()
                     .flex_1()
-                    .size_full()
-                    .min_w_0()
-                    .child(div().flex_1().min_h_0().w_full()
-                        .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                            this.record_active_tab_use(cx);
-                        }))
-                        .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
-                        .child(content)),
+                    .min_h_0()
+                    .w_full()
+                    // The tab scrollbar handles presses before the grip.
+                    .children(sidebar_grip)
+                    .children(sidebar_visible.then(|| self.sidebar(sidebar_width, cx)))
+                    .child(
+                        v_flex().flex_1().size_full().min_w_0().child(
+                            div().flex_1().min_h_0().w_full()
+                                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                    this.record_active_tab_use(cx);
+                                }))
+                                .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
+                                .child(content),
+                        ),
+                    )
+                    .children(right_area)
+                    .children(sidebar_line),
             )
-            .children(right_area))
             .children(self.tab_notice(cx))
             .children(minor_notice)
             .children(self.client_update_popup(cx))
