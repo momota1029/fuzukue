@@ -255,7 +255,9 @@ impl Viewer {
         if let Content::Pdf { pdf_revision, .. } = &content {
             // A rebuilt sidecar can change without changing the PDF bytes.
             if &remote.pdf_revision != pdf_revision {
-                remote.clear_navigation(cx);
+                if let Some(notice) = remote.build_changed(cx) {
+                    self.notice = Some(notice);
+                }
                 remote.pdf_revision.clone_from(pdf_revision);
             }
         }

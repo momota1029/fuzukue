@@ -62,9 +62,11 @@ impl Index {
         let mut buf = Vec::new();
         let mut pages = 0;
         let mut sheet = false;
+        let mut content = false;
+        let mut postamble = false;
         let mut complete = false;
         let mut inputs = Vec::new();
-        input.read_until(b'\n', &mut buf).ok()?;
+        input.by_ref().take(1024).read_until(b'\n', &mut buf).ok()?;
         if !buf.starts_with(b"SyncTeX Version:") {
             return None;
         }
@@ -85,8 +87,10 @@ impl Index {
             let line = std::str::from_utf8(&buf).ok()?.trim_end();
             if let Some(file) = line.strip_prefix("Input:") {
                 inputs.push(PathBuf::from(file.split_once(':')?.1));
+            } else if line == "Content:" {
+                content = true;
             } else if let Some(n) = line.strip_prefix('{') {
-                if sheet || n.parse::<usize>().ok()? != pages + 1 {
+                if !content || postamble || sheet || n.parse::<usize>().ok()? != pages + 1 {
                     return None;
                 }
                 sheet = true;
@@ -96,8 +100,10 @@ impl Index {
                 }
                 pages += 1;
                 sheet = false;
+            } else if line == "Postamble:" {
+                postamble = !sheet && pages > 0;
             } else if line == "Post scriptum:" {
-                complete = true;
+                complete = postamble;
             }
         }
         (complete && !sheet && pages > 0 && !inputs.is_empty()).then_some(Self { pages, inputs })
@@ -134,24 +140,40 @@ pub(super) fn completed_build(pdf: &Path, revision: &str) -> Option<PdfRevision>
     if !info.status.success() || pages != index.pages {
         return None;
     }
+    let primary = index.inputs.first()?;
     let log = pdf.with_extension("log");
     match regular(&log) {
         Ok(_) => {
             let log = fs::read(&log).ok()?;
             let log = String::from_utf8_lossy(&log);
+            // The engine records the root after "**". Check it separately
+            // from the job name, which may be overridden by -jobname.
+            if let Some(name) = synctex::field(&log, "**").map(|s| s.trim().trim_matches('"')) {
+                let source = Path::new(name);
+                if source.extension().is_some_and(|e| e == "tex")
+                    && source.file_name() != primary.file_name()
+                {
+                    return None;
+                }
+            }
             let record = log.rsplit_once("Output written on ")?.1;
             let (output, stats) = record.split_once(" (")?;
-            if !output
-                .trim_matches('"')
-                .ends_with(pdf.file_name()?.to_str()?)
-                || !stats.starts_with(&format!("{pages} page"))
-                || (stats.contains(" bytes)")
-                    && !stats.contains(&format!(" {} bytes)", regular(pdf).ok()?)))
+            let output = Path::new(output.trim_matches('"'));
+            // upLaTeX / dvipdfmx and XeTeX can report the intermediate
+            // size, which must never be compared to the final PDF size.
+            if output.file_stem() != pdf.file_stem() || !stats.starts_with(&format!("{pages} page"))
             {
                 return None;
             }
+            match output.extension()?.to_str()? {
+                "pdf"
+                    if !stats.contains(" bytes)")
+                        || stats.contains(&format!(" {} bytes)", regular(pdf).ok()?)) => {}
+                "dvi" | "xdv" => {}
+                _ => return None,
+            }
         }
-        Err(Error::NotFound) => {}
+        Err(Error::NotFound) if primary.file_stem() == pdf.file_stem() => {}
         _ => return None,
     }
     if !Command::new("synctex")
@@ -243,6 +265,14 @@ impl Build {
         let (file, line) = lookup(synctex::reverse(&self.root, &self.pdf, page, x, y))?;
         let file = self.input(Path::new(&file))?;
         regular(&file)?;
+        if !self
+            .index
+            .inputs
+            .iter()
+            .any(|p| self.input(p).as_ref() == Ok(&file))
+        {
+            return Err(Error::NotFound);
+        }
         self.source_hit(&file, line)
     }
 

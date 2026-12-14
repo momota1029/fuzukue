@@ -28,7 +28,25 @@ fn original_and_deck_locations_require_exact_hashes_and_lines() -> anyhow::Resul
     let proof = cards.join("proof.tex");
     fs::write(&statement, "Text\nMore\nAppendix\n")?;
     fs::write(&proof, "Proof\nEnd\n")?;
-    fs::write(cards.join("card.md"),format!("---\nid: thm\nsource: main.tex:2-3\nadditional_sources:\n- chapter.tex:1-1\nproof_sources:\n- chapter.tex:2-3\nsource_sha256:\n  main.tex:2-3: {:x}\n  chapter.tex:1-1: {:x}\n  chapter.tex:2-3: {:x}\n---\n",Sha256::digest(b"Text\r\nMore\r\n"),Sha256::digest(b"Appendix\n"),Sha256::digest(b"Proof\nEnd\n")))?;
+    let front = format!(
+        "---
+id: thm
+source: main.tex:2-3
+additional_sources:
+- chapter.tex:1-1
+proof_sources:
+- chapter.tex:2-3
+source_sha256:
+  main.tex:2-3: {:x}
+  chapter.tex:1-1: {:x}
+  chapter.tex:2-3: {:x}
+---
+",
+        Sha256::digest(b"Text\r\nMore\r\n"),
+        Sha256::digest(b"Appendix\n"),
+        Sha256::digest(b"Proof\nEnd\n")
+    );
+    fs::write(cards.join("card.md"), front)?;
     let build = fixture(root, &["main.tex", "chapter.tex"]);
     for (input, line, file, local, part) in [
         ("main.tex", 3, &statement, 2, "statement"),
@@ -113,7 +131,8 @@ fn checks_the_pair_before_and_after_even_on_no_hit() -> anyhow::Result<()> {
     let workspace = WorkspaceId(ENVIRONMENT_DOCUMENT_ROOT.into());
     let pdf = dir.path().join("test.pdf");
     let path = pdf.to_str().unwrap();
-    let data = b"SyncTeX Version:1\nInput:1:main.tex\n{1\n}1\nPost scriptum:\n";
+    let data =
+        b"SyncTeX Version:1\nInput:1:main.tex\nContent:\n{1\n}1\nPostamble:\nPost scriptum:\n";
     let revision = PdfRevision::from_build(b"pdf", data);
     fs::write(&pdf, "pdf")?;
     let reverse = || core.locate_pdf(&actor, &workspace, path, revision.clone(), (0, 0.2, 0.4));
@@ -201,11 +220,41 @@ fn real_latexmk_round_trip_and_compressed_revision() -> anyhow::Result<()> {
     assert_eq!(forward("../main.tex"), Err(Error::OutsideWorkspace));
     fs::write(root.join("unmapped.tex"), "a\nb\nc\n")?;
     assert_eq!(forward("unmapped.tex"), Err(Error::NotFound));
+    let log = pdf.with_extension("log");
+    let log_bytes = fs::read_to_string(&log)?;
+    fs::write(&log, log_bytes.replace("**main.tex", "**unrelated.tex"))?;
+    assert!(core
+        .read_file_chunk(&actor, &workspace, path, 0)?
+        .pdf_revision
+        .is_none());
+    fs::write(&log, log_bytes)?;
     fs::write(sync, "changed only the sidecar")?;
     assert!(forward("main.tex")?.stale);
     assert!(
         core.locate_pdf(&actor, &workspace, path, revision.clone(), point)?
             .stale
     );
+    Ok(())
+}
+
+#[test]
+fn direct_cards_include_the_compiling_deck_namespace() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let dir = root.join("external/cards/lemma");
+    fs::create_dir_all(&dir)?;
+    fs::write(root.join("deck.toml"), "[external]\nref = 'external'\n")?;
+    fs::write(dir.join("card.md"), "---\nid: lemma\n---\n")?;
+    let path = dir.join("statement.tex");
+    fs::write(&path, "Claim\n")?;
+    let build = fixture(root, &["external/cards/lemma/statement.tex"]);
+    assert_eq!(
+        build.source_hit(&path, 1)?.card,
+        Some(SourceCard {
+            id: "ref:lemma".into(),
+            part: "statement".into()
+        })
+    );
+    assert_eq!(build.source_hit(&path, 2), Err(Error::NotFound));
     Ok(())
 }

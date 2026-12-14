@@ -115,7 +115,7 @@ impl Build {
             .skip(first.checked_sub(1)?)
             .take(count)
             .collect();
-        if format!("{:x}", Sha256::digest(bytes.as_bytes())) != hash {
+        if !format!("{:x}", Sha256::digest(bytes.as_bytes())).eq_ignore_ascii_case(hash) {
             return None;
         }
         let lines = bytes.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -198,11 +198,14 @@ impl Build {
                 candidates.push(parent.to_owned());
             }
         }
+        candidates.sort();
+        candidates.dedup();
         for base in candidates.clone() {
             if let Ok(items) = fs::read_dir(base) {
                 for entry in items.flatten() {
                     if entry.file_type().is_ok_and(|t| t.is_dir())
-                        && entry.path().join("deck.toml").is_file()
+                        && paths::relative(Path::new(&entry.file_name()))
+                        && self.resolve(&entry.path(), Path::new("deck.toml")).is_ok()
                     {
                         candidates.push(entry.path());
                     }
@@ -268,6 +271,23 @@ impl Build {
                         continue;
                     };
                     if forward && file != fragment {
+                        continue;
+                    }
+                    // In a large book most cards point at the same chapter.
+                    // Only read and hash the manuscript for a candidate hit.
+                    if !forward
+                        && !specs.iter().any(|spec| {
+                            let Some((path, span)) = spec.rsplit_once(':') else {
+                                return false;
+                            };
+                            let Some((start, end)) = span.split_once('-') else {
+                                return false;
+                            };
+                            start.parse::<u64>().is_ok_and(|n| n <= line)
+                                && end.parse::<u64>().is_ok_and(|n| n >= line)
+                                && self.resolve(&base, Path::new(path)).as_deref() == Ok(file)
+                        })
+                    {
                         continue;
                     }
                     let ranges: Vec<_> = specs
@@ -367,6 +387,9 @@ impl Build {
                 );
             }
         }
+        if line == 0 || line > text(file).ok_or(Error::NotFound)?.lines().count() as u64 {
+            return Err(Error::NotFound);
+        }
         if let Some(card) = self.folder_card(file) {
             return location(file, line, Some(card));
         }
@@ -394,7 +417,9 @@ impl Build {
             }
             if let Some(i) = source.lines.iter().position(|n| *n == line) {
                 let input = self.resolve(self.pdf.parent().unwrap(), &input)?;
-                regular(&input)?;
+                if text(&input).is_none_or(|s| s.lines().nth(i).is_none()) {
+                    return Err(Error::NotFound);
+                }
                 return Ok((input, i as u64 + 1));
             }
         }

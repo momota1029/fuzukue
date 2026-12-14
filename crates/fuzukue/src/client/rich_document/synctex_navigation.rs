@@ -31,43 +31,43 @@ enum Notice {
     Back,
 }
 
-impl Viewer {
-    fn navigation_text(&self, notice: Notice) -> &'static str {
-        let (ja, en) = match notice {
-            Notice::Missing => (
-                "この PDF の SyncTeX 情報が見つからないか、ビルドが未完了です。.synctex.gz を生成して再度お試しください。",
-                "No complete SyncTeX build for this PDF. Rebuild with -synctex=1 to generate .synctex.gz.",
-            ),
-            Notice::Unmapped => (
-                "この位置に対応する箇所が見つかりません。",
-                "No matching source or PDF position was found.",
-            ),
-            Notice::Stale => (
-                "PDF または SyncTeX が更新されました。読み込み後にもう一度お試しください。",
-                "The PDF or SyncTeX file changed. Try again after the PDF reloads.",
-            ),
-            Notice::Reference => (
-                "同じワークスペースの PDF を資料ペインに開いてください。",
-                "Open a PDF from this workspace in the reference pane.",
-            ),
-            Notice::Unavailable => (
-                "このホストでは SyncTeX を利用できません。",
-                "SyncTeX navigation is unavailable on this host.",
-            ),
-            Notice::Back => (
-                "PDF に戻る",
-                "Back to PDF",
-            ),
-        };
-        if self.locale().tag() == "ja" {
-            ja
-        } else {
-            en
-        }
+fn navigation_text(locale: fuzukue_i18n::Locale, notice: Notice) -> &'static str {
+    let (ja, en) = match notice {
+        Notice::Missing => (
+            "この PDF の SyncTeX 情報が見つからないか、ビルドが未完了です。.synctex.gz を生成して再度お試しください。",
+            "No complete SyncTeX build for this PDF. Rebuild with -synctex=1 to generate .synctex.gz.",
+        ),
+        Notice::Unmapped => (
+            "この位置に対応する箇所が見つかりません。",
+            "No matching source or PDF position was found.",
+        ),
+        Notice::Stale => (
+            "PDF または SyncTeX が更新されました。読み込み後にもう一度お試しください。",
+            "The PDF or SyncTeX file changed. Try again after the PDF reloads.",
+        ),
+        Notice::Reference => (
+            "同じワークスペースの PDF を資料ペインに開いてください。",
+            "Open a PDF from this workspace in the reference pane.",
+        ),
+        Notice::Unavailable => (
+            "このホストでは SyncTeX を利用できません。",
+            "SyncTeX navigation is unavailable on this host.",
+        ),
+        Notice::Back => (
+            "PDF に戻る",
+            "Back to PDF",
+        ),
+    };
+    if locale.tag() == "ja" {
+        ja
+    } else {
+        en
     }
+}
 
+impl Viewer {
     fn navigation_notice(&mut self, notice: Notice, cx: &mut Context<Self>) {
-        self.notice = Some(self.navigation_text(notice).into());
+        self.notice = Some(navigation_text(self.locale(), notice).into());
         cx.notify();
     }
 }
@@ -279,11 +279,16 @@ impl remote::Remote {
         })
     }
 
+    pub(super) fn build_changed(&mut self, cx: &mut Context<Viewer>) -> Option<String> {
+        let pending = self.navigation.pending.is_some();
+        self.clear_navigation(cx);
+        pending.then(|| navigation_text(self.locale, Notice::Stale).to_owned())
+    }
+
     fn displaying(&self, file: &DocumentFile, revision: &PdfRevision) -> bool {
         self.writing.synctex_navigation
             && self.file == *file
             && self.pdf_revision.as_ref() == Some(revision)
-            && self.pdf.is_some()
     }
 }
 
@@ -351,7 +356,9 @@ impl Viewer {
         let Some(source) = self.source_caret(cx) else {
             return self.navigation_notice(Notice::Unmapped, cx);
         };
-        let remote = reference.read(cx).remote.as_ref().unwrap();
+        let Some(remote) = &reference.read(cx).remote else {
+            return self.navigation_notice(Notice::Reference, cx);
+        };
         let Some(file) =
             source_path(&remote.file.locator, &source.file).filter(|_| remote.pdf.is_some())
         else {
@@ -420,14 +427,29 @@ impl Viewer {
                             .text;
                         Ok(Target::Source(file, text, hit))
                     }
-                    Response::Error { code, .. } if code == "unsupported_capability" => {
-                        Err(Notice::Unavailable)
+                    Response::Error { code, .. } if code == "not_found" => {
+                        // The ordinary server error covers both missing files and
+                        // unmapped lines. Revalidate the pair even if WatchFile
+                        // has seen identical PDF bytes throughout the operation.
+                        let current = pdf
+                            .current_pdf_build(address)
+                            .await
+                            .map_err(|_| Notice::Unavailable)?;
+                        match current {
+                            None => Err(Notice::Missing),
+                            Some(build) if build != revision => Err(Notice::Stale),
+                            Some(_) => Err(Notice::Unmapped),
+                        }
                     }
+                    Response::Error { .. } => Err(Notice::Unavailable),
                     _ => Err(Notice::Unmapped),
                 }
             }
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
+                if let Some(remote) = &mut this.remote {
+                    remote.navigation.pending = None;
+                }
                 if !this
                     .remote
                     .as_ref()
@@ -448,7 +470,7 @@ impl Viewer {
                 match result {
                     Err(reason) => {
                         this.navigation_notice(reason, cx);
-                        if matches!(reason, Notice::Stale | Notice::Unmapped) {
+                        if matches!(reason, Notice::Stale | Notice::Missing) {
                             this.watch(window, cx);
                         }
                     }
@@ -563,7 +585,7 @@ impl Viewer {
                         .child(
                             touch_button("synctex-back")
                                 .ghost()
-                                .label(self.navigation_text(Notice::Back))
+                                .label(navigation_text(self.locale(), Notice::Back))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.remote.as_mut().unwrap().navigation.source = None;
                                     cx.notify();
@@ -632,6 +654,11 @@ mod tests {
         remote.writing.citations = true;
         assert!(remote.locate_request(&modified).is_none());
         remote.writing.synctex_navigation = true;
+        assert!(remote.displaying(&remote.file, &build));
+        assert!(!remote.displaying(&remote.file, &PdfRevision::from_build(b"pdf", b"other")));
+        let mut replaced = remote.file.clone();
+        replaced.id = "other".into();
+        assert!(!remote.displaying(&replaced, &build));
         assert!(remote.locate_request(&click(false, 1)).is_none());
         assert!(remote.locate_request(&click(true, 2)).is_none());
         assert!(matches!(
