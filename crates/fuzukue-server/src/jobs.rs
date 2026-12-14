@@ -346,6 +346,8 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             .agent(json!({"op":"result","job":remote_id}), "agent_result")
             .await?;
         let outcome = worker_outcome(&result);
+        let had_saved_worker_output = remote.has_saved_worker_output;
+        remote.has_saved_worker_output |= has_saved_worker_output(&result);
         let mut events = report_events(&mut remote, &job.id, &result["job"]["worker_reports"], true)?;
         if outcome.as_ref().is_some_and(|outcome| outcome.kind == AgentOutcome::Changed) && !remote.saved_edits_reported {
             if let Ok(git) = route.agent(json!({"op":"git_result","job":remote_id}), "git_result").await {
@@ -361,7 +363,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 remote.saved_edits_reported = true;
             }
         }
-        if !events.is_empty() {
+        if !events.is_empty() || remote.has_saved_worker_output != had_saved_worker_output {
             save(server, job, &remote, &events)?;
         }
         let worker_output = if remote.output.is_empty() { &remote.draft } else { &remote.output }.clone();
@@ -708,6 +710,16 @@ fn worker_outcome(result: &Value) -> Option<WorkerOutcome> {
     Some(WorkerOutcome { kind, snapshot })
 }
 
+fn has_saved_worker_output(result: &Value) -> bool {
+    let job = &result["job"];
+    // Toryo supplies a boolean `changed` when it publishes a Git result.
+    job["changed"].is_boolean()
+        || job["output"].get("Snapshot").is_some()
+        || job["artifacts"]
+            .as_array()
+            .is_some_and(|artifacts| !artifacts.is_empty())
+}
+
 fn result_report(remote: &mut Remote, result: &Value) -> (&'static str, String) {
     if remote.test.is_some() {
         if let Some(report) = result
@@ -1042,6 +1054,8 @@ struct Remote {
     live_edit_paths: BTreeSet<String>,
     #[serde(default)]
     saved_edits_reported: bool,
+    #[serde(default)]
+    has_saved_worker_output: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reported_outcome: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1246,6 +1260,7 @@ fn prepare(
         report_ids: BTreeSet::new(),
         live_edit_paths: BTreeSet::new(),
         saved_edits_reported: false,
+        has_saved_worker_output: false,
         reported_outcome: None,
         integration: None,
         resolution_config: None,
@@ -1559,6 +1574,19 @@ fn text_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_worker_output_requires_a_commit_snapshot_or_artifact() {
+        let blocked = json!({"outcome":"blocked", "job":{
+            "end":"Interrupted", "output":"None", "artifacts":[], "changed":null,
+        }});
+        assert!(!has_saved_worker_output(&blocked));
+        assert!(has_saved_worker_output(&json!({"job":{"changed":false}})));
+        assert!(has_saved_worker_output(&json!({
+            "job": {"output": {"Snapshot": {"version": {"id": "saved"}}}}
+        })));
+        assert!(has_saved_worker_output(&json!({"job":{"artifacts":[{"id":"stdout"}]}})));
+    }
 
     #[test]
     fn worker_event_prompt_limits_reopening_completed_todos() {

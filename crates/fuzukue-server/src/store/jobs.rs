@@ -653,7 +653,8 @@ impl Store {
             };
             let label = outcome.map_or("unknown outcome", WorkerOutcome::label);
             let mut evidence = format!("{}: {status} ({label})", job.id);
-            if let Some(snapshot) = outcome.and_then(|outcome| outcome.snapshot.as_deref()) {
+            let snapshot = outcome.and_then(|outcome| outcome.snapshot.as_deref());
+            if let Some(snapshot) = snapshot {
                 evidence.push_str(&format!("; changed output snapshot {snapshot}"));
             }
             let summary = report.trim();
@@ -661,7 +662,14 @@ impl Store {
                 evidence.push_str("\n");
                 evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
             }
-            let completed_todos = todos::finish_worker_links(tx, &job.id, !user_cancelled, &evidence)?;
+            let has_worker_result = reported_outcome.is_some_and(|outcome| outcome != "unreported")
+                || snapshot.is_some()
+                || remote.as_ref().is_some_and(|checkpoint| {
+                    checkpoint["has_saved_worker_output"] == true
+                });
+            let may_close_todos = !user_cancelled
+                && (!matches!(status, "failed" | "interrupted") || has_worker_result);
+            let completed_todos = todos::finish_worker_links(tx, &job.id, may_close_todos, &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
             )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1254,7 +1262,7 @@ mod tests {
     }
 
     #[test]
-    fn todo_closes_on_first_terminal_job_and_survives_restart() -> Result<()> {
+    fn todo_closes_on_first_worker_result_and_survives_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("db");
         let db = Store::open(&path)?;
@@ -1352,22 +1360,86 @@ mod tests {
     }
 
     #[test]
-    fn failed_terminal_jobs_close_todos_with_evidence() -> Result<()> {
+    fn failures_without_a_worker_result_leave_todos_open_for_retry() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
         db.admit(&thread, "go", "Work on TODOs")?;
-        for kind in [None, Some(AgentOutcome::Changed), Some(AgentOutcome::Blocked)] {
+        let blocked = WorkerOutcome { kind: AgentOutcome::Blocked, snapshot: None };
+        for (report, reached_toryo) in [
+            ("Input capture failed", false),
+            ("Toryo could not start the worker sandbox", true),
+            ("Toryo ended with Interrupted", true),
+        ] {
+            let todo = db.todo_add(&thread, "Retry failed work")?;
+            let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[todo]}), 1)?;
+            let job = db.active_workers()?.pop().unwrap();
+            assert_eq!(db.todo_list(&thread, false)?[0].state, "doing");
+            if reached_toryo {
+                let checkpoint = json!({
+                    "host": "host", "job": "remote-job", "reported_outcome": "unreported",
+                });
+                db.checkpoint_worker(&job, Some(&checkpoint.to_string()), &[])?;
+            }
+            db.finish_worker(
+                &job,
+                "failed",
+                report,
+                reached_toryo.then_some(("host", "remote-job")),
+                None,
+                reached_toryo.then_some(&blocked),
+            )?;
+
+            let todos = db.todo_list(&thread, false)?;
+            assert_eq!(todos[0].id, todo);
+            assert_eq!(todos[0].state, "todo");
+            let evidence = todos[0].evidence.as_deref().unwrap();
+            for detail in [job_id.as_str(), "failed", report] {
+                assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
+            }
+            let notice = completion_notification(&db, &thread, &job_id)?;
+            assert_eq!(notice["worker_outcome"], "unreported");
+            assert!(notice.get("completed_todo_ids").is_none());
+
+            let retry_spec = json!({"instruction":"Retry", "closes":[todo]});
+            let (retry_id, _) = db.delegate(&thread, "project", &retry_spec, 1)?;
+            let retry = db.active_workers()?.pop().unwrap();
+            db.checkpoint_worker(&retry, Some(r#"{"reported_outcome":"succeeded"}"#), &[])?;
+            db.finish_worker(&retry, "completed", "Retry finished", None, None, None)?;
+            assert!(db.todo_list(&thread, false)?.is_empty());
+            let todos = db.todo_list(&thread, true)?;
+            let closed = todos.iter().find(|item| item.id == todo).unwrap();
+            assert_eq!(closed.state, "done");
+            assert!(closed.evidence.as_deref().unwrap().contains(report));
+            let notice = completion_notification(&db, &thread, &retry_id)?;
+            assert_eq!(notice["worker_outcome"], "succeeded");
+            assert_eq!(notice["completed_todo_ids"], json!([todo]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_jobs_with_worker_results_close_todos_with_evidence() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Parent")?.id;
+        db.admit(&thread, "go", "Work on TODOs")?;
+        for checkpoint in [
+            json!({"reported_outcome":"succeeded", "integration":{"status":"pending"}}),
+            json!({"reported_outcome":"succeeded", "integration":{"status":"stopped"}}),
+            json!({"reported_outcome":"failed"}),
+            json!({"reported_outcome":"unreported", "has_saved_worker_output":true}),
+        ] {
             let todo = db.todo_add(&thread, "Failed work")?;
             let (job_id, _) = db.delegate(&thread, "project", &json!({"closes":[todo]}), 1)?;
             let job = db.active_workers()?.pop().unwrap();
-            let outcome = kind.map(|kind| WorkerOutcome { kind, snapshot: None });
-            db.finish_worker(&job, "failed", "Integration stopped", None, None, outcome.as_ref())?;
+            db.checkpoint_worker(&job, Some(&checkpoint.to_string()), &[])?;
+            db.finish_worker(&job, "failed", "Job finished with an error", None, None, None)?;
             let todos = db.todo_list(&thread, true)?;
             let item = todos.iter().find(|item| item.id == todo).unwrap();
             assert_eq!(item.state, "done");
             let evidence = item.evidence.as_deref().unwrap();
-            for detail in [job_id.as_str(), "failed", "Integration stopped"] {
+            for detail in [job_id.as_str(), "failed", "Job finished with an error"] {
                 assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
             }
             assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
@@ -1381,7 +1453,7 @@ mod tests {
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
         db.admit(&thread, "go", "Work on TODOs")?;
-        let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: None };
+        let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
         for (status, user_cancelled, expected) in [
             ("failed", false, "done"),
             ("cancelled", false, "done"),
@@ -1402,15 +1474,20 @@ mod tests {
         }
 
         let manual = db.todo_add(&thread, "Manual decision")?;
-        db.delegate(&thread, "project", &json!({"closes":[manual]}), 2)?;
+        let verified = db.todo_add(&thread, "Manually verified result")?;
+        db.delegate(&thread, "project", &json!({"closes":[manual, verified]}), 2)?;
         let job = db.active_workers()?.pop().unwrap();
         db.todo_state(&thread, manual, "done", Some("Manually verified"))?;
         db.todo_state(&thread, manual, "todo", None)?;
+        db.todo_state(&thread, verified, "done", Some("Independent verification"))?;
         db.finish_worker(&job, "completed", "Late completion", None, None, Some(&changed))?;
         let todos = db.todo_list(&thread, true)?;
         let todo = todos.iter().find(|todo| todo.id == manual).unwrap();
         assert_eq!(todo.state, "todo");
         assert!(todo.evidence.is_none());
+        let todo = todos.iter().find(|todo| todo.id == verified).unwrap();
+        assert_eq!(todo.state, "done");
+        assert_eq!(todo.evidence.as_deref(), Some("Independent verification"));
         assert!(completion_notification(&db, &thread, &job.id)?.get("completed_todo_ids").is_none());
         Ok(())
     }
