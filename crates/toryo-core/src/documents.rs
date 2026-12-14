@@ -15,6 +15,8 @@ mod rename;
 mod write;
 #[cfg(unix)]
 mod generation;
+mod citations;
+mod synctex_navigation;
 pub(crate) mod source;
 
 #[cfg(target_os = "macos")]
@@ -44,6 +46,7 @@ impl BinarySnapshot {
         let start = offset as usize;
         let end = (start + FILE_CHUNK_BYTES).min(self.bytes.len());
         Ok(FileChunk {
+            pdf_revision: None,
             revision: self.revision.clone(), media_type: self.media_type.into(),
             size: self.bytes.len() as u64, offset, data: STANDARD.encode(&self.bytes[start..end]),
         })

@@ -3,7 +3,8 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::Result;
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
-    DocumentEditContext, DocumentRange, DocumentSnapshot, DocumentWriteOutcome,
+    negotiation::WritingCapabilities, DocumentEditContext, DocumentRange, DocumentSnapshot,
+    DocumentWriteOutcome, PdfRevision,
 };
 use gpui_kit::{img, ObjectFit, RenderImage, Task};
 
@@ -14,6 +15,8 @@ pub(super) struct Remote {
     pub(super) address: SocketAddr,
     pub(super) file: DocumentFile,
     pub(super) locale: Locale,
+    pub(super) writing: WritingCapabilities,
+    pub(super) pdf_revision: Option<PdfRevision>,
     revision: Option<String>,
     read_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
@@ -87,6 +90,8 @@ impl Viewer {
             address,
             file,
             locale,
+            writing: WritingCapabilities::default(),
+            pdf_revision: None,
             revision: None,
             read_task: None,
             save_task: None,
@@ -176,6 +181,7 @@ impl Viewer {
         let address = remote.address;
         let file = remote.file.clone();
         let locale = remote.locale;
+        remote.writing = WritingCapabilities::default();
         let svg_renderer = cx.svg_renderer();
         remote.read_task = Some(cx.spawn_in(window, async move |view, cx| loop {
             let result = file.read(address, locale, svg_renderer.clone()).await;
@@ -192,12 +198,29 @@ impl Viewer {
                 break;
             }
             if let Some(revision) = revision {
-                if file.wait_for_change(address, revision).await.is_ok() {
+                // Reuse the document watch handshake. The sending connection
+                // checks its own negotiation again before writing any request.
+                let changed = file.wait_for_change(address, revision, |writing| {
+                    let _ = view.update(cx, |this, cx| this.set_writing(writing, cx));
+                }).await;
+                if changed.is_ok() {
                     continue;
                 }
             }
+            if view.update(cx, |this, cx| this.set_writing(WritingCapabilities::default(), cx)).is_err() {
+                break;
+            }
             smol::Timer::after(Duration::from_secs(2)).await;
         }));
+    }
+
+    fn set_writing(&mut self, writing: WritingCapabilities, cx: &mut Context<Self>) {
+        if let Some(remote) = &mut self.remote {
+            if remote.writing != writing {
+                remote.writing = writing;
+                cx.notify();
+            }
+        }
     }
 
     fn receive_content(
@@ -227,6 +250,10 @@ impl Viewer {
             }
         };
         remote.read_notice = None;
+        if let Content::Pdf { pdf_revision, .. } = &content {
+            // A rebuilt sidecar can change without changing the PDF bytes.
+            remote.pdf_revision.clone_from(pdf_revision);
+        }
         if remote.revision.as_deref() == Some(content.revision()) {
             remote.latest = None;
             if let Some(edit) = &mut self.edit {
@@ -252,7 +279,7 @@ impl Viewer {
                     }
                 }
             }
-        } else if let Content::Pdf { revision, bytes } = content {
+        } else if let Content::Pdf { revision, bytes, .. } = content {
             remote.revision = Some(revision);
             if let Some(pdf) = remote.pdf.take() {
                 pdf.update(cx, |pdf, cx| pdf.release(window, cx));
@@ -271,7 +298,7 @@ impl Viewer {
                 header_fg: theme.foreground,
                 header_muted: theme.muted_foreground,
             };
-            remote.pdf = Some(cx.new(|cx| {
+            let pdf = cx.new(|cx| {
                 let mut pdf = gpui_pdf::PdfView::from_bytes(
                     path,
                     bytes,
@@ -295,7 +322,11 @@ impl Viewer {
                     pdf.fit_width(cx);
                 }
                 pdf
-            }));
+            });
+            cx.subscribe_in(&pdf, window, |this, _, event: &gpui_pdf::PdfEvent, window, cx| {
+                this.on_remote_pdf_event(event, window, cx);
+            }).detach();
+            remote.pdf = Some(pdf);
         } else if let Content::Image { revision, data } = content {
             remote.revision = Some(revision);
             remote.image = Some(data);

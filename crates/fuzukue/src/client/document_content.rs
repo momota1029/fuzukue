@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use fuzukue_i18n::{FluentArgs, Locale};
 use fuzukue_server_protocol::{
     Document, DocumentLocator, DocumentRecoveryNotice, DocumentSnapshot, DocumentWriteOutcome,
-    Request, Response, FILE_CHUNK_BYTES, MAX_FILE_BYTES,
+    negotiation::WritingCapabilities, PdfRevision, Request, Response, FILE_CHUNK_BYTES, MAX_FILE_BYTES,
 };
 use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,7 @@ pub(super) enum Content {
     Text(DocumentSnapshot),
     Pdf {
         revision: String,
+        pdf_revision: Option<PdfRevision>,
         bytes: Vec<u8>,
     },
     Image {
@@ -155,9 +156,9 @@ impl DocumentFile {
             media => {
                 // A file can change between chunks. Start over with a fresh first chunk.
                 for _ in 0..3 {
-                    if let Some((revision, bytes)) = self.read_binary(address, locale).await? {
+                    if let Some((revision, bytes, pdf_revision)) = self.read_binary(address, locale).await? {
                         return match media {
-                            Media::Pdf => Ok(Content::Pdf { revision, bytes }),
+                            Media::Pdf => Ok(Content::Pdf { revision, pdf_revision, bytes }),
                             Media::Image(format) => {
                                 let data = smol::unblock(move || {
                                     Image::from_bytes(format, bytes).to_image_data(svg_renderer)
@@ -187,7 +188,7 @@ impl DocumentFile {
         &self,
         address: SocketAddr,
         locale: Locale,
-    ) -> Result<Option<(String, Vec<u8>)>> {
+    ) -> Result<Option<(String, Vec<u8>, Option<PdfRevision>)>> {
         let invalid_chunk = locale.text("fuzukue-client-document-invalid-chunk");
         let expected_media = match self.media() {
             Media::Pdf => "application/pdf",
@@ -228,7 +229,13 @@ impl DocumentFile {
                     && chunk.media_type == expected_media,
                 "{invalid_chunk}"
             );
-            let current = (chunk.revision, chunk.size, chunk.media_type);
+            ensure!(
+                chunk.pdf_revision.as_ref().is_none_or(|build| {
+                    chunk.media_type == "application/pdf" && build.pdf_sha256 == chunk.revision
+                }),
+                "{invalid_chunk}"
+            );
+            let current = (chunk.revision, chunk.size, chunk.media_type, chunk.pdf_revision);
             let expected = version.get_or_insert_with(|| current.clone());
             if *expected != current {
                 return Ok(None);
@@ -246,7 +253,7 @@ impl DocumentFile {
                     format!("{:x}", Sha256::digest(&bytes)) == expected.0,
                     "{invalid_chunk}"
                 );
-                return Ok(Some((current.0, bytes)));
+                return Ok(Some((current.0, bytes, current.3)));
             }
             response = if streaming {
                 connection.bounded_receive().await?
@@ -259,12 +266,18 @@ impl DocumentFile {
         }
     }
 
-    pub async fn wait_for_change(&self, address: SocketAddr, revision: String) -> Result<()> {
+    pub async fn wait_for_change(
+        &self,
+        address: SocketAddr,
+        revision: String,
+        connected: impl FnOnce(WritingCapabilities),
+    ) -> Result<()> {
         let request = Request::WatchFile {
             document_id: self.id.clone(),
             revision,
         };
         let mut connection = wire::Connection::open(address, &request).await?;
+        connected(connection.writing());
         match connection.receive().await? {
             Response::FileChanged { document_id, .. } if document_id == self.id => Ok(()),
             response => Err(unexpected(response)),
@@ -290,7 +303,7 @@ mod stream_tests {
     #[test]
     fn file_stream_checks_final_hash_and_falls_back_only_before_the_first_chunk() {
         smol::block_on(async {
-            for mode in ["stream", "bad_hash", "legacy_server", "legacy_toryo"] {
+            for mode in ["stream", "bad_hash", "legacy_server", "legacy_toryo", "build", "bad_build", "new_sidecar"] {
                 let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let address = listener.local_addr().unwrap();
                 let server = async {
@@ -325,6 +338,12 @@ mod stream_tests {
                             let reply = Response::FileChunk { document_id: "d".into(), chunk: FileChunk {
                                 offset, data: STANDARD.encode(data), size: 6, media_type: "application/pdf".into(),
                                 revision: format!("{:x}", Sha256::digest(hash)),
+                                pdf_revision: match mode {
+                                    "bad_build" => Some(PdfRevision::from_build(b"other", b"sync")),
+                                    "new_sidecar" if offset > 0 => Some(PdfRevision::from_build(hash, b"new")),
+                                    "build" | "new_sidecar" => Some(PdfRevision::from_build(hash, b"sync")),
+                                    _ => None,
+                                },
                             }};
                             let reply = serde_json::to_string(&reply).unwrap();
                             peer.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
@@ -339,8 +358,15 @@ mod stream_tests {
                     smol::future::zip(server, file.read_binary(address, Locale::JAPANESE)),
                     async { smol::Timer::after(Duration::from_secs(4)).await; panic!("Timed out: {mode}") },
                 ).await;
-                if mode == "bad_hash" { assert!(result.is_err()); }
-                else { assert_eq!(result.unwrap().unwrap().1, b"abcdef"); }
+                match mode {
+                    "bad_hash" | "bad_build" => assert!(result.is_err()),
+                    "new_sidecar" => assert!(result.unwrap().is_none()),
+                    _ => {
+                        let (_, bytes, build) = result.unwrap().unwrap();
+                        assert_eq!(bytes, b"abcdef");
+                        assert_eq!(build, (mode == "build").then(|| PdfRevision::from_build(&bytes, b"sync")));
+                    }
+                }
             }
         });
     }

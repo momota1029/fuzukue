@@ -4,7 +4,7 @@ use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
     Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
-    DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
+    DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -104,7 +104,10 @@ impl Session {
         let mut durable_replay = false;
         let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION, FILE_STREAM, DIRECTORY_MODE]);
+            let offer = Hello::local(&[
+                DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION,
+                FILE_STREAM, DIRECTORY_MODE,
+            ]).with_writing();
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -305,6 +308,8 @@ impl Toryo {
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),
             Some("read_file_stream" | "watch_file_revision") => Some(FILE_STREAM),
+            Some("locate_pdf" | "locate_source_in_pdf") => Some(SYNCTEX_NAVIGATION),
+            Some("search_citations" | "check_citations") => Some(CITATIONS),
             _ => None,
         };
         let request = match scope {

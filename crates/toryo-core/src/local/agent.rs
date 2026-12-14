@@ -49,6 +49,29 @@ pub enum AgentCall {
         workspace: crate::WorkspaceId,
         relative_path: String,
     },
+    LocatePdf {
+        workspace: crate::WorkspaceId,
+        relative_path: String,
+        pdf_revision: fuzukue_server_protocol::PdfRevision,
+        page: usize,
+        x: fuzukue_server_protocol::PageFraction,
+        y: fuzukue_server_protocol::PageFraction,
+    },
+    LocateSourceInPdf {
+        workspace: crate::WorkspaceId,
+        relative_path: String,
+        pdf_revision: fuzukue_server_protocol::PdfRevision,
+        file: String,
+        line: u64,
+        column: Option<u64>,
+    },
+    SearchCitations {
+        workspace: crate::WorkspaceId,
+        relative_path: String,
+        query: String,
+        limit: u32,
+    },
+    CheckCitations { workspace: crate::WorkspaceId, relative_path: String },
     ListFiles { workspace: crate::WorkspaceId, relative_path: String },
     ListEnvironmentFiles { directory: String, path: String },
     InspectSource { workspace: crate::WorkspaceId, query: super::SourceQuery },
@@ -161,6 +184,7 @@ pub(super) async fn serve(
     session: &CommandSession,
     call: AgentCall,
     durable_replay: bool,
+    writing: fuzukue_server_protocol::negotiation::WritingCapabilities,
 ) -> io::Result<Result<Response, Error>> {
     let response = match call {
         AgentCall::EnvironmentInfo => Ok(Response::EnvironmentReady(crate::policy::host_identity().map(|host| {
@@ -301,6 +325,22 @@ pub(super) async fn serve(
                 send(writer, Response::FileChunk(chunk)).await?;
             }
         }
+        AgentCall::LocatePdf { .. } | AgentCall::LocateSourceInPdf { .. }
+            if !writing.synctex_navigation => Err(Error::NotImplemented),
+        AgentCall::SearchCitations { .. } | AgentCall::CheckCitations { .. }
+            if !writing.citations => Err(Error::NotImplemented),
+        AgentCall::LocatePdf { workspace, relative_path, pdf_revision, page, x, y } => session
+            .call(move |core, actor| core.locate_pdf(actor, &workspace, &relative_path, pdf_revision, (page, x.into(), y.into())))
+            .await.map(Response::PdfSourceLocation),
+        AgentCall::LocateSourceInPdf { workspace, relative_path, pdf_revision, file, line, column } => session
+            .call(move |core, actor| core.locate_source_in_pdf(actor, &workspace, &relative_path, pdf_revision, (&file, line, column)))
+            .await.map(Response::SourcePdfLocation),
+        AgentCall::SearchCitations { workspace, relative_path, query, limit } => session
+            .call(move |core, actor| core.search_citations(actor, &workspace, &relative_path, &query, limit))
+            .await.map(Response::CitationMatches),
+        AgentCall::CheckCitations { workspace, relative_path } => session
+            .call(move |core, actor| core.check_citations(actor, &workspace, &relative_path))
+            .await.map(Response::CitationDiagnostics),
         AgentCall::ReadDocument { workspace, relative_path } => session
             .call(move |core, actor| core.read_document(actor, &workspace, &relative_path))
             .await
@@ -427,5 +467,41 @@ impl OwnerKey {
                 .zip(self.0.bytes())
                 .fold(0, |diff, (a, b)| diff | (a ^ b))
                 == 0
+    }
+}
+
+#[cfg(test)]
+mod writing_tests {
+    use super::*;
+    use fuzukue_server_protocol::{negotiation::WritingCapabilities, PdfRevision};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn writing_calls_reach_typed_stubs_without_accessing_files() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let session = CommandSession::new(crate::ToryoCore::open(home.path())?, "fixture".into());
+        let build = PdfRevision::from_build(b"pdf", b"sync");
+        let both = WritingCapabilities { synctex_navigation: true, citations: true };
+        for frame in [
+            json!({"op":"locate_pdf","workspace":"w","relative_path":"a.pdf",
+                "page":0,"x":0.5,"y":0.25,"pdf_revision":build}),
+            json!({"op":"locate_source_in_pdf","workspace":"w","relative_path":"a.pdf",
+                "file":"a.tex","line":1,"column":2,"pdf_revision":build}),
+            json!({"op":"search_citations","workspace":"w","relative_path":"a.tex",
+                "query":"a","limit":4}),
+            json!({"op":"check_citations","workspace":"w","relative_path":"a.tex"}),
+        ] {
+            let call: AgentCall = serde_json::from_value(frame.clone())?;
+            assert_eq!(serde_json::to_value(&call)?, frame);
+            let implemented = match call {
+                AgentCall::LocatePdf { .. } | AgentCall::LocateSourceInPdf { .. } => WritingCapabilities::IMPLEMENTED.synctex_navigation,
+                AgentCall::SearchCitations { .. } | AgentCall::CheckCitations { .. } => WritingCapabilities::IMPLEMENTED.citations,
+                _ => unreachable!(),
+            };
+            let writing = if implemented { WritingCapabilities::default() } else { both };
+            let reply = serve(&mut tokio::io::sink(), &session, call, false, writing).await?;
+            assert_eq!(reply, Err(Error::NotImplemented));
+        }
+        Ok(())
     }
 }

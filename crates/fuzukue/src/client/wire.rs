@@ -94,7 +94,7 @@ impl Connection {
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,
-        ]);
+        ]).with_writing();
         match connection
             .exchange(&Request::Hello {
                 offer: offer.clone(),
@@ -116,6 +116,10 @@ impl Connection {
 
     pub(crate) fn supports(&self, capability: &str) -> Option<bool> {
         self.peer.as_ref().map(|ack| ack.supports(capability))
+    }
+
+    pub(crate) fn writing(&self) -> negotiation::WritingCapabilities {
+        self.peer.as_ref().map(HelloAck::writing).unwrap_or_default()
     }
 
     pub(crate) async fn exchange(&mut self, request: &Request) -> Result<Response> {
@@ -155,6 +159,9 @@ impl Connection {
             anyhow::bail!("Server update required to create files");
         }
         let started = Instant::now();
+        if let Some(capability) = request.writing_capability() {
+            anyhow::ensure!(self.writing().supports(capability), "{capability} was not negotiated");
+        }
         let legacy = self
             .peer
             .as_ref()
@@ -233,6 +240,39 @@ async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {
 mod tests {
     use super::*;
     use smol::net::TcpListener;
+
+    #[test]
+    fn writing_requests_cannot_cross_an_unnegotiated_connection() {
+        let mut connection = Connection {
+            stream: BufReader::new(Box::new(smol::io::Cursor::new(Vec::<u8>::new()))),
+            peer: None,
+            enrolled: false,
+            timing: None,
+        };
+        let citations = Request::CheckCitations { document: "root".into() };
+        let locate = Request::LocatePdf {
+            document: "pdf".into(),
+            pdf_revision: fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync"),
+            page: 0,
+            x: 0.5_f32.try_into().unwrap(),
+            y: 0.75_f32.try_into().unwrap(),
+        };
+        let mut buffer = Vec::new();
+        assert!(connection.append_request(&mut buffer, &citations).is_err());
+        assert!(connection.append_request(&mut buffer, &locate).is_err());
+        assert!(buffer.is_empty());
+        let peer = Hello::local(&[negotiation::CITATIONS, negotiation::SYNCTEX_NAVIGATION]);
+        for (capability, accepted, rejected) in [
+            (negotiation::CITATIONS, &citations, &locate),
+            (negotiation::SYNCTEX_NAVIGATION, &locate, &citations),
+        ] {
+            connection.peer = peer.negotiate(&Hello::local(&[capability]));
+            buffer.clear();
+            assert!(connection.append_request(&mut buffer, rejected).is_err());
+            connection.append_request(&mut buffer, accepted).unwrap();
+            assert_eq!(buffer, format!("{}\n", serde_json::to_string(accepted).unwrap()).as_bytes());
+        }
+    }
 
     #[test]
     fn previous_server_accepts_the_real_client_after_hello_probe() {

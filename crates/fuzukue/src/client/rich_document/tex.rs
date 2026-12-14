@@ -415,6 +415,13 @@ pub(super) struct Preview {
 }
 
 impl Viewer {
+    /// SudaRe target for Show in PDF and Insert citation. During include
+    /// loading the preview has no editable manuscript or stable source map.
+    pub(super) fn manuscript_input(&self) -> Option<&Entity<SudaRe>> {
+        let preview = self.tex_preview.as_ref()?;
+        (!preview.loading).then_some(&preview.view)
+    }
+
     pub(super) fn tex_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
         let preview = self.tex_preview.as_ref()?;
         self.is_editable_text()
@@ -643,7 +650,7 @@ impl Viewer {
                     Box::pin(async move {
                         input
                             .file
-                            .wait_for_change(address, input.base.revision.clone())
+                            .wait_for_change(address, input.base.revision.clone(), |_| {})
                             .await
                     })
                 })

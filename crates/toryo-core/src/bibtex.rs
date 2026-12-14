@@ -1,13 +1,14 @@
+//! BibTeX parser shared with the workspace bibliography checker.
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Context, Result};
 
-pub(super) struct Entry {
-    pub(super) kind: String,
-    pub(super) fields: BTreeMap<String, String>,
+pub struct Entry {
+    pub kind: String,
+    pub fields: BTreeMap<String, String>,
 }
 
-pub(super) fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
+pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
     let mut parser = Parser {
         rest: input,
         strings: [
@@ -184,5 +185,25 @@ impl<'a> Parser<'a> {
     fn expect(&mut self, ch: char) -> Result<()> {
         ensure!(self.eat(ch), "expected {ch}");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn writing_bibtex_keeps_keys_and_expands_string_fields() {
+        let entries = super::parse(
+            r#"
+            @string{press = "Example"}
+            @Book{Key-A, title = {山と海}, publisher = press, year = 2026}
+        "#,
+        )
+        .unwrap();
+        let book = &entries["Key-A"];
+        assert_eq!(book.kind, "book");
+        assert_eq!(book.fields["title"], "山と海");
+        assert_eq!(book.fields["publisher"], "Example");
+        assert_eq!(book.fields["year"], "2026");
+        assert!(super::parse("@misc{k} @misc{k}").is_err());
     }
 }

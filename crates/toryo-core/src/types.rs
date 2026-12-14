@@ -460,6 +460,8 @@ pub struct RequestRecord {
 
 #[derive(Clone, Debug, Eq, Error, PartialEq, Serialize, Deserialize)]
 pub enum Error {
+    #[error("writing query not implemented")]
+    NotImplemented,
     #[error("invalid input")]
     InvalidInput,
     #[error("not authorized")]

@@ -1,4 +1,4 @@
-mod bibtex;
+pub(crate) use toryo_core::bibtex;
 
 use std::collections::BTreeMap;
 use std::path::Path;

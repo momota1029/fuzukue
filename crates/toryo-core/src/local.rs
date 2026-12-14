@@ -178,6 +178,10 @@ pub enum Response {
     AgentSelection(crate::AgentModel),
     AgentCapabilities(crate::AgentCapabilities),
     DocumentSnapshot(fuzukue_server_protocol::DocumentSnapshot),
+    PdfSourceLocation(fuzukue_server_protocol::PdfSourceLocation),
+    SourcePdfLocation(fuzukue_server_protocol::SourcePdfLocation),
+    CitationMatches(Vec<fuzukue_server_protocol::CitationMatch>),
+    CitationDiagnostics(fuzukue_server_protocol::CitationDiagnostics),
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
     SourceInspection(SourceInspection),
     FileChunk(fuzukue_server_protocol::FileChunk),
@@ -325,18 +329,20 @@ async fn serve_connection(
         negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE,
         negotiation::INTEGRATION_RETRY, negotiation::CONFLICT_RESOLUTION,
         negotiation::FILE_STREAM, negotiation::DIRECTORY_MODE,
-    ]);
+    ]).with_writing();
     // Version 1 reads the authentication tag and ignores extra greeting fields.
     send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;
 
     let mut reader = BufReader::new(reader);
     let mut durable_replay = false;
+    let mut writing = negotiation::WritingCapabilities::default();
     let request = match read_request(&mut reader).await? {
         Some(Ok(Request::Hello { offer })) => {
             let Some(ack) = local.negotiate(&offer) else {
                 return send(&mut writer, Response::IncompatibleVersion(negotiation::UPDATE_REQUIRED.into())).await;
             };
             durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
+            writing = ack.writing();
             send(&mut writer, Response::HelloAck(ack)).await?;
             read_request(&mut reader).await?
         }
@@ -365,7 +371,7 @@ async fn serve_connection(
     };
     tokio::select! {
         biased;
-        response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay) => response,
+        response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay, writing) => response,
         disconnected = wait_for_disconnect(&mut reader, can_ack) => disconnected,
     }
 }
@@ -468,11 +474,12 @@ async fn serve_request(
     request: Request,
     owner: Option<&agent::OwnerKey>,
     durable_replay: bool,
+    writing: negotiation::WritingCapabilities,
 ) -> io::Result<()> {
     let request = match request {
         Request::Agent { owner_key, call } => {
             let reply = if owner.is_some_and(|owner| owner.matches(&owner_key)) {
-                agent::serve(writer, session, call, durable_replay).await?
+                agent::serve(writer, session, call, durable_replay, writing).await?
             } else {
                 Err(Error::Forbidden)
             };
