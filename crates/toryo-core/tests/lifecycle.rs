@@ -276,6 +276,39 @@ fn environment_directory_jobs_use_isolated_copies() {
 }
 
 #[test]
+fn dev_idle_probe_waits_for_queued_and_running_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    repo(&root);
+    let (core, received) = core(&dir.path().join("management"));
+    let ws = register(&core, &root, "register", 1);
+    open(&core, &ws, "open");
+    let probe = dir.path().join("toryo-server.probe");
+    let clear = probe.with_extension("clear");
+    let poll = |nonce: u32| {
+        let value = format!("poll:{nonce:032x}");
+        fs::write(&probe, &value).unwrap();
+        core.report_dev_idle(&probe);
+        fs::read_to_string(&clear).ok().as_ref() == Some(&value)
+    };
+    assert!(poll(1));
+    let snapshot = core.observe_workspace(&owner(), &ws).unwrap();
+    let first = submit(&core, &ws, &snapshot, "first", Mode::ReadOnly, Placement::Auto);
+    let running = received.recv_timeout(WAIT).unwrap();
+    let second = submit(&core, &ws, &snapshot, "second", Mode::ReadOnly, Placement::Auto);
+    assert_eq!(core.get_job(&owner(), &second).unwrap().state, JobState::Queued);
+    assert!(!poll(2));
+    running.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &first).end, JobEnd::Exit(0));
+    let running = received.recv_timeout(WAIT).unwrap();
+    assert_eq!(running.job, second);
+    assert!(!poll(3));
+    running.finish.send(RunOutcome::Exit(0)).unwrap();
+    assert_eq!(result(&core, &second).end, JobEnd::Exit(0));
+    until(|| poll(4).then_some(()));
+}
+
+#[test]
 fn growing_workspace_starts_queued_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("repo");

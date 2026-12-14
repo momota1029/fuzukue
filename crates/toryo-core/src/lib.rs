@@ -355,6 +355,20 @@ impl ToryoCore {
             && runtime.integrating.is_empty() && runtime.active_pushes.is_empty())
     }
 
+    /// Unlike the distribution updater, an automatic Dev switch waits for
+    /// queued jobs too. Do not let a new dispatch or push race the final vote.
+    pub fn report_dev_idle(&self, probe: &Path) {
+        let Ok(runtime) = self.inner.lock() else { return };
+        if !runtime.storage_fault && !runtime.shutting_down && runtime.active.is_empty()
+            && runtime.integrating.is_empty() && runtime.active_pushes.is_empty()
+            && runtime.state.jobs.values().all(|entry| entry.job.state.is_terminal())
+            && runtime.state.queue.values().all(|item|
+                !matches!(item.status, QueueStatus::Pending | QueueStatus::Repairing))
+        {
+            fuzukue_server_protocol::enrollment::dev::report_idle(probe);
+        }
+    }
+
     /// Stop dispatching once active jobs, integrations and pushes have finished.
     /// Queued commands remain durable for the next launch.
     pub fn shutdown_if_idle(&self) -> Result<bool, Error> {

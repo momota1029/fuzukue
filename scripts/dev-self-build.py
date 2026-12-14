@@ -57,10 +57,11 @@ def bootstrap(proc, data):
 
 
 class Relay:
-    def __init__(self, exe, target, log, owners):
+    def __init__(self, exe, target, log, owners, *, launcher=None):
         self.done = threading.Event()
         with log.open("w") as stream:
-            self.proc = sp.Popen([exe, "run"], cwd=exe.parent, stdin=sp.PIPE,
+            cmd = [launcher, "--relay", exe.name[:32], "run"] if launcher else [exe, "run"]
+            self.proc = sp.Popen(cmd, cwd=exe.parent, stdin=sp.PIPE,
                                  stdout=stream, stderr=stream, env=dict(os.environ, WSLENV=""))
         try:
             bootstrap(self.proc, target)
@@ -99,6 +100,204 @@ class Relay:
         self.thread.join()
 
 
+def nonce():
+    return list(os.urandom(16))
+
+
+def mailbox(path, *, consume=False):
+    try:
+        meta = path.stat()
+        if path.is_symlink() or meta.st_size > 1024:
+            return {}
+        if consume and abs(time.time() - meta.st_mtime) > 15:
+            path.unlink()
+            return {}
+        value = json.loads(path.read_bytes())
+        if consume:
+            path.unlink()
+        return value if isinstance(value, dict) else {}
+    except (ValueError, OSError):
+        return {}
+
+
+class Update:
+    """One session, one single-use offer. No remote input reaches request() or git()."""
+    def __init__(self, dev, run, completed=None):
+        self.dev = dev
+        self.box = dev.box
+        self.probes = [run / (name + ".probe") for name in ("fuzukue-server", "toryo-server")]
+        self.phase = "local" if dev.state.get("pending") else "idle"
+        self.ticket = nonce()
+        self.completed = completed
+        self.waiting_since = time.monotonic()
+        self.log = []
+        self.compiled = self.errors = 0
+        self.commit = None
+        self.candidate = None
+        self.work = True
+        self.probe = None
+        self.finished = False
+        self.reserved = None
+        self.renew()
+        self.show()
+
+    def renew(self):
+        self.challenge = nonce()
+        self.since = time.monotonic()
+        self.host = self.peer = "offline"
+
+    def show(self, phase=None):
+        if phase and phase != self.phase:
+            self.phase = phase
+            if phase not in self.log:
+                self.log = (self.log + [phase])[-8:]
+        save(self.box / "progress.json", dict(
+            phase=self.phase, ticket=self.ticket, challenge=self.challenge,
+            host=self.host, peer=self.peer, work=self.work, completed=self.completed,
+            commit=self.commit, log=self.log, compiled=self.compiled, errors=self.errors))
+
+    def release(self):
+        for path in self.probes:
+            path.unlink(missing_ok=True)
+        self.probe = self.reserved = None
+        self.work = True
+
+    def workers(self, now, reserve=False):
+        # Nonces make old, missing, partial or stalled worker reports unsafe.
+        if reserve and not self.reserved:
+            self.reserved = now
+            self.probe = None
+            self.work = True
+        if self.probe:
+            if all(path.with_suffix(".clear").is_file() and
+                   path.with_suffix(".clear").read_text() == self.probe for path in self.probes):
+                self.work = False
+                if reserve:
+                    return
+                self.probe = None
+            elif now - self.probe_time > 1:
+                self.work = True
+                self.probe = None
+        if not self.probe:
+            self.probe_time = now
+            self.probe = ("hold:" if reserve else "poll:") + uuid.uuid4().hex
+            for path in self.probes:
+                path.write_text(self.probe)
+
+    def vote(self, name):
+        value = mailbox(self.box / name)
+        if (value.get("ticket") == self.ticket and value.get("challenge") == self.challenge
+                and value.get("op") == "check" and value.get("hold") in
+                ("clear", "window", "draft", "saving", "work", "offline")):
+            return value["hold"]
+        return "offline"
+
+    def begin(self, request):
+        if self.phase not in ("idle", "failed") or request != dict(op="head", ticket=self.ticket):
+            return
+        self.release()
+        self.completed = self.commit = None
+        self.compiled = self.errors = 0
+        self.log = []
+        self.renew()
+        self.show("checking")
+        dev = self.dev
+        self.expected = dev.inspect()
+        self.commit = dev.head
+        dev.build(expected_head=self.expected)
+        self.candidate = dev.state["pending"]
+        folder = dev.verify(self.candidate)
+        for name in (dev.client, RELAY):
+            exe = dev.windows_copy(self.candidate, folder / name)
+            require(dev.probe(exe, "--dev-head") == self.commit + " dev-head-v1"
+                    and dev.probe(exe, "--dev-update") == self.commit + " dev-client-v1",
+                    "Missing Dev update capability")
+        self.waiting_since = time.monotonic()
+        self.retry()
+
+    def retry(self):
+        self.release()
+        self.renew()
+        self.show("waiting")
+
+    def fail(self):
+        self.release()
+        self.ticket = nonce()
+        self.completed = self.candidate = None
+        self.renew()
+        self.show("failed")
+        self.dev.status("error", "")
+
+    def tick(self):
+        now = time.monotonic()
+        if self.finished:
+            return
+        if self.accepted():
+            # GPUI may spend a little longer dropping its subscriptions.
+            # The synchronous final decision was already made by the live UI.
+            self.finished = True
+            self.release()
+            return
+        if self.phase in ("idle", "failed"):
+            request = mailbox(self.box / "head.json", consume=True)
+            if request:
+                self.begin(request)
+                return
+            if self.completed:
+                # A matching receipt is scoped to this session. Drop the extra
+                # worker polling after the reconnect window has elapsed.
+                if now - self.waiting_since > 3600:
+                    self.completed = None
+                    self.release()
+                    self.show()
+                    return
+                if now - self.since > 3:
+                    self.renew()
+                self.host = self.vote("host.json")
+                self.workers(now)
+                self.show()
+            return
+        if self.phase == "local":
+            return
+        require(now - self.waiting_since < 3600, "Dev request expired")
+        if now - self.since > 3 or (self.reserved and now - self.reserved > 1.1):
+            self.retry()
+            return
+        self.host = self.vote("host.json")
+        if self.phase == "waiting":
+            self.peer = self.vote("peer.json")
+            self.workers(now)
+            if self.peer != "offline":
+                self.waiting_since = now
+            if not self.work and self.host == self.peer == "clear":
+                self.dev.verify(self.candidate)
+                require(self.dev.inspect() == self.expected, "Dev checkout changed")
+                self.renew()
+                self.show("confirm")
+                return
+        elif self.phase in ("confirm", "switching"):
+            self.peer = self.vote("grant.json")
+            if self.peer == "clear" and self.host == "clear":
+                self.workers(now, reserve=True)
+                if not self.work and self.phase == "confirm":
+                    require(self.dev.inspect() == self.expected, "Dev checkout changed")
+                    if time.monotonic() - self.reserved < .9 and self.vote("grant.json") == "clear":
+                        self.show("switching")
+                        return
+            elif self.reserved:
+                self.retry()
+                return
+            elif self.host not in ("clear", "offline") or self.vote("peer.json") != "offline":
+                self.retry()
+                return
+        self.show()
+
+    def accepted(self):
+        # A window closed by hand, a crash or an old marker is never approval.
+        return (self.phase == "switching" and self.vote("host-quit.json") == "clear"
+                and self.candidate == self.dev.state.get("pending"))
+
+
 class Developer:
     def __init__(self, checkout, root, desktop, *, dry_run=False):
         require(checkout.is_absolute() and checkout.resolve(strict=True) == checkout,
@@ -134,6 +333,15 @@ class Developer:
         self.head = ""
         self.remote = None
         self.queued = None
+        self.update = None
+        self.transition = None
+        self.compiled = self.errors = 0
+        self.step = ""
+        self.launcher = None
+        if self.windows and self.state.get("launcher_hash"):
+            self.launcher = self.desktop / "fuzukue-dev.exe"
+            require(self.launcher.resolve() == self.launcher and
+                    digest(self.launcher) == self.state["launcher_hash"], "Dev launcher changed")
 
     def git(self, *args):
         return output("git", "-C", self.repo, *args)
@@ -165,10 +373,18 @@ class Developer:
         return "upstream" if "upstream" in names else None
 
     def status(self, phase, detail=""):
+        if self.update and self.update.phase not in ("idle", "failed", "local"):
+            if phase in ("services", "client", "verify"):
+                self.update.show(phase)
+        if phase in ("services", "client", "verify"):
+            self.step = phase
+        if phase == "error" and self.windows:
+            # Exceptions can include command lines, credentials or filenames.
+            detail = ""
         print(phase, detail, flush=True)
         save(self.box / "status.json", dict(
             checkout=str(self.repo), branch=self.branch, head=self.head, source=self.source, phase=phase,
-            detail=detail[:500],
+            detail=detail[:500], compiled=self.compiled, errors=self.errors, step=self.step,
             ready=(self.state.get("pending") or {}).get("commit", "")[:10],
             previous=(self.state.get("previous") or {}).get("commit", "")[:10]))
 
@@ -214,6 +430,31 @@ class Developer:
             self.git("merge-base", "--is-ancestor", parent, head)
         return True
 
+    def cargo(self, args, **kw):
+        if not self.windows:
+            return sp.check_call(args, **kw)
+        # Never publish paths, source excerpts, URLs or arbitrary build-script
+        # output. Count only Cargo events, even for a malicious diagnostic.
+        with sp.Popen(args, stdout=sp.PIPE, stderr=sp.STDOUT, stdin=sp.DEVNULL, **kw) as proc:
+            last = time.monotonic()
+            for line in iter(lambda: proc.stdout.readline(8192), b""):
+                if line.lstrip().startswith(b"Compiling "):
+                    self.compiled += 1
+                if line.startswith((b"error:", b"error[")):
+                    self.errors += 1
+                if self.update:
+                    self.update.compiled, self.update.errors = self.compiled, self.errors
+                if time.monotonic() - last > 1:
+                    self.status(self.step, self.head)
+                    last = time.monotonic()
+            require(proc.wait() == 0, "Cargo build failed")
+
+    def probe(self, exe, *flags):
+        command = [exe]
+        if self.launcher and exe.name.endswith("-" + RELAY):
+            command = [self.launcher, "--relay", exe.name[:32]]
+        return output(*command, "--build-id", *flags, cwd=exe.parent, timeout=30).strip()
+
     def compile(self, src, dest, sha):
         env = dict(os.environ, FUZUKUE_CLIENT_BUILD_ID=sha)
         if self.platform == "linux":
@@ -226,7 +467,7 @@ class Developer:
             native = self.box / dest.name
             shutil.copytree(src, native, symlinks=True)
         self.status("services", sha)
-        sp.check_call(["cargo", "build", "--locked", "--release", "--target-dir", "dev-target",
+        self.cargo(["cargo", "build", "--locked", "--release", "--target-dir", "dev-target",
                        "-p", "fuzukue-server", "-p", "toryo-core", "--bin", "fuzukue-server",
                        "--bin", "toryo-server", "--bin", "toryo",
                        *(["--features", "fuzukue-server/dev-relay"] if self.windows else [])], cwd=src, env=env)
@@ -237,7 +478,8 @@ class Developer:
         if self.windows:
             src = native
             env["WSLENV"] = "FUZUKUE_CLIENT_BUILD_ID/w"
-        sp.check_call(["cargo.exe" if self.windows else "cargo", "build", "--locked", "--release",
+        self.cargo([self.launcher, "--cargo"] if self.launcher else [
+                       "cargo.exe" if self.windows else "cargo", "build", "--locked", "--release",
                        "--manifest-path", "crates/fuzukue/Cargo.toml", "--features",
                        "dev-relay" if self.windows else "fuzukue-client", "--bin", "fuzukue-client",
                        *(["--bin", "fuzukue-dev-relay"] if self.windows else []),
@@ -252,9 +494,12 @@ class Developer:
                 sp.check_call(["codesign", "--force", "--sign", "-", dest / name])
                 sp.check_call(["codesign", "--verify", dest / name])
 
-    def build(self, merge=False, *, selected=None):
+    def build(self, merge=False, *, selected=None, expected_head=None):
+        self.compiled = self.errors = 0
+        self.step = ""
         shown = self.branch, self.head, self.source
         expected = self.inspect()
+        require(expected_head is None or expected_head == expected, "HEAD changed")
         if merge:
             require(shown == expected and (selected is None or selected == self.source),
                     "Branch, HEAD or source changed / ブランチ、HEAD、取得元を確認して再実行してください")
@@ -273,13 +518,15 @@ class Developer:
             output("git", "-C", self.repo, "checkout-index", "--all",
                    "--prefix=" + str(src) + "/", env=env)
             self.compile(src, dest, sha)
+        if expected_head or self.windows:
+            self.status("verify", sha)
         version = dict(id=dest.name, commit=sha, hashes={n: digest(dest / n) for n in self.names})
         self.verify(version)
         for name in self.names:
             executable = dest / name
             if self.windows and name.endswith(".exe"):
                 executable = self.windows_copy(version, executable)
-            require(output(executable, "--build-id", timeout=30, cwd=executable.parent).strip() == sha,
+            require(self.probe(executable) == sha,
                     f"Build ID mismatch: {name}")
         require(self.inspect() == (expected[0], sha, expected[2]), "Checkout changed during the build")
         self.publish(pending=version)
@@ -358,8 +605,7 @@ class Developer:
         # Older relay builds reject unknown bootstrap fields. Probe the binaries
         # themselves, including builds produced by an earlier supervisor.
         expected = version["commit"] + " dev-client-v1"
-        if not all(output(path, "--build-id", "--dev-update", cwd=path.parent,
-                          timeout=30).strip() == expected for path in (relay, client)):
+        if not all(self.probe(path, "--dev-update") == expected for path in (relay, client)):
             return {}
         require(digest(client) == version["hashes"][self.client], "Dev client changed")
         return dict(current=dict(commit=version["commit"], sha256=version["hashes"][self.client],
@@ -402,7 +648,8 @@ class Developer:
                 print("Dev relay unavailable on this older build", file=sys.stderr)
         run = Path(tempfile.mkdtemp(dir=self.root, prefix="run-"))
         box = self.box
-        for name in ("connected", "action", "status.json"):
+        for name in ("connected", "action", "status.json", "progress.json", "head.json",
+                     "host.json", "peer.json", "host-quit.json", "grant.json"):
             (box / name).unlink(missing_ok=True)
         self.queued = None
         home = self.root / "server"
@@ -424,6 +671,8 @@ class Developer:
                                 stdin=sp.PIPE if handoff else None,
                                 cwd=folder, env=dict(env, PATH=os.pathsep.join(service_path),
                                                      **({"FUZUKUE_DEV_RELAY": "1"} if handoff else {}),
+                                                     **({"FUZUKUE_DEV_IDLE": str(run / (name + ".probe"))}
+                                                        if instance else {}),
                                                      FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
             workers.append((proc, stop))
             if handoff:
@@ -478,11 +727,19 @@ class Developer:
             if instance:
                 tool = self.windows_copy(version, folder / RELAY)
                 self.verify(version)
+            if self.transition:
+                require(self.transition[0] == version and instance, "Wrong Dev promotion")
+                require(digest(exe) == version["hashes"][self.client] and
+                        digest(tool) == version["hashes"][RELAY], "Dev copies changed")
             self.promote(version)
             if instance:
                 relay = Relay(tool, dict(instance=instance, port=int(target[1]), pin=json.loads(target[2]),
                                          **self.relay_current(version, exe, tool)),
-                              run / "relay.log", [client, *(proc for proc, _ in workers)])
+                              run / "relay.log", [client, *(proc for proc, _ in workers)], launcher=self.launcher)
+                if all(self.probe(path, "--dev-head") == version["commit"] + " dev-head-v1"
+                       for path in (tool, exe)):
+                    self.update = Update(self, run, self.transition[1] if self.transition else None)
+            self.transition = None
             try:
                 self.inspect()
                 self.status("running", version["commit"])
@@ -493,10 +750,31 @@ class Developer:
                 if action.exists() and action.stat().st_size and not self.queued:
                     command = action.read_text()
                     action.unlink()
-                    self.request(command)
-                time.sleep(.25)
+                    if not self.update or self.update.phase in ("idle", "failed", "local"):
+                        if self.update:
+                            self.update.release()
+                            self.update.show("local")
+                        self.request(command)
+                        if self.update and not self.queued:
+                            self.update = Update(self, run)
+                if self.update and not self.queued:
+                    try:
+                        if self.update.accepted() or (relay.proc.poll() is None and
+                                                      all(p.poll() is None for p, _ in workers)):
+                            self.update.tick()
+                        elif self.update.phase != "failed":
+                            self.update.fail()
+                    except Exception:
+                        self.update.fail()
+                time.sleep(.1 if self.update and self.update.phase not in ("idle", "local") else .25)
+            if client.returncode == 0 and self.update and self.update.accepted():
+                self.queued = self.update.candidate
+                self.transition = (self.queued, self.update.ticket)
             return self.queued if client.returncode == 0 else None
         finally:
+            if self.update:
+                self.update.release()
+                self.update = None
             if relay:
                 relay.close()
             if client and client.poll() is None:
@@ -520,6 +798,7 @@ class Developer:
                 current = self.state.get("current")
                 if not current or current == version:
                     raise
+                self.transition = None
                 print("Restoring previous build:", error, file=sys.stderr)
                 version = current
 
@@ -565,6 +844,19 @@ class Developer:
                   (" and open it once in a desktop session" if first_launch else ""))
             return
 
+        desktop = runpy.run_path(str(Path(__file__).with_name("dev-launcher.py")))
+        if self.windows:
+            target = self.desktop / "fuzukue-dev.exe"
+            require(self.launcher or not (target.exists() or target.is_symlink()),
+                    "Refusing to overwrite an unrelated Dev launcher")
+            (self.box / "entry.txt").write_text("\n".join(desktop["windows_args"](launcher)))
+            (self.box / "cargo.txt").write_text(output("wslpath", "-w", shutil.which("cargo.exe")))
+            (self.box / "launcher.rs").write_bytes(sp.check_output(
+                ["git", "-C", self.repo, "show", f"{sha}:scripts/dev-launcher.rs"]))
+            sp.check_call(["rustc.exe", "--edition=2021", "launcher.rs", "-o", target.name],
+                          cwd=self.box)
+            self.launcher = self.box / target.name
+
         if not choice:
             self.build()
             choice = "pending"
@@ -585,7 +877,10 @@ class Developer:
                 tmp.write(data)
                 os.fchmod(tmp.fileno(), mode)
             Path(tmp.name).replace(path)
-        desktop = runpy.run_path(str(Path(__file__).with_name("dev-launcher.py")))
+        if self.windows:
+            self.launcher.replace(target)
+            self.launcher = target
+            self.publish(launcher_hash=digest(target))
         command = desktop["register"](self.platform, launcher, first_launch)
         self.publish(next=choice if choice == "pending" else None, desktop_installed=True)
         if not command:
@@ -658,7 +953,8 @@ def main():
                 "Use Windows x64 with WSL2. Check wsl.exe --list --verbose")
         require(shutil.which("powershell.exe") and shutil.which("wslpath"),
                 "Enable WSL interoperability and Windows PATH integration")
-        local = output("powershell.exe", "-NoProfile", "-Command",
+        local = os.getenv("LOCALAPPDATA") if not args.install else None
+        local = local or output("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
                        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $env:LOCALAPPDATA").strip()
         require(re.match(r"^[A-Za-z]:\\", local), "Expected a local Windows profile")
         desktop = Path(output("wslpath", "-u", local)) / "fuzukue-dev"

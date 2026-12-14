@@ -226,7 +226,7 @@ impl Client {
             _alert_watch: alerts::watch(address, window, cx),
             _update_watch: client_push::watch(address, window, cx),
             client_update: Default::default(),
-            developer: developer::Panel::start(cx),
+            developer: developer::Panel::start(window, cx),
             _rate_limit_watch: rate_limits::watch(address, cx),
             rate_limit_reset: None,
             rate_limits: Vec::new(),
@@ -1670,6 +1670,10 @@ fn main() -> Result<()> {
             && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-update"))
         {
             println!("{} dev-client-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        } else if cfg!(all(windows, target_arch = "x86_64", feature = "dev-relay"))
+            && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-head"))
+        {
+            println!("{} dev-head-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
         } else {
             println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
         }

@@ -88,7 +88,9 @@ $ErrorActionPreference = 'Stop'
 $programs = [Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)
 if (!$programs) { throw 'Cannot locate the per-user Start Menu' }
 $path = Join-Path $programs 'fuzukue Dev.lnk'
-$target = Join-Path $env:SystemRoot 'System32\wsl.exe'
+$legacy = Join-Path $env:SystemRoot 'System32\wsl.exe'
+$target = Join-Path $env:LOCALAPPDATA 'fuzukue-dev\fuzukue-dev.exe'
+if (!(Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Missing Dev launcher' }
 $description = 'fuzukue Dev (WSL2)'
 $shell = New-Object -ComObject WScript.Shell
 if (!$launch -and !(Test-Path -LiteralPath $path)) {
@@ -108,6 +110,12 @@ if (!$launch -and !(Test-Path -LiteralPath $path)) {
 $item = Get-Item -LiteralPath $path -Force
 if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link at $path" }
 $link = $shell.CreateShortcut($path)
+# Only migrate an exact shortcut from the old installer.
+if (!$launch -and $link.TargetPath -eq $legacy -and $link.Arguments -ceq $arguments -and $link.Description -ceq $description) {
+    $link.TargetPath = $target
+    $link.Save()
+    $link = $shell.CreateShortcut($path)
+}
 if ($link.TargetPath -ne $target -or $link.Arguments -cne $arguments -or $link.Description -ne $description) {
     throw "Refusing to replace an unrelated launcher at $path"
 }
@@ -122,7 +130,7 @@ if ($session -and $desktop -and [Environment]::UserInteractive) {
 """
 
 
-def windows_command(launcher, launch):
+def windows_args(launcher):
     distro = os.environ.get("WSL_DISTRO_NAME", "")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", distro):
         raise RuntimeError("Select a WSL2 distribution with -Distro")
@@ -130,11 +138,18 @@ def windows_command(launcher, launch):
         user = pwd.getpwuid(os.getuid()).pw_name
     except KeyError as error:
         raise RuntimeError("Cannot identify the Linux user for the WSL2 shortcut") from error
-    args = sp.list2cmdline(["--distribution", distro, "--user", user, "--exec", str(launcher)])
+    args = ["--distribution", distro, "--user", user, "--exec", str(launcher)]
+    if any("\n" in arg or "\r" in arg for arg in args):
+        raise RuntimeError("Invalid Dev launcher path")
+    return args
+
+
+def windows_command(launcher, launch):
+    args = sp.list2cmdline(windows_args(launcher))
     script = "$arguments = '" + args.replace("'", "''") + "'\n"
     script += "$launch = " + ("$true" if launch else "$false") + "\n" + WINDOWS
     payload = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", payload]
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", payload]
 
 
 def register(platform, launcher, first_launch):

@@ -4,6 +4,10 @@ fn main() -> anyhow::Result<()> {
             && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-update"))
         {
             println!("{} dev-client-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        } else if cfg!(all(windows, target_arch = "x86_64", feature = "dev-relay"))
+            && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-head"))
+        {
+            println!("{} dev-head-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
         } else {
             println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
         }

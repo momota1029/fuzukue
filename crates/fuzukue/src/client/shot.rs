@@ -179,6 +179,101 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "dev-update-rollback.png")?;
+        self.click(cx, "dev-update-dismiss")?;
+        // This fixture never connects to the Windows relay or opens a control directory.
+        use fuzukue_server_protocol::enrollment::dev::control::{Hold, Phase, Progress};
+        self.update(cx, |view, window, cx| {
+            let peer = view.dev_hold(window, cx);
+            assert_eq!(peer, Hold::Draft);
+            view.developer = Some(crate::developer::Panel::remote());
+            view.client_update.dev.snapshot = Some((Current {
+                commit: "0123456789abcdef".repeat(2) + "12345678",
+                sha256: "a0b1c2d3e4f5abcd".repeat(4),
+                size: 1234, promotion: 7, rollback: false,
+            }, Progress {
+                phase: Phase::Idle, ticket: [7; 16], challenge: [8; 16], completed: None,
+                host: Hold::Offline, peer, work: true, commit: None, log: vec![], compiled: 0, errors: 0,
+            }));
+            cx.notify();
+        })?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "dev-title")?;
+        self.assert_visible(cx, "dev-head-request", true)?;
+        for id in ["head", "sync", "previous", "pending"] {
+            self.assert_visible(cx, id, false)?;
+        }
+        self.capture(cx, "dev-head-request.png")?;
+        self.click(cx, "dev-head-request")?;
+        ensure!(self.update(cx, |view, _, _| view.client_update.dev.requested())?);
+        for (phase, file) in [
+            (Phase::Services, "dev-head-build.png"),
+            (Phase::Waiting, "dev-head-wait.png"),
+            (Phase::Idle, "dev-head-promoted.png"),
+            (Phase::Failed, "dev-head-error.png"),
+        ] {
+            self.update(cx, |view, _, cx| {
+                let notice = &mut view.client_update.dev;
+                if phase == Phase::Failed {
+                    let snapshot = notice.snapshot.take();
+                    *notice = Default::default();
+                    notice.snapshot = snapshot;
+                }
+                let (image, state) = notice.snapshot.as_mut().unwrap();
+                state.phase = phase;
+                state.completed = None;
+                state.host = Hold::Saving;
+                state.work = true;
+                state.commit = Some("f28cc0a7".repeat(5));
+                state.compiled = 125;
+                state.errors = u32::from(phase == Phase::Failed);
+                state.log = vec![Phase::Checking, Phase::Services];
+                if phase == Phase::Idle {
+                    image.promotion += 1;
+                    image.commit = state.commit.take().unwrap();
+                    state.completed = Some(state.ticket);
+                    state.ticket = [9; 16];
+                    state.host = Hold::Clear;
+                    state.work = false;
+                    state.log.clear();
+                }
+                cx.notify();
+            })?;
+            self.assert_visible(cx, "client-update-popup", false)?;
+            self.capture(cx, file)?;
+            if phase == Phase::Waiting {
+                self.key(cx, "escape")?;
+                self.assert_visible(cx, "client-update-popup", true)?;
+                self.capture(cx, "dev-head-banner.png")?;
+                self.click(cx, "title-main-menu")?;
+                self.click(cx, "dev-title")?;
+            }
+        }
+        self.update(cx, |view, window, cx| {
+            let (_, mut state) = view.client_update.dev.snapshot.take().unwrap();
+            state.phase = Phase::Waiting;
+            state.errors = 0;
+            state.host = view.dev_hold(window, cx);
+            state.peer = Hold::Window;
+            let mut host = crate::developer::Panel::fixture("ready", "", Some("origin/main"));
+            host.progress = Some(state);
+            view.developer = Some(host);
+            cx.notify();
+        })?;
+        self.assert_visible(cx, "dev-head-request", false)?;
+        self.assert_visible(cx, "sync", true)?;
+        self.capture(cx, "dev-head-host.png")?;
+        self.key(cx, "escape")?;
+        ensure!(self.update(cx, |_, _, cx| input.read(cx).value() == "まだ送っていないメッセージ")?);
+        self.update(cx, |view, window, cx| {
+            let id = view.selected.clone().unwrap();
+            view.drafts.get_mut(&id).unwrap().action_pending = true;
+            assert_eq!(view.dev_hold(window, cx), Hold::Saving);
+            view.drafts.get_mut(&id).unwrap().action_pending = false;
+            for state in ["queued", "running"] {
+                view.set_open_work(serde_json::json!({"jobs":[{"state":state,"open":true}]}));
+                assert_eq!(view.dev_hold(window, cx), Hold::Work);
+            }
+        })?;
         Ok(())
     }
 
