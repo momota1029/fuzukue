@@ -14,7 +14,9 @@
 
 手動保存もチャット編集の採用も同じ `WriteDocument` を使う。登録済みの `document_id`、確認済みの本文、期待 revision、操作 ID を受け取り、`ReadDocument` と同じ locator から文書の Toryo を選び、所有者認証付きで送る。手動保存は読み取った文書の revision を、チャット編集の採用は確認したプレビューの `current_revision` を使う。Toryo は登録済み Git ルート内の既存ファイルを解決し、同じ Toryo 内の保存を直列化する。対象と同じファイルシステムに置換用ファイルを書き出し、本文を再読込して最終照合する。revision が違えばファイルを変更せず `revision_changed` と現在の revision を返す。クライアントは再読込し、必要ならプレビューを作り直せる。
 
-Linux は `renameat2(RENAME_EXCHANGE)` で置換用ファイルと現在のファイルを交換する。Windows は `ReplaceFileW` のバックアップ先に置換されたファイルを残す。置換直後にそのファイルの本文を最終照合で使った期待 revision と比べる。一致すれば通常は削除する。異なるか確認できなければ、本文を変換せず `.fuzukue-recovery-*/original/<元のファイル名>` を元のファイルと同じディレクトリの下に残す。Linux の交換に非対応のファイルシステムでは保存をエラーにし、バックアップなしの置換には進まない。
+Linux は `renameat2(RENAME_EXCHANGE)` で、macOS は `renamex_np(RENAME_SWAP)` で置換用ファイルと現在のファイルを交換する。Windows は `ReplaceFileW` のバックアップ先に置換されたファイルを残す。置換直後にそのファイルの本文を最終照合で使った期待 revision と比べる。一致すれば通常は削除する。異なるか確認できなければ、本文を変換せず `.fuzukue-recovery-*/original/<元のファイル名>` を元のファイルと同じディレクトリの下に残す。交換に非対応のファイルシステムでは保存をエラーにし、バックアップなしの置換には進まない。
+
+macOS は新規作成・置換の公開前に `F_FULLFSYNC` を使い、未対応のファイルシステムでは `fsync` を使う。交換後にディレクトリの同期を確認できなかった場合は、元のファイルを残し、`recovery_needed` と復旧先を返す。再保存の前に、現在の文書と復旧先の両方を開いて比較する。
 
 保存が完了した応答は `saved` と新しい revision を返す。復旧ファイルが残った場合は `concurrent_save` にワークスペース相対パスと手順が付く。Toryo が動く PC でこのパスを開き、必要な内容を現在の文書へコピーまたはマージする。Windows の置換処理が旧ファイルを退避させた後、新ファイルの設置に失敗した場合は `recovery_needed` と復旧パスを返す。クライアントは保存完了と区別して扱う。
 
@@ -38,6 +40,6 @@ Linux は `renameat2(RENAME_EXCHANGE)` で置換用ファイルと現在のフ�
 
 本文として読めないバイト列も変換せず保持することを、同じ fixture で確認した。Windows の部分失敗コードと、ext4・NTFS 以外での置換はこの試験で再現していない。server の `document_preview_and_write_cross_the_real_toryo_bridge` は `ProcessRunner` と隔離した登録ルートを使う。Linux は `FUZUKUE_EDIT_TEST_BRIDGE` にビルド済みの `toryo-server` を指定し、実バイナリを `--bridge` としてだけ起動する。Windows は一時ディレクトリ内に公開した名前付きパイプを使う。試験の実行には `--ignored` を付ける。
 
-`WriteDocument` は Toryo が Linux または Windows の場合に利用できる。その他のプラットフォームと未対応の Toryo は `document_write_unavailable` を返す。
+`WriteDocument` は Toryo が Linux、macOS、Windows のいずれか の場合に利用できる。その他のプラットフォームと未対応の Toryo は `document_write_unavailable` を返す。
 
 共有 server・protocol ベースの Linux 検証では、実 Toryo bridge を通した `ReadDocument` の応答から文書 ID と revision を受け取り、手動保存と提案の受け入れ保存に渡した。両方で古い revision を拒否し、既存の本文を維持すること、競合を含むプレビューと現在の revision での保存を確認した。別の bridge 試験では外部変更を `FileChanged` として受信した。復旧パス・メッセージと保存結果の protocol 越しの伝達は制御された bridge で確認し、実ファイルの競合と復旧は Toryo core の隔離試験で確認した。
