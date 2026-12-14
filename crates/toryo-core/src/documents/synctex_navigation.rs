@@ -240,13 +240,19 @@ impl Build {
     }
 
     fn input(&self, path: &Path) -> Result<PathBuf, Error> {
+        if path.is_absolute() {
+            return self.resolve(&self.root, path);
+        }
         let out = self.pdf.parent().ok_or(Error::InvalidInput)?;
         let main = self
             .index
             .inputs
             .first()
-            .and_then(|p| p.is_absolute().then(|| p.parent()).flatten());
-        for dir in [main, Some(out), out.parent(), Some(&self.root)]
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.parent())
+            .map(Path::to_owned)
+            .or_else(|| self.manuscript_dir());
+        for dir in [main.as_deref(), Some(out), out.parent(), Some(&self.root)]
             .into_iter()
             .flatten()
         {
@@ -345,12 +351,12 @@ impl ToryoCore {
         }
         let root = if workspace.0 == ENVIRONMENT_DOCUMENT_ROOT {
             let parent = pdf.parent().ok_or(Error::InvalidInput)?;
-            if parent.ends_with("build") {
-                parent.parent().unwrap_or(parent)
-            } else {
-                parent
-            }
-            .to_owned()
+            let build = parent
+                .ancestors()
+                .find(|p| p.ends_with("build/entries"))
+                .and_then(Path::parent)
+                .or_else(|| parent.ends_with("build").then_some(parent));
+            build.and_then(Path::parent).unwrap_or(parent).to_owned()
         } else {
             self.document_root(actor, workspace)?
         };

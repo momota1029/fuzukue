@@ -151,6 +151,37 @@ impl Build {
             .ok()
     }
 
+    // A deck can build ./main.tex from a manuscript subdirectory, writing
+    // the PDF to build/main.pdf or build/entries/<subdir>/main.pdf.
+    pub(super) fn manuscript_dir(&self) -> Option<PathBuf> {
+        let deck = self.deck();
+        let config = self.config(deck)?;
+        let build = config.get("build")?;
+        let output = self.pdf.strip_prefix(deck).ok()?;
+        let entry = build
+            .get("entries")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.get("tex_root")?.as_str())
+            .map(Path::new)
+            .find(|path| Path::new("build/entries").join(path).with_extension("pdf") == output);
+        let root = entry.or_else(|| {
+            let path = Path::new(build.get("tex_root")?.as_str()?);
+            (Path::new("build")
+                .join(path.file_name()?)
+                .with_extension("pdf")
+                == output)
+                .then_some(path)
+        })?;
+        if root.file_name() != self.index.inputs.first()?.file_name() {
+            return None;
+        }
+        let source = self.resolve(deck, root).ok()?;
+        source.strip_prefix(deck).ok()?;
+        Some(source.parent()?.to_owned())
+    }
+
     fn namespaced(&self, dir: &Path, id: String) -> String {
         let external = || {
             let deck = self.deck();
@@ -306,8 +337,12 @@ impl Build {
                         })
                         .collect();
                     let exact = ranges.iter().all(Option::is_some)
-                        && text(&fragment)
-                            .is_some_and(|s| s.lines().eq(rows.iter().map(|row| row.2)));
+                        && text(&fragment).is_some_and(|s| {
+                            // import-latex appends a comment marker to a
+                            // fragment cut before the source newline.
+                            let matches = |s: &str| s.lines().eq(rows.iter().map(|row| row.2));
+                            matches(&s) || s.strip_suffix("%\n").is_some_and(matches)
+                        });
                     let target = if forward {
                         if !exact {
                             continue;

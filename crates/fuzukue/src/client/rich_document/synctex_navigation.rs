@@ -77,7 +77,12 @@ fn source_prefix(pdf: &DocumentLocator) -> Option<&str> {
         return Some("");
     }
     let (dir, _) = pdf.relative_path.rsplit_once('/')?;
-    let dir = dir.strip_suffix("/build").unwrap_or(dir);
+    let dir = dir
+        .rsplit_once("/build/entries/")
+        .map(|(root, _)| root)
+        .or_else(|| dir.strip_suffix("/build/entries"))
+        .or_else(|| dir.strip_suffix("/build"))
+        .unwrap_or(dir);
     pdf.relative_path.get(..dir.len() + 1)
 }
 
@@ -730,6 +735,8 @@ mod tests {
             relative_path: "/papers/a/notes.md".into(),
             ..pdf.clone()
         };
+        assert_eq!(source_path(&pdf, &input).as_deref(), Some("notes.md"));
+        pdf.relative_path = "/papers/a/build/entries/chapters/main.pdf".into();
         assert_eq!(source_path(&pdf, &input).as_deref(), Some("notes.md"));
         input.relative_path = "/papers/a/../b/notes.md".into();
         assert_eq!(source_path(&pdf, &input), None);

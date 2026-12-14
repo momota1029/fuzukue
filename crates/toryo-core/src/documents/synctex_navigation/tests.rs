@@ -67,6 +67,8 @@ source_sha256:
         assert_eq!(direct.card.unwrap().part, part);
         assert_eq!(direct.line, local);
     }
+    fs::write(&proof, "Proof\nEnd%\n")?;
+    assert_eq!(build.pdf_input(&proof, 2)?, (root.join("chapter.tex"), 3));
     fs::write(&proof, "Edited\nProof\nEnd\n")?;
     let hit = build.source_hit(&root.join("chapter.tex"), 3)?;
     assert_eq!(hit.card.unwrap().part, "proof");
@@ -256,5 +258,28 @@ fn direct_cards_include_the_compiling_deck_namespace() -> anyhow::Result<()> {
         })
     );
     assert_eq!(build.source_hit(&path, 2), Err(Error::NotFound));
+    Ok(())
+}
+
+#[test]
+fn relative_inputs_use_the_configured_manuscript_directory() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::create_dir_all(root.join("build/entries/chapters"))?;
+    fs::create_dir(root.join("chapters"))?;
+    fs::write(root.join("deck.toml"),
+        "[build]\ntex_root = 'chapters/main.tex'\n[[build.entries]]\ntex_root = 'chapters/main.tex'\n")?;
+    fs::write(root.join("chapters/main.tex"), "Manuscript\n")?;
+    fs::write(root.join("chapters/body.tex"), "Included\n")?;
+    fs::write(root.join("body.tex"), "Unrelated\n")?;
+    let mut build = fixture(root, &[]);
+    build.index.inputs = vec!["./main.tex".into(), "./body.tex".into()];
+    for output in ["build/main.pdf", "build/entries/chapters/main.pdf"] {
+        build.pdf = root.join(output);
+        assert_eq!(
+            build.input(Path::new("./body.tex"))?,
+            root.join("chapters/body.tex")
+        );
+    }
     Ok(())
 }
