@@ -1,5 +1,7 @@
 # WSL と Windows で Toryo に直接ジョブを送る
 
+既存の原稿や PDF を移す前に、[形式別の対応範囲と容量の事前確認](format-support.md)を参照してください。
+
 WSL 内で起動した `toryo-server` に、`toryo` から Unix ソケットで接続します。CLI は標準入力から既存の Toryo ローカルプロトコルの JSON を 1 件読み、標準出力に応答を 1 件返します。操作種別はワークスペースの登録やオープンなら `owner`、エージェントジョブの提出や結果取得なら `agent` です。
 
 ```text
