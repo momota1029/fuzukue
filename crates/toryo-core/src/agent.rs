@@ -745,6 +745,7 @@ impl ToryoCore {
             let version = Version {
                 id: input.snapshot.clone(),
                 ws: input.workspace.clone(),
+                document_limits: None,
                 source: Source::IntegrationTrial(id.to_owned()),
                 excluded_inputs,
                 base_commit: Some(commit.clone()),

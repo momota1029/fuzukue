@@ -490,6 +490,7 @@ pub(super) fn test_receipt(
             id: SnapshotId("input-fixture".into()),
             ws: WorkspaceId("workspace-fixture".into()),
             source: crate::Source::GitCommit,
+            document_limits: None,
             base_commit: Some(crate::CommitId(commit.into())),
             excluded_inputs: Vec::new(),
             expires_at: crate::Time(0),

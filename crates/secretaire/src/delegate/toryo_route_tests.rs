@@ -35,6 +35,7 @@ async fn reply(stream: &mut UnixStream, response: Response) -> Result<()> {
 fn version() -> Version {
     Version {
         id: SnapshotId("snapshot".into()), ws: WorkspaceId("workspace".into()),
+        document_limits: None,
         source: Source::Registered, base_commit: None, excluded_inputs: Vec::new(), expires_at: Time(u64::MAX),
     }
 }

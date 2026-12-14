@@ -139,3 +139,6 @@ fn source_inspection_reads_ranges_and_diff_without_running_git_helpers() -> anyh
     assert!(!root.join("helper-ran").exists());
     Ok(())
 }
+
+#[cfg(unix)]
+mod read_limits;

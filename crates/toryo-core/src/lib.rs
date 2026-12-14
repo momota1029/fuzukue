@@ -16,6 +16,7 @@ pub mod build_cache;
 pub mod client;
 mod command_session;
 mod documents;
+pub use documents::preflight::{preflight_documents, DocumentLimit, DocumentPreflight};
 mod git;
 mod git_result;
 mod interrupted;
@@ -160,6 +161,7 @@ struct Inner {
     build_copies: build_copies::BuildCopies,
     #[cfg(any(unix, windows))]
     document_write_lock: Mutex<()>,
+    document_snapshots: Mutex<documents::SnapshotCache>,
     runtime: Mutex<Runtime>,
     changed: Condvar,
     async_changed: watch::Sender<()>,
@@ -320,6 +322,7 @@ impl ToryoCore {
             build_copies,
             #[cfg(any(unix, windows))]
             document_write_lock: Mutex::new(()),
+            document_snapshots: Mutex::default(),
             runtime: Mutex::new(Runtime {
                 state,
                 active: BTreeMap::new(),

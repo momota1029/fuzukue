@@ -257,7 +257,20 @@ fn exited(process: HANDLE, timeout: u32) -> io::Result<bool> {
 pub(crate) struct Job(OwnedHandle);
 
 impl Job {
+    pub(crate) fn for_decoder(child: &tokio::process::Child, bytes: usize) -> io::Result<Self> {
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+        let job = Self::with_memory_limit(Some(bytes))?;
+        let process = child.raw_handle().ok_or(io::ErrorKind::BrokenPipe)?;
+        // SAFETY: the borrowed child owns the process handle throughout this call.
+        check(unsafe { AssignProcessToJobObject(job.handle(), process) })?;
+        Ok(job)
+    }
+
     pub(crate) fn create() -> io::Result<Self> {
+        Self::with_memory_limit(None)
+    }
+
+    fn with_memory_limit(bytes: Option<usize>) -> io::Result<Self> {
         // SAFETY: null arguments request an unnamed, non-inheritable Job.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
@@ -266,6 +279,10 @@ impl Job {
         let job = Self(unsafe { OwnedHandle::from_raw_handle(job) });
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if let Some(bytes) = bytes {
+            limits.BasicLimitInformation.LimitFlags |= windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            limits.ProcessMemoryLimit = bytes;
+        }
         // SAFETY: limits has the layout required by JobObjectExtendedLimitInformation.
         check(unsafe {
             SetInformationJobObject(

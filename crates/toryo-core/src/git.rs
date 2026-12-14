@@ -235,11 +235,12 @@ pub(crate) struct Fingerprint {
 pub(crate) struct Capture {
     pub(crate) fingerprint: Fingerprint,
     pub(crate) excluded_inputs: Vec<ExcludedInput>,
+    pub(crate) document_limits: crate::DocumentPreflight,
     files: Vec<FileStamp>,
 }
 
 #[derive(Eq, PartialEq)]
-struct FileStamp {
+pub(crate) struct FileStamp {
     entry: EntryKey,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
@@ -248,7 +249,7 @@ struct FileStamp {
 }
 
 impl FileStamp {
-    fn of(metadata: Metadata) -> Self {
+    pub(crate) fn of(metadata: Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
         Self {
@@ -341,6 +342,7 @@ fn capture_inner(
         digest.update(name);
         if let Some(destination) = destination { fs::create_dir_all(destination.join(directory))?; }
     }
+    let mut document_limits = crate::DocumentPreflight::default();
     let mut stamps = Vec::new();
     for (name, path) in files {
         let Some(mut source) = special.take(&path, capture_entry(root, &path)?) else {
@@ -370,6 +372,7 @@ fn capture_inner(
         if copied != stamp.len || FileStamp::of(source.metadata()?) != stamp {
             return Err(Error::StaleVersion);
         }
+        document_limits.record(&path, stamp.len);
         stamps.push(stamp);
         #[cfg(test)]
         AFTER_CAPTURE_FILE.with_borrow_mut(|hook| {
@@ -388,6 +391,7 @@ fn capture_inner(
             base,
             digest: digest.finalize().into(),
         },
+        document_limits,
         files: stamps,
     })
 }
@@ -504,6 +508,7 @@ fn capture_parallel(
         Ok(copied)
     })?;
     let mut digest = Sha256::new();
+    let mut document_limits = crate::DocumentPreflight::default();
     let mut stamps = Vec::new();
     for ((name, path), copied) in files.into_iter().zip(copied) {
         let Some((stamp, mode)) = special.take(&path, copied) else {
@@ -514,6 +519,7 @@ fn capture_parallel(
         digest.update(mode.to_le_bytes());
         digest.update(stamp.len.to_le_bytes());
         io::copy(&mut File::open(destination.join(&path))?, &mut digest)?;
+        document_limits.record(&path, stamp.len);
         stamps.push(stamp);
         #[cfg(test)]
         AFTER_CAPTURE_FILE.with_borrow_mut(|hook| {
@@ -531,6 +537,7 @@ fn capture_parallel(
             base,
             digest: digest.finalize().into(),
         },
+        document_limits,
         files: stamps,
     })
 }

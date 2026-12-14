@@ -4,6 +4,38 @@ use sha2::{Digest, Sha256};
 /// Leaves room for escaped text in the 1 MiB server and Toryo request frames.
 pub const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
 
+/// View-only text never travels in a single frame or an edit context.
+pub const MAX_DOCUMENT_VIEW_BYTES: usize = 4 * 1024 * 1024;
+/// Even six bytes of JSON escaping per byte fit a 1 MiB frame.
+pub const DOCUMENT_CHUNK_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DocumentChunk {
+    pub revision: String,
+    pub offset: usize,
+    pub total_bytes: usize,
+    pub text: String,
+    pub has_more: bool,
+}
+
+impl DocumentChunk {
+    /// Check the frame before appending. The receiver still verifies the final digest.
+    pub fn matches_request(&self, offset: usize, length: usize, revision: Option<&str>) -> bool {
+        self.offset == offset
+            && (1..=DOCUMENT_CHUNK_BYTES).contains(&length)
+            && self.total_bytes <= MAX_DOCUMENT_VIEW_BYTES
+            && self.text.len() <= length
+            && !self.text.contains('\0')
+            && self.revision.len() == 64
+            && self.revision.bytes().all(|b| b.is_ascii_hexdigit())
+            && revision.map_or(offset == 0, |id| id == self.revision)
+            && offset.checked_add(self.text.len()).is_some_and(|end| {
+                end <= self.total_bytes && self.has_more == (end < self.total_bytes)
+                    && (!self.has_more || !self.text.is_empty())
+            })
+    }
+}
+
 /// The exact UTF-8 text and opaque content revision returned by Toryo.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentSnapshot {
@@ -106,4 +138,25 @@ pub enum DocumentWriteOutcome {
     RecoveryNeeded {
         notice: DocumentRecoveryNotice,
     },
+}
+
+#[cfg(test)]
+#[test]
+fn range_metadata_must_match_the_request_and_make_progress() {
+    let revision = DocumentSnapshot::new("本文".into()).revision;
+    let mut chunk = DocumentChunk {
+        revision: revision.clone(), offset: 3, total_bytes: 6, text: "文".into(), has_more: false,
+    };
+    assert!(chunk.matches_request(3, 3, Some(&revision)));
+    assert!(!chunk.matches_request(3, 3, None));
+    assert!(!chunk.matches_request(3, 3, Some("other")));
+    assert!(!chunk.matches_request(3, 2, Some(&revision)));
+    assert!(!chunk.matches_request(0, 3, None));
+    chunk.has_more = true;
+    assert!(!chunk.matches_request(3, 3, Some(&revision)));
+    chunk.total_bytes = MAX_DOCUMENT_VIEW_BYTES + 1;
+    assert!(!chunk.matches_request(3, 3, Some(&revision)));
+    chunk.total_bytes = 6;
+    chunk.text.clear();
+    assert!(!chunk.matches_request(3, 3, Some(&revision)));
 }

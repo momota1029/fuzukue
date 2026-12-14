@@ -21,9 +21,16 @@ async fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     const ENDPOINT: &str = "<management-directory|pipe>";
 
-    let usage = format!("usage: toryo {ENDPOINT} <owner-key-file|-> <owner|agent>\n\
+    let usage = format!("usage: toryo preflight <directory> | toryo {ENDPOINT} <owner-key-file|-> <owner|agent>\n\
         Read one JSON request from stdin. With '-', read the owner key from its first line.");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [action, root] = args.as_slice() {
+        if action == "preflight" {
+            let report = toryo_core::preflight_documents(root.as_ref())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            return Ok(());
+        }
+    }
     if args.first().is_some_and(|arg| arg == "--build-id") {
         println!("{}", fuzukue_server_protocol::update::BUILD_ID);
         return Ok(());
