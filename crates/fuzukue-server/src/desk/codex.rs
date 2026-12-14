@@ -1,4 +1,4 @@
-use crate::{service::Server, store::{Conversation, Turn}};
+use crate::{service::Server, store::{compaction::Outcome, Conversation, Turn}};
 use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::{ConversationBackend, ConversationModelOption, PermissionMode};
 use serde_json::{json, Map, Value};
@@ -82,7 +82,7 @@ type IdleThreads = Arc<StdMutex<HashMap<String, (Instant, PermissionMode)>>>;
 type Reply = oneshot::Sender<Result<Value, Rejected>>;
 
 #[derive(Debug)]
-struct Rejected(&'static str);
+struct Rejected(&'static str, Option<i64>);
 
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -200,6 +200,12 @@ impl Connection {
         settings: ThreadSettings<'_>,
         saved: Option<&Conversation>,
     ) -> Result<Opened> {
+        self.open_session(settings, saved, true).await
+    }
+
+    async fn open_session(
+        &self, settings: ThreadSettings<'_>, saved: Option<&Conversation>, allow_new: bool,
+    ) -> Result<Opened> {
         let model = saved
             .and_then(|c| c.model.as_deref())
             .unwrap_or(settings.model);
@@ -252,10 +258,11 @@ impl Connection {
             resume["excludeTurns"] = json!(true);
             match self.call("thread/resume", resume, None).await {
                 Ok(opened) => (opened, true),
-                Err(error) if error.is::<Rejected>() => (self.start(params, false).await?, false),
+                Err(error) if allow_new && error.is::<Rejected>() => (self.start(params, false).await?, false),
                 Err(error) => return Err(error),
             }
         } else {
+            ensure!(allow_new, "A saved desk session is required");
             (self.start(params, settings.ephemeral).await?, false)
         };
 
@@ -361,6 +368,48 @@ impl Connection {
         let _ = self.commands.send(Command::Disconnect(id)).await;
     }
 
+    pub(super) async fn compact(
+        &self, saved: &Conversation, settings: ThreadSettings<'_>,
+    ) -> Result<Outcome> {
+        let mode = settings.mode;
+        self.open_session(settings, Some(saved), false).await?;
+        let result = self.compact_open_thread(&saved.id).await;
+        if result.is_ok() {
+            self.keep(saved.id.clone(), mode);
+        } else {
+            self.disconnect(saved.id.clone()).await;
+        }
+        result
+    }
+
+    async fn compact_open_thread(&self, thread: &str) -> Result<Outcome> {
+        // The RPC only acknowledges acceptance. Its response contains no turn ID.
+        let (tx, mut events) = mpsc::unbounded_channel();
+        if let Err(error) = self.call("thread/compact/start", json!({"threadId":thread}), Some(tx)).await {
+            if matches!(error.downcast_ref::<Rejected>(), Some(Rejected(_, Some(-32601)))) {
+                return Ok(Outcome::Unsupported);
+            }
+            return Err(error);
+        }
+        let mut turn = None;
+        match timeout(TURN_TIMEOUT, follow_compaction(&mut events, thread, &mut turn)).await {
+            Ok(result) => result,
+            Err(_) => {
+                if let Some(turn) = turn {
+                    let _ = self.call("turn/interrupt", json!({"threadId":thread, "turnId":turn}), None).await;
+                    let _ = timeout(RPC_TIMEOUT, async {
+                        while let Some(frame) = events.recv().await {
+                            if frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn {
+                                break;
+                            }
+                        }
+                    }).await;
+                }
+                bail!("Codex compaction timed out")
+            }
+        }
+    }
+
     pub async fn summarize(
         &self, conversation: &Conversation, input: String, deadline: TokioInstant,
     ) -> Result<String> {
@@ -426,8 +475,12 @@ impl Connection {
         let mut usage = ContextUsage::default();
         let result = follow(&mut events, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
         if let Ok(Some(output)) = result {
-            server.store.set_desk_context_usage(&desk_turn.thread_id, usage.percent())?;
-            server.announce_changes();
+            // An isolated consultation has no desk MCP servers and its own
+            // context. Only the resumable front session owns this meter.
+            if mcp_servers.is_some() {
+                server.store.set_desk_context_usage(&desk_turn.thread_id, usage.percent())?;
+                server.announce_changes();
+            }
             return Ok(Some(output));
         }
 
@@ -575,9 +628,54 @@ struct ContextUsage {
 }
 
 impl ContextUsage {
+    fn observe(&mut self, update: &Value) {
+        let last = &update["last"];
+        let tokens = last["totalTokens"].as_u64().or_else(|| {
+            last["inputTokens"].as_u64().map(|input| {
+                input.saturating_add(last["outputTokens"].as_u64().unwrap_or(0))
+            })
+        });
+        self.tokens = tokens.or(self.tokens);
+        self.window = update["modelContextWindow"].as_u64().or(self.window);
+    }
+
     fn percent(&self) -> Option<u8> {
         super::context_percent(self.tokens?, self.window?)
     }
+}
+
+async fn follow_compaction(
+    events: &mut mpsc::UnboundedReceiver<Value>, thread: &str, turn: &mut Option<String>,
+) -> Result<Outcome> {
+    let mut boundary = false;
+    let mut usage = ContextUsage::default();
+    while let Some(frame) = events.recv().await {
+        let params = &frame["params"];
+        if params["threadId"] != thread {
+            continue;
+        }
+        match frame["method"].as_str() {
+            Some("turn/started") if turn.is_none() => {
+                *turn = Some(field(&params["turn"], "id")?.to_owned());
+            }
+            Some("item/completed" | "thread/compacted")
+                if frame["method"] == "thread/compacted" || params["item"]["type"] == "contextCompaction" =>
+            {
+                let id = field(params, "turnId")?;
+                boundary |= turn.get_or_insert_with(|| id.to_owned()) == id;
+            }
+            Some("thread/tokenUsage/updated") if turn.as_ref().is_some_and(|id| params["turnId"] == *id) => {
+                usage.observe(&params["tokenUsage"]);
+            }
+            Some("turn/completed") if turn.as_ref().is_some_and(|id| params["turn"]["id"] == *id) => {
+                ensure!(params["turn"]["status"] == "completed" && boundary,
+                    "Codex did not confirm context compaction");
+                return Ok(Outcome::Completed(usage.percent()));
+            }
+            _ => {}
+        }
+    }
+    bail!("Codex closed the compaction stream")
 }
 
 async fn follow(
@@ -619,15 +717,7 @@ async fn follow(
                 }
             }
             Some("thread/tokenUsage/updated") if params["turnId"].is_null() || params["turnId"] == turn => {
-                let update = &params["tokenUsage"];
-                let last = &update["last"];
-                let tokens = last["totalTokens"].as_u64().or_else(|| {
-                    last["inputTokens"].as_u64().map(|input| {
-                        input.saturating_add(last["outputTokens"].as_u64().unwrap_or(0))
-                    })
-                });
-                usage.tokens = tokens.or(usage.tokens);
-                usage.window = update["modelContextWindow"].as_u64().or(usage.window);
+                usage.observe(&params["tokenUsage"]);
             }
             Some("turn/completed") if params["turn"]["id"] == turn => {
                 return match params["turn"]["status"].as_str() {
@@ -744,7 +834,7 @@ async fn dispatch(
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    if native || matches!(method, "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 // A desk may be persisting deltas or waiting on an approval.
@@ -761,7 +851,7 @@ async fn dispatch(
                         }})).await?;
                     }
                 } else if let Some((method, reply)) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
-                    let value = frame.get("result").cloned().ok_or(Rejected(method));
+                    let value = frame.get("result").cloned().ok_or_else(|| Rejected(method, frame["error"]["code"].as_i64()));
                     let _ = reply.send(value);
                 }
             }
@@ -908,5 +998,40 @@ mod tab_cleanup_tests {
         assert!(idle.contains_key("native-open"));
         assert_eq!(store.conversation(&thread)?.unwrap().id, "native-closed");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    async fn response(frames: impl IntoIterator<Item = Value>) -> Result<Outcome> {
+        let (send, mut stream) = mpsc::unbounded_channel();
+        for frame in frames {
+            send.send(frame)?;
+        }
+        drop(send);
+        follow_compaction(&mut stream, "desk", &mut None).await
+    }
+
+    #[tokio::test]
+    async fn compaction_requires_a_matching_boundary_and_terminal_status() {
+        let start = json!({"method":"turn/started","params":{"threadId":"desk","turn":{"id":"compact"}}});
+        let boundary = json!({"method":"thread/compacted","params":{"threadId":"desk","turnId":"compact"}});
+        let completed = json!({"method":"turn/completed","params":{
+            "threadId":"desk","turn":{"id":"compact","status":"completed"}
+        }});
+        let other = json!({"method":"item/completed","params":{
+            "threadId":"desk","turnId":"other","item":{"type":"contextCompaction"}
+        }});
+        let usage = json!({"method":"thread/tokenUsage/updated","params":{
+            "threadId":"another","turnId":"compact","tokenUsage":{"modelContextWindow":100,"last":{"totalTokens":5}}
+        }});
+        assert!(response([start.clone(), other, completed.clone()]).await.is_err());
+        assert!(response([start.clone(), boundary.clone()]).await.is_err());
+        let mut interrupted = completed.clone();
+        interrupted["params"]["turn"]["status"] = json!("interrupted");
+        assert!(response([start.clone(), boundary.clone(), interrupted]).await.is_err());
+        assert_eq!(response([start, boundary, usage, completed]).await.unwrap(), Outcome::Completed(None));
     }
 }

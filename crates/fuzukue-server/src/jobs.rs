@@ -121,6 +121,24 @@ fn empty_reply_message(server: &Server, turn: &Turn) -> Result<String> {
     Ok(if japanese { "返答を生成できなかったよ。" } else { "Could not generate a reply." }.into())
 }
 
+pub(crate) fn front_instructions(cwd: &std::path::Path) -> Result<String> {
+    let mut developer = settings::role_instructions(cwd, "front", FRONT)?;
+    developer.push_str("\n\n");
+    developer.push_str(REPLY_DIAGRAMS);
+    developer.push_str("\n\n");
+    developer.push_str(desk::SOURCE_INSTRUCTIONS);
+    developer.push_str("\n\n");
+    developer.push_str(DELEGATION);
+    developer.push_str("\nSet delegate.test.timeout_ms in milliseconds. For a 600-second command use 600000. The MCP response deadline is separate.");
+    developer.push_str("\n\n");
+    developer.push_str(desk::memory::INSTRUCTIONS);
+    developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. TODO text in todo_add and todo_edit is a short title; put details in the spec using todo_set_spec. Human-only checks or decisions belong in chat, not the list. For a new feature whose specification is not yet agreed, record it and consult the user before implementation; clear bug fixes and agreed work can proceed. Normally delegate actionable TODO work directly and link the job using closes. Use refs for related work that does not fulfill the TODO. Doing is derived from queued, running, and approval-waiting linked jobs. Let job completion update linked TODOs and preserve any manual state changes. For work you verify independently, use todo_set_state with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");
+    developer.push_str("\n\nBefore implementing a new feature or change to appearance or usage whose specification is not already agreed, call consult with the question, relevant decisions and known facts. Ask only consequential points that the user alone can decide, one question at a time. Resolve code facts and ordinary defaults yourself. Keep answers as a short spec on the TODO with todo_set_spec and set waiting while an answer is needed; continue other actionable work. If no decision is needed, state the assumed premises in one sentence and proceed. Clear bug fixes and already agreed items proceed directly. Also consult proactively on important design forks raised by the user, and when explicitly requested; give the user your own clear recommendation, main tradeoffs and what would change it. If a required consultation fails, report that fact and do not implement the affected feature; continue other actionable work. Never pretend consultation occurred.");
+    developer.push_str("\n\n");
+    developer.push_str(REPLY_LANGUAGE);
+    Ok(developer)
+}
+
 async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     if turn.request_id.starts_with(fuzukue_server_protocol::GITHUB_COMMENT_REQUEST_PREFIX) {
         let item: fuzukue_server_protocol::GitHubInboxItem = serde_json::from_str(&turn.text)?;
@@ -137,20 +155,7 @@ async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
     }
     let workspace = server.settings.workspace(None)?;
     let cwd = desk::prepare_workspace(&server.home).context("Prepare the front desk workspace")?;
-    let mut developer = settings::role_instructions(cwd, "front", FRONT)?;
-    developer.push_str("\n\n");
-    developer.push_str(REPLY_DIAGRAMS);
-    developer.push_str("\n\n");
-    developer.push_str(desk::SOURCE_INSTRUCTIONS);
-    developer.push_str("\n\n");
-    developer.push_str(DELEGATION);
-    developer.push_str("\nSet delegate.test.timeout_ms in milliseconds. For a 600-second command use 600000. The MCP response deadline is separate.");
-    developer.push_str("\n\n");
-    developer.push_str(desk::memory::INSTRUCTIONS);
-    developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. TODO text in todo_add and todo_edit is a short title; put details in the spec using todo_set_spec. Human-only checks or decisions belong in chat, not the list. For a new feature whose specification is not yet agreed, record it and consult the user before implementation; clear bug fixes and agreed work can proceed. Normally delegate actionable TODO work directly and link the job using closes. Use refs for related work that does not fulfill the TODO. Doing is derived from queued, running, and approval-waiting linked jobs. Let job completion update linked TODOs and preserve any manual state changes. For work you verify independently, use todo_set_state with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");
-    developer.push_str("\n\nBefore implementing a new feature or change to appearance or usage whose specification is not already agreed, call consult with the question, relevant decisions and known facts. Ask only consequential points that the user alone can decide, one question at a time. Resolve code facts and ordinary defaults yourself. Keep answers as a short spec on the TODO with todo_set_spec and set waiting while an answer is needed; continue other actionable work. If no decision is needed, state the assumed premises in one sentence and proceed. Clear bug fixes and already agreed items proceed directly. Also consult proactively on important design forks raised by the user, and when explicitly requested; give the user your own clear recommendation, main tradeoffs and what would change it. If a required consultation fails, report that fact and do not implement the affected feature; continue other actionable work. Never pretend consultation occurred.");
-    developer.push_str("\n\n");
-    developer.push_str(REPLY_LANGUAGE);
+    let developer = front_instructions(cwd)?;
     let mut input = match turn.source() {
         "worker_event" => {
             json!({"worker_event": serde_json::from_str::<Value>(&turn.text)?, "event_id":turn.request_id})

@@ -10,6 +10,8 @@ use fuzukue_server_protocol::{
 };
 
 mod attachments;
+pub(crate) mod compaction;
+use compaction::desk_busy;
 mod history_pages;
 mod github;
 pub(crate) mod document_renames;
@@ -367,6 +369,7 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS runnable_workers ON worker_jobs(id)
              WHERE outcome IS NULL OR json_extract(remote, '$.integration_retry') = 1;",
         )?;
+        compaction::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -511,10 +514,8 @@ impl Store {
         self.write(|tx| {
             anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1)", [thread], |r| r.get::<_, bool>(0))?,
                 "Unknown conversation");
-            if legacy {
-                anyhow::ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id = ?1 AND finished = 0)", [thread], |r| r.get::<_, bool>(0))?,
-                    "The conversation is busy");
-            }
+            anyhow::ensure!(!compaction::running(tx, thread)? && (!legacy || active(tx, thread)?.is_none()),
+                "The conversation is busy");
             let values = selection.map(|choice| {
                 let backend = choice.backend.map(|backend| backend.as_str());
                 (choice.model.as_str(), backend, choice.effort.as_deref())
@@ -565,43 +566,48 @@ impl Store {
     }
 
     pub fn conversation(&self, thread_id: &str) -> Result<Option<Conversation>> {
-        self.read(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT conversation_id, runtime, model_provider, model, effort
-                     FROM desk_conversations WHERE thread_id = ?1 AND resumable = 1",
-                    [thread_id],
-                    |row| {
-                        Ok(Conversation {
-                            id: row.get(0)?,
-                            runtime: row.get(1)?,
-                            model_provider: row.get(2)?,
-                            model: row.get(3)?,
-                            effort: row.get(4)?,
-                        })
-                    },
-                )
-                .optional()?)
-        })
+        self.read(|conn| Self::read_conversation(conn, thread_id))
+    }
+
+    fn read_conversation(conn: &Connection, thread_id: &str) -> Result<Option<Conversation>> {
+        Ok(conn
+            .query_row(
+                "SELECT conversation_id, runtime, model_provider, model, effort
+                 FROM desk_conversations WHERE thread_id = ?1 AND resumable = 1",
+                [thread_id],
+                |row| {
+                    Ok(Conversation {
+                        id: row.get(0)?,
+                        runtime: row.get(1)?,
+                        model_provider: row.get(2)?,
+                        model: row.get(3)?,
+                        effort: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub(crate) fn set_desk_context_usage(&self, thread: &str, percent: Option<u8>) -> Result<()> {
-        self.write(|tx| {
-            if let Some(percent) = percent {
-                tx.execute(
-                    "INSERT INTO desk_context_usage (thread_id, percent) VALUES (?1, ?2)
-                     ON CONFLICT(thread_id) DO UPDATE SET percent = excluded.percent",
-                    params![thread, percent],
-                )?;
-            } else {
-                tx.execute("DELETE FROM desk_context_usage WHERE thread_id = ?1", [thread])?;
-            }
-            Ok(())
-        })
+        self.write(|tx| Self::write_context_usage(tx, thread, percent))
+    }
+
+    fn write_context_usage(tx: &Transaction<'_>, thread: &str, percent: Option<u8>) -> Result<()> {
+        if let Some(percent) = percent {
+            tx.execute(
+                "INSERT INTO desk_context_usage (thread_id, percent) VALUES (?1, ?2)
+                 ON CONFLICT(thread_id) DO UPDATE SET percent = excluded.percent",
+                params![thread, percent],
+            )?;
+        } else {
+            tx.execute("DELETE FROM desk_context_usage WHERE thread_id = ?1", [thread])?;
+        }
+        Ok(())
     }
 
     pub fn set_conversation(&self, thread_id: &str, conversation: &Conversation) -> Result<()> {
         self.write(|tx| {
+            compaction::reset(tx, thread_id)?;
             tx.execute(
                 "INSERT INTO desk_conversations
                      (thread_id, conversation_id, runtime, model_provider, model, effort)
@@ -736,7 +742,7 @@ impl Store {
                 return Ok(Action::Missing);
             }
             // A desk turn keeps the permission selected at admission.
-            if active(tx, id)?.is_some() {
+            if desk_busy(tx, id)? {
                 return Ok(Action::Conflict);
             }
             if permission_mode(tx, id)? == mode {
@@ -828,7 +834,7 @@ impl Store {
             ).optional()? {
                 return Ok(Action::Accepted(cursor as u64));
             }
-            if active(tx, id)?.is_some() || last_cursor(tx, id)? as u64 != expected_cursor {
+            if desk_busy(tx, id)? || last_cursor(tx, id)? as u64 != expected_cursor {
                 return Ok(Action::Conflict);
             }
             let Some((previous, previous_request)) = tx.query_row(
@@ -897,6 +903,8 @@ impl Store {
                 "SELECT
                  EXISTS (SELECT 1 FROM external_events AS event
                     WHERE delivered = 0 AND NOT EXISTS (
+                        SELECT 1 FROM desk_compactions WHERE thread_id = event.thread_id AND state = 'running'
+                     ) AND NOT EXISTS (
                         SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0)),
                  EXISTS (SELECT 1 FROM turns WHERE finished = 0
                     AND thread_id NOT IN (SELECT value FROM json_each(?1))),
@@ -918,6 +926,8 @@ impl Store {
                 let next = tx.query_row(
                     "SELECT id, thread_id, text, worker, event_key FROM external_events AS event
                      WHERE delivered = 0 AND NOT EXISTS (
+                        SELECT 1 FROM desk_compactions WHERE thread_id = event.thread_id AND state = 'running'
+                     ) AND NOT EXISTS (
                          SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0
                      ) ORDER BY id LIMIT 1",
                     [],
@@ -970,7 +980,7 @@ impl Store {
                     (thread.id, now)
                 }
             };
-            if due <= now && active(tx, &id)?.is_none() {
+            if due <= now && !desk_busy(tx, &id)? {
                 let request: String = tx.query_row(
                     "SELECT 'scheduled:' || lower(hex(randomblob(16)))",
                     [],
@@ -1257,7 +1267,7 @@ fn admit_message(
             Admission::Conflict
         });
     }
-    if active(tx, id)?.is_some() {
+    if desk_busy(tx, id)? {
         return Ok(Admission::Busy);
     }
     let mut attachments = Vec::with_capacity(attachment_ids.len());
@@ -1297,6 +1307,7 @@ fn create_turn(
 }
 
 fn record_turn(tx: &Transaction<'_>, id: &str, cursor: i64, request: &str, text: &str) -> Result<()> {
+    compaction::reset(tx, id)?;
     tx.execute(
         "INSERT INTO turns(thread_id, cursor, request_id, text, permission_mode, started_at_ms)
          SELECT id, ?2, ?3, ?4, permission_mode, ?5 FROM threads WHERE id = ?1",

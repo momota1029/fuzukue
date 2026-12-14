@@ -344,6 +344,9 @@ pub struct RunningWorkUnavailable {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     GetRateLimits,
+    /// Explicitly compact the existing desk session. The revision from OpenWork
+    /// is single-use, including across clients, disconnects and server restarts.
+    CompactContext { thread_id: String, revision: String },
     GitHubStatus,
     CreateGitHubReport { account_id: u64, repo: String, title: String, body: String },
     ListGitHubIssues { thread_id: String },

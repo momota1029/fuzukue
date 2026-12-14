@@ -394,21 +394,21 @@ fn tools() -> Vec<Value> {
     definitions
 }
 
-pub(super) fn connection(server: &Server, turn: &Turn) -> AgentMcpConnection {
+pub(super) fn connection(server: &Server, thread: &str) -> AgentMcpConnection {
     let mut connection = server.memory_mcp.clone();
     connection.url.push('/');
-    connection.url.push_str(&turn.thread_id);
+    connection.url.push_str(thread);
     connection
 }
 
-pub(super) fn codex_servers(server: &Server, turn: &Turn) -> Result<BTreeMap<String, toml::Table>> {
+pub(super) fn codex_servers(server: &Server, thread: &str, mode: PermissionMode) -> Result<BTreeMap<String, toml::Table>> {
     let mut servers = server.settings.desk.mcp_servers.clone();
-    if turn.permission_mode == PermissionMode::Plan {
+    if mode == PermissionMode::Plan {
         for config in servers.values_mut() {
             config.insert("enabled".into(), false.into());
         }
     }
-    servers.insert(NAME.to_owned(), codex_config(&connection(server, turn))?);
+    servers.insert(NAME.to_owned(), codex_config(&connection(server, thread))?);
     Ok(servers)
 }
 

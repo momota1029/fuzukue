@@ -33,6 +33,7 @@ use tokio::{
 };
 
 mod chat_titles;
+mod compaction;
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
@@ -150,6 +151,7 @@ struct NativeService<'a> {
 
 fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<'_>>) -> Result<()> {
     let store = Store::open(&home.join("conversations.sqlite3"))?;
+    store.recover_compactions()?;
     let (changed, _) = watch::channel(());
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -910,6 +912,9 @@ impl Server {
                     };
                     send(&mut output, response).await?;
                 }
+                Ok(Request::CompactContext { thread_id, revision }) => {
+                    self.compact_context(&thread_id, &revision, &mut output).await?;
+                }
                 Ok(Request::GetRateLimits) => {
                     let providers = self.desk.rate_limits.current().await;
                     send(&mut output, Response::RateLimits { providers }).await?;
@@ -1391,7 +1396,7 @@ impl Server {
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
-            | Request::WatchConversationAlerts | Request::GetRateLimits
+            | Request::WatchConversationAlerts | Request::GetRateLimits | Request::CompactContext { .. }
             | Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }
             | Request::GetRoleModelSettings { .. } | Request::StreamRoleModelSettings { .. }
             | Request::SetRoleModel { .. }

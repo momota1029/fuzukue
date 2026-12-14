@@ -165,6 +165,28 @@ impl Desk {
         }
     }
 
+    pub(crate) async fn compact(
+        &self, server: &Server, claim: &crate::store::compaction::Claim,
+    ) -> Result<crate::store::compaction::Outcome> {
+        let saved = &claim.session;
+        let choice = server.resolve_role_model(&claim.thread, ModelRole::Front)?;
+        let cwd = prepare_workspace(&server.home)?;
+        let developer = crate::jobs::front_instructions(cwd)?;
+        if choice.backend == Some(ConversationBackend::Claude) {
+            anyhow::ensure!(saved.runtime == claude::RUNTIME, "Desk backend changed");
+            return claude::compact(server, saved, &choice, &developer).await;
+        }
+        // Match reply_once's resume policy, without its new-session fallback.
+        anyhow::ensure!(saved.runtime == codex::RUNTIME && saved.model.as_ref() == Some(&choice.model)
+            && saved.effort == choice.effort, "Desk model changed");
+        let servers = memory::codex_servers(server, &claim.thread, claim.mode)?;
+        let connection = self.codex.connection(cwd, &self.rate_limits).await?;
+        connection.compact(saved, ThreadSettings {
+            cwd, developer: &developer, model: &choice.model, effort: choice.effort.as_deref(),
+            ephemeral: false, summary_only: false, mode: claim.mode, mcp_servers: Some(&servers),
+        }).await
+    }
+
     pub async fn reply(
         &self, server: &Server, turn: &Turn, request: Request<'_>, cwd: &Path,
     ) -> Result<Option<String>> {
@@ -214,7 +236,7 @@ impl Desk {
         let saved = saved.filter(|c| {
             c.runtime == codex::RUNTIME && c.model.as_deref() == Some(model) && c.effort.as_deref() == effort
         });
-        let servers = memory::codex_servers(server, turn)?;
+        let servers = memory::codex_servers(server, &turn.thread_id, turn.permission_mode)?;
         let mcp_servers = Some(&servers);
         let connection = self.codex.connection(cwd, &self.rate_limits).await?;
         let opened = connection

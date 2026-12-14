@@ -273,6 +273,9 @@ impl Store {
         if let Some(percent) = percent {
             work["context_used_percent"] = percent.into();
         }
+        if let Some(compaction) = super::compaction::snapshot(conn, thread)? {
+            work["context_compaction"] = compaction;
+        }
         Ok(work)
     }
 

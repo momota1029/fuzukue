@@ -109,6 +109,102 @@ pub(super) async fn consult(
     Ok(output)
 }
 
+pub(super) async fn compact(
+    server: &Server, session: &Conversation,
+    choice: &fuzukue_server_protocol::ConversationModelSelection, developer: &str,
+) -> Result<crate::store::compaction::Outcome> {
+    let mut prompt = tempfile::NamedTempFile::new()?;
+    prompt.write_all(developer.as_bytes())?;
+    let launch = ClaudeLaunch {
+        model: choice.model.clone(),
+        effort: choice.effort.clone(),
+        resume: Some(session.id.clone()),
+        system_prompt_file: Some(prompt.path().to_owned()),
+        permission_mode: Some(ClaudePermissionMode::DontAsk),
+        restricted: true,
+        unattended: true,
+        mcp_only: true,
+        ..Default::default()
+    };
+    let mut process = ClaudeProcess::start(&executable(), &server.home, &launch)
+        .map_err(anyhow::Error::msg)?;
+    let result = tokio::time::timeout(Duration::from_secs(300),
+        compact_session(&mut process, session, server)).await;
+    match result {
+        Ok(Ok(outcome)) => {
+            process.finish().await.map_err(anyhow::Error::msg)?;
+            Ok(outcome)
+        }
+        other => {
+            process.shutdown().await.map_err(anyhow::Error::msg)?;
+            other.context("Claude compaction timed out")?
+        }
+    }
+}
+
+async fn compact_session(
+    process: &mut ClaudeProcess, session: &Conversation, server: &Server,
+) -> Result<crate::store::compaction::Outcome> {
+    use crate::store::compaction::Outcome;
+    // An unrecognized slash command can be sent to the model as a prompt.
+    // Probe this particular resumed CLI before sending any user input.
+    process.write_frame(&json!({
+        "type":"control_request", "request_id":"desk-compact",
+        "request":{"subtype":"initialize"},
+    })).await.map_err(anyhow::Error::msg)?;
+    let mut sent = false;
+    let mut confirmed = false;
+    let mut boundary = None;
+    while let Some(frame) = process.next().await.map_err(anyhow::Error::msg)? {
+        match (frame["type"].as_str(), frame["subtype"].as_str()) {
+            (Some("control_response"), _) if !sent && frame["response"]["request_id"] == "desk-compact" => {
+                let response = &frame["response"];
+                anyhow::ensure!(response["subtype"] == "success", "Claude could not initialize compaction");
+                if !response["response"]["commands"].as_array().is_some_and(|commands|
+                    commands.iter().any(|command| command["name"] == "compact" || command == "compact"))
+                {
+                    return Ok(Outcome::Unsupported);
+                }
+                process.send("/compact").await.map_err(anyhow::Error::msg)?;
+                sent = true;
+            }
+            (Some("system"), Some("init" | "compact_boundary")) | (Some("result"), _) => {
+                if let Some(id) = frame["session_id"].as_str() {
+                    anyhow::ensure!(id == session.id, "Claude resumed a different session");
+                    confirmed = true;
+                }
+                if frame["type"] == "result" {
+                    anyhow::ensure!(sent && confirmed && frame["subtype"] == "success" && frame["is_error"] != true,
+                        "Claude compaction failed");
+                    let metadata: Value = boundary.context("Claude did not confirm compaction")?;
+                    // Result usage aggregates requests. Only a post-boundary
+                    // count with a known window describes the new context.
+                    let window = metadata["context_window"].as_u64().or_else(|| {
+                        let model = session.model.as_deref()?;
+                        ["model_usage_since_last_result", "modelUsage"].into_iter()
+                            .find_map(|key| frame[key][model]["contextWindow"].as_u64())
+                    });
+                    let percent = metadata["post_tokens"].as_u64().zip(window)
+                        .and_then(|(tokens, window)| super::context_percent(tokens, window));
+                    return Ok(Outcome::Completed(percent));
+                }
+                if sent && frame["subtype"] == "compact_boundary"
+                    && frame["compact_metadata"]["trigger"].as_str().is_none_or(|t| t == "manual")
+                {
+                    boundary = Some(frame["compact_metadata"].clone());
+                }
+            }
+            (Some("rate_limit_event"), _) => {
+                use fuzukue_server_protocol::rate_limits::{self, RateLimits};
+                server.desk.rate_limits.record(None, RateLimits::claude_event(&frame, rate_limits::now()));
+            }
+            (Some("control_request"), _) => bail!("Claude requested a tool during compaction"),
+            _ => {}
+        }
+    }
+    bail!("Claude closed the compaction stream")
+}
+
 pub(super) async fn reply(
     server: &Server,
     turn: &Turn,
@@ -135,7 +231,7 @@ pub(super) async fn reply(
         restricted: turn.permission_mode != PermissionMode::AllowAll,
         prompt_on_stdio: true,
         effort: effort.map(str::to_owned),
-        mcp: Some(memory::connection(server, turn)),
+        mcp: Some(memory::connection(server, &turn.thread_id)),
         mcp_name: Some(memory::NAME),
         extra_mcp_servers: servers.configured,
         extra_mcp_env: servers.env,

@@ -10,7 +10,7 @@ use fuzukue_i18n::FluentArgs;
 use fuzukue_server_protocol::{DocumentRoot, DocumentSummary, EditorTabTarget, Request, Response};
 use gpui_kit::{
     assets::IconName,
-    base::{Button as BaseButton, StyledExt as _},
+    base::{Button as BaseButton, Disableable as _, StyledExt as _},
     component::{
         button::ButtonVariants as _,
         h_flex,
@@ -99,19 +99,147 @@ fn preferred_width_survives_reload() -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) struct CompactRequest {
+    revision: String,
+    error: Option<&'static str>,
+}
+
+fn compaction_state<'a>(info: &'a serde_json::Value, local: Option<&CompactRequest>) -> &'a str {
+    // A newer snapshot, including a quick completion before the ack, wins.
+    if let Some(request) = local.filter(|r| info["revision"] == r.revision) {
+        return request.error.unwrap_or("running");
+    }
+    info["state"].as_str().unwrap_or("unsupported")
+}
+
 impl Client {
+    pub(super) fn compacting(&self, draft: &super::Draft) -> bool {
+        compaction_state(&self.open_work["context_compaction"], draft.compaction.as_ref()) == "running"
+    }
+
+    fn compact_revision(&self, thread: &str) -> Option<&str> {
+        let draft = self.drafts.get(thread)?;
+        if self.selected.as_deref() != Some(thread) || self.stream_error.is_some()
+            || self.transcript.as_ref()?.active || !self.open_work["desk"].is_null()
+            || self.compacting(draft) || draft.action_pending
+            || draft.post.as_ref().is_some_and(|post| post.sending)
+        {
+            return None;
+        }
+        self.open_work["context_compaction"]["revision"].as_str()
+    }
+
+    fn request_compaction(&mut self, thread: &str, revision: &str, cx: &mut Context<Self>) {
+        if self.compact_revision(thread) != Some(revision) {
+            return;
+        }
+        let thread = thread.to_owned();
+        let revision = revision.to_owned();
+        self.drafts.get_mut(&thread).expect("selected draft").compaction =
+            Some(CompactRequest { revision: revision.clone(), error: None });
+        let address = self.address;
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let response = super::wire::command(address, &Request::CompactContext {
+                thread_id: thread.clone(), revision: revision.clone(),
+            }).await;
+            let error = match response {
+                Ok(Response::Accepted { thread_id, .. }) if thread_id == thread => return,
+                Ok(Response::Error { code, .. }) if code == "unsupported_compaction" => "unsupported",
+                Ok(Response::Error { code, .. }) if code == "busy" => "busy",
+                _ => "unconfirmed",
+            };
+            let _ = view.update(cx, |this, cx| {
+                if let Some(request) = this.drafts.get_mut(&thread).and_then(|d| d.compaction.as_mut())
+                    .filter(|r| r.revision == revision)
+                {
+                    request.error = Some(error);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    fn context_panel(&self, thread: &str, window: &Window, cx: &Context<Self>) -> AnyElement {
+        if self.selected.as_deref() != Some(thread) {
+            return div().into_any_element();
+        }
+        let info = &self.open_work["context_compaction"];
+        let state = compaction_state(info, self.drafts[thread].compaction.as_ref());
+        let revision = self.compact_revision(thread).map(str::to_owned);
+        let message = match state {
+            "running" => Some("fuzukue-client-context-running"),
+            "unsupported" => Some("fuzukue-client-context-unsupported"),
+            _ if revision.is_none() => Some("fuzukue-client-context-busy"),
+            "failed" => Some("fuzukue-client-context-failed"),
+            "unconfirmed" => Some("fuzukue-client-context-unconfirmed"),
+            "busy" => Some("fuzukue-client-context-busy"),
+            "completed" => Some("fuzukue-client-context-completed"),
+            "awaiting_usage" => Some("fuzukue-client-context-awaiting"),
+            _ => None,
+        };
+        let thread = thread.to_owned();
+        v_flex().id("context-details").w(px(300.)).max_w(window.viewport_size().width - px(32.))
+            .gap_2().p_2().text_sm()
+            .child(self.locale.text("fuzukue-client-context-description"))
+            .children(message.map(|key| div().id("context-compact-status")
+                .text_color(if matches!(state, "failed" | "unconfirmed") { cx.theme().danger }
+                    else { cx.theme().muted_foreground })
+                .child(self.locale.text(key))))
+            .child(touch_button("context-compact").primary().w_full()
+                .label(self.locale.text("fuzukue-client-context-compact"))
+                .disabled(revision.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(revision) = &revision {
+                        this.request_compaction(&thread, revision, cx);
+                    }
+                })))
+            .into_any_element()
+    }
+
     pub(super) fn chat_status_row(&self, thread: &str, status: Option<AnyElement>, cx: &Context<Self>) -> impl IntoElement {
         let mut args = FluentArgs::new();
         let (doing, total) = self.todo_counts();
         args.set("doing", doing.to_string());
         args.set("total", total.to_string());
         let todo = self.locale.format("fuzukue-client-status-todo", &args);
-        let context = self.open_work["context_used_percent"].as_u64().map(|percent| {
-            args.set("percent", percent.to_string());
-            div().id("chat-status-context").min_w_0().flex_shrink(1.).px(px(6.)).truncate()
-                .text_sm().text_color(cx.theme().muted_foreground)
-                .when(percent > 80, |d| d.text_color(cx.theme().warning))
-                .child(self.locale.format("fuzukue-client-status-context", &args))
+        let info = &self.open_work["context_compaction"];
+        let percent = self.open_work["context_used_percent"].as_u64();
+        let state = compaction_state(info, self.drafts[thread].compaction.as_ref());
+        let status = status.or_else(|| {
+            let key = match state {
+                "running" => "fuzukue-client-context-running",
+                "failed" => "fuzukue-client-context-failed",
+                "unconfirmed" => "fuzukue-client-context-unconfirmed",
+                "completed" | "awaiting_usage" => "fuzukue-client-context-completed",
+                _ => return None,
+            };
+            Some(div().id("context-progress").truncate()
+                .when(matches!(state, "failed" | "unconfirmed"), |d| d.text_color(cx.theme().danger))
+                .child(self.locale.text(key)).into_any_element())
+        });
+        let context = (percent.is_some() || info.is_object()).then(|| {
+            let label = if let Some(percent) = percent {
+                args.set("percent", percent.to_string());
+                self.locale.format("fuzukue-client-status-context", &args)
+            } else {
+                self.locale.text("fuzukue-client-context-unknown").to_owned()
+            };
+            let view = cx.weak_entity();
+            let thread = thread.to_owned();
+            gpui_kit::component::popover::Popover::new(format!("chat-context-{thread}"))
+                .anchor(gpui_kit::Anchor::BottomRight)
+                .min_w(crate::sizes::TOUCH_TARGET).flex_shrink(1.)
+                .trigger(touch_button("chat-status-context").ghost().px(px(6.))
+                    .accessibility_label(label.clone())
+                    .child(div().text_sm().min_w_0().truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .when(percent.is_some_and(|p| p > 80), |d| d.text_color(cx.theme().warning))
+                        .child(label)))
+                .content(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.context_panel(&thread, window, cx))
+                        .unwrap_or_else(|_| div().into_any_element())
+                })
         });
         h_flex()
             .id("chat-status-row")
@@ -478,4 +606,21 @@ fn reference_groups<'a>(
         groups.remove(&(root.toryo_id.as_str(), root.root_id.as_str()))
             .map(|documents| (root, documents))
     }).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn compaction_snapshot_supersedes_local_requests_and_old_servers_are_unavailable() {
+    use serde_json::json;
+    let mut request = CompactRequest { revision: "first".into(), error: None };
+    let ready = json!({"state":"ready","revision":"first"});
+    assert_eq!(compaction_state(&ready, None), "ready");
+    assert_eq!(compaction_state(&ready, Some(&request)), "running");
+    request.error = Some("unconfirmed");
+    assert_eq!(compaction_state(&ready, Some(&request)), "unconfirmed");
+    for state in ["running", "completed", "failed", "unsupported", "awaiting_usage"] {
+        let next = json!({"state":state,"revision":"next"});
+        assert_eq!(compaction_state(&next, Some(&request)), state);
+    }
+    assert_eq!(compaction_state(&json!(null), None), "unsupported");
 }

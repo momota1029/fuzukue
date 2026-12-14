@@ -77,6 +77,11 @@ fn source_schema(
         expected.retain(|(name, _)| name != "github_intake");
     }
     let actual = columns(src).context("source schema")?;
+    // The additive per-desk state is absent from older snapshots and is
+    // never imported. Still validate its columns when present.
+    if !actual.iter().any(|(table, _)| table == "desk_compactions") {
+        expected.retain(|(table, _)| table != "desk_compactions");
+    }
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {
             rows.iter().map(|(name, _)| name.as_str()).collect()
