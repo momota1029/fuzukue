@@ -32,37 +32,14 @@ enum Notice {
 }
 
 fn navigation_text(locale: fuzukue_i18n::Locale, notice: Notice) -> &'static str {
-    let (ja, en) = match notice {
-        Notice::Missing => (
-            "この PDF の SyncTeX 情報が見つからないか、ビルドが未完了です。.synctex.gz を生成して再度お試しください。",
-            "No complete SyncTeX build for this PDF. Rebuild with -synctex=1 to generate .synctex.gz.",
-        ),
-        Notice::Unmapped => (
-            "この位置に対応する箇所が見つかりません。",
-            "No matching source or PDF position was found.",
-        ),
-        Notice::Stale => (
-            "PDF または SyncTeX が更新されました。読み込み後にもう一度お試しください。",
-            "The PDF or SyncTeX file changed. Try again after the PDF reloads.",
-        ),
-        Notice::Reference => (
-            "同じワークスペースの PDF を資料ペインに開いてください。",
-            "Open a PDF from this workspace in the reference pane.",
-        ),
-        Notice::Unavailable => (
-            "このホストでは SyncTeX を利用できません。",
-            "SyncTeX navigation is unavailable on this host.",
-        ),
-        Notice::Back => (
-            "PDF に戻る",
-            "Back to PDF",
-        ),
-    };
-    if locale.tag() == "ja" {
-        ja
-    } else {
-        en
-    }
+    locale.text(match notice {
+        Notice::Missing => "fuzukue-client-synctex-missing",
+        Notice::Unmapped => "fuzukue-client-synctex-unmapped",
+        Notice::Stale => "fuzukue-client-synctex-stale",
+        Notice::Reference => "fuzukue-client-synctex-reference",
+        Notice::Unavailable => "fuzukue-client-synctex-unavailable",
+        Notice::Back => "fuzukue-client-synctex-back",
+    })
 }
 
 impl Viewer {

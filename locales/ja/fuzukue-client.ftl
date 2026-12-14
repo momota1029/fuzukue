@@ -87,6 +87,12 @@ fuzukue-client-document-save = 保存
 fuzukue-client-show-reference = 資料を一緒に出す
 fuzukue-client-document-manuscript = 原稿表示
 fuzukue-client-show-in-pdf = PDF で表示
+fuzukue-client-synctex-missing = この PDF の SyncTeX 情報が見つからないか、ビルドが未完了です。-synctex=1 で再ビルドして .synctex.gz を生成してください。
+fuzukue-client-synctex-unmapped = この位置に対応する箇所が見つかりません。
+fuzukue-client-synctex-stale = PDF または SyncTeX が更新されました。読み込み後にもう一度お試しください。
+fuzukue-client-synctex-reference = 同じワークスペースの PDF を資料ペインに開いてください。
+fuzukue-client-synctex-unavailable = このホストでは SyncTeX を利用できません。
+fuzukue-client-synctex-back = PDF に戻る
 fuzukue-client-insert-citation = 引用を挿入…
 fuzukue-client-document-tex-source = TeX ソース
 fuzukue-client-document-source = 文書のソース

@@ -87,6 +87,12 @@ fuzukue-client-document-save = Save
 fuzukue-client-show-reference = Show reference pane
 fuzukue-client-document-manuscript = Manuscript
 fuzukue-client-show-in-pdf = Show in PDF
+fuzukue-client-synctex-missing = No complete SyncTeX build for this PDF. Rebuild with -synctex=1 to generate .synctex.gz.
+fuzukue-client-synctex-unmapped = No matching source or PDF position was found.
+fuzukue-client-synctex-stale = The PDF or SyncTeX file changed. Try again after the PDF reloads.
+fuzukue-client-synctex-reference = Open a PDF from this workspace in the reference pane.
+fuzukue-client-synctex-unavailable = SyncTeX navigation is unavailable on this host.
+fuzukue-client-synctex-back = Back to PDF
 fuzukue-client-insert-citation = Insert citation…
 fuzukue-client-document-tex-source = TeX source
 fuzukue-client-document-source = Document source
