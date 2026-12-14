@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Enable only once both directions and the build metadata are implemented.
-pub const IMPLEMENTED: bool = false;
+pub const IMPLEMENTED: bool = true;
 
 /// A pair from one completed build. Never infer this from file timestamps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
