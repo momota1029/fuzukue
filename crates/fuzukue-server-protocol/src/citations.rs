@@ -5,7 +5,7 @@ use crate::DocumentRange;
 use serde::{Deserialize, Serialize};
 
 /// Enable only once search and diagnostics are implemented.
-pub const IMPLEMENTED: bool = false;
+pub const IMPLEMENTED: bool = true;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CitationMatch {

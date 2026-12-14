@@ -1,0 +1,11 @@
+citations-query = Search by key, title, author or year
+citations-searching = Searching bibliographies…
+citations-empty = No matching references
+citations-failed = Couldn’t read the bibliography. Check the saved files and try again.
+citations-unsupported = This host doesn’t support citation search.
+citations-changed = The insertion point changed. Reopen the picker to try again.
+citations-hint = ↑ ↓  Select     Enter  Insert     Esc  Cancel
+citations-undefined = Undefined citation
+citations-unused = Unused entry
+citations-saved = Citations in saved files
+citations-bytes = bytes
