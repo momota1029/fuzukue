@@ -1904,3 +1904,130 @@ async fn exercise_managed_integration(test_result: RunOutcome, expected: Integra
         core.shutdown().unwrap();
     }
 }
+
+#[tokio::test]
+async fn integration_preserves_excluded_links_and_submodule_contents() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let management = temp.path().join("management");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    let ws = input.workspace.clone();
+    super::git(&root, &["branch", "-M", "main"]);
+    let base = git_text(&root, &["rev-parse", "HEAD"]);
+    fs::create_dir(root.join("dep")).unwrap();
+    fs::write(root.join("dep/local"), "local changes").unwrap();
+    fs::write(temp.path().join("outside"), "private").unwrap();
+    symlink("source.txt", root.join("link")).unwrap();
+    symlink("../outside", root.join("escape")).unwrap();
+    super::git(&root, &["add", "link", "escape"]);
+    super::git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{base},dep"),
+        ],
+    );
+    super::git(&root, &["commit", "-qm", "links"]);
+    let entries = |revision: &str| git_text(&root, &["ls-tree", revision, "dep", "escape", "link"]);
+    let original = entries("HEAD");
+    let observed = core.observe_workspace(&owner(), &ws).unwrap();
+    let expected = vec![
+        ExcludedInput {
+            path: "dep".into(),
+            kind: InputKind::Gitlink,
+        },
+        ExcludedInput {
+            path: "escape".into(),
+            kind: InputKind::Symlink,
+        },
+    ];
+    assert_eq!(observed.excluded_inputs, expected);
+    let committed = core
+        .observe_commit(&owner(), &ws, observed.base_commit.as_ref().unwrap())
+        .unwrap();
+    assert_eq!(committed.excluded_inputs, expected);
+
+    input.snapshot = observed.id;
+    input.instruction = "report integration result".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session
+        .submit_agent("links".into(), input)
+        .await
+        .unwrap()
+        .accepted;
+    assert_eq!(job.input.excluded_inputs, expected);
+    let result = timeout(WAIT, session.agent_result(job.id.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0));
+    assert_eq!(result.job.excluded_inputs, expected);
+    let directory = super::job_dir(&management, &job.id);
+    for copy in ["input", "output"] {
+        let copy = directory.join(copy);
+        assert_eq!(
+            fs::read_link(copy.join("link")).unwrap(),
+            Path::new("source.txt")
+        );
+        for name in ["dep", "escape"] {
+            assert_eq!(
+                fs::symlink_metadata(copy.join(name)).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+    }
+    let published = core.agent_git_result(&owner(), &job.id).unwrap();
+    assert_eq!(published.changed_paths, ["candidate.txt"]);
+    assert_eq!(entries(&published.commit.0), original);
+
+    let config = IntegrationConfig {
+        test: Some(TestSpec {
+            argv: vec!["controlled".into()],
+            timeout: 10_000,
+        }),
+        checkout_branch: Some("main".into()),
+        ..IntegrationConfig::default()
+    };
+    core.close_workspace(&owner(), &"close-links".into(), &ws)
+        .unwrap();
+    core.integration(&owner(), &job.id, config.clone(), 0)
+        .unwrap();
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&management);
+    open(&core, &ws, "reopen-links");
+    builds
+        .recv_timeout(WAIT)
+        .unwrap()
+        .finish
+        .send(RunOutcome::Exit(0))
+        .unwrap();
+    let done = wait_for_integration(&core, &job.id, &config, |report| {
+        report.state != IntegrationState::Pending
+    })
+    .await;
+    assert_eq!(done.state, IntegrationState::Promoted, "{:?}", done.events);
+    assert_eq!(entries("HEAD"), original);
+    assert_eq!(
+        fs::read_to_string(root.join("candidate.txt")).unwrap(),
+        "worker change"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("dep/local")).unwrap(),
+        "local changes"
+    );
+    assert_eq!(
+        fs::read_link(root.join("escape")).unwrap(),
+        Path::new("../outside")
+    );
+    assert_eq!(
+        fs::read_to_string(temp.path().join("outside")).unwrap(),
+        "private"
+    );
+}

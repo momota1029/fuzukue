@@ -10,6 +10,18 @@ toryo <socket> <owner-key-file|-> <owner|agent>
 
 実装結果のコミット、共有テスト、ローカルブランチへの統合の手順は [Toryo で実装・テスト・ローカル統合を行う](toryo-development.md) を参照してください。
 
+## 作業コピーから除外された項目
+
+Toryo はシンボリックリンクをたどらず、コピー内に収まる相対リンクを元のリンク先の文字列で再作成します。絶対リンク、コピーの外に出るリンク、循環するリンク、サブモジュール（gitlink）は作業コピーから除外します。統合時には、除外されたパスの元の Git エントリを保持します。
+
+除外された特殊な項目があるときは、`observe_workspace` と `observe_commit` の応答の `value.excluded_inputs` に相対パスと種類が入ります。ジョブの `input.excluded_inputs` と実行結果の `excluded_inputs` でも同じ一覧を確認できます。`other` は FIFO などの通常ファイル以外の項目です。
+
+```json
+{"excluded_inputs":[{"path":"dep","kind":"gitlink"},{"path":"notes/latest","kind":"symlink"}]}
+```
+
+除外されたディレクトリやリンクを `cwd` に指定した場合は、`InputRefused` が対象のパスと種類を返します。作業コピー内の実ディレクトリを指定して再実行してください。
+
 ## Windows ネイティブでの手動起動
 
 Windows のコンソールで `toryo-server.exe` を起動します。管理ディレクトリと owner key ファイルはローカルディスクに置き、owner key ファイルにはワークスペース外の未作成のパスを指定します。

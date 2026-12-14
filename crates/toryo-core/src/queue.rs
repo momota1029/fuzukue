@@ -294,12 +294,10 @@ impl ToryoCore {
         let stage = tempfile::tempdir_in(&directory)?;
         let source = stage.path().join("source");
         match materialize(ws, &commit, &source) {
-            Ok(()) => {}
-            Err(Error::OutsideWorkspace) => {
+            Ok(_) => {}
+            Err(error @ (Error::InputRefused { .. } | Error::OutsideWorkspace)) => {
                 item.status = QueueStatus::Returned;
-                item.message =
-                    "Trial contains a submodule or a path outside the workspace input policy."
-                        .into();
+                item.message = format!("Trial input refused. {error}");
                 return self.record_queue(item);
             }
             Err(error) => return Err(error),
@@ -396,13 +394,68 @@ pub(crate) fn checked_out(root: &Path, reference: &str) -> Result<bool, Error> {
         .any(|s| s == branch.as_bytes()))
 }
 
+/// Inspect the immutable tree, never the checkout. In particular a gitlink's
+/// object need not be present in the superproject's object database.
+pub(crate) fn commit_inputs(
+    ws: &WorkspaceEntry,
+    commit: &CommitId,
+) -> Result<git::SpecialInputs, Error> {
+    let git = || {
+        let mut command = git::read_command(&ws.workspace.root);
+        command.env("GIT_NO_REPLACE_OBJECTS", "1");
+        command
+    };
+    let names = checked(git().args(["ls-tree", "-rz", &commit.0]))?;
+    let mut special = git::SpecialInputs::default();
+    for record in names.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let (header, name) = git::split_record(record)?;
+        let path = paths::git_path(name.to_vec())?;
+        let kind = git::input_kind(header);
+        if !paths::relative(&path) {
+            return Err(git::refused(&path, kind));
+        }
+        if kind == InputKind::Gitlink || crate::build_copies::generated(&path) {
+            special.excluded.insert(path, kind);
+            continue;
+        }
+        if git::excluded_input(&ws.workspace.settings, &path) {
+            return Err(git::refused(&path, kind));
+        }
+        special.record_parents(&path);
+        if kind == InputKind::Symlink {
+            let oid = header
+                .strip_prefix(b"120000 blob ")
+                .ok_or(Error::InvalidRoot)?;
+            let oid = std::str::from_utf8(oid).map_err(|_| Error::InvalidRoot)?;
+            let text = checked(git().args(["cat-file", "blob", oid]))
+                .map_err(|_| git::refused(&path, kind))?
+                .stdout;
+            if text.is_empty() || text.contains(&0) {
+                return Err(git::refused(&path, kind));
+            }
+            let target = paths::git_path(text).map_err(|_| git::refused(&path, kind))?;
+            special.links.insert(
+                path,
+                git::Link {
+                    target,
+                    #[cfg(windows)]
+                    directory: false,
+                },
+            );
+        }
+    }
+    special.filter(&ws.workspace.settings);
+    Ok(special)
+}
+
 /// Check out the tree with a disposable index. Git metadata stays outside the source.
 pub(crate) fn materialize(
     ws: &WorkspaceEntry,
     commit: &CommitId,
     into: &Path,
-) -> Result<(), Error> {
+) -> Result<Vec<ExcludedInput>, Error> {
     git::verify(&ws.workspace.root, &ws.identity)?;
+    let special = commit_inputs(ws, commit)?;
     fs::create_dir(into)?;
     let private = tempfile::tempdir_in(into.parent().ok_or(Error::Unavailable)?)?;
     let index = private.path().join("index");
@@ -412,24 +465,12 @@ pub(crate) fn materialize(
         command
     };
     checked(git().args(["read-tree", &commit.0]))?;
-    let names = checked(git().args(["ls-files", "--stage", "-z"]))?;
+    // Keep all links out of checkout-index. Write the checked link text only
+    // after checkout, independently of Git's core.symlinks setting.
     let mut outputs = Vec::new();
-    for record in names.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        let tab = record
-            .iter()
-            .position(|b| *b == b'\t')
-            .ok_or(Error::InvalidRoot)?;
-        let path = paths::git_path(record[tab + 1..].to_vec())?;
-        if record.starts_with(b"160000 ")
-            || !paths::relative(&path)
-            || git::excluded_input(&ws.workspace.settings, &path)
-        {
-            return Err(Error::OutsideWorkspace);
-        }
-        if crate::build_copies::generated(&path) {
-            outputs.extend_from_slice(&record[tab + 1..]);
-            outputs.push(0);
-        }
+    for path in special.excluded.keys().chain(special.links.keys()) {
+        outputs.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        outputs.push(0);
     }
     if !outputs.is_empty() {
         use std::io::Write;
@@ -444,5 +485,6 @@ pub(crate) fn materialize(
         }
     }
     checked(git().args(["checkout-index", "--all"]))?;
-    Ok(())
+    special.write_links(into)?;
+    Ok(special.exclusions())
 }

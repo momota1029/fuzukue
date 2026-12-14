@@ -416,6 +416,7 @@ mod compatibility_tests {
                     ws: workspace,
                     source: Source::Registered,
                     base_commit: None,
+                    excluded_inputs: Vec::new(),
                     expires_at: Time(100),
                 },
                 placement: Placement::Auto,

@@ -741,11 +741,12 @@ impl ToryoCore {
                 return Err(Error::StaleVersion);
             }
             let staging = self.inner.store.new_job()?;
-            queue::materialize(workspace, commit, &staging.path().join("input"))?;
+            let excluded_inputs = queue::materialize(workspace, commit, &staging.path().join("input"))?;
             let version = Version {
                 id: input.snapshot.clone(),
                 ws: input.workspace.clone(),
                 source: Source::IntegrationTrial(id.to_owned()),
+                excluded_inputs,
                 base_commit: Some(commit.clone()),
                 expires_at: expires(self.inner.retention.versions),
             };

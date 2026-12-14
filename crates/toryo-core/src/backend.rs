@@ -209,6 +209,9 @@ fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
         }
         let target = destination.join(entry.file_name());
         match entry.file_type()? {
+            kind if kind.is_symlink() => {
+                crate::git::Link::read(&entry.path(), kind)?.create(&target)?;
+            }
             kind if kind.is_dir() => copy_tree(&entry.path(), &target)?,
             kind if kind.is_file() => {
                 fs::copy(entry.path(), target)?;

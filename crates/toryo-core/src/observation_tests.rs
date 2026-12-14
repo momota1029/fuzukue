@@ -260,3 +260,161 @@ fn fingerprint_matches_captured_dirty_and_allowed_inputs() {
     fs::write(root.join("tracked"), "another change").unwrap();
     assert!(first != git::fingerprint(&root, &settings).unwrap());
 }
+
+#[cfg(unix)]
+#[test]
+fn capture_preserves_link_text_and_excludes_escapes_without_dereferencing() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    let input = temp.path().join("input");
+    fs::create_dir_all(root.join("dir")).unwrap();
+    fs::create_dir(&input).unwrap();
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("a.md"), "local").unwrap();
+    fs::write(temp.path().join("outside"), "private").unwrap();
+    symlink("./a.md", root.join("link")).unwrap();
+    symlink("../link", root.join("dir/nested")).unwrap();
+    symlink("..", root.join("dir/up")).unwrap();
+    symlink("../outside", root.join("escape")).unwrap();
+    symlink("dir/up/../outside", root.join("indirect")).unwrap();
+    symlink("escape", root.join("chain")).unwrap();
+    symlink(root.join("a.md"), root.join("absolute")).unwrap();
+    symlink("loop", root.join("loop")).unwrap();
+    fs::write(root.join("pipe"), "formerly regular").unwrap();
+    git(&root, &["add", "."]);
+    fs::remove_file(root.join("pipe")).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(root.join("pipe"))
+        .status()
+        .unwrap()
+        .success());
+
+    let settings = RunSettings::default();
+    let captured = git::capture(&root, &settings, &input).unwrap();
+    assert!(captured == git::fingerprint(&root, &settings).unwrap());
+    for (name, text) in [
+        ("link", "./a.md"),
+        ("dir/nested", "../link"),
+        ("dir/up", ".."),
+    ] {
+        assert_eq!(fs::read_link(input.join(name)).unwrap().as_os_str(), text);
+        assert!(matches!(
+            git::open_regular(&input, Path::new(name)),
+            Err(Error::OutsideWorkspace)
+        ));
+    }
+    for name in ["absolute", "chain", "escape", "indirect", "loop", "pipe"] {
+        assert_eq!(
+            fs::symlink_metadata(input.join(name)).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        let kind = if name == "pipe" {
+            InputKind::Other
+        } else {
+            InputKind::Symlink
+        };
+        assert!(captured.excluded_inputs.contains(&ExcludedInput {
+            path: name.into(),
+            kind
+        }));
+    }
+    assert_eq!(captured.excluded_inputs.len(), 6);
+    fs::remove_file(root.join("link")).unwrap();
+    symlink("a.md", root.join("link")).unwrap();
+    assert_ne!(
+        captured.fingerprint,
+        git::fingerprint(&root, &settings).unwrap().fingerprint
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_gitlink_is_reported_and_checked_again_when_pinning() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, ws, _) = setup(temp.path());
+    let root = temp.path().join("repo");
+    let owner = "owner".into();
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    let commit = core
+        .observe_workspace(&owner, &ws)
+        .unwrap()
+        .base_commit
+        .unwrap();
+    git(
+        &root,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},dep", commit.0),
+        ],
+    );
+    fs::create_dir(root.join("dep")).unwrap();
+    let version = core.observe_workspace(&owner, &ws).unwrap();
+    assert_eq!(
+        serde_json::to_value(&version).unwrap()["excluded_inputs"],
+        serde_json::json!([{"path":"dep","kind":"gitlink"}])
+    );
+    let error = core
+        .submit_command(
+            &owner,
+            &"inside".into(),
+            &ws,
+            &version.id,
+            Command {
+                argv: vec!["test".into()],
+                cwd: "dep".into(),
+                mode: Mode::ReadOnly,
+                placement: Placement::Auto,
+                timeout: 1000,
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("dep") && error.to_string().contains("gitlink"));
+    git(&root, &["update-index", "--force-remove", "dep"]);
+    assert_eq!(submit(&core, &ws, &version), Err(Error::StaleVersion));
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_children_do_not_traverse_a_replacement_symlink() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    let output = temp.path().join("copy");
+    fs::create_dir_all(root.join("sub/notes")).unwrap();
+    fs::create_dir(&output).unwrap();
+    git(&root, &["init", "-q"]);
+    fs::write(root.join("sub/notes/page"), "tracked").unwrap();
+    git(&root, &["add", "."]);
+    fs::rename(root.join("sub/notes"), temp.path().join("outside")).unwrap();
+    fs::write(temp.path().join("outside/page"), "private").unwrap();
+    symlink("../../outside", root.join("sub/notes")).unwrap();
+
+    let capture = git::capture(&root, &RunSettings::default(), &output).unwrap();
+    assert_eq!(
+        capture.excluded_inputs,
+        [ExcludedInput {
+            path: "sub/notes".into(),
+            kind: InputKind::Symlink,
+        }]
+    );
+    assert!(fs::symlink_metadata(output.join("sub/notes")).is_err());
+    assert!(matches!(
+        git::open_regular(&root, Path::new("sub/notes/page")),
+        Err(Error::OutsideWorkspace)
+    ));
+}

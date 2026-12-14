@@ -8,7 +8,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 impl ToryoCore {
@@ -21,25 +21,26 @@ impl ToryoCore {
         let mut runtime = self.inner.lock()?;
         let entry = runtime.state.workspace(actor, workspace)?;
         #[cfg(not(windows))]
-        let fingerprint = {
+        let capture = {
             let staging = self.inner.store.observe()?;
             capture(entry, staging.path())?
         };
         #[cfg(windows)]
-        let fingerprint = observe(entry)?;
+        let capture = observe(entry)?;
         let mut state = runtime.state.clone();
         let version = Version {
             id: SnapshotId(state.allocate("snapshot")),
             ws: workspace.clone(),
             source: Source::Registered,
-            base_commit: fingerprint.base.clone(),
+            base_commit: capture.fingerprint.base.clone(),
+            excluded_inputs: capture.excluded_inputs,
             expires_at: expires(self.inner.retention.versions),
         };
         state.versions.insert(
             version.id.clone(),
             Observed {
                 version: version.clone(),
-                fingerprint: Some(fingerprint),
+                fingerprint: Some(capture.fingerprint),
             },
         );
         self.inner.commit(&mut runtime, state)?;
@@ -78,6 +79,7 @@ impl ToryoCore {
             ws: workspace.clone(),
             source: Source::GitCommit,
             base_commit: Some(commit.clone()),
+            excluded_inputs: queue::commit_inputs(entry, commit)?.exclusions(),
             expires_at: expires(self.inner.retention.versions),
         };
         state.versions.insert(
@@ -472,7 +474,7 @@ fn fingerprint_workspace(entry: &WorkspaceEntry) -> Result<git::Capture, Error> 
 
 // Observation retains only the fingerprint, so Windows need not create a copy.
 #[cfg(windows)]
-fn observe(entry: &WorkspaceEntry) -> Result<git::Fingerprint, Error> {
+fn observe(entry: &WorkspaceEntry) -> Result<git::Capture, Error> {
     let workspace = &entry.workspace;
     for _ in 0..3 {
         git::verify(&workspace.root, &entry.identity)?;
@@ -480,7 +482,7 @@ fn observe(entry: &WorkspaceEntry) -> Result<git::Fingerprint, Error> {
         let second = fingerprint_workspace(entry);
         git::verify(&workspace.root, &entry.identity)?;
         match (first, second) {
-            (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
+            (Ok(first), Ok(second)) if first == second => return Ok(second),
             (Ok(_), Ok(_))
             | (Err(Error::StaleVersion), Ok(_) | Err(Error::StaleVersion))
             | (Ok(_), Err(Error::StaleVersion)) => continue,
@@ -490,7 +492,7 @@ fn observe(entry: &WorkspaceEntry) -> Result<git::Fingerprint, Error> {
     Err(Error::Unavailable)
 }
 
-fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprint, Error> {
+fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Capture, Error> {
     let workspace = &entry.workspace;
     #[cfg(not(windows))]
     let verification = tempfile::tempdir_in(destination.parent().ok_or(Error::Unavailable)?)?;
@@ -513,7 +515,7 @@ fn capture(entry: &WorkspaceEntry, destination: &Path) -> Result<git::Fingerprin
         let second = capture_workspace(entry, destination);
         git::verify(&workspace.root, &entry.identity)?;
         match (first, second) {
-            (Ok(first), Ok(second)) if first == second => return Ok(second.fingerprint),
+            (Ok(first), Ok(second)) if first == second => return Ok(second),
             (Ok(_), Ok(_))
             | (Err(Error::StaleVersion), Ok(_) | Err(Error::StaleVersion))
             | (Ok(_), Err(Error::StaleVersion)) => continue,
@@ -595,16 +597,39 @@ impl Inner {
         let input = staging.path().join("input");
         if observed.version.source == Source::GitCommit {
             let commit = observed.version.base_commit.as_ref().ok_or(Error::StaleVersion)?;
-            queue::materialize(entry, commit, &input)?;
+            if queue::materialize(entry, commit, &input)? != observed.version.excluded_inputs {
+                return Err(Error::StaleVersion);
+            }
         } else {
             fs::create_dir(&input)?;
             let fingerprint = observed.fingerprint.as_ref().ok_or(Error::StaleVersion)?;
-            if &capture(entry, &input)? != fingerprint {
+            let pinned = capture(entry, &input)?;
+            if &pinned.fingerprint != fingerprint
+                || pinned.excluded_inputs != observed.version.excluded_inputs
+            {
                 return Err(Error::StaleVersion);
             }
         }
-        if !input.join(cwd).is_dir() {
-            return Err(Error::OutsideWorkspace);
+        // Even an internal link is not a directory grant. Check each component
+        // in the private pin before any runner uses the working directory.
+        let mut directory = PathBuf::new();
+        for part in cwd.iter() {
+            directory.push(part);
+            if let Some(skipped) = observed
+                .version
+                .excluded_inputs
+                .iter()
+                .find(|e| e.path == directory)
+            {
+                return Err(git::refused(&directory, skipped.kind));
+            }
+            match fs::symlink_metadata(input.join(&directory)) {
+                Ok(info) if info.is_dir() => {}
+                Ok(info) if info.is_symlink() => {
+                    return Err(git::refused(&directory, InputKind::Symlink))
+                }
+                _ => return Err(git::refused(&directory, InputKind::Other)),
+            }
         }
         self.finish_pin(staging, observed.version.clone())
     }
@@ -1109,6 +1134,7 @@ impl Completion {
                     ws: job.ws.clone(),
                     source: Source::JobOutput(job.id.clone()),
                     base_commit: job.input.base_commit.clone(),
+                    excluded_inputs: job.input.excluded_inputs.clone(),
                     expires_at: self.expires_at,
                 },
                 complete: matches!(self.end, JobEnd::Exit(_)),
@@ -1221,6 +1247,7 @@ fn terminal(
     entry.work_activity_expires_at = Some(expires(crate::work_activity::RETENTION));
     entry.result = Some(JobResult {
         job: entry.job.id.clone(),
+        excluded_inputs: entry.job.input.excluded_inputs.clone(),
         end,
         output,
         artifacts,

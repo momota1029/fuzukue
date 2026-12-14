@@ -299,10 +299,11 @@ fn bubblewrap_isolates_jobs_and_keeps_only_committed_outputs() {
     service.open_workspace(&owner, &"open".into(), &ws).unwrap();
     let outside = root.join("outside");
     symlink(other.join("source.txt"), &outside).unwrap();
-    assert_eq!(
-        service.observe_workspace(&owner, &ws),
-        Err(Error::OutsideWorkspace)
-    );
+    let observed = service.observe_workspace(&owner, &ws).unwrap();
+    assert!(observed.excluded_inputs.contains(&ExcludedInput {
+        path: "outside".into(),
+        kind: InputKind::Symlink,
+    }));
     fs::remove_file(outside).unwrap();
     fs::create_dir(root.join("nested")).unwrap();
     fs::write(root.join("nested/input.txt"), b"fixture").unwrap();

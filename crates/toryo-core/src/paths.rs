@@ -39,6 +39,32 @@ pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<
     PathUnits::deserialize(deserializer).map(from_units)
 }
 
+// Keep the public diagnostics readable, but never lose the exact name used by Git
+// when a saved job is reopened for publication.
+pub(crate) mod readable {
+    use super::*;
+
+    pub(crate) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(text) => serializer.serialize_str(text),
+            None => super::serialize(path, serializer),
+        }
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Name {
+            Text(String),
+            Units(PathUnits),
+        }
+        Ok(match Name::deserialize(deserializer)? {
+            Name::Text(text) => text.into(),
+            Name::Units(units) => from_units(units),
+        })
+    }
+}
+
 pub(crate) mod many {
     use super::*;
 
