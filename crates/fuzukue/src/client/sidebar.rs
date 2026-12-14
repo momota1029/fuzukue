@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use crate::sizes::{TOUCH_TARGET, touch_button};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -12,9 +14,9 @@ use gpui_kit::{
         popover::Popover,
         v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     },
-    canvas, div,
+    canvas, div, fill,
     prelude::*,
-    px, relative, Anchor, AnyElement, Context, ElementId, Entity, Focusable as _, HitboxBehavior,
+    px, relative, Anchor, AnyElement, Context, CursorStyle, ElementId, Entity, Focusable as _, HitboxBehavior,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyleRefinement,
     TouchDragEvent, TouchPhase, Window,
 };
@@ -137,11 +139,41 @@ impl Client {
         cx.notify();
     }
 
-    fn sidebar_divider(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar_divider(
+        &self,
+        width: Pixels,
+        protect_content_edge: bool,
+        cx: &Context<Self>,
+    ) -> (impl IntoElement, impl IntoElement) {
         let view = cx.weak_entity();
+        // The grip receives input behind the panes. The line paints above their backgrounds.
+        let grip_hitbox = Rc::new(Cell::new(None));
+        let line_hitbox = grip_hitbox.clone();
         let capture = canvas(
-            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |mut bounds, window, _| {
+                // Chat reserves a gutter. Editors and Files can place controls at the boundary.
+                if protect_content_edge {
+                    bounds.size.width = TOUCH_TARGET / 2.;
+                }
+                let grip = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                grip_hitbox.set(Some(grip.clone()));
+                grip
+            },
             move |_, hitbox, window, _| {
+                window.set_cursor_style(CursorStyle::ResizeColumn, &hitbox);
+                let press = view.clone();
+                let mouse_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase.bubble() && event.button == MouseButton::Left && mouse_hitbox.is_hovered(window) {
+                        let _ = press.update(cx, |this, cx| {
+                            if this.sidebar.drag.is_none() {
+                                this.sidebar.drag = Some(ResizeDrag { start: event.position, width, touch: false });
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        });
+                    }
+                });
                 let moving = view.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture() {
@@ -204,27 +236,40 @@ impl Client {
             },
         ).absolute().inset_0();
 
-        let accent = cx.theme().ring;
-        let line = if self.sidebar.drag.is_some() { accent } else { cx.theme().border };
-        div()
+        let grip = div()
             .id("sidebar-divider")
-            .relative()
+            .absolute()
+            .left(width - TOUCH_TARGET / 2.)
+            .top_0()
             .w(TOUCH_TARGET)
             .h_full()
-            .flex_none()
-            .cursor_col_resize()
-            .occlude()
-            .group("sidebar-divider")
-            .child(div().id("sidebar-divider-line").absolute().right_0().top_0().w(px(1.)).h_full().bg(line)
-                .group_hover("sidebar-divider", move |style| style.bg(accent)))
-            .child(capture)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                if this.sidebar.drag.is_none() {
-                    this.sidebar.drag = Some(ResizeDrag { start: event.position, width, touch: false });
-                    cx.notify();
-                }
-                cx.stop_propagation();
-            }))
+            .child(capture);
+
+        let accent = cx.theme().ring;
+        let border = cx.theme().border;
+        let dragging = self.sidebar.drag.is_some();
+        let line = div()
+            .id("sidebar-divider-line")
+            .absolute()
+            .left(width - px(1.))
+            .top_0()
+            .w(px(1.))
+            .h_full()
+            .child(canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let hitbox = line_hitbox.take().expect("sidebar grip prepaint");
+                    let hovered = !window.last_input_was_touch() && hitbox.is_hovered(window);
+                    window.paint_quad(fill(bounds, if hovered || dragging { accent } else { border }));
+                    window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                        let hover = !window.last_input_was_touch() && hitbox.is_hovered(window);
+                        if phase.capture() && hovered != hover {
+                            window.refresh();
+                        }
+                    });
+                },
+            ).size_full());
+        (grip, line)
     }
 }
 
@@ -314,6 +359,19 @@ fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
         .justify_start()
         .label(label)
         .accessibility_label(name.to_owned())
+}
+
+fn sidebar_tab_button(id: impl Into<ElementId>, foreground: gpui_kit::Hsla, cx: &Context<Client>) -> Button {
+    let transparent = gpui_kit::transparent_black();
+    touch_button(id)
+        .custom(ButtonCustomVariant::new(cx)
+            .color(transparent)
+            .foreground(foreground)
+            .hover(transparent)
+            .active(transparent))
+        .h(crate::sizes::ROW_HEIGHT)
+        .min_w_0()
+        .flex_1()
 }
 
 impl Client {
@@ -512,31 +570,20 @@ impl Client {
     }
 
     pub(super) fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let sidebar = theme.sidebar;
-        // Keep the grip in its own column so neither pane draws controls under it.
-        h_flex()
+        v_flex()
+            .id("open-tabs")
             .w(width)
             .flex_none()
             .h_full()
-            .bg(sidebar)
-            .child(
-                v_flex()
-                    .id("open-tabs")
-                    .gap(crate::sizes::TARGET_GAP)
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scrollbar().id("open-tabs")
-                    .gap(crate::sizes::TARGET_GAP)
-                    .children(
-                        [true, false].into_iter().flat_map(|pinned| {
-                            self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
-                        }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
-                    )
-                    .children(self.files_panes.main().map(|_| self.files_sidebar_tab(cx))),
+            .bg(cx.theme().sidebar)
+            .overflow_y_scrollbar().id("open-tabs")
+            .gap(crate::sizes::TARGET_GAP)
+            .children(
+                [true, false].into_iter().flat_map(|pinned| {
+                    self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
+                }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
             )
-            .child(self.sidebar_divider(width, cx))
+            .children(self.files_panes.main().map(|_| self.files_sidebar_tab(cx)))
     }
 
     fn files_sidebar_tab(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -544,10 +591,19 @@ impl Client {
         let close = self.locale.text("fuzukue-client-close");
         let selected = self.files_panes.main_active && !self.sidebar_search.visible;
         let pane = super::files_tab::Pane::Main;
-        h_flex().w_full().flex_none().gap(crate::sizes::TARGET_GAP)
-            .when(selected, |row| row.bg(cx.theme().sidebar_accent))
-            .child(touch_button("files-sidebar-tab").ghost()
-                .flex_1().min_w_0().justify_start()
+        let theme = cx.theme();
+        let foreground = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+        let hover = theme.sidebar_foreground.opacity(0.06);
+        h_flex()
+            .id("files-sidebar-row")
+            .w_full()
+            .flex_none()
+            .gap(crate::sizes::TARGET_GAP)
+            .pr(TOUCH_TARGET / 2.)
+            .when(selected, |row| row.bg(theme.sidebar_accent))
+            .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+            .child(sidebar_tab_button("files-sidebar-tab", foreground, cx)
+                .justify_start()
                 .icon(icon(include_bytes!("../../assets/icons/folder.svg")))
                 .label(label).accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_files(pane, window, cx))))
@@ -653,23 +709,16 @@ impl Client {
                             })),
                     )
             });
-        let transparent = gpui_kit::transparent_black();
         h_flex()
+            .id(format!("tab-row-{index}"))
             .gap(crate::sizes::TARGET_GAP)
             .w_full()
             .flex_none()
+            .pr(TOUCH_TARGET / 2.)
             .when(active, |row| row.bg(selected))
             .when(!active, |row| row.hover(move |style| style.bg(hover)))
             .child(
-                touch_button(format!("tab-{index}"))
-                    .custom(ButtonCustomVariant::new(cx)
-                        .color(transparent)
-                        .foreground(foreground)
-                        .hover(transparent)
-                        .active(transparent))
-                    .h(crate::sizes::ROW_HEIGHT)
-                    .min_w_0()
-                    .flex_1()
+                sidebar_tab_button(format!("tab-{index}"), foreground, cx)
                     .accessibility_label(label.clone())
                     .tooltip(tooltip)
                     .child(

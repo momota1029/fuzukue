@@ -1,10 +1,12 @@
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{
+    AppContext as _, AsyncApp,
     component::{ActiveTheme as _, WindowExt as _},
-    px, AppContext as _, AsyncApp,
+    point, px,
 };
 
-use super::{super::fonts, Runner};
+use super::{Runner, click_at};
+use crate::{fonts, sizes::TOUCH_TARGET};
 
 impl Runner {
     pub(super) async fn verify_files(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -21,7 +23,19 @@ impl Runner {
         self.click(cx, "menu-file")?;
         self.click(cx, "open-files-main")?;
         self.wait_visible(cx, "files-main-root-0").await?;
-        self.click(cx, "files-main-root-0")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let root = window
+                .shot_element_bounds("files-main-root-0")
+                .context("Missing Files root")?;
+            let grip = window
+                .shot_element_bounds("sidebar-divider")
+                .context("Missing sidebar grip")?;
+            let edge = point(root.left() + px(2.), root.center().y);
+            ensure!(edge.x > grip.center().x && edge.x < grip.right());
+            click_at(window, cx, edge);
+            Ok::<_, anyhow::Error>(())
+        })??;
         self.wait_visible(cx, &main_folder).await?;
         self.click(cx, &main_folder)?;
         self.key(cx, "enter")?;
@@ -38,6 +52,10 @@ impl Runner {
             let first = bounds("files-main-row-Archive")?;
             let second = bounds("files-main-row-field-notes2.txt")?;
             let third = bounds("files-main-row-field-notes10.txt")?;
+            let row = bounds("files-sidebar-row")?;
+            let close = bounds("files-sidebar-close")?;
+            ensure!(row.right() == bounds("sidebar-divider-line")?.right());
+            ensure!(close.right() == bounds("sidebar-divider")?.left());
             ensure!(
                 first.top() < second.top() && second.top() < third.top(),
                 "Expected folders first and natural name order"
@@ -49,9 +67,11 @@ impl Runner {
                 bounds("files-main-refresh")?,
                 bounds("files-main-columns")?,
                 bounds("files-main-path")?,
+                bounds("files-sidebar-tab")?,
+                close,
             ] {
                 ensure!(
-                    target.size.height >= px(44.) && target.size.width >= px(44.),
+                    target.size.height >= TOUCH_TARGET && target.size.width >= TOUCH_TARGET,
                     "Expected a 44 px touch target"
                 );
             }
@@ -70,7 +90,9 @@ impl Runner {
         self.capture(cx, "files-main.png")?;
 
         self.click(cx, "files-main-preview-other")?;
-        self.wait_visible(cx, "files-right-preview-text").await?;
+        self.wait_visible(cx, "files-right-preview-text")
+            .await
+            .context("Opening the main preview in the right Files pane")?;
         self.wait_visible(cx, "files-right-root-0").await?;
         self.click(cx, "files-right-root-0")?;
         self.wait_visible(cx, &right_folder).await?;
@@ -78,7 +100,9 @@ impl Runner {
         self.wait_visible(cx, "files-right-row-field-notes2.txt")
             .await?;
         self.tap(cx, "files-right-row-field-notes2.txt")?;
-        self.wait_visible(cx, "files-right-preview-text").await?;
+        self.wait_visible(cx, "files-right-preview-text")
+            .await
+            .context("Opening a file from the right Files pane listing")?;
         self.assert_visible(cx, "files-main-preview-text", true)?;
         self.capture(cx, "files-right.png")?;
 
