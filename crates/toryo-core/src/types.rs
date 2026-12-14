@@ -268,6 +268,9 @@ pub struct Version {
     pub id: SnapshotId,
     pub ws: WorkspaceId,
     pub source: Source,
+    /// Only present on a workspace observation. Never part of the pinned input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_limits: Option<crate::DocumentPreflight>,
     pub base_commit: Option<CommitId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded_inputs: Vec<ExcludedInput>,

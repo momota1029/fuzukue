@@ -1,5 +1,7 @@
 # Mac で fuzukue を使う
 
+既存の原稿や PDF を移す前に、[形式別の対応範囲と容量の事前確認](format-support.md)を参照してください。
+
 ## fuzukue Dev を Mac で使う
 
 **開発版を使う場合はここだけで完了します。** macOS 15 以降、Xcode と Command Line Tools、Git、Python 3.11 以上、Rust（rustup、Cargo）、ログイン済みの Codex CLI または Claude Code を用意します。初めて取得する場合は [初回セットアップ](bootstrap-dev.md) から進めます。保存先は書類やデスクトップを避け、ホーム直下の `~/fuzukue` を推奨します。GitHub でフォークを作成する場合だけ、アカウントと作成先を確認して同意します。

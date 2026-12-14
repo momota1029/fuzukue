@@ -981,7 +981,7 @@ impl Server {
                     }
                     send(&mut output, self.document_request(request).await).await?;
                 }
-                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
@@ -1441,6 +1441,7 @@ impl Server {
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
+            | Request::ReadDocumentRange { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
@@ -1948,6 +1949,7 @@ impl FixtureEditorTabs {
             Request::ReadDocument { document_id } => match self.document_file(document_id)? {
                 Some((files, path)) => match files.core.read_document(&files.actor, &files.workspace, &path) {
                     Ok(snapshot) => Response::DocumentRead { document_id: document_id.clone(), snapshot },
+                    Err(toryo_core::Error::DocumentTooLarge) => document_edits::file_too_large(),
                     Err(_) => unavailable(),
                 },
                 None => missing_document(),
@@ -1964,6 +1966,16 @@ impl FixtureEditorTabs {
                             |preview| Response::DocumentEditPreview { document_id: document_id.clone(), preview },
                         )
                     }),
+                None => missing_document(),
+            },
+            Request::ReadDocumentRange { document_id, offset, length, revision } => match self.document_file(document_id)? {
+                Some((files, path)) => match files.core.read_document_range(
+                    &files.actor, &files.workspace, &path, *offset, *length, revision.as_deref(),
+                ) {
+                    Ok(chunk) => Response::DocumentRangeRead { document_id: document_id.clone(), chunk },
+                    Err(toryo_core::Error::DocumentTooLarge) => document_edits::file_too_large(),
+                    Err(_) => unavailable(),
+                },
                 None => missing_document(),
             },
             Request::ReadFileChunk { document_id, offset } => match self.document_file(document_id)? {
@@ -2008,11 +2020,7 @@ impl FixtureEditorTabs {
 
     pub fn file_revision(&self, id: &str) -> Result<Option<String>> {
         let Some((files, path)) = self.document_file(id)? else { return Ok(None) };
-        Ok(files.core.read_document(&files.actor, &files.workspace, &path)
-            .map(|snapshot| snapshot.revision).or_else(|_| {
-                files.core.read_file_chunk(&files.actor, &files.workspace, &path, 0)
-                    .map(|chunk| chunk.revision)
-            }).ok())
+        Ok(files.core.file_revision(&files.actor, &files.workspace, &path).ok())
     }
 
     pub fn expire_for_capture(&self, tab: EditorTab) -> Result<Response> {

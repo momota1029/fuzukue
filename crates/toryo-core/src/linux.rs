@@ -362,6 +362,7 @@ for path in sys.argv[2:]:
             input: &crate::Version {
                 id: "snapshot".into(),
                 ws: "workspace".into(),
+                document_limits: None,
                 source: crate::Source::Registered,
                 base_commit: None,
                 excluded_inputs: Vec::new(),

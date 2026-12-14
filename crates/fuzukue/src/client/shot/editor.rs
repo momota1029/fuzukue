@@ -362,6 +362,31 @@ impl Runner {
         .await?;
         self.capture(cx, "document-pdf-tab.png")?;
         self.verify_slides(&dir, cx).await?;
+
+        // Exercise real multi-frame UTF-8 reads and the transition back to editable size.
+        let long = "# 調査記録\n\n".to_owned() + &"資料を読み、草稿と照らし合わせる。\n".repeat(4000);
+        let path = dir.join("long.md");
+        fs::write(&path, &long)?;
+        self.key(cx, "ctrl-o")?;
+        self.pick_editor_file(cx, &dir, "long.md").await?;
+        self.wait_editor(cx, "read-only manuscript", |viewer, cx| {
+            viewer.shot_view_text_matches(&long, cx) && !viewer.is_editable_text()
+                && viewer.command_context(cx).is_none()
+        }).await?;
+        self.wait_document_button(cx, "document-view-text").await?;
+        ensure!(!self.editor_element(cx, "toggle-document-source")?);
+        self.capture(cx, "document-view-only.png")?;
+        self.click(cx, "document-view-text")?;
+        self.paste_editor(cx, "attempted change")?;
+        self.key(cx, "ctrl-s")?;
+        ensure!(self.update(cx, |view, _, cx| view.active_tab
+            .and_then(|index| view.tabs[index].viewer.as_ref())
+            .is_some_and(|viewer| viewer.read(cx).shot_view_text_matches(&long, cx)))?);
+        ensure!(fs::read_to_string(&path)? == long);
+        fs::write(&path, INTRODUCTION)?;
+        self.wait_editor(cx, "shorter manuscript", |viewer, cx| {
+            viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
+        }).await?;
         Ok(())
     }
 

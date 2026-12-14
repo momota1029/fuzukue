@@ -18,6 +18,13 @@ impl ToryoCore {
         actor: &ActorId,
         workspace: &WorkspaceId,
     ) -> Result<Version, Error> {
+        self.observe_workspace_with_limits(actor, workspace).map(|(version, _)| version)
+    }
+
+    /// Return advisory sizes alongside the version without storing a report in every job.
+    pub fn observe_workspace_with_limits(
+        &self, actor: &ActorId, workspace: &WorkspaceId,
+    ) -> Result<(Version, crate::DocumentPreflight), Error> {
         let mut runtime = self.inner.lock()?;
         let entry = runtime.state.workspace(actor, workspace)?;
         #[cfg(not(windows))]
@@ -31,6 +38,7 @@ impl ToryoCore {
         let version = Version {
             id: SnapshotId(state.allocate("snapshot")),
             ws: workspace.clone(),
+            document_limits: None,
             source: Source::Registered,
             base_commit: capture.fingerprint.base.clone(),
             excluded_inputs: capture.excluded_inputs,
@@ -44,7 +52,7 @@ impl ToryoCore {
             },
         );
         self.inner.commit(&mut runtime, state)?;
-        Ok(version)
+        Ok((version, capture.document_limits))
     }
 
     /// Observe a committed Git tree without reading the workspace files.
@@ -77,6 +85,7 @@ impl ToryoCore {
         let version = Version {
             id: SnapshotId(state.allocate("snapshot")),
             ws: workspace.clone(),
+            document_limits: None,
             source: Source::GitCommit,
             base_commit: Some(commit.clone()),
             excluded_inputs: queue::commit_inputs(entry, commit)?.exclusions(),
@@ -1132,6 +1141,7 @@ impl Completion {
                 version: Version {
                     id: SnapshotId(format!("snapshot-{}", job.id.0)),
                     ws: job.ws.clone(),
+                    document_limits: None,
                     source: Source::JobOutput(job.id.clone()),
                     base_commit: job.input.base_commit.clone(),
                     excluded_inputs: job.input.excluded_inputs.clone(),

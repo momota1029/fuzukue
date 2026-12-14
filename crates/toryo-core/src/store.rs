@@ -414,6 +414,7 @@ mod compatibility_tests {
                 input: Version {
                     id: "snapshot".into(),
                     ws: workspace,
+                    document_limits: None,
                     source: Source::Registered,
                     base_commit: None,
                     excluded_inputs: Vec::new(),

@@ -184,6 +184,9 @@ pub enum Response {
     CitationDiagnostics(fuzukue_server_protocol::CitationDiagnostics),
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
     SourceInspection(SourceInspection),
+    DocumentPreflight(crate::DocumentPreflight),
+    DocumentRange(fuzukue_server_protocol::DocumentChunk),
+    PdfPages(Vec<String>),
     FileChunk(fuzukue_server_protocol::FileChunk),
     FileRevision(String),
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
@@ -555,9 +558,11 @@ async fn serve_request(
             .await
             .map(Response::Workspace),
         Request::ObserveWorkspace { workspace } => session
-            .observe_workspace(workspace)
+            .call(move |core, actor| core.observe_workspace_with_limits(actor, &workspace))
             .await
-            .map(Response::Version),
+            .map(|(version, limits)| Response::Version(Version {
+                document_limits: Some(limits.page(0)), ..version
+            })),
         Request::ObserveCommit { workspace, commit } => session
             .observe_commit(workspace, commit)
             .await

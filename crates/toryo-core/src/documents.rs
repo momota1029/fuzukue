@@ -18,6 +18,10 @@ mod generation;
 mod citations;
 mod synctex_navigation;
 pub(crate) mod source;
+mod pdf;
+pub(crate) mod preflight;
+mod ranges;
+pub(crate) use ranges::SnapshotCache;
 
 #[cfg(target_os = "macos")]
 fn rename_with_flags(source: &Path, destination: &Path, flags: libc::c_uint) -> io::Result<()> {
@@ -178,11 +182,14 @@ impl ToryoCore {
 
     /// Read a bounded base64 chunk with a revision of the entire file.
     pub fn read_file_chunk(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str, offset: u64) -> Result<FileChunk, Error> {
-        self.binary_snapshot(actor, workspace, relative_path)?.chunk(offset)
+        self.read_file_chunk_at_revision(actor, workspace, relative_path, offset, None)
     }
 
     pub(crate) fn binary_snapshot(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<BinarySnapshot, Error> {
-        let path = self.resolve_document_path(actor, workspace, relative_path)?;
+        Self::load_binary_snapshot(self.resolve_document_path(actor, workspace, relative_path)?)
+    }
+
+    fn load_binary_snapshot(path: PathBuf) -> Result<BinarySnapshot, Error> {
         if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
         let media_type = binary_type(&path).ok_or(Error::InvalidInput)?;
         let mut bytes = Vec::new();
@@ -195,10 +202,10 @@ impl ToryoCore {
     }
 
     // A watcher needs a digest, not a base64 chunk or all the source text.
-    pub(crate) fn file_revision(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<String, Error> {
+    pub fn file_revision(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<String, Error> {
         let path = self.resolve_document_path(actor, workspace, relative_path)?;
         if binary_type(&path).is_none() {
-            return read_snapshot_with_limit(&path).map(|snapshot| snapshot.revision);
+            return self.text_revision(path);
         }
         if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
         let mut file = File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1);

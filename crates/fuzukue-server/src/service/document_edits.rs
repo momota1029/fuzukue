@@ -79,6 +79,12 @@ impl Server {
             Request::RenameDocument { document_id, operation_id, destination, expected_revision } => {
                 self.rename_document(&document_id, &operation_id, &destination, &expected_revision).await
             }
+            Request::ReadDocumentRange { document_id, offset, length, revision } => {
+                match self.read_document_range(&document_id, offset, length, revision.as_deref()).await {
+                    Ok(chunk) => Response::DocumentRangeRead { document_id, chunk },
+                    Err(response) => response,
+                }
+            }
             Request::ReadFileChunk { document_id, offset } => {
                 match self.read_file_chunk(&document_id, offset).await {
                     Ok(chunk) => Response::FileChunk { document_id, chunk },
@@ -314,6 +320,29 @@ impl Server {
         }
     }
 
+    async fn read_document_range(
+        &self, id: &str, offset: usize, length: usize, revision: Option<&str>,
+    ) -> Result<fuzukue_server_protocol::DocumentChunk, Response> {
+        let _paths = self.document_paths.read().await;
+        let (locator, route) = self.document_route(id)?;
+        let value = route.agent(json!({
+            "op": "read_document_range", "workspace": locator.root_id,
+            "relative_path": locator.relative_path, "offset": offset, "length": length, "revision": revision,
+        }), "document_range").await.map_err(|cause| {
+            match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("DocumentTooLarge") => file_too_large(),
+                Some("DocumentRevisionChanged") => error("revision_changed", "The document changed during the read"),
+                Some("InvalidInput") => error("invalid_request", "Invalid UTF-8 document range"),
+                Some("NotFound") => error("not_found", "The document or its Toryo root is missing"),
+                Some("Forbidden" | "OutsideWorkspace") => error("forbidden", "Toryo denied access to the document"),
+                _ => error("toryo_unavailable", "Toryo could not read the document range"),
+            }
+        })?;
+        serde_json::from_value::<fuzukue_server_protocol::DocumentChunk>(value).ok()
+            .filter(|chunk| chunk.matches_request(offset, length, revision))
+            .ok_or_else(|| error("toryo_unavailable", "Toryo returned an invalid document range"))
+    }
+
     pub(super) async fn read_file_chunk(&self, id: &str, offset: u64) -> Result<fuzukue_server_protocol::FileChunk, Response> {
         let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
@@ -527,7 +556,7 @@ pub(super) fn registered_entries(
     Response::FileEntries { toryo_id, relative_path, entries }
 }
 
-fn file_too_large() -> Response {
+pub(super) fn file_too_large() -> Response {
     error("file_too_large", "The file exceeds the read limit")
 }
 

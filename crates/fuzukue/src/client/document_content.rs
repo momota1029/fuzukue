@@ -152,7 +152,13 @@ impl DocumentFile {
         svg_renderer: SvgRenderer,
     ) -> Result<Content> {
         match self.media() {
-            Media::Text => Ok(Content::Text(self.read_text(address).await?)),
+            Media::Text => match self.read_text(address).await {
+                Err(error) if error.downcast_ref::<ReadResponseError>()
+                    .is_some_and(|error| error.code == "file_too_large") => {
+                    self.read_view_text(address, locale).await.map(Content::Text)
+                }
+                result => result.map(Content::Text),
+            },
             media => {
                 // A file can change between chunks. Start over with a fresh first chunk.
                 for _ in 0..3 {
@@ -172,6 +178,39 @@ impl DocumentFile {
                 }
                 anyhow::bail!("{}", locale.text("fuzukue-client-document-read-changed"))
             }
+        }
+    }
+
+    // Keep read_text strict for editable TeX inputs. Only the viewer assembles ranges.
+    async fn read_view_text(&self, address: SocketAddr, locale: Locale) -> Result<DocumentSnapshot> {
+        use fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES;
+        let invalid = locale.text("fuzukue-client-document-invalid-chunk");
+        let mut connection = wire::Connection::connect(address).await?;
+        let mut text = String::new();
+        let mut revision = None;
+        let mut total = None;
+        loop {
+            let offset = text.len();
+            let response = connection.exchange(&Request::ReadDocumentRange {
+                document_id: self.id.clone(), offset, length: DOCUMENT_CHUNK_BYTES,
+                revision: revision.clone(),
+            }).await?;
+            let chunk = match response {
+                Response::DocumentRangeRead { document_id, chunk } if document_id == self.id => chunk,
+                response => return Err(read_response_error(response)),
+            };
+            ensure!(chunk.matches_request(offset, DOCUMENT_CHUNK_BYTES, revision.as_deref())
+                && *total.get_or_insert(chunk.total_bytes) == chunk.total_bytes, "{invalid}");
+            if offset == 0 {
+                text.try_reserve_exact(chunk.total_bytes)?;
+            }
+            text.push_str(&chunk.text);
+            if !chunk.has_more {
+                let snapshot = DocumentSnapshot::new(text);
+                ensure!(snapshot.revision == chunk.revision, "{invalid}");
+                return Ok(snapshot);
+            }
+            revision = Some(chunk.revision);
         }
     }
 
@@ -254,6 +293,10 @@ impl DocumentFile {
             let expected = version.get_or_insert_with(|| current.clone());
             if *expected != current {
                 return Ok(None);
+            }
+            if bytes.is_empty() {
+                // Avoid doubling the buffer at the end of a large PDF transfer.
+                bytes.try_reserve_exact(chunk.size as usize)?;
             }
             let data = STANDARD.decode(chunk.data)?;
             ensure!(

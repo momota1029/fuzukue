@@ -1,5 +1,7 @@
 # Mac で使う
 
+既存の原稿や PDF を移す前に、[形式別の対応範囲と容量の事前確認](format-support.md)を参照。
+
 **fuzukue Dev** を自己ビルドする場合は [Mac での初回設定と診断](install-mac.md#fuzukue-dev-を-mac-で使う) を参照。開発版は `~/.fuzukue-dev` に会話と Toryo の状態を保存する。以下は従来版の手順。
 
 Mac では、サーバー（secretaire）とクライアント（GPUI）を同じ Mac で動かす。

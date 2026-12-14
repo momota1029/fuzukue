@@ -45,6 +45,14 @@ pub enum AgentCall {
         effort: Option<String>,
         fast: bool,
     },
+    PreflightDocuments { workspace: crate::WorkspaceId, #[serde(default)] offset: usize },
+    ReadPdfPages {
+        workspace: crate::WorkspaceId, relative_path: String, first_page: u32, last_page: u32,
+    },
+    ReadDocumentRange {
+        workspace: crate::WorkspaceId, relative_path: String,
+        offset: usize, length: usize, revision: Option<String>,
+    },
     ReadDocument {
         workspace: crate::WorkspaceId,
         relative_path: String,
@@ -78,7 +86,11 @@ pub enum AgentCall {
     InspectEnvironmentSource { directory: Option<String>, query: super::SourceQuery },
     EnvironmentGitHistory { directory: String },
     PublishDocuments { job: JobId, generation: fuzukue_server_protocol::DocumentGeneration },
-    ReadFileChunk { workspace: crate::WorkspaceId, relative_path: String, offset: u64 },
+    ReadFileChunk {
+        workspace: crate::WorkspaceId, relative_path: String, offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
     ReadFileStream { workspace: crate::WorkspaceId, relative_path: String },
     WatchFileRevision { workspace: crate::WorkspaceId, relative_path: String },
     StageAttachment {
@@ -264,6 +276,15 @@ pub(super) async fn serve(
             .call(move |core, actor| core.publish_documents(actor, &job, generation))
             .await
             .map(Response::PublishedDocuments),
+        AgentCall::PreflightDocuments { workspace, offset } => session
+            .call(move |core, actor| core.preflight_documents(actor, &workspace, offset))
+            .await.map(Response::DocumentPreflight),
+        AgentCall::ReadPdfPages { workspace, relative_path, first_page, last_page } => session
+            .read_pdf_pages(workspace, relative_path, first_page, last_page)
+            .await.map(Response::PdfPages),
+        AgentCall::ReadDocumentRange { workspace, relative_path, offset, length, revision } => session
+            .call(move |core, actor| core.read_document_range(actor, &workspace, &relative_path, offset, length, revision.as_deref()))
+            .await.map(Response::DocumentRange),
         AgentCall::ListFiles { workspace, relative_path } => session
             .call(move |core, actor| core.list_files(actor, &workspace, &relative_path))
             .await.map(Response::FileEntries),
@@ -284,8 +305,8 @@ pub(super) async fn serve(
         AgentCall::EnvironmentGitHistory { directory } => session
             .call(move |core, actor| core.git_history_at(actor, None, Some(&directory), 0, None))
             .await.map(|(commits, github_url)| Response::GitHistory { commits, github_url }),
-        AgentCall::ReadFileChunk { workspace, relative_path, offset } => session
-            .call(move |core, actor| core.read_file_chunk(actor, &workspace, &relative_path, offset))
+        AgentCall::ReadFileChunk { workspace, relative_path, offset, revision } => session
+            .call(move |core, actor| core.read_file_chunk_at_revision(actor, &workspace, &relative_path, offset, revision.as_deref()))
             .await.map(Response::FileChunk),
         AgentCall::WatchFileRevision { workspace, relative_path } => {
             // Stay on one authenticated bridge. The outer disconnect select
