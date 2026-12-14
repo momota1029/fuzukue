@@ -220,6 +220,12 @@ mod tests {
             let mut reply = String::new();
             for request in [
                 serde_json::to_value(Request::Hello { offer })?,
+                json!({"op":"locate_pdf","document":"pdf","page":0,"x":0.5,"y":0.25,
+                    "pdf_revision":fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync")}),
+                json!({"op":"locate_source_in_pdf","document":"pdf","file":"main.tex","line":2,
+                    "pdf_revision":fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync")}),
+                json!({"op":"search_citations","document":"root","query":"key","limit":4}),
+                json!({"op":"check_citations","document":"root"}),
                 json!({"op":"list_threads"}),
                 json!({"op":"create_thread","title":"From remote"}),
                 json!({"op":"update_status"}),

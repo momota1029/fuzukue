@@ -753,6 +753,22 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     assert_eq!(first.size, 400_000);
     assert_eq!(first.revision, last.revision);
     assert_eq!(last.offset, 384 * 1024);
+    // Exercise the second negotiation independently of the client gate. The
+    // bridge must stop at Hello when the owning host lacks the capability.
+    let build = fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync");
+    for frame in [
+        json!({"op":"locate_pdf","document":pdf,"pdf_revision":build,"page":0,"x":0.2,"y":0.5}),
+        json!({"op":"locate_source_in_pdf","document":pdf,"pdf_revision":build,"file":"note.txt","line":1}),
+        json!({"op":"search_citations","document":note,"query":"key","limit":2}),
+        json!({"op":"check_citations","document":note}),
+    ] {
+        let request: Request = serde_json::from_value(frame)?;
+        let capability = request.writing_capability().unwrap();
+        if !negotiation::WritingCapabilities::IMPLEMENTED.supports(capability) {
+            let response = server.document_request(request).await;
+            assert!(matches!(response, Response::Error { code, .. } if code == "unsupported_capability"));
+        }
+    }
     let mut watch = document_edits::RevisionWatch::default();
     assert_eq!(server.file_revision(&pdf, &mut watch).await.unwrap(), first.revision);
     let size = 4 * 1024 * 1024;

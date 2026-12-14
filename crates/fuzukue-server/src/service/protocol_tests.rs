@@ -232,6 +232,45 @@ async fn hello(
 }
 
 #[tokio::test]
+async fn writing_queries_require_negotiation_before_document_resolution() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let build = fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync");
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let mut client = BufReader::new(client);
+    let exercise = async {
+        let offer = Hello::local(&[negotiation::SYNCTEX_NAVIGATION, negotiation::CITATIONS]);
+        let ack = hello(&mut client, offer).await?;
+        assert_eq!(ack["enabled_capabilities"], json!(Hello::local(&[]).with_writing().capabilities));
+        for frame in [
+            json!({"op":"locate_pdf","document":"pdf","pdf_revision":build,"page":0,"x":0.5,"y":0.25}),
+            json!({"op":"locate_source_in_pdf","document":"pdf","pdf_revision":build,"file":"main.tex","line":3}),
+            json!({"op":"search_citations","document":"root","query":"foo","limit":8}),
+            json!({"op":"check_citations","document":"root"}),
+        ] {
+            let query: Request = serde_json::from_value(frame.clone())?;
+            let capability = query.writing_capability().unwrap();
+            request(&mut client, frame).await?;
+            let response = reply(&mut client).await?;
+            if negotiation::WritingCapabilities::IMPLEMENTED.supports(capability) {
+                assert_eq!(response["code"], "not_found");
+            } else {
+                assert_eq!(response["code"], "unsupported_capability");
+                assert_eq!(response["message"], format!("{capability} is not implemented"));
+            }
+            // Exercise the gated branch separately. Only the server resolves IDs.
+            let response = server.document_request(query).await;
+            assert!(matches!(response, Response::Error { code, .. } if code == "not_found"));
+        }
+        drop(client);
+        Ok(())
+    };
+    tokio::try_join!(server.client(input, output), exercise)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn protocol_handshake_accepts_previous_tcp_clients_and_rejects_incompatible_peers(
 ) -> Result<()> {
     let home = tempfile::tempdir()?;

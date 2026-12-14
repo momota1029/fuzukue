@@ -8,6 +8,7 @@ mod agent;
 mod attachments;
 pub use attachments::AgentAttachment;
 mod backend;
+pub mod bibtex;
 mod build_copies;
 #[cfg(any(windows, test))]
 mod codex_build_permissions;
@@ -50,6 +51,7 @@ pub use shared_build::{BuildReport, BuildTiming, TestSpec, WindowsTestCapabiliti
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod startup_probe;
 mod store;
+pub mod synctex;
 mod types;
 pub mod update_channel;
 #[cfg(windows)]

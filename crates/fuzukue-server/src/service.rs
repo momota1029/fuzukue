@@ -624,6 +624,7 @@ impl Server {
         let local = matches!(access, Access::Local);
         let operator = if local { operator::Operator::configured()? } else { None };
         let mut negotiated_documents = None;
+        let mut writing = negotiation::WritingCapabilities::default();
         let mut thread_history_pages = false;
         let mut file_stream = false;
         let mut tab_work_events = false;
@@ -714,7 +715,7 @@ impl Server {
                     if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
                         capabilities.push(negotiation::MANAGED_UPDATE);
                     }
-                    let Some(ack) = Hello::local(&capabilities).negotiate(&offer) else {
+                    let Some(ack) = Hello::local(&capabilities).with_writing().negotiate(&offer) else {
                         return send(&mut output, error(negotiation::INCOMPATIBLE_VERSION, negotiation::UPDATE_REQUIRED)).await;
                     };
                     durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
@@ -722,6 +723,7 @@ impl Server {
                     client_push = ack.version >= 3 && ack.supports(negotiation::CLIENT_PUSH_UPDATE);
                     managed_update = client_push && ack.supports(negotiation::MANAGED_UPDATE);
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
+                    writing = ack.writing();
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
@@ -962,6 +964,18 @@ impl Server {
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
+                }
+                Ok(request @ (Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
+                    | Request::SearchCitations { .. } | Request::CheckCitations { .. })) => {
+                    let capability = request.writing_capability().expect("writing request");
+                    let response = if writing.supports(capability) {
+                        self.document_request(request).await
+                    } else if negotiation::WritingCapabilities::IMPLEMENTED.supports(capability) {
+                        error("unsupported_capability", &format!("Negotiate {capability} before requesting it"))
+                    } else {
+                        error("unsupported_capability", &format!("{capability} is not implemented"))
+                    };
+                    send(&mut output, response).await?;
                 }
                 Ok(Request::StreamRoleModelSettings { thread_id }) if role_model_stream => {
                     self.stream_role_models(thread_id.as_deref(), &mut output).await?;
@@ -1408,6 +1422,8 @@ impl Server {
             | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
+            | Request::SearchCitations { .. } | Request::CheckCitations { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }

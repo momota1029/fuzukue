@@ -12,6 +12,7 @@ use fuzukue_server_protocol::{
     DocumentSnapshot, DocumentWriteOutcome, EnvironmentConnection, FileEntry, Request, Response,
 };
 use serde_json::json;
+use toryo_core::{local::AgentCall, WorkspaceId};
 
 #[derive(Default)]
 pub(super) struct RevisionWatch {
@@ -81,6 +82,26 @@ impl Server {
                     Err(response) => response,
                 }
             }
+            Request::LocatePdf { document, pdf_revision, page, x, y } => self
+                .writing_query(&document, "pdf_source_location", |workspace, relative_path| {
+                    AgentCall::LocatePdf { workspace, relative_path, pdf_revision, page, x, y }
+                })
+                .await.map(Response::PdfSourceLocation).unwrap_or_else(|error| error),
+            Request::LocateSourceInPdf { document, pdf_revision, file, line, column } => self
+                .writing_query(&document, "source_pdf_location", |workspace, relative_path| {
+                    AgentCall::LocateSourceInPdf { workspace, relative_path, pdf_revision, file, line, column }
+                })
+                .await.map(Response::SourcePdfLocation).unwrap_or_else(|error| error),
+            Request::SearchCitations { document, query, limit } => self
+                .writing_query(&document, "citation_matches", |workspace, relative_path| {
+                    AgentCall::SearchCitations { workspace, relative_path, query, limit }
+                })
+                .await.map(|matches| Response::CitationMatches { matches }).unwrap_or_else(|error| error),
+            Request::CheckCitations { document } => self
+                .writing_query(&document, "citation_diagnostics", |workspace, relative_path| {
+                    AgentCall::CheckCitations { workspace, relative_path }
+                })
+                .await.map(Response::CitationDiagnostics).unwrap_or_else(|error| error),
             Request::ReadDocument { document_id } => match self.read_document(&document_id).await {
                 Ok(snapshot) => Response::DocumentRead {
                     document_id,
@@ -225,11 +246,13 @@ impl Server {
         };
         let size = chunk.size;
         let revision = chunk.revision.clone();
+        let pdf_revision = chunk.pdf_revision.clone();
         let mut offset = 0;
         loop {
             let length = (size - offset).min(FILE_CHUNK_BYTES as u64);
             anyhow::ensure!(size <= MAX_FILE_BYTES && chunk.size == size && chunk.offset == offset
-                && chunk.revision == revision && chunk.data.len() as u64 == length.div_ceil(3) * 4,
+                && chunk.revision == revision && chunk.pdf_revision == pdf_revision
+                && chunk.data.len() as u64 == length.div_ceil(3) * 4,
                 "Invalid file stream frame");
             super::send(output, Response::FileChunk { document_id: id.clone(), chunk }).await?;
             offset += length;
@@ -251,6 +274,30 @@ impl Server {
             }
         })?;
         serde_json::from_value(value).map_err(|_| error("toryo_unavailable", "Toryo returned an invalid file chunk"))
+    }
+
+    async fn writing_query<T: serde::de::DeserializeOwned>(
+        &self,
+        id: &str,
+        reply: &str,
+        call: impl FnOnce(WorkspaceId, String) -> AgentCall,
+    ) -> Result<T, Response> {
+        let _paths = self.document_paths.read().await;
+        let (locator, route) = self.document_route(id)?;
+        let call = call(WorkspaceId(locator.root_id), locator.relative_path);
+        let value = route.agent(json!(call), reply).await.map_err(|cause| {
+            if cause.is::<crate::bridge::MissingCapability>() {
+                return error("unsupported_capability", "This Toryo has not implemented the requested writing capability");
+            }
+            match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("NotImplemented") => error("not_implemented", "Writing query not implemented on this Toryo"),
+                Some("NotFound") => error("not_found", "The requested document or location is missing"),
+                Some("Forbidden" | "OutsideWorkspace") => error("forbidden", "Toryo denied access to the document"),
+                Some("InvalidInput") => error("invalid_request", "Invalid writing query"),
+                _ => error("toryo_unavailable", "Toryo could not query the document"),
+            }
+        })?;
+        serde_json::from_value(value).map_err(|_| error("toryo_unavailable", "Toryo returned an invalid writing reply"))
     }
 
     pub(super) async fn read_document(&self, id: &str) -> Result<DocumentSnapshot, Response> {
