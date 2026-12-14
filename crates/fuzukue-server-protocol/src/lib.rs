@@ -12,6 +12,12 @@ mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
 mod document_merge;
+pub mod citations;
+pub mod synctex_navigation;
+pub use citations::{CitationDiagnostics, CitationMatch, UndefinedCitation, UnusedCitation};
+pub use synctex_navigation::{
+    PageFraction, PdfRevision, PdfSourceLocation, SourceCard, SourcePdfLocation,
+};
 pub use document_edit::*;
 pub use document_merge::preview_document_edit;
 mod github;
@@ -133,6 +139,10 @@ pub const FILE_CHUNK_BYTES: usize = 384 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileChunk {
     pub revision: String,
+    /// Build identity for a navigable PDF. Absent for plain files and older hosts.
+    /// When present, every chunk must carry the same pair and match `revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_revision: Option<PdfRevision>,
     pub media_type: String,
     pub size: u64,
     pub offset: u64,
@@ -567,6 +577,47 @@ pub enum Request {
     WatchFile { document_id: DocumentId, revision: String },
     ReadDocument {
         document_id: DocumentId,
+    },
+    /// Reverse SyncTeX lookup on the displayed build.
+    LocatePdf {
+        /// Server-issued ID of the PDF document.
+        document: DocumentId,
+        /// Identity received with the displayed PDF, including its SyncTeX data.
+        pdf_revision: PdfRevision,
+        /// Zero-based PDF page.
+        page: usize,
+        /// Horizontal fraction of page width from the left, in [0, 1].
+        x: PageFraction,
+        /// Vertical fraction of page height from the top, in [0, 1].
+        y: PageFraction,
+    },
+    /// Forward SyncTeX lookup in the displayed build.
+    LocateSourceInPdf {
+        /// Server-issued ID of the target PDF document.
+        document: DocumentId,
+        /// Same build identity as in LocatePdf.
+        pdf_revision: PdfRevision,
+        /// Source path relative to the host-resolved manuscript root.
+        file: String,
+        /// One-based source line.
+        line: u64,
+        /// One-based UTF-8 byte column, omitted for a line-only lookup.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<u64>,
+    },
+    /// Search the bibliography reachable from a manuscript.
+    SearchCitations {
+        /// Server-issued ID of the manuscript root document.
+        document: DocumentId,
+        /// Free text matched against keys and metadata. Empty matches all.
+        query: String,
+        /// Maximum number of matches to return, zero for none.
+        limit: u32,
+    },
+    /// Check the saved manuscript and its included sources against its bibliography.
+    CheckCitations {
+        /// Server-issued ID of the manuscript root document.
+        document: DocumentId,
     },
     GetDocumentEditProposal {
         document_id: DocumentId,
@@ -1044,6 +1095,17 @@ pub enum Response {
         document_id: DocumentId,
         snapshot: DocumentSnapshot,
     },
+    /// Result of LocatePdf.
+    PdfSourceLocation(PdfSourceLocation),
+    /// Result of LocateSourceInPdf.
+    SourcePdfLocation(SourcePdfLocation),
+    /// Result of SearchCitations.
+    CitationMatches {
+        /// At most the requested limit, most relevant first.
+        matches: Vec<CitationMatch>,
+    },
+    /// Result of CheckCitations.
+    CitationDiagnostics(CitationDiagnostics),
     DocumentEditPreview {
         document_id: DocumentId,
         preview: DocumentEditPreview,

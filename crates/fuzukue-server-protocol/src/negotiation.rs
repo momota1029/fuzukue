@@ -11,6 +11,8 @@ pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_RETRY: &str = "integration_retry";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const CONFLICT_RESOLUTION: &str = "conflict_resolution";
+pub const SYNCTEX_NAVIGATION: &str = "synctex_navigation";
+pub const CITATIONS: &str = "citations";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
@@ -52,6 +54,38 @@ pub const INCOMPATIBLE_VERSION: &str = "incompatible_version";
 pub const UPDATE_REQUIRED: &str =
     "Protocol versions are incompatible. Update or roll back through a compatible intermediate release.";
 
+/// The writing features negotiated on one connection. Legacy connections get neither.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WritingCapabilities {
+    pub synctex_navigation: bool,
+    pub citations: bool,
+}
+
+impl WritingCapabilities {
+    pub const IMPLEMENTED: Self = Self {
+        synctex_navigation: crate::synctex_navigation::IMPLEMENTED,
+        citations: crate::citations::IMPLEMENTED,
+    };
+
+    pub fn supports(self, capability: &str) -> bool {
+        match capability {
+            SYNCTEX_NAVIGATION => self.synctex_navigation,
+            CITATIONS => self.citations,
+            _ => false,
+        }
+    }
+}
+
+impl crate::Request {
+    pub fn writing_capability(&self) -> Option<&'static str> {
+        match self {
+            Self::LocatePdf { .. } | Self::LocateSourceInPdf { .. } => Some(SYNCTEX_NAVIGATION),
+            Self::SearchCitations { .. } | Self::CheckCitations { .. } => Some(CITATIONS),
+            _ => None,
+        }
+    }
+}
+
 impl Hello {
     pub fn local(capabilities: &[&str]) -> Self {
         static INSTANCE: OnceLock<String> = OnceLock::new();
@@ -71,6 +105,21 @@ impl Hello {
         }
     }
 
+    /// Offer each implemented writing feature on a document connection.
+    pub fn with_writing(mut self) -> Self {
+        for capability in [SYNCTEX_NAVIGATION, CITATIONS] {
+            if WritingCapabilities::IMPLEMENTED.supports(capability)
+                && !self
+                    .capabilities
+                    .iter()
+                    .any(|offered| offered == capability)
+            {
+                self.capabilities.push(capability.into());
+            }
+        }
+        self
+    }
+
     pub fn negotiate(&self, peer: &Self) -> Option<HelloAck> {
         let version = self.protocol_max.min(peer.protocol_max);
         if !(self.protocol_min..=self.protocol_max).contains(&self.protocol_current)
@@ -86,7 +135,11 @@ impl Hello {
             enabled_capabilities: self
                 .capabilities
                 .iter()
-                .filter(|cap| version > LEGACY && peer.capabilities.contains(cap))
+                .filter(|cap| {
+                    version > LEGACY
+                        && (version >= 3 || !matches!(cap.as_str(), SYNCTEX_NAVIGATION | CITATIONS))
+                        && peer.capabilities.contains(cap)
+                })
                 .cloned()
                 .collect(),
         })
@@ -98,6 +151,13 @@ impl Hello {
 }
 
 impl HelloAck {
+    pub fn writing(&self) -> WritingCapabilities {
+        WritingCapabilities {
+            synctex_navigation: self.supports(SYNCTEX_NAVIGATION),
+            citations: self.supports(CITATIONS),
+        }
+    }
+
     pub fn supports(&self, capability: &str) -> bool {
         self.enabled_capabilities
             .iter()
