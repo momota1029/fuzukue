@@ -235,7 +235,7 @@ impl State {
         Ok(entry)
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn request_entry_mut(
         &mut self,
         actor: &ActorId,

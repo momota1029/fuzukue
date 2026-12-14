@@ -187,7 +187,7 @@ fn finish(
     cleanup::finish(&mut ChildGroup(pid), started, outcome, trace)
 }
 
-struct ChildGroup(libc::pid_t);
+pub(crate) struct ChildGroup(pub(crate) libc::pid_t);
 
 impl ProcessGroup for ChildGroup {
     fn poll_leader(&mut self) -> io::Result<Option<i32>> {

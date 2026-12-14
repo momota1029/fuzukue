@@ -391,11 +391,44 @@ impl Server {
 
     #[cfg(unix)]
     async fn stop_group(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let mut group = {
+            use crate::macos_cleanup::{GroupMembers, ProcessGroup};
+            let Some(pid) = self.child.id() else { return Ok(()) };
+            let mut group = crate::macos::ChildGroup(pid as libc::pid_t);
+            // waitid(WNOWAIT) reserves the PID until our last possible signal.
+            // Darwin returns EPERM for a group containing only a zombie.
+            let done = group.poll_leader().map_err(|e| format!("could not observe Codex leader: {e}"))?.is_some();
+            if !done || !matches!(group.group_members(), GroupMembers::LeaderOnly) {
+                if let Err(error) = group.signal_group() {
+                    // The child may have exited between waitid and kill. Require
+                    // positive evidence of exit, then verify the group below.
+                    if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
+                        || !matches!(group.poll_leader(), Ok(Some(_)))
+                    {
+                        return Err(format!("could not stop Codex process group: {error}"));
+                    }
+                }
+            }
+            group
+        };
+        #[cfg(not(target_os = "macos"))]
         self.signal_group()?;
         timeout(Duration::from_secs(3), self.child.wait())
             .await
             .map_err(|_| "Codex did not stop".to_owned())?
             .map_err(|error| format!("could not reap Codex: {error}"))?;
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos_cleanup::ProcessGroup;
+            // No signals after reaping. libproc snapshots can miss a new child.
+            timeout(Duration::from_secs(3), async {
+                while !group.group_is_empty().map_err(|e| format!("could not verify Codex process group: {e}"))? {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, String>(())
+            }).await.map_err(|_| "Codex process group still has descendants".to_owned())??;
+        }
         Ok(())
     }
 
@@ -412,6 +445,56 @@ impl Server {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod shutdown_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture(dir: &Path, script: &str) -> CodexAdapter {
+        let path = dir.join("app-server");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        CodexAdapter::new(path)
+    }
+
+    #[test]
+    fn settings_return_the_catalog_result_when_the_leader_exits_on_eof() {
+        let temp = tempfile::tempdir().unwrap();
+        let adapter = fixture(temp.path(), r#"
+            read -r initialize
+            echo '{"id":1,"result":{}}'
+            read -r initialized
+            read -r list
+            echo '{"id":2,"result":{"data":[{"id":"alias","model":"fixture"}]}}'
+            while read -r ignored; do :; done
+            exit 0
+        "#);
+        let check = |name| {
+            let request = serde_json::from_value(json!({
+                "workspace":"test", "snapshot":"snapshot", "adapter":"codex",
+                "model":name, "instruction":"", "permissions":{"mode":"ReadOnly"}
+            })).unwrap();
+            adapter.validate(temp.path(), &request, crate::ModelProvider::Openai)
+        };
+        assert_eq!(check("alias").unwrap(), "fixture");
+        assert!(check("unknown").unwrap_err().to_string().contains("model unknown is unavailable"));
+    }
+
+    #[tokio::test]
+    async fn exited_leader_does_not_hide_a_live_descendant() {
+        let temp = tempfile::tempdir().unwrap();
+        let adapter = fixture(temp.path(), "sleep 30 & echo ready; exit 0");
+        let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openai, None).unwrap();
+        let mut line = String::new();
+        server.stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "ready\n");
+        // Only the descendant still holds the write end. EOF proves cleanup.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        server.stop_group().await.unwrap();
+        assert_eq!(timeout(Duration::from_secs(2), server.stdout.read_line(&mut line)).await.unwrap().unwrap(), 0);
     }
 }
 

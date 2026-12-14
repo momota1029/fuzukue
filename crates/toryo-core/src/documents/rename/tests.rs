@@ -211,7 +211,7 @@ fn rename_failures_preserve_the_source() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn dangling_destination_and_symlink_parent_cannot_be_used() -> anyhow::Result<()> {
     use std::os::unix::fs::symlink;
@@ -308,7 +308,7 @@ fn pending_rename_does_not_claim_an_unrelated_file_with_the_same_content() -> an
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[tokio::test]
 async fn local_rename_requires_owner_key_and_recovers_a_discarded_reply() -> anyhow::Result<()> {
     use crate::local::{LocalServer, Request, Response};
@@ -379,5 +379,25 @@ async fn local_rename_requires_owner_key_and_recovers_a_discarded_reply() -> any
         );
     }
     server.abort();
+    Ok(())
+}
+
+#[test]
+fn save_and_rename_use_the_new_revision() -> anyhow::Result<()> {
+    use fuzukue_server_protocol::DocumentWriteOutcome;
+    let fixture = Fixture::new()?;
+    let core = fixture.reopen()?;
+    let saved = core.write_document(
+        &fixture.actor, &fixture.workspace, SOURCE, &fixture.revision, "changed".into(),
+    )?;
+    let DocumentWriteOutcome::Saved { revision, concurrent_save: None } = saved else {
+        panic!("unexpected save result: {saved:?}");
+    };
+    assert_eq!(fixture.rename(&core, "old"), Err(Error::DocumentRevisionChanged));
+    core.rename_document(
+        &fixture.actor, &"new".into(), &fixture.workspace, SOURCE, DESTINATION, &revision,
+    )?;
+    assert!(!fixture.root.join(SOURCE).exists());
+    assert_eq!(fs::read_to_string(fixture.root.join(DESTINATION))?, "changed");
     Ok(())
 }

@@ -52,7 +52,7 @@ fn create_document(path: &Path, text: String) -> Result<DocumentWriteOutcome, Er
     let path = parent.join(name);
     let mut staged = tempfile::NamedTempFile::new_in(&parent).map_err(read_error)?;
     staged.write_all(text.as_bytes()).map_err(read_error)?;
-    staged.as_file().sync_all().map_err(read_error)?;
+    sync_document(staged.as_file()).map_err(read_error)?;
     match staged.persist_noclobber(&path) {
         Ok(_) => {
             crate::store::sync_directory(&parent).map_err(read_error)?;
@@ -98,9 +98,9 @@ pub(super) fn write_recoverably(
         .ok_or(Error::OutsideWorkspace)?
         .replace('\\', "/");
 
-    // Linux exchanges the staged and live paths. Windows moves the old file
+    // Linux and macOS exchange the staged and live paths. Windows moves the old file
     // to a separate backup path during replacement.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let staged = &displaced;
     #[cfg(windows)]
     let replacement = recovery.path().join("replacement");
@@ -114,10 +114,10 @@ pub(super) fn write_recoverably(
         .map_err(read_error)?;
     file.write_all(updated.text.as_bytes())
         .map_err(read_error)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     file.set_permissions(metadata.permissions())
         .map_err(read_error)?;
-    file.sync_all().map_err(read_error)?;
+    sync_document(&file).map_err(read_error)?;
     drop(file);
 
     before_check();
@@ -155,6 +155,21 @@ pub(super) fn write_recoverably(
         return Err(read_error(error));
     }
 
+    #[cfg(target_os = "macos")]
+    if crate::store::sync_directory(parent)
+        .and_then(|_| crate::store::sync_directory(&original_dir))
+        .is_err()
+    {
+        // The exchange succeeded. Keep the original if persistence is uncertain.
+        let _ = recovery.keep();
+        return Ok(DocumentWriteOutcome::RecoveryNeeded {
+            notice: DocumentRecoveryNotice {
+                message: format!("Could not confirm the save. Compare the document with '{recovery_path}' before saving again."),
+                recovery_path,
+            },
+        });
+    }
+
     // An unreadable, non-text, or oversized file is retained as-is.
     let matches =
         read_snapshot(&displaced).is_ok_and(|snapshot| snapshot.revision == expected_revision);
@@ -180,6 +195,34 @@ pub(super) fn write_recoverably(
         revision: updated.revision,
         concurrent_save,
     })
+}
+
+fn sync_document(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // Flush the drive cache before exchanging names. Some volumes only
+        // implement fsync. Propagate actual I/O failures without publishing.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY)) {
+            return Err(error);
+        }
+        return if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
+}
+
+#[cfg(target_os = "macos")]
+fn replace(path: &Path, staged: &Path, _displaced: &Path) -> io::Result<()> {
+    super::rename_with_flags(staged, path, libc::RENAME_SWAP)
 }
 
 #[cfg(target_os = "linux")]

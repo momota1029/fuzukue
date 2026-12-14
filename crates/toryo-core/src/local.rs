@@ -543,16 +543,16 @@ async fn serve_request(
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
         }
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Request::WriteDocument { workspace, relative_path, expected_revision, text } => session
             .call(move |core, actor| {
                 core.write_document(actor, &workspace, &relative_path, &expected_revision, text)
             })
             .await
             .map(Response::DocumentWrite),
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         Request::WriteDocument { .. } => Err(Error::DocumentWriteUnavailable),
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Request::RenameDocument {
             request,
             workspace,
@@ -567,7 +567,7 @@ async fn serve_request(
             })
             .await
             .map(|()| Response::DocumentRenamed),
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         Request::RenameDocument { .. } => Err(Error::DocumentRenameUnavailable),
         Request::ReadSavedFile { snapshot, path, offset, bytes } => session
             .read_saved_file(snapshot, path, offset, bytes)
