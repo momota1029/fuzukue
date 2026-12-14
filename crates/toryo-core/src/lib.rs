@@ -344,13 +344,13 @@ impl ToryoCore {
             retention,
             boot_id,
         });
-        Inner::start_dispatcher(wakeups)?;
-        Inner::start_copy_maintenance(&inner)?;
         let core = Self { inner };
         #[cfg(unix)]
         if !resume_jobs {
             return Ok(core);
         }
+        Inner::start_dispatcher(wakeups)?;
+        Inner::start_copy_maintenance(&core.inner)?;
         let waiting = {
             let runtime = core.inner.lock()?;
             runtime.state.workspaces.values().filter(|entry| {

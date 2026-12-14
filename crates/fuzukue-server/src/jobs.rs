@@ -280,6 +280,9 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                     server, job, &turn, &route, path, pause.clone(),
                 ).await? {
                     directory::Selection::Ready(id) => id,
+                    directory::Selection::Invalid(reason) => return complete(
+                        server, job, "failed", reason, None, None, None,
+                    ),
                     directory::Selection::Paused => return Ok(()),
                     directory::Selection::Declined => return complete(
                         server, job, "cancelled", "Folder execution was not approved.", None, None, None,

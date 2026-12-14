@@ -180,7 +180,9 @@ impl ClaudeProcess {
     /// Stop the owned process tree and wait for cleanup.
     pub async fn shutdown(mut self) -> Result<(), String> {
         drop(self.stdin.take());
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        return crate::macos::stop_agent_group(&mut self.child, "Claude").await;
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             self.kill_group()?;
             timeout(Duration::from_secs(3), self.child.wait()).await

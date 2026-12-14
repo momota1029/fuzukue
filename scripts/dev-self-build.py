@@ -100,11 +100,13 @@ def open_mac_project(client, socket, key, workspace, repo):
 
 def server_config(socket, key, adapter="codex", workspace=None, *, mac=False):
     model = "sonnet" if adapter == "claude" else ("gpt-6.2-sol" if mac else "gpt-5")
+    desk = f'[desk]\nadapter = "{adapter}"\n' if mac else ""
+    worker = f'project_adapter = "{adapter}"\n' if mac else ""
     project = f'project_workspace = {json.dumps(workspace)}\n' if workspace else ""
     return (
-        f'port = 0\n[desk]\nadapter = "{adapter}"\n[models]\nfront = "{model}"\n'
+        f'port = 0\n{desk}[models]\nfront = "{model}"\n'
         '[[toryo]]\nhost = "developer"\n'
-        f'{project}project_adapter = "{adapter}"\nproject_model = "{model}"\nwritable = true\n'
+        f'{project}{worker}project_model = "{model}"\nwritable = true\n'
         f'owner_key_file = {json.dumps(str(key), ensure_ascii=False)}\n[toryo.connection]\n'
         f'kind = "this_pc"\nendpoint = {json.dumps(socket, ensure_ascii=False)}\n')
 
@@ -944,7 +946,7 @@ class Developer:
         if self.platform == "darwin":
             tools = mac_tools()
             bins.update(dict.fromkeys(str(path.parent) for path in tools.values()))
-            print("新規チャットの初期値は「編集のみ」。変更は入力欄の権限メニュー、または設定の「既定の権限モード」から。")
+            print("新規プロフィールの初期値は「編集のみ」。変更はチャット設定、または全体設定の「既定の権限モード」から。")
             if sys.stdin.isatty() and sys.stderr.isatty():
                 adapter = mac_adapter(tools)
                 folder = self.verify(self.state[choice])
@@ -952,7 +954,7 @@ class Developer:
                                 self.state.get("mac_project") or "-"],
                                stdout=sp.PIPE, text=True)
                 project = setup.stdout.strip()
-                if setup.returncode or not re.fullmatch(r"workspace-[0-9a-f]+", project):
+                if setup.returncode or not re.fullmatch(r"workspace-[0-9a-f]{16}", project):
                     project = None
                     print("Toryo の既定の作業先は無効です。再設定はターミナルから install-dev.sh を実行してください。")
                 self.publish(mac_project=project, mac_adapter=adapter)
@@ -1057,7 +1059,7 @@ def main():
     after_install = None
     try:
         if args.revoke_workspace:
-            folder = dev.verify(dev.state.get("current") or dev.state.get("pending"))
+            folder = dev.verify(dev.state.get("pending") or dev.state.get("current"))
             sp.check_call([folder / "toryo", "dev-revoke", root / "toryo", args.revoke_workspace])
             if dev.state.get("mac_project") == args.revoke_workspace:
                 dev.publish(mac_project=None)

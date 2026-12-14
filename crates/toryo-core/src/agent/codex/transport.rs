@@ -389,46 +389,18 @@ impl Server {
             .map_err(|error| format!("could not stop Codex Job Object: {error}"))
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     async fn stop_group(&mut self) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        let mut group = {
-            use crate::macos_cleanup::{GroupMembers, ProcessGroup};
-            let Some(pid) = self.child.id() else { return Ok(()) };
-            let mut group = crate::macos::ChildGroup(pid as libc::pid_t);
-            // waitid(WNOWAIT) reserves the PID until our last possible signal.
-            // Darwin returns EPERM for a group containing only a zombie.
-            let done = group.poll_leader().map_err(|e| format!("could not observe Codex leader: {e}"))?.is_some();
-            if !done || !matches!(group.group_members(), GroupMembers::LeaderOnly) {
-                if let Err(error) = group.signal_group() {
-                    // The child may have exited between waitid and kill. Require
-                    // positive evidence of exit, then verify the group below.
-                    if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
-                        || !matches!(group.poll_leader(), Ok(Some(_)))
-                    {
-                        return Err(format!("could not stop Codex process group: {error}"));
-                    }
-                }
-            }
-            group
-        };
-        #[cfg(not(target_os = "macos"))]
+        crate::macos::stop_agent_group(&mut self.child, "Codex").await
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    async fn stop_group(&mut self) -> Result<(), String> {
         self.signal_group()?;
         timeout(Duration::from_secs(3), self.child.wait())
             .await
             .map_err(|_| "Codex did not stop".to_owned())?
             .map_err(|error| format!("could not reap Codex: {error}"))?;
-        #[cfg(target_os = "macos")]
-        {
-            use crate::macos_cleanup::ProcessGroup;
-            // No signals after reaping. libproc snapshots can miss a new child.
-            timeout(Duration::from_secs(3), async {
-                while !group.group_is_empty().map_err(|e| format!("could not verify Codex process group: {e}"))? {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Ok::<_, String>(())
-            }).await.map_err(|_| "Codex process group still has descendants".to_owned())??;
-        }
         Ok(())
     }
 

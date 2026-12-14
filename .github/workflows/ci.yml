@@ -104,8 +104,19 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: '0'
           TMPDIR: ${{ runner.temp }}
         run: |
-          cargo test --locked -p secretaire --bin secretaire --jobs 2 build::tests::tex_runner_captures_both_pipes_and_exit_status
+          cargo test --locked -p secretaire --bin secretaire --jobs 2 build::tests::tex_runner_
           cargo test --locked -p secretaire --bin secretaire --jobs 2 job_process::leader_exit_stops_descendants_before_reaping
+      - name: Test Mac Dev setup, owner review, process groups and document recovery
+        env:
+          CARGO_BUILD_JOBS: '1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          cargo test --locked -p toryo-core --bin toryo dev_setup
+          cargo test --locked -p toryo-core --lib -- shutdown_tests documents:: long_multibyte_tmpdir cli_transport_interrupts --test-threads=1
+          cargo test --locked -p toryo-core --test lifecycle directory_owner
+          cargo test --locked -p fuzukue-server --lib environment_tests -- --test-threads=1
       - name: Build the server and desktop from the clone
         if: ${{ inputs.build-macos-desktop }}
         env:

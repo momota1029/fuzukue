@@ -160,16 +160,16 @@ impl ToryoCore {
                 // Seatbelt reviews describe a particular folder. An environment
                 // template must not silently extend that trust to a new folder.
                 if previous.approved && comparable == next.policy
-                    && (next.policy.runner != "macos-seatbelt" || approved.workspace.root == workspace.root)
+                    && next.policy.runner != "macos-seatbelt"
                 {
                     entry.approvals.push(next.policy);
                 }
             }
         }
-        let validation = self.validate_directory(&entry, mode);
-        if !matches!(validation, Err(Error::WorkspaceApprovalRequired(_))) {
-            validation.clone()?;
-        }
+        let validation = match self.validate_directory(&entry, mode) {
+            result @ (Ok(()) | Err(Error::WorkspaceApprovalRequired(_))) => result,
+            Err(error) => return Err(error),
+        };
         // Only the owner can review this exact pinned, still-closed workspace.
         // A retry of the original request finds the same ID.
         state.workspaces.insert(workspace.id.clone(), entry);

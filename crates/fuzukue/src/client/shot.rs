@@ -327,6 +327,32 @@ impl Runner {
             !view.tab_busy && !view.fetching && view.list_error.is_none()
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_DIRECTORY_REVIEW").is_some() {
+            use fuzukue_server_protocol::{Event, EventBody, PromptKind};
+            self.click(cx, "title-add")?;
+            self.click(cx, "new-thread")?;
+            self.wait(cx, "new chat", |view| view.transcript.is_some() && !view.tab_busy).await?;
+            let row = self.update(cx, |view, _, cx| {
+                let transcript = view.transcript.as_ref().unwrap();
+                let row = transcript.lines.len();
+                view.apply_transcript_event(Event {
+                    cursor: transcript.cursor + 1,
+                    body: EventBody::WorkerPrompt {
+                        job_id: "job-fixture".into(),
+                        prompt_id: "directory-Writable-fixture".into(),
+                        kind: PromptKind::Approval,
+                        text: include_str!("../../../../tests/shots/mac-directory-review.txt").trim().into(),
+                        approval_choices: None,
+                    },
+                });
+                cx.notify();
+                row
+            })?;
+            self.wait_visible(cx, &format!("worker-Approve-{row}")).await?;
+            self.wait_visible(cx, &format!("worker-Decline-{row}")).await?;
+            self.capture(cx, "mac-directory-review.png")?;
+            return Ok(());
+        }
         self.wait_visible(cx, "title-rate-limits").await?;
         ensure!(self.update(cx, |view, _, _| {
             let now = fuzukue_server_protocol::rate_limits::now();

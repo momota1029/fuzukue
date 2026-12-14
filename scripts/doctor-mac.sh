@@ -22,7 +22,7 @@ root = home / ".fuzukue-dev"
 server = root / "server"
 search = os.pathsep.join([p for p in os.get_exec_path() if os.path.isabs(p)] +
                          [str(home / ".cargo/bin"), str(home / ".local/bin"),
-                          "/opt/homebrew/bin", "/usr/local/bin"])
+                          "/opt/homebrew/bin", "/usr/local/bin", "/Library/TeX/texbin"])
 
 
 def document(path):
@@ -102,8 +102,8 @@ def endpoint_status(endpoint):
 
 def report():
     print("macOS", platform.mac_ver()[0] or "n/a", platform.machine(), "Python", platform.python_version())
-    for name in ("git", "curl", "rustc", "cargo", "cc", "c++", "xcrun", "codesign", "sandbox-exec",
-                 "codex", "claude", "node", "gh"):
+    for name in ("git", "curl", "rustc", "cargo", "cc", "c++", "xcode-select", "xcrun", "codesign",
+                 "sandbox-exec", "codex", "claude", "node", "gh", "latexmk", "pdflatex", "lualatex"):
         print(name, tool(name))
     print("Model CLI: codex or claude required. gh is optional. Login not queried.")
     state = document(root / "versions.json")
@@ -121,6 +121,8 @@ def report():
             for name in ("fuzukue-client", "fuzukue-server", "toryo-server", "toryo"):
                 quarantine(slot + "/" + name, root / folder / name)
     config = document(server / "config.toml")
+    adapter = config.get("desk", {}).get("adapter")
+    print("desk CLI", adapter if adapter in ("codex", "claude") else "unspecified")
     saved = document(server / "chat-defaults.toml")
     mode = saved.get("default_permission_mode", config.get("default_permission_mode", "accept_edits"))
     print("new thread permission", mode if mode in ("confirm", "accept_edits", "plan", "auto", "allow_all") else "unknown")

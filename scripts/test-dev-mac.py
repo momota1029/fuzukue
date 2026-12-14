@@ -53,6 +53,9 @@ class MacDev(unittest.TestCase):
             self.assertFalse(route.get("environment_policy_from_project", False))
             self.assertNotIn("default_permission_mode", config)
         self.assertNotIn("project_workspace", dev["server_config"]("/tmp/s", "/key", mac=True))
+        other = tomllib.loads(dev["server_config"]("/tmp/s", "/key"))
+        self.assertNotIn("desk", other)
+        self.assertNotIn("project_adapter", other["toryo"][0])
 
     def test_launch_only_opens_exact_approved_workspace(self):
         checkout = self.home / "作業 コピー"
@@ -114,6 +117,13 @@ class MacDev(unittest.TestCase):
         self.assertIn("new thread permission plan", report)
         self.assertIn("socket=unrecognized", report)
         self.assertIn("codex 1.2.3", report)
+        self.assertIn("desk CLI codex", report)
+        endpoint = "/" + secret + "界" * 50 + "/toryo-ABC123/commands.sock"
+        config.write_text(dev["server_config"](endpoint, secret, adapter=secret, mac=True))
+        report = self.doctor()
+        self.assertIn("desk CLI unspecified", report)
+        self.assertIn("Toryo unavailable", report)
+        self.assertIn(f"socket bytes {len(os.fsencode(endpoint))}", report)
         (server / "chat-defaults.toml").write_text(f'default_permission_mode = "{secret}"')
         self.assertIn("permission unknown", self.doctor())
         config.write_text("invalid " + secret)

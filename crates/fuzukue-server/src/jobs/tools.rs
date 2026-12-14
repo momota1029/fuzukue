@@ -104,7 +104,9 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     }) {
         return Ok(outcome);
     }
-    if requires_push_approval(turn.permission_mode) {
+    let local_mac_dev = cfg!(target_os = "macos") && route.host == "developer"
+        && matches!(route.connection, Some(fuzukue_server_protocol::EnvironmentConnection::ThisPc { .. }));
+    if requires_push_approval(turn.permission_mode, local_mac_dev) {
         let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
             Some(decision)
         } else {
@@ -145,8 +147,8 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     Ok(value)
 }
 
-fn requires_push_approval(mode: fuzukue_server_protocol::PermissionMode) -> bool {
-    mode != fuzukue_server_protocol::PermissionMode::AllowAll
+fn requires_push_approval(mode: fuzukue_server_protocol::PermissionMode, local_mac_dev: bool) -> bool {
+    local_mac_dev || mode != fuzukue_server_protocol::PermissionMode::AllowAll
 }
 
 fn push_allowed(source: &str, mode: fuzukue_server_protocol::PermissionMode) -> bool {
@@ -189,7 +191,8 @@ mod push_tests {
             store.set_permission_mode(&thread, mode)?;
             store.admit(&thread, "request", "push")?;
             let turn = store.active_turn(&thread)?.unwrap();
-            assert_eq!(requires_push_approval(turn.permission_mode), expected);
+            assert_eq!(requires_push_approval(turn.permission_mode, false), expected);
+            assert!(requires_push_approval(turn.permission_mode, true));
             assert_eq!(turn.permission_mode, mode);
         }
         Ok(())
@@ -390,7 +393,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string}), &["job_id"], false),
         tool("consult", "Get optional read-only advice on consequential design choices or when explicitly requested. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
-        tool("push", "Push one full commit SHA through Toryo. Use the approval card for the exact destination and commit. Allow All also allows a direct push of the local tip on worker completion.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
+        tool("push", "Push one full commit SHA through Toryo. Use the approval card for the exact destination and commit. Outside local Mac Dev, Allow All also allows a direct push of the local tip on worker completion.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Text is a short title; put details in the spec using todo_set_spec. Normally delegate actionable TODO work directly with its ID in closes. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["text"], false),
         tool("todo_edit", "Edit a TODO title in this thread. Text is a short title; put details in the spec using todo_set_spec.", json!({"id":{"type":"integer"},"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["id","text"], false),

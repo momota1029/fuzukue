@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 mod launch;
-pub(crate) use launch::ChildGroup;
+pub(crate) use launch::stop_agent_group;
 
 const BASE: &str = include_str!("macos/seatbelt_base_policy.sbpl");
 const PREFERENCES: &str = include_str!("macos/seatbelt_preferences_policy.sbpl");

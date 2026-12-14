@@ -223,20 +223,38 @@ pub struct LocalServer {
 }
 
 #[cfg(unix)]
+fn command_socket_directory(temp: &Path) -> io::Result<TempDir> {
+    use std::os::unix::net::SocketAddr;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("toryo-").rand_bytes(6)
+        .permissions(std::fs::Permissions::from_mode(0o700));
+    // Darwin's sun_path is 104 bytes including the terminator. Test the
+    // encoded pathname before creating anything in a deeply nested TMPDIR.
+    let example = temp.join("toryo-XXXXXX/commands.sock");
+    if !temp.is_absolute() || SocketAddr::from_pathname(&example).is_err() {
+        return builder.tempdir_in("/tmp");
+    }
+    builder.tempdir_in(temp)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn long_multibyte_tmpdir_uses_a_short_private_socket_directory() -> io::Result<()> {
+    let root = Path::new("/tmp").join("あ".repeat(36));
+    let directory = command_socket_directory(&root)?;
+    assert_eq!(directory.path().parent(), Some(Path::new("/tmp")));
+    assert_eq!(directory.path().metadata()?.permissions().mode() & 0o777, 0o700);
+    let path = directory.path().join("commands.sock");
+    assert!(path.as_os_str().len() < 104);
+    let _listener = std::os::unix::net::UnixListener::bind(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
 impl LocalServer {
     pub fn bind(core: ToryoCore, actor: ActorId) -> io::Result<Self> {
-        let mut builder = tempfile::Builder::new();
-        builder
-            .prefix("toryo-")
-            .permissions(std::fs::Permissions::from_mode(0o700));
-        let socket_name = "commands.sock";
-        let mut directory = builder.tempdir()?;
-        if std::os::unix::net::SocketAddr::from_pathname(directory.path().join(socket_name))
-            .is_err()
-        {
-            directory = builder.tempdir_in("/tmp")?;
-        }
-        let path = directory.path().join(socket_name);
+        let directory = command_socket_directory(&std::env::temp_dir())?;
+        let path = directory.path().join("commands.sock");
         let listener = UnixListener::bind(&path)?;
         // SAFETY: geteuid takes no arguments and reads this process's effective UID.
         let uid = unsafe { libc::geteuid() };
