@@ -9,7 +9,7 @@ use gpui_kit::{
         input::{Input, InputState},
         v_flex,
     },
-    KeyDownEvent, WeakEntity,
+    WeakEntity,
 };
 use std::{net::SocketAddr, time::Duration};
 
@@ -40,7 +40,7 @@ impl Viewer {
         if window.has_active_dialog(cx) || window.has_marked_text(cx) || self.tex_composing(cx) {
             return;
         }
-        self.enable_citations(cx);
+        self.check_on_open(cx);
         let Some(remote) = &self.remote else { return };
         let owner = cx.weak_entity();
         let locale = remote.locale;
@@ -53,6 +53,20 @@ impl Viewer {
                 }
             })
             .detach();
+            let handle = cx.weak_entity();
+            let keys = cx.intercept_keystrokes(move |event, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if matches!(key, "up" | "down" | "enter" | "escape") {
+                    let _ = handle.update(cx, |picker, cx| {
+                        if picker.input.read(cx).focus_handle(cx).is_focused(window)
+                            && !crate::composing(&picker.input, window, cx)
+                        {
+                            picker.key(key, window, cx);
+                        }
+                    });
+                }
+            });
+            cx.on_release(move |_, _| drop(keys)).detach();
             let mut picker = Picker {
                 owner,
                 document: remote.file.id.clone(),
@@ -146,15 +160,13 @@ impl Picker {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::composing(&self.input, window, cx) {
-            return;
-        }
+    fn key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.matches.len();
-        match event.keystroke.key.as_str() {
+        match key {
+            "escape" => window.close_dialog(cx),
             "enter" => self.accept(self.selected, window, cx),
             "down" | "up" if count > 0 => {
-                self.selected = if event.keystroke.key == "up" {
+                self.selected = if key == "up" {
                     (self.selected + count - 1) % count
                 } else {
                     (self.selected + 1) % count
@@ -170,7 +182,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let hover = theme.muted;
@@ -189,11 +201,12 @@ impl Render for Picker {
             .upgrade()
             .map(|view| view.read(cx).citation_lines(view.entity_id(), cx))
             .unwrap_or_default();
+        let reserved = if issues.is_empty() { 225. } else { 365. };
+        let height = (window.viewport_size().height - px(reserved)).clamp(px(120.), px(340.));
         v_flex()
             .id("citation-picker")
             .gap_2()
             .min_w_0()
-            .capture_key_down(cx.listener(Self::key))
             .child(
                 Input::new(&self.input)
                     .id("citation-query")
@@ -206,7 +219,7 @@ impl Render for Picker {
             .child(
                 v_flex()
                     .id("citation-results")
-                    .max_h(px(340.))
+                    .max_h(height)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(self.matches.iter().enumerate().map(|(index, hit)| {
@@ -221,7 +234,7 @@ impl Render for Picker {
                         .collect::<Vec<_>>()
                         .join("  ·  ");
                         v_flex()
-                            .id(("citation-match", index))
+                            .id(format!("citation-result-{index}"))
                             .flex_none()
                             .min_w_0()
                             .px_3()
@@ -256,7 +269,7 @@ impl Render for Picker {
                 body.child(
                     v_flex()
                         .id("citation-diagnostics")
-                        .max_h(px(96.))
+                        .max_h(px(140.))
                         .overflow_y_scroll()
                         .text_sm()
                         .gap_1()
@@ -268,11 +281,14 @@ impl Render for Picker {
                         .children(issues.iter().cloned().map(|line| div().child(line))),
                 )
             })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(self.locale.text("citations-hint")),
-            )
+            .child(div().text_xs().text_color(muted).child(format!(
+                "{}     {}",
+                self.locale.text("citations-hint"),
+                if cfg!(target_os = "macos") {
+                    "⌘⇧K"
+                } else {
+                    "Ctrl+Shift+K"
+                }
+            )))
     }
 }

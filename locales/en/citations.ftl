@@ -8,3 +8,4 @@ citations-hint = ↑ ↓  Select     Enter  Insert     Esc  Cancel
 citations-undefined = Undefined citation
 citations-unused = Unused entry
 citations-saved = Citations in saved files
+citations-bytes = bytes
