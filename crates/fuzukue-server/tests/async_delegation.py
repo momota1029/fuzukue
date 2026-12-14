@@ -32,17 +32,20 @@ def bridge(root):
 
     call = frame["call"]
     op = call["op"]
+    if op == "set_workspace_slots":
+        emit("workspace_slots_set")
+        return
     with closing(sqlite3.connect(root / "bridge.sqlite3", timeout=10)) as db:
         db.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, task TEXT, cancelled INTEGER DEFAULT 0, response TEXT)")
         if op in {"submit", "develop", "reconcile_submission", "reconcile_development"}:
             job = call["request"]
             command = json.loads(call["input"]["instruction"])["command"]
-            task = re.search(r"DRAFT_JOB|WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
+            task = re.search(r"DRAFT_JOB|LOCAL_EDIT|WAIT_ALPHA|WAIT_BETA|NATIVE_FORM|NATIVE_APPROVAL|PLAN_JOB|TEST_GATE", command).group()
             expected = root / "expected-role-models.json"
             if expected.exists() and task in (choices := json.loads(expected.read_text())):
                 worker = call["input"]
                 assert [worker["model"], worker["effort"]] == choices[task], worker
-            if task in {"DRAFT_JOB", "NATIVE_APPROVAL", "PLAN_JOB"}:
+            if task in {"DRAFT_JOB", "LOCAL_EDIT", "NATIVE_APPROVAL", "PLAN_JOB"}:
                 worker = call["input"]
                 plan = task == "PLAN_JOB"
                 assert worker["permissions"] == {"mode": "ReadOnly" if plan else "Writable",
@@ -104,14 +107,16 @@ def bridge(root):
             if cursor > after:
                 emit("agent_progress", {"cursor": cursor, "event": value})
 
-        if task in {"DRAFT_JOB", "NATIVE_APPROVAL"}:
+        # Submission only queues a job. The real runner reports when it starts.
+        event(type="state", state="Running")
+        if task in {"DRAFT_JOB", "LOCAL_EDIT", "NATIVE_APPROVAL"}:
             prompts = [
                 (1, "item/fileChange/requestApproval", {"reason": "Write fixture file"}),
                 (2, "item/commandExecution/requestApproval",
                  {"command": "printf fixture", "availableDecisions": ["decline", "acceptForSession"]}),
                 (3, "claude/requestApproval", {"command": "Edit fixture file"}),
             ]
-            if task == "DRAFT_JOB":
+            if task in {"DRAFT_JOB", "LOCAL_EDIT"}:
                 prompts = prompts[:1]
             for prompt_id, method, details in prompts:
                 event(type="question", question={"id": prompt_id, "method": method, "details": details})
@@ -322,6 +327,12 @@ timeout = 10000
         assert result["job"]["job"] == alpha
 
         if mock_desk:
+            ask("local-edit", "Fixture delegate LOCAL_EDIT", "")
+            edit = wait_for(lambda: (gate / "LOCAL_EDIT").read_text() if (gate / "LOCAL_EDIT").exists() else None,
+                            "ordinary edit")
+            wait_for(lambda: completed("completed", edit), "ordinary edit without a card")
+            assert not any(e["type"] == "worker_prompt" and e.get("job_id") == edit
+                           for e in snapshot()["events"])
             ask("prompt", "Fixture delegate NATIVE_FORM", "")
             job = wait_for(lambda: (gate / "NATIVE_FORM").read_text() if (gate / "NATIVE_FORM").exists() else None,
                            "job with a native question")
@@ -342,7 +353,8 @@ timeout = 10000
             for prompt_id, approved, choices in [(1, True, None), (2, False, [False]), (3, False, None)]:
                 def shown():
                     return next((e for e in snapshot()["events"] if e["type"] == "worker_prompt"
-                                 and e["job_id"] == job and e["prompt_id"].endswith(f"-{prompt_id}-0")), None)
+                                 and e["job_id"] == job
+                                 and re.search(rf"-prompt-{prompt_id}-0(?:-permission-\d+)?$", e["prompt_id"])), None)
 
                 card = wait_for(shown, f"native approval {prompt_id}")
                 assert card["kind"] == "approval" and card.get("approval_choices") == choices

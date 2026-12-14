@@ -8,7 +8,7 @@
 
 ### macOS / Linux
 
-Git、curl、POSIX sh が必要です。
+Git、curl、POSIX sh が必要です。Mac では先に [開発版の初回設定](install-mac.md#fuzukue-dev-を-mac-で使う) のビルド環境と CLI ログインを用意し、信頼できる checkout だけを選びます。インストールの最後に、この checkout の Toryo 実行方針をまとめて確認します。
 
 ```sh
 bootstrap=$(curl -fsSL https://raw.githubusercontent.com/momota1029/fuzukue/main/scripts/bootstrap-dev.sh) && sh -c "$bootstrap" bootstrap-dev

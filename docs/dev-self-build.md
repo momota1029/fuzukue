@@ -9,7 +9,7 @@
 ### 必要なもの
 
 - 共通で Git、Python 3.11 以上、Rust stable（Cargo と rustc）、C/C++ ビルド環境を用意します。会話や仕事に使う CLI はサーバー側でログインを済ませます。
-- **macOS 15 以降**では Xcode と Command Line Tools を用意します。`xcrun --find clang` と `command -v codesign` が成功することを確認します。開発版はローカルでアドホック署名します。
+- **macOS 15 以降**では Xcode と Command Line Tools を用意します。`xcrun --find clang` と `command -v codesign` が成功することを確認します。開発版はローカルでアドホック署名します。[Mac の Toryo 初回許可と診断](install-mac.md#fuzukue-dev-を-mac-で使う) も参照してください。
 - **ネイティブ Linux** では X11 または Wayland のデスクトップと Vulkan ドライバーを用意します。Debian / Ubuntu 系のビルド依存の例は `sudo apt install build-essential git python3 pkg-config libssl-dev libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev` です。Rust は別途用意します。
 - **Windows x64 + WSL2** では Windows 側に x64 PowerShell、Rust stable（`x86_64-pc-windows-msvc`）、Visual Studio Build Tools の C++ デスクトップ開発環境、Windows SDK を用意します。WSL2 の Ubuntu 側にも Git、Python 3.11 以上、Rust stable、`build-essential pkg-config libssl-dev` が必要です。WSL のシェルで `cargo --version`（Linux）、`cargo.exe --version`（Windows）、`powershell.exe -NoProfile -Command '$env:LOCALAPPDATA'` を確認します。相互運用と localhost 転送を有効にします。
 

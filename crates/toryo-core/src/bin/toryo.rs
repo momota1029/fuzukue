@@ -1,3 +1,7 @@
+#[cfg(any(target_os = "macos", all(test, unix)))]
+#[path = "toryo/dev_setup.rs"]
+mod dev_setup;
+
 #[cfg(any(unix, windows))]
 #[path = "toryo/status.rs"]
 mod status;
@@ -23,6 +27,12 @@ async fn main() -> anyhow::Result<()> {
     if args.first().is_some_and(|arg| arg == "--build-id") {
         println!("{}", fuzukue_server_protocol::update::BUILD_ID);
         return Ok(());
+    }
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    if let [action, state, checkout, previous] = args.as_slice() {
+        if action == "dev-setup" {
+            return dev_setup::run(state.as_ref(), checkout.as_ref(), previous.to_str());
+        }
     }
     if args.first().is_some_and(|arg| arg == "cache") {
         use std::path::Path;

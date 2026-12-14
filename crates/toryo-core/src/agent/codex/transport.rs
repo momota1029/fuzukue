@@ -63,6 +63,19 @@ fn launch_args(provider: crate::ModelProvider) -> Vec<&'static str> {
     args
 }
 
+// A Finder launch has no login shell. Keep inherit=none for credentials
+// and supply only known tool directories to native command processes.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_shell_path(home: Option<&Path>) -> String {
+    let mut path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin".to_owned();
+    if let Some(home) = home.and_then(Path::to_str)
+        .filter(|s| s.starts_with('/') && !s.contains(':') && !s.contains(char::is_control))
+    {
+        path.push_str(&format!(":{home}/.cargo/bin"));
+    }
+    format!("shell_environment_policy.set.PATH={}", toml::Value::String(path))
+}
+
 impl Server {
     pub(super) fn start(
         adapter: &CodexAdapter,
@@ -88,6 +101,10 @@ impl Server {
         target: Option<&Path>,
     ) -> Result<Self, String> {
         let mut args = launch_args(provider);
+        #[cfg(target_os = "macos")]
+        let shell_path = mac_shell_path(std::env::home_dir().as_deref());
+        #[cfg(target_os = "macos")]
+        args.extend(["-c", shell_path.as_str()]);
         if resident {
             // The desk uses a read-only sandbox and needs native file reads for attachments.
             args.extend([
@@ -402,6 +419,17 @@ impl Server {
 mod provider_tests {
     use super::launch_args;
     use crate::ModelProvider;
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_worker_path_only_adds_known_tool_directories() {
+        let setting = super::mac_shell_path(Some(std::path::Path::new("/Users/My Home")));
+        let parsed: toml::Table = toml::from_str(&setting).unwrap();
+        assert_eq!(parsed["shell_environment_policy"]["set"]["PATH"].as_str(),
+            Some("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Users/My Home/.cargo/bin"));
+        assert_eq!(super::mac_shell_path(Some(std::path::Path::new("/x:."))), super::mac_shell_path(None));
+        assert!(launch_args(ModelProvider::Openai).contains(&"shell_environment_policy.inherit=\"none\""));
+    }
 
     #[test]
     fn openrouter_overrides_are_per_process_and_reference_only_an_env_name() {

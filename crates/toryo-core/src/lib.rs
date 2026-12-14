@@ -214,17 +214,27 @@ impl ToryoCore {
     /// Start the portable backend with the platform's default runner.
     #[cfg(not(windows))]
     pub fn open(management: impl AsRef<Path>) -> Result<Self, Error> {
-        #[cfg(target_os = "linux")]
-        let runner = Arc::new(LinuxSandboxRunner::default());
-        #[cfg(target_os = "macos")]
-        let runner = Arc::new(MacosSeatbeltRunner::default());
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let runner = Arc::new(ProcessRunner);
         Self::with_components(
-            management,
-            Arc::new(CopyBackend),
-            runner,
-            Retention::default(),
+            management, Arc::new(CopyBackend), Self::native_runner(), Retention::default(),
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn native_runner() -> Arc<dyn Runner> {
+        #[cfg(target_os = "linux")]
+        return Arc::new(LinuxSandboxRunner::default());
+        #[cfg(target_os = "macos")]
+        return Arc::new(MacosSeatbeltRunner::default());
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return Arc::new(ProcessRunner);
+    }
+
+    /// Open the native runner for owner setup without resuming queued jobs.
+    #[cfg(unix)]
+    pub fn open_for_setup(management: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::with_runtime(
+            management, Arc::new(CopyBackend), Self::native_runner(), Retention::default(),
+            CodexAdapter::default(), ClaudeAdapter::default(), false,
         )
     }
 
@@ -274,6 +284,8 @@ impl ToryoCore {
             claude,
             #[cfg(windows)]
             None,
+            #[cfg(unix)]
+            true,
         )
     }
 
@@ -285,6 +297,7 @@ impl ToryoCore {
         codex: CodexAdapter,
         claude: ClaudeAdapter,
         #[cfg(windows)] windows_tests: Option<windows::WindowsTests>,
+        #[cfg(unix)] resume_jobs: bool,
     ) -> Result<Self, Error> {
         let (store, mut state) = Store::open(management.as_ref())?;
         let build_copies = build_copies::BuildCopies::open(&store.root)?;
@@ -334,6 +347,10 @@ impl ToryoCore {
         Inner::start_dispatcher(wakeups)?;
         Inner::start_copy_maintenance(&inner)?;
         let core = Self { inner };
+        #[cfg(unix)]
+        if !resume_jobs {
+            return Ok(core);
+        }
         let waiting = {
             let runtime = core.inner.lock()?;
             runtime.state.workspaces.values().filter(|entry| {

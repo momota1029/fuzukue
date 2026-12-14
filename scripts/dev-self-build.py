@@ -43,6 +43,72 @@ def output(*args, **kw):
     return sp.check_output(args, text=True, **kw).rstrip("\n")
 
 
+def mac_tools():
+    # Finder doesn't read .zshrc. Keep only absolute tool directories, never
+    # copy the installer's environment or shell startup files into the app.
+    search = [p for p in os.get_exec_path() if os.path.isabs(p)]
+    search.extend([str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"])
+    return {name: Path(path) for name in ("codex", "claude", "node")
+            if (path := shutil.which(name, path=os.pathsep.join(search)))}
+
+
+def mac_adapter(tools):
+    for name, args in [("codex", ["login", "status"]), ("claude", ["auth", "status"])]:
+        if name in tools:
+            try:
+                # Login status can include account details. Only use the exit code.
+                if sp.run([tools[name], *args], stdin=sp.DEVNULL, stdout=sp.DEVNULL,
+                          stderr=sp.DEVNULL, timeout=10).returncode == 0:
+                    return name
+            except (OSError, sp.TimeoutExpired):
+                pass
+    print("ログインを確認できません。ターミナルで codex login または claude auth login を実行してください。")
+    return "claude" if "claude" in tools and "codex" not in tools else "codex"
+
+
+def open_mac_project(client, socket, key, workspace, repo):
+    # Only reopen the exact offline project reviewed at install. There is no
+    # approval operation here, even if the host or the runner policy changed.
+    def owner(op, expected, **args):
+        request = json.dumps(dict(op=op, workspace=workspace, **args))
+        reply = json.loads(output(client, socket, key, "owner", input=request, timeout=30))
+        require(reply["type"] == expected, "Toryo rejected " + op)
+        return reply["value"]
+
+    def project():
+        info = owner("get_workspace", "workspace_info")
+        settings = info["settings"]
+        require(info["id"] == workspace and bytes(info["root"]) == os.fsencode(repo)
+                and not settings["allow_network"] and not settings["allow_local_connections"],
+                "Toryo project changed")
+        return info["state"]
+
+    state = project()
+    for mode in ("ReadOnly", "Writable"):
+        execution = owner("workspace_execution", "workspace_execution", mode=mode)
+        policy = execution["policy"]
+        require(policy["workspace"] == workspace and policy["mode"] == mode
+                and not policy["unavailable"] and not policy["allow_network"]
+                and not policy["allow_local_connections"]
+                and (not execution["approval_required"] or execution["approved"]),
+                "Toryo policy needs review")
+    if state == "Closed":
+        owner("open_workspace", "workspace", request="dev-open-" + uuid.uuid4().hex)
+        state = project()
+    require(state == "Open", "Toryo checkout could not be opened")
+
+
+def server_config(socket, key, adapter="codex", workspace=None, *, mac=False):
+    model = "sonnet" if adapter == "claude" else ("gpt-6.2-sol" if mac else "gpt-5")
+    project = f'project_workspace = {json.dumps(workspace)}\n' if workspace else ""
+    return (
+        f'port = 0\n[desk]\nadapter = "{adapter}"\n[models]\nfront = "{model}"\n'
+        '[[toryo]]\nhost = "developer"\n'
+        f'{project}project_adapter = "{adapter}"\nproject_model = "{model}"\nwritable = true\n'
+        f'owner_key_file = {json.dumps(str(key), ensure_ascii=False)}\n[toryo.connection]\n'
+        f'kind = "this_pc"\nendpoint = {json.dumps(socket, ensure_ascii=False)}\n')
+
+
 def github(url):
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url)
     return match and match[1]
@@ -697,11 +763,18 @@ class Developer:
                                    "--owner-key-file", key], log)
             socket = wait(lambda: next((s for s in log.read_text().splitlines()
                                         if s.startswith("/") and Path(s).is_socket()), None))
-            (home / "config.toml").write_text(
-                'port = 0\n[models]\nfront = "gpt-5"\n[[toryo]]\nhost = "developer"\n'
-                'project_model = "gpt-5"\nwritable = true\n'
-                f'owner_key_file = {json.dumps(str(key))}\n[toryo.connection]\n'
-                f'kind = "this_pc"\nendpoint = {json.dumps(socket)}\n')
+            mac = self.platform == "darwin"
+            workspace = self.state.get("mac_project") if mac else None
+            if workspace:
+                try:
+                    open_mac_project(folder / "toryo", socket, key, workspace, self.repo)
+                except (OSError, sp.SubprocessError, RuntimeError, ValueError, KeyError, TypeError):
+                    workspace = None
+                    with log.open("a") as stream:
+                        print("Toryo checkout unavailable. Review the project with install-dev.sh.", file=stream)
+            adapter = self.state.get("mac_adapter", "codex") if mac else "codex"
+            require(adapter in ("codex", "claude"), "Unknown Dev model adapter")
+            (home / "config.toml").write_text(server_config(socket, key, adapter, workspace, mac=mac))
             server_log = run / "server.log"
             spawn("fuzukue-server", ["serve", "--home", home], server_log, instance)
             address = wait(lambda: re.search(r"listening on (127\.0\.0\.1:\d+)\s", server_log.read_text()))[1]
@@ -868,6 +941,23 @@ class Developer:
         python = shlex.quote(str(Path(shutil.which("python3")).absolute()))
         bins = dict.fromkeys(str(Path(shutil.which(tool)).absolute().parent)
                              for tool in ("cargo", "git", "python3"))
+        if self.platform == "darwin":
+            tools = mac_tools()
+            bins.update(dict.fromkeys(str(path.parent) for path in tools.values()))
+            print("新規チャットの初期値は「編集のみ」。変更は入力欄の権限メニュー、または設定の「既定の権限モード」から。")
+            if sys.stdin.isatty() and sys.stderr.isatty():
+                adapter = mac_adapter(tools)
+                folder = self.verify(self.state[choice])
+                setup = sp.run([folder / "toryo", "dev-setup", self.root / "toryo", self.repo,
+                                self.state.get("mac_project") or "-"],
+                               stdout=sp.PIPE, text=True)
+                project = setup.stdout.strip()
+                if setup.returncode or not re.fullmatch(r"workspace-[0-9a-f]+", project):
+                    project = None
+                    print("Toryo の既定の作業先は無効です。再設定はターミナルから install-dev.sh を実行してください。")
+                self.publish(mac_project=project, mac_adapter=adapter)
+            elif not self.state.get("mac_project"):
+                print("Toryo の初回許可には対話端末で install-dev.sh を実行してください。")
         wrapper = ("#!/bin/sh\nset -eu\n"
                    f'export PATH={shlex.quote(":".join(bins))}:"$PATH"\n'
                    f"exec {python} -I {shlex.quote(str(helper))} "
