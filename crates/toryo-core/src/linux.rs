@@ -364,6 +364,7 @@ for path in sys.argv[2:]:
                 ws: "workspace".into(),
                 source: crate::Source::Registered,
                 base_commit: None,
+                excluded_inputs: Vec::new(),
                 expires_at: crate::Time(0),
             },
             command: &crate::Command {

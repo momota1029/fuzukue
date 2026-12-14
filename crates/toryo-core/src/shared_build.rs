@@ -318,13 +318,10 @@ fn copy_sources(root: &Path, relative: &Path, into: &Path) -> Result<(), Error> 
             let mut input = git::open_regular(root, &path)?.ok_or(Error::StaleVersion)?;
             io::copy(&mut input, &mut fs::File::create_new(&dst)?)?;
             fs::set_permissions(dst, input.metadata()?.permissions())?;
+        } else if kind.is_symlink() {
+            git::Link::read(&item.path(), kind)?.create(&dst)?;
         } else {
-            #[cfg(unix)]
-            if kind.is_symlink() {
-                std::os::unix::fs::symlink(fs::read_link(item.path())?, dst)?;
-                continue;
-            }
-            return Err(Error::OutsideWorkspace);
+            return Err(git::refused(&path, InputKind::Other));
         }
     }
     Ok(())

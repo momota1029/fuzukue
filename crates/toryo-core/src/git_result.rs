@@ -144,12 +144,15 @@ fn tree(
         let path = crate::paths::git_path(name.to_vec())?;
         // ls-files reports nested repositories as directories. Never import their metadata.
         if !crate::paths::relative(&path)
+            // Both indexes start at the parent. Leave omitted paths there, including
+            // when a worker creates a replacement directory or overwrites an ancestor.
+            || entry.job.input.excluded_inputs.iter().any(|item| git::overlaps(&item.path, &path))
             || git::excluded_input(&workspace.workspace.settings, &path)
             || crate::build_copies::generated(&path)
         {
             continue;
         }
-        if fs::symlink_metadata(output.join(&path)).is_ok_and(|m| m.is_dir()) {
+        if !stageable(output, &path)? {
             continue;
         }
         paths.write_all(name)?;
@@ -170,6 +173,25 @@ fn tree(
         )?;
     }
     oid(git().arg("write-tree"))
+}
+
+// A cached name can still be listed after a directory has become a link.
+// Do not even stat descendants through it. Missing files are real deletions
+// only after the caller has filtered out excluded inputs.
+fn stageable(root: &Path, path: &Path) -> Result<bool, Error> {
+    let mut current = root.to_owned();
+    let mut parts = path.iter().peekable();
+    while let Some(part) = parts.next() {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(info) if parts.peek().is_none() => return Ok(!info.is_dir()),
+            Ok(info) if info.is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

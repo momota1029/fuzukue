@@ -103,6 +103,8 @@ fn same_tree(input: &Path, work: &Path) -> io::Result<bool> {
         }
         let equal = if copy.is_dir() {
             same_tree(&source, &entry.path())?
+        } else if copy.is_symlink() {
+            fs::read_link(source)?.as_os_str() == fs::read_link(entry.path())?.as_os_str()
         } else if copy.is_file() {
             original.len() == copy.len()
                 && git::hash_file(&mut File::open(source)?)?

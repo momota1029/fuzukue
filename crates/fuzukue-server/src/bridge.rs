@@ -67,6 +67,10 @@ impl fmt::Display for RemoteError {
         if let Some(reason) = self.0["AgentSettings"].as_str() {
             return write!(f, "Toryo rejected the Codex settings: {reason}");
         }
+        let input = &self.0["InputRefused"];
+        if let (Some(path), Some(kind)) = (input["path"].as_str(), input["kind"].as_str()) {
+            return write!(f, "Toryo could not stage workspace input {path:?} ({kind}) safely");
+        }
         write!(f, "Toryo rejected the request ({})", self.kind())
     }
 }
@@ -390,6 +394,12 @@ async fn start_bridge(mut command: Command, frame: &[u8], required_capability: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_input_includes_the_relative_path_and_kind() {
+        let error = RemoteError(json!({"InputRefused":{"path":"notes/latest","kind":"symlink"}}));
+        assert_eq!(error.to_string(), "Toryo could not stage workspace input \"notes/latest\" (symlink) safely");
+    }
 
     #[cfg(unix)]
     #[tokio::test]

@@ -418,31 +418,6 @@ fn win32(result: u32) -> io::Result<()> {
     }
 }
 
-fn copy_contents(from: &Path, to: &Path, skip_generated: bool) -> io::Result<()> {
-    plain_directory(from)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        if skip_generated && crate::build_copies::generated(Path::new(&entry.file_name())) {
-            continue;
-        }
-        let source = entry.path();
-        let target = to.join(entry.file_name());
-        let metadata = fs::symlink_metadata(&source)?;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(unsupported_file());
-        }
-        if metadata.is_dir() {
-            fs::create_dir(&target)?;
-            copy_contents(&source, &target, skip_generated)?;
-        } else if metadata.is_file() {
-            copy_file(&source, &target)?;
-        } else {
-            return Err(unsupported_file());
-        }
-    }
-    Ok(())
-}
-
 fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
     let mut input = OpenOptions::new()
         .read(true)
@@ -463,29 +438,48 @@ fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
 
 /// Populate the container before its process starts, using independent files.
 pub(super) fn copy_input(from: &Path, to: &Path) -> io::Result<()> {
-    fn collect(from: &Path, to: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
-        plain_directory(from)?;
-        for entry in fs::read_dir(from)? {
+    copy_contents(from, to, false)
+}
+
+// The container may have modified links before import. Validate the complete
+// set of targets again, and keep rejecting all other reparse points.
+fn copy_contents(from: &Path, to: &Path, skip_generated: bool) -> io::Result<()> {
+    let mut links = crate::git::SpecialInputs::default();
+    let mut files = Vec::new();
+    let mut directories = vec![PathBuf::new()];
+    while let Some(relative) = directories.pop() {
+        let directory = from.join(&relative);
+        plain_directory(&directory)?;
+        for entry in fs::read_dir(directory)? {
             let entry = entry?;
-            let source = entry.path();
-            let target = to.join(entry.file_name());
-            let metadata = fs::symlink_metadata(&source)?;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(unsupported_file());
+            let path = relative.join(entry.file_name());
+            if skip_generated && crate::build_copies::generated(&path) {
+                continue;
             }
-            if metadata.is_dir() {
+            let source = entry.path();
+            let target = to.join(&path);
+            let metadata = fs::symlink_metadata(&source)?;
+            if metadata.is_symlink() {
+                links
+                    .links
+                    .insert(path, crate::git::Link::read(&source, metadata.file_type())?);
+            } else if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(unsupported_file());
+            } else if metadata.is_dir() {
                 fs::create_dir(&target)?;
-                collect(&source, &target, files)?;
+                links.directories.insert(path.clone());
+                directories.push(path);
             } else if metadata.is_file() {
                 files.push((source, target));
             } else {
                 return Err(unsupported_file());
             }
         }
-        Ok(())
     }
-    let mut files = Vec::new();
-    collect(from, to, &mut files)?;
+    links.filter(&crate::RunSettings::default());
+    if !links.excluded.is_empty() {
+        return Err(unsupported_file());
+    }
     let chunk_size = files.len().div_ceil(32).max(1);
     std::thread::scope(|scope| -> io::Result<()> {
         let workers: Vec<_> = files
@@ -505,7 +499,8 @@ pub(super) fn copy_input(from: &Path, to: &Path) -> io::Result<()> {
                 .map_err(|_| io::Error::other("input copy worker failed"))??;
         }
         Ok(())
-    })
+    })?;
+    links.write_links(to).map_err(io::Error::other)
 }
 
 pub(super) fn import_output(

@@ -1,5 +1,9 @@
 use crate::paths::{git_path, relative};
-use crate::{CommitId, Error, RunSettings};
+use crate::{CommitId, Error, ExcludedInput, InputKind, RunSettings};
+
+mod inputs;
+use inputs::{inspect, Entry};
+pub(crate) use inputs::{refused, Link, SpecialInputs};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -230,6 +234,7 @@ pub(crate) struct Fingerprint {
 #[derive(Eq, PartialEq)]
 pub(crate) struct Capture {
     pub(crate) fingerprint: Fingerprint,
+    pub(crate) excluded_inputs: Vec<ExcludedInput>,
     files: Vec<FileStamp>,
 }
 
@@ -291,6 +296,7 @@ fn capture_inner(
     plain_directory: bool,
 ) -> Result<Capture, Error> {
     let mut files = BTreeSet::new();
+    let mut special = SpecialInputs::default();
     let mut subdirectories = BTreeSet::new();
     let base = if plain_directory {
         let mut directories = vec![PathBuf::new()];
@@ -305,22 +311,30 @@ fn capture_inner(
                 if kind.is_dir() {
                     subdirectories.insert(path.clone());
                     directories.push(path);
-                } else if kind.is_file() {
+                } else {
                     files.insert((path.as_os_str().as_encoded_bytes().to_vec(), path));
                 }
             }
         }
         None
     } else {
-        git_capture_files(root, settings, &mut files)?
+        git_capture_files(root, settings, &mut files, &mut special)?
     };
+    files.retain(|(_, path)| {
+        !excluded_input(settings, path)
+            && !crate::build_copies::generated(path)
+            && !path
+                .ancestors()
+                .any(|part| special.excluded.contains_key(part))
+    });
     #[cfg(windows)]
     if let Some(destination) = destination.filter(|_| !plain_directory) {
-        return capture_parallel(root, settings, destination, base, files);
+        return capture_parallel(root, settings, destination, base, files, special);
     }
 
     let mut digest = Sha256::new();
     for directory in subdirectories {
+        special.directories.insert(directory.clone());
         let name = directory.as_os_str().as_encoded_bytes();
         digest.update(b"directory\0");
         digest.update((name.len() as u64).to_le_bytes());
@@ -329,10 +343,7 @@ fn capture_inner(
     }
     let mut stamps = Vec::new();
     for (name, path) in files {
-        if excluded_input(settings, &path) || crate::build_copies::generated(&path) {
-            continue;
-        }
-        let Some(mut source) = open_regular(root, &path)? else {
+        let Some(mut source) = special.take(&path, capture_entry(root, &path)?) else {
             continue;
         };
         let metadata = source.metadata()?;
@@ -372,6 +383,7 @@ fn capture_inner(
         return Err(Error::StaleVersion);
     }
     Ok(Capture {
+        excluded_inputs: special.finish(settings, destination, &mut digest)?,
         fingerprint: Fingerprint {
             base,
             digest: digest.finalize().into(),
@@ -380,9 +392,30 @@ fn capture_inner(
     })
 }
 
-fn git_capture_files(root: &Path, settings: &RunSettings, files: &mut BTreeSet<(Vec<u8>, PathBuf)>) -> Result<Option<CommitId>, Error> {
+fn git_capture_files(
+    root: &Path,
+    settings: &RunSettings,
+    files: &mut BTreeSet<(Vec<u8>, PathBuf)>,
+    special: &mut SpecialInputs,
+) -> Result<Option<CommitId>, Error> {
     let base = base_commit(root)?;
-    let listed = git_bytes(root, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"])?;
+    // Untracked names can themselves look like stage records. Keep them separate.
+    let tracked = git_bytes(root, &["ls-files", "--stage", "-z"])?;
+    for record in tracked.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let (header, name) = split_record(record)?;
+        let path = git_path(name.to_vec())?;
+        let kind = input_kind(header);
+        if !relative(&path) {
+            return Err(refused(&path, kind));
+        }
+        if kind == InputKind::Gitlink {
+            // Even an uninitialized submodule (no directory) is a gitlink.
+            special.excluded.insert(path, InputKind::Gitlink);
+        } else {
+            files.insert((name.to_vec(), path));
+        }
+    }
+    let listed = git_bytes(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
     add_paths(files, &listed)?;
     if !settings.allowed_ignored_inputs.is_empty() {
         let ignored = git(
@@ -395,6 +428,31 @@ fn git_capture_files(root: &Path, settings: &RunSettings, files: &mut BTreeSet<(
     Ok(base)
 }
 
+pub(crate) fn input_kind(header: &[u8]) -> InputKind {
+    if header.starts_with(b"160000 ") {
+        InputKind::Gitlink
+    } else if header.starts_with(b"120000 ") {
+        InputKind::Symlink
+    } else {
+        InputKind::Other
+    }
+}
+
+pub(crate) fn split_record(record: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let tab = record
+        .iter()
+        .position(|b| *b == b'\t')
+        .ok_or(Error::InvalidRoot)?;
+    Ok((&record[..tab], &record[tab + 1..]))
+}
+
+fn capture_entry(root: &Path, path: &Path) -> Result<Entry<File>, Error> {
+    inspect(root, path).map_err(|error| match error {
+        Error::OutsideWorkspace | Error::Unavailable => refused(path, InputKind::Other),
+        other => other,
+    })
+}
+
 // Copy independent files concurrently, then hash the actual copies in Git path order.
 // Workers never expose their files to a job, and the caller compares this capture
 // with a separate fingerprint before accepting it.
@@ -405,11 +463,9 @@ fn capture_parallel(
     destination: &Path,
     base: Option<CommitId>,
     files: BTreeSet<(Vec<u8>, PathBuf)>,
+    mut special: SpecialInputs,
 ) -> Result<Capture, Error> {
-    let files: Vec<_> = files
-        .into_iter()
-        .filter(|(_, path)| !excluded_input(settings, path) && !crate::build_copies::generated(path))
-        .collect();
+    let files: Vec<_> = files.into_iter().collect();
     let chunk_size = files.len().div_ceil(8).max(1);
     let copied = std::thread::scope(|scope| -> Result<Vec<_>, Error> {
         let workers: Vec<_> = files
@@ -419,8 +475,12 @@ fn capture_parallel(
                     chunk
                         .iter()
                         .map(|(_, path)| {
-                            let Some(mut source) = open_regular(root, path)? else {
-                                return Ok(None);
+                            let mut source = match capture_entry(root, path)? {
+                                Entry::File(file) => file,
+                                Entry::Missing => return Ok(Entry::Missing),
+                                Entry::Other => return Ok(Entry::Other),
+                                Entry::Link(link) => return Ok(Entry::Link(link)),
+                                Entry::BehindLink(path) => return Ok(Entry::BehindLink(path)),
                             };
                             let metadata = source.metadata()?;
                             let mode = file_mode(&metadata);
@@ -431,7 +491,7 @@ fn capture_parallel(
                             if count != stamp.len || FileStamp::of(source.metadata()?) != stamp {
                                 return Err(Error::StaleVersion);
                             }
-                            Ok(Some((stamp, mode)))
+                            Ok(Entry::File((stamp, mode)))
                         })
                         .collect::<Result<Vec<_>, Error>>()
                 })
@@ -446,7 +506,7 @@ fn capture_parallel(
     let mut digest = Sha256::new();
     let mut stamps = Vec::new();
     for ((name, path), copied) in files.into_iter().zip(copied) {
-        let Some((stamp, mode)) = copied else {
+        let Some((stamp, mode)) = special.take(&path, copied) else {
             continue;
         };
         digest.update((name.len() as u64).to_le_bytes());
@@ -466,6 +526,7 @@ fn capture_parallel(
         return Err(Error::StaleVersion);
     }
     Ok(Capture {
+        excluded_inputs: special.finish(settings, Some(destination), &mut digest)?,
         fingerprint: Fingerprint {
             base,
             digest: digest.finalize().into(),
@@ -475,7 +536,7 @@ fn capture_parallel(
 }
 
 // Increment when a change to the exclusion rules needs to be checked against older pins.
-pub(crate) const INPUT_POLICY: u32 = 1;
+pub(crate) const INPUT_POLICY: u32 = 2;
 
 pub(crate) fn excluded_input(settings: &RunSettings, path: &Path) -> bool {
     settings
@@ -542,76 +603,20 @@ fn add_paths(files: &mut BTreeSet<(Vec<u8>, PathBuf)>, bytes: &[u8]) -> Result<(
     {
         let path = git_path(name.to_vec())?;
         if !relative(&path) {
-            return Err(Error::OutsideWorkspace);
+            return Err(refused(&path, InputKind::Other));
         }
         files.insert((name.to_vec(), path));
     }
     Ok(())
 }
 
-#[cfg(unix)]
+// Artifact, document and log reads must still reject every non-regular entry.
 pub(crate) fn open_regular(root: &Path, path: &Path) -> Result<Option<File>, Error> {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
-
-    let mut directory = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(root)?;
-    let mut parts = path.components().peekable();
-    while let Some(std::path::Component::Normal(name)) = parts.next() {
-        let name = CString::new(name.as_bytes()).map_err(|_| Error::OutsideWorkspace)?;
-        let last = parts.peek().is_none();
-        let flags =
-            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
-        let flags = if last {
-            flags
-        } else {
-            flags | libc::O_DIRECTORY
-        };
-        // Open each component relative to an already opened directory. A concurrent
-        // rename cannot turn it into a symlink traversal.
-        let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ENOENT) => Ok(None),
-                Some(libc::ELOOP | libc::ENOTDIR) => Err(Error::OutsideWorkspace),
-                _ => Err(error.into()),
-            };
-        }
-        let opened = unsafe { File::from_raw_fd(fd) };
-        if last {
-            if !opened.metadata()?.is_file() {
-                return Err(Error::OutsideWorkspace);
-            }
-            return Ok(Some(opened));
-        }
-        directory = opened;
+    match inspect(root, path)? {
+        Entry::File(file) => Ok(Some(file)),
+        Entry::Missing => Ok(None),
+        Entry::Link(_) | Entry::BehindLink(_) | Entry::Other => Err(Error::OutsideWorkspace),
     }
-    Err(Error::OutsideWorkspace)
-}
-
-#[cfg(windows)]
-pub(crate) fn open_regular(root: &Path, path: &Path) -> Result<Option<File>, Error> {
-    let mut current = root.to_owned();
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        current.push(part);
-        let metadata = match fs::symlink_metadata(&current) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        if parts.peek().is_none() && metadata.is_file() {
-            return Ok(Some(File::open(&current)?));
-        }
-        if !metadata.is_dir() || parts.peek().is_none() {
-            return Err(Error::OutsideWorkspace);
-        }
-    }
-    Err(Error::OutsideWorkspace)
 }
 
 fn file_mode(metadata: &Metadata) -> u32 {

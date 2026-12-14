@@ -35,7 +35,7 @@ async fn reply(stream: &mut UnixStream, response: Response) -> Result<()> {
 fn version() -> Version {
     Version {
         id: SnapshotId("snapshot".into()), ws: WorkspaceId("workspace".into()),
-        source: Source::Registered, base_commit: None, expires_at: Time(u64::MAX),
+        source: Source::Registered, base_commit: None, excluded_inputs: Vec::new(), expires_at: Time(u64::MAX),
     }
 }
 
@@ -166,6 +166,7 @@ async fn connection(mut stream: UnixStream, root: PathBuf, fake: Arc<Fake>) -> R
             AgentCall::Result { .. } => Response::AgentResult(AgentResult {
                 job: JobResult {
                     job: JobId("agent-fixture".into()),
+                    excluded_inputs: Vec::new(),
                     end: if fake.cancelled.load(Ordering::Acquire) && !fake.complete_on_cancel.load(Ordering::Acquire) { JobEnd::Cancelled } else { JobEnd::Exit(0) },
                     output: SavedOutput::None, artifacts: Vec::new(), changed: None, execution: None,
                     expires_at: Time(u64::MAX),

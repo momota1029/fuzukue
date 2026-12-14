@@ -237,12 +237,40 @@ pub enum Source {
     JobOutput(JobId),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputKind {
+    Symlink,
+    Gitlink,
+    Other,
+}
+
+impl std::fmt::Display for InputKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Symlink => "symlink",
+            Self::Gitlink => "gitlink",
+            Self::Other => "other",
+        })
+    }
+}
+
+/// A special entry omitted from the worker copy. Paths are workspace-relative.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ExcludedInput {
+    #[serde(with = "crate::paths::readable")]
+    pub path: PathBuf,
+    pub kind: InputKind,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Version {
     pub id: SnapshotId,
     pub ws: WorkspaceId,
     pub source: Source,
     pub base_commit: Option<CommitId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_inputs: Vec<ExcludedInput>,
     pub expires_at: Time,
 }
 
@@ -307,6 +335,8 @@ pub struct GitResult {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
     pub job: JobId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_inputs: Vec<ExcludedInput>,
     pub end: JobEnd,
     pub output: SavedOutput,
     pub artifacts: Vec<ArtifactRef>,
@@ -487,6 +517,8 @@ pub enum Error {
     ResultExpired,
     #[error("path escapes the workspace or cannot be staged safely")]
     OutsideWorkspace,
+    #[error("cannot stage workspace input {path:?} ({kind}) safely")]
+    InputRefused { path: String, kind: InputKind },
     #[error("input version expired")]
     VersionExpired,
     #[error("invalid page position")]
