@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use filer_core::{sort_entries, Column, ColumnPrefs, EntryKind, SortState};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
-    is_environment_path, DocumentLocator, DocumentRoot, MAX_DOCUMENT_BYTES, MAX_FILE_BYTES,
+    is_environment_path, DocumentLocator, DocumentRoot, MAX_DOCUMENT_VIEW_BYTES, MAX_FILE_BYTES,
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
@@ -473,7 +473,7 @@ impl PreviewFile {
         };
         let limit = match file.media() {
             Media::Pdf => return Preview::Unsupported,
-            Media::Text => MAX_DOCUMENT_BYTES as u64,
+            Media::Text => MAX_DOCUMENT_VIEW_BYTES as u64,
             Media::Image(_) => MAX_FILE_BYTES,
         };
         match file.read(address, locale, renderer).await {

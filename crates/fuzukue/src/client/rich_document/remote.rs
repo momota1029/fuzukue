@@ -5,7 +5,7 @@ use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
     DocumentEditContext, DocumentRange, DocumentSnapshot, DocumentWriteOutcome,
 };
-use gpui_kit::{img, ObjectFit, RenderImage, Task};
+use gpui_kit::{component::input::{Editor, EditorState}, img, ObjectFit, RenderImage, Task};
 
 use super::*;
 use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media};
@@ -19,6 +19,7 @@ pub(super) struct Remote {
     save_task: Option<Task<()>>,
     read_notice: Option<String>,
     save_notice: Option<SaveNotice>,
+    view_text: Option<Entity<EditorState>>,
     latest: Option<DocumentSnapshot>,
     pdf: Option<Entity<gpui_pdf::PdfView>>,
     image: Option<Arc<RenderImage>>,
@@ -92,6 +93,7 @@ impl Viewer {
             save_task: None,
             read_notice: None,
             save_notice: None,
+            view_text: None,
             latest: None,
             pdf: None,
             image: None,
@@ -139,7 +141,7 @@ impl Viewer {
     }
 
     pub(crate) fn supports_document_command(&self) -> bool {
-        self.remote.as_ref().is_some_and(|remote| matches!(remote.file.media(), Media::Text))
+        self.remote.as_ref().is_some_and(|remote| remote.view_text.is_none() && matches!(remote.file.media(), Media::Text))
     }
 
     pub(crate) fn command_context(&self, cx: &App) -> Option<DocumentEditContext> {
@@ -245,7 +247,16 @@ impl Viewer {
                 let fragment = remote.fragment.take_if(|fragment| {
                     fuzukue_view::parse_file_ref(&format!("{path}#{fragment}")).1.is_none()
                 });
-                self.replace_source(snapshot.text, window, cx);
+                // Keep long sources out of the rich parser, editable TeX inputs and drafts.
+                if snapshot.text.len() > fuzukue_server_protocol::MAX_DOCUMENT_BYTES {
+                    remote.view_text = Some(cx.new(|cx| {
+                        EditorState::new(window, cx).soft_wrap(true).default_value(snapshot.text)
+                    }));
+                    self.replace_source(String::new(), window, cx);
+                } else {
+                    remote.view_text = None;
+                    self.replace_source(snapshot.text, window, cx);
+                }
                 if self.document.reader().is_some() {
                     if let Some(fragment) = fragment.filter(|fragment| !fragment.is_empty()) {
                         self.jump(&fragment, None, window, cx);
@@ -372,6 +383,10 @@ impl Viewer {
         }
     }
 
+    pub(super) fn viewing_long_text(&self) -> bool {
+        self.remote.as_ref().is_some_and(|remote| remote.view_text.is_some())
+    }
+
     pub(super) fn remote_body(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
         let remote = self.remote.as_ref()?;
         if let Some(pdf) = &remote.pdf {
@@ -400,6 +415,13 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        if let Some(input) = &remote.view_text {
+            return Some(div().id("document-view-text").size_full().p_4()
+                .child(crate::fonts::editing(cx).styled(Editor::new(input)
+                    .readonly(true).bordered(false).h(gpui_kit::relative(1.))
+                    .aria_label(remote.locale.text("fuzukue-client-document-source"))))
+                .into_any_element());
+        }
         if self.read_only && (remote.fragment.is_some() || self.is_source_format()) {
             let text = remote.fragment.as_ref().map_or_else(
                 || self.document.source.clone(),
@@ -427,7 +449,8 @@ impl Viewer {
     pub(super) fn remote_notices(&self) -> [Option<&str>; 3] {
         self.remote.as_ref().map_or([None; 3], |remote| {
             [
-                remote.read_notice.as_deref(),
+                remote.read_notice.as_deref().or_else(|| remote.view_text.as_ref()
+                    .map(|_| remote.locale.text("fuzukue-client-document-view-only"))),
                 remote
                     .save_notice
                     .as_ref()
@@ -457,7 +480,7 @@ impl Viewer {
     }
 
     pub(super) fn save_manuscript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving() || self.rename_pending || self.tex_composing(cx) {
+        if self.viewing_long_text() || self.saving() || self.rename_pending || self.tex_composing(cx) {
             return;
         }
         let Some(remote) = &mut self.remote else { return };
@@ -555,7 +578,7 @@ impl Viewer {
         let Some(expected_revision) = remote.revision.clone() else {
             return;
         };
-        if remote.save_task.is_some() {
+        if remote.view_text.is_some() || remote.save_task.is_some() {
             return;
         }
         if self.rename_pending {
@@ -641,6 +664,12 @@ impl Viewer {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn remote_pdf(&self) -> Option<&Entity<gpui_pdf::PdfView>> {
         self.remote.as_ref()?.pdf.as_ref()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_view_text_matches(&self, text: &str, cx: &App) -> bool {
+        self.remote.as_ref().and_then(|r| r.view_text.as_ref())
+            .is_some_and(|input| input.read(cx).text() == text)
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]

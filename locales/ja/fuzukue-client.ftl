@@ -100,6 +100,7 @@ fuzukue-client-document-saved = 文書を保存しました。
 fuzukue-client-document-position-saved = 位置を保存しました。
 fuzukue-client-document-save-block = ブロックを保存
 fuzukue-client-document-tex-unmapped = 1 つのファイル内の連続した範囲を編集してください。自動生成された部分や複数回読み込まれた箇所はここでは編集できません。
+fuzukue-client-document-view-only = 64 KiB を超えるため、ソースを読み取り専用で表示しています。
 fuzukue-client-document-invalid-text = 文書は NUL 文字を含まない 64 KiB 以下の UTF-8 テキストにしてください。
 fuzukue-client-document-save-conflict = 保存前に Toryo 上のファイルが変更されました。下書きは開いたままです。再度保存する前に現在のファイルと比較してください。
 fuzukue-client-document-save-unconfirmed = Toryo で保存結果を確認できませんでした。下書きは開いたままです。再試行する前に、現在のファイルと同じフォルダーにある .fuzukue-recovery- で始まるフォルダーを確認してください。

@@ -119,7 +119,7 @@ fn outline_sections<'a>(
 
 impl Viewer {
     pub(super) fn reading_only(&self) -> bool {
-        self.read_only || self.document.reader().is_some()
+        self.read_only || self.viewing_long_text() || self.document.reader().is_some()
     }
 
     pub(super) fn reader_wide(&self, window: &Window) -> bool {
