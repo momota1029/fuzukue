@@ -17,7 +17,7 @@ impl Workbench {
                 .disabled(workspace.is_some() && self.protocol < fuzukue_proto::STOP_THREAD_PROTOCOL)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.toggle_file_flyout(workspace.clone(), Some(session.clone()), bounds.get(), window, cx);
+                    this.toggle_file_flyout(workspace.clone(), crate::file_browser::FileOperation::Materials(session.clone()), bounds.get(), window, cx);
                 })))
     }
 }

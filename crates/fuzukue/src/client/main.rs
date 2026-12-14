@@ -42,6 +42,8 @@ mod preferences;
 mod replay;
 mod rich_document;
 mod sidebar;
+#[path = "../sidebar_flyout.rs"]
+mod sidebar_flyout;
 mod sizes;
 mod tabs;
 mod tab_inactivity;
@@ -149,6 +151,7 @@ struct Client {
     tab_focus: FocusHandle,
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
+    creation_notice: Option<String>,
     document_commands: HashMap<String, document_commands::DocumentCommand>,
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
@@ -165,6 +168,7 @@ struct Client {
     rate_limit_reset: Option<Task<()>>,
     rate_limits: Vec<fuzukue_server_protocol::rate_limits::RateLimits>,
     github: github::GitHubUi,
+    folder_picker: Option<Entity<document_browser::FolderPicker>>,
     main_menu_open: bool,
     main_menu_group: Option<title_bar::MenuGroup>,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
@@ -235,6 +239,7 @@ impl Client {
             rate_limit_reset: None,
             rate_limits: Vec::new(),
             github: Default::default(),
+            folder_picker: None,
             main_menu_open: false,
             main_menu_group: None,
             reference_folders: Vec::new(),
@@ -256,6 +261,7 @@ impl Client {
             tab_focus: cx.focus_handle(),
             close_request: None,
             document_error: None,
+            creation_notice: None,
             document_commands: HashMap::new(),
             edit_reviews: HashMap::new(),
             transcript: None,
@@ -1618,6 +1624,7 @@ impl Render for Client {
             .children(self.tab_notice(cx))
             .children(minor_notice)
             .children(self.client_update_popup(cx))
+            .children(self.folder_picker.clone())
     }
 }
 

@@ -107,6 +107,11 @@ def run(target, run_dir):
         os.environ[name] = str(run_dir / child)
     root = run_dir / "document"
     root.mkdir()
+    folder_actions = os.environ.get("FUZUKUE_SHOT_FOLDER_ACTIONS") == "1"
+    if folder_actions:
+        (root / "Notes" / "Archive" / "Drafts").mkdir(parents=True)
+        (root / "Notes" / "Archive" / "existing.md").write_text("untouched")
+        (root / "Notes" / "existing.md").write_text("untouched")
     (root / "source.md").write_text("# Rename fixture\n\nThis text stays intact.\n")
     (root / "reference-owner.md").write_text("# Reference owner\n\nKeep the reference open.\n")
     (root / "occupied.md").write_text("# Existing file\n")
@@ -134,11 +139,14 @@ def run(target, run_dir):
         if registered["type"] != "workspace":
             raise RuntimeError(f"Could not register the fixture workspace: {registered}")
         workspace = registered["value"]["accepted"]["id"]
-        bridge_path = endpoint / "bridge"
-        bridge = stack.enter_context(socketserver.ThreadingUnixStreamServer(str(bridge_path), Bridge))
-        bridge.upstream = toryo_socket
-        bridge.rename = None
-        Thread(target=bridge.serve_forever, daemon=True).start()
+        # Folder creation uses the real transports without the rename faults.
+        bridge_path = toryo_socket
+        if not folder_actions:
+            bridge_path = endpoint / "bridge"
+            bridge = stack.enter_context(socketserver.ThreadingUnixStreamServer(str(bridge_path), Bridge))
+            bridge.upstream = toryo_socket
+            bridge.rename = None
+            Thread(target=bridge.serve_forever, daemon=True).start()
 
         home = run_dir / "state" / "rename-server"
         home.mkdir()
@@ -154,6 +162,7 @@ bridge = {json.dumps(str(target / "toryo-server"))}
 socket = {json.dumps(str(bridge_path))}
 owner_key_file = {json.dumps(str(key))}
 project_workspace = {json.dumps(workspace)}
+writable = {json.dumps(folder_actions)}
 project_model = 'fixture'
 ''')
         server = subprocess.Popen([target / "fuzukue-server", "serve", "--home", home], stderr=subprocess.PIPE)
@@ -168,6 +177,10 @@ project_model = 'fixture'
         (config / "document-roots.json").write_bytes(frame([
             {"toryo_id": "fixture-toryo", "root_id": workspace, "path": str(root)},
         ]))
+        if folder_actions:
+            print(f"fixture listening on 127.0.0.1:{address[1]}", flush=True)
+            server.wait()
+            return
         socketserver.ThreadingTCPServer.daemon_threads = True
         client = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), ClientConnection))
         client.upstream = ("127.0.0.1", int(address[1]))

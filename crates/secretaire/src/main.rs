@@ -2896,6 +2896,12 @@ async fn serve_workspace(
                         let _ = reply.send(event);
                     }
                 }
+                Ok(ClientMsg::CreateFile { request, dir, name }) if fuzukue_proto::supports_create_file(protocol) => {
+                    let project = app.front.default_folder().root.clone();
+                    let result = tokio::task::spawn_blocking(move || file_browser::create_file(&project, &dir, &name))
+                        .await.unwrap_or_else(|error| Err(fuzukue_proto::CreateFileError::Other(error.to_string())));
+                    let _ = reply.send(ServerEvent::FileCreated { request, result });
+                }
                 Ok(ClientMsg::NewDocument { request, name }) if protocol >= fuzukue_proto::NEW_DOCUMENT_PROTOCOL => {
                     let project = app.front.default_folder().root.clone();
                     let result = tokio::task::spawn_blocking(move || file_browser::new_document(&project, name))
@@ -4735,7 +4741,7 @@ async fn handle_prompt_admitted(
         | ClientMsg::ListExtensions | ClientMsg::GrantExtension { .. } | ClientMsg::SetExtensionEnabled { .. }
         | ClientMsg::UpdateExtension { .. } | ClientMsg::RenderExtension { .. } | ClientMsg::ExtensionUiEvent { .. }
         | ClientMsg::EditThread { .. } | ClientMsg::SetSidebarRows { .. } | ClientMsg::ReopenSidebarMemos { .. } | ClientMsg::ImportSidebarRows { .. }
-        | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
+        | ClientMsg::SetDiaryPrivate { .. } | ClientMsg::Hello { .. } | ClientMsg::SetLocale { .. } | ClientMsg::ListWorkspaces | ClientMsg::OpenWorkspace { .. } | ClientMsg::SwitchWorkspace { .. } | ClientMsg::WatchWorkspaceSidebars { .. } | ClientMsg::CompleteWorkspacePath { .. } | ClientMsg::BrowseWorkspace { .. } | ClientMsg::ListFiles { .. } | ClientMsg::ListWorkspaceFiles { .. } | ClientMsg::FindFiles { .. } | ClientMsg::ResolveFile { .. } | ClientMsg::CreateFile { .. } | ClientMsg::NewDocument { .. } | ClientMsg::CreateWorkspace { .. } | ClientMsg::InWorkspace { .. } | ClientMsg::NewThread | ClientMsg::NewAttachedThread { .. } | ClientMsg::UploadAttachment { .. } | ClientMsg::FolderAttachment { .. } | ClientMsg::CancelAttachment { .. } => {}
         ClientMsg::RenameThread { id, title } => app.hub.edit_threads(|store| store.rename(&id, &title))?,
         ClientMsg::AttachThread { id, decks } => { app.hub.edit_threads(|store| store.attach(&id, &decks))?; }
         ClientMsg::DetachThread { id, deck } => { app.hub.edit_threads(|store| store.detach(&id, &deck))?; }

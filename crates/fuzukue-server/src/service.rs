@@ -626,6 +626,7 @@ impl Server {
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
         let mut file_stream = false;
+        let mut create_file = false;
         let mut tab_work_events = false;
         let mut role_model_stream = false;
         let mut chat_title_updates = false;
@@ -705,6 +706,7 @@ impl Server {
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
                         negotiation::FILE_STREAM,
+                        negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
                     ];
@@ -724,6 +726,7 @@ impl Server {
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
+                    create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
@@ -958,6 +961,12 @@ impl Server {
                         error("github_error", "The GitHub operation failed")
                     });
                     send(&mut output, response).await?;
+                }
+                Ok(request @ Request::CreateFile { .. }) => {
+                    if !create_file {
+                        return send(&mut output, error("unsupported_capability", "Negotiate file creation first")).await;
+                    }
+                    send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
@@ -1405,7 +1414,7 @@ impl Server {
             }
             Request::AddDevelopmentEnvironment { .. } | Request::AddReferenceFolder { .. }
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
-            | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
+            | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::RenameDocument { .. }

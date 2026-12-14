@@ -1905,6 +1905,7 @@ impl Workbench {
                         ServerEvent::FileResolved { request, ref result }
                             if self.workspace_link_resolved(request, result, window, cx) => {}
                         ServerEvent::FileResolved { request, result } => self.on_file_resolved(request, result, window, cx),
+                        ServerEvent::FileCreated { request, result } => self.on_file_created(request, result, window, cx),
                         ServerEvent::DocumentCreated { request, result } => self.on_document_created(request, result, window, cx),
                         ServerEvent::WorkspaceCreated { request, result } => self.workspace_created(request, result, window, cx),
                         ServerEvent::WorkspaceError { message } => {

@@ -19,7 +19,10 @@ use gpui_kit::{
 
 use super::{document_content::DocumentFile, unexpected, wire, Client};
 
+mod creation;
+mod picker;
 mod tree;
+pub(super) use picker::{FolderAction, FolderPicker};
 use tree::EnvironmentTree;
 
 type Selection = Box<dyn FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App)>;
@@ -251,7 +254,8 @@ impl DocumentBrowser {
                     list_folder(address, &root.toryo_id, &folder).await
                 }
             } else {
-                document_roots(address).await.map(|loaded| {
+                document_roots(address).await.map(|mut loaded| {
+                    loaded.retain(|root| !root.root_id.is_empty());
                     roots = Some(loaded);
                     Vec::new()
                 })

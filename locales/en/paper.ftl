@@ -98,7 +98,6 @@ paper-tex-open-log = Open build log
 material-card-view = Card view
 material-tex = TeX
 material-pdf = PDF
-material-browse = Browse files…
 material-open-tex = Open a TeX file from Materials or search.
 material-draft = Draft about this passage
 material-pdf-location = { $name }, page { $page }

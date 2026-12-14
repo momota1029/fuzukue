@@ -50,6 +50,17 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。同じ条件で `--fuzukue-client` のフィクスチャは `/build/target/client-shots.XXXXXXXX/` に保存します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
+「フォルダーを開く…」と「新しいファイル…」は次のコマンドで確認できます。Workbench ではコピーしたプロジェクトと secretaire、Dev クライアントでは使い捨ての Toryo と fuzukue-server を使います。
+
+```sh
+bash scripts/shot.sh examples/lab tests/shots/folder-actions.json <Workbench出力先>
+FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-folder-actions <Dev出力先>
+```
+
+Workbench の画像名は `folder-actions-*.png`、Dev の画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「このフォルダーを開く」を選び（`open`）、サイドバーのメニュー（`sidebar`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。
+
+Dev では列の位置、既存ファイルの内容、ソースの編集と保存、タップと Esc、矢印キーと Enter でのワークスペース直下への作成も検査します。画像の編集不可の案内は `dev-folder-uneditable.png` に保存します。英語では `FUZUKUE_HARNESS_LANG=en` と別の出力先を指定します。Windows 実機では IME の変換確定、タッチでの階層移動、認証済みの別端末から作成したファイルの保存と再読み込みを確認してください。
+
 ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
 
 サーバー再起動をまたぐタブの動作は `bash scripts/shot.sh --fuzukue-client-restart <出力先>` で確認できます。ハーネスがフィクスチャサーバーと実サーバー（Toryo フィクスチャ付き）を起動・停止し、再起動後の会話の履歴と結果、メモ、文書の検索、Ctrl+Shift+T での復元、未保存時の確認を検証します。続いてウィンドウごとに接続を切り、下書きや保存中のタブが保護されること、最終利用を 8 日前にしたほかのタブが切断中の再起動で閉じること、切断中に初めて入力した下書きが元の ID で復旧すること、明示して閉じたタブが閉じたままになること、保存後に新しいクライアントプロセスで復元できることを確かめます。隔離した実サーバーのデータベースは `python3` で読み書きし、Toryo の Unix ソケットは `/tmp` に置きます。
@@ -78,6 +89,7 @@ scripts/shot.sh examples/lab tests/shots/rewrite.json
 scripts/shot.sh examples/lab tests/shots/composer.json
 scripts/shot.sh examples/lab tests/shots/sidebar.json
 scripts/shot.sh examples/lab tests/shots/file-browser-tree.json
+scripts/shot.sh examples/lab tests/shots/folder-actions.json
 scripts/shot.sh examples/lab tests/shots/distribution.json
 scripts/shot.sh examples/lab tests/shots/self-update.json
 scripts/shot.sh examples/lab tests/shots/library.json

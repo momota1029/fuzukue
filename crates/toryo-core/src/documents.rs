@@ -112,6 +112,29 @@ impl ToryoCore {
         read_snapshot_with_limit(&self.resolve_document_path(actor, workspace, relative_path)?)
     }
 
+    /// Only the owner command can supply an environment root. The server
+    /// resolves it from the user's saved folders, never from the requested path.
+    pub(crate) fn create_file(
+        &self, actor: &ActorId, workspace: &WorkspaceId, reference: Option<&str>, dir: &str, name: &str,
+    ) -> Result<String, Error> {
+        if !fuzukue_server_protocol::valid_creation_path(dir, name) {
+            return Err(Error::InvalidInput);
+        }
+        let _lock = self.inner.document_write_lock.lock().map_err(|_| Error::Unavailable)?;
+        let (root, prefix) = if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            let path = reference.ok_or(Error::OutsideWorkspace)?;
+            (native_path(path)?, path)
+        } else {
+            let root = self.document_root(actor, workspace)?;
+            let prefix = reference.unwrap_or_default();
+            let root = if prefix.is_empty() { root } else { document_path(&root, prefix)? };
+            (root, prefix)
+        };
+        let relative = if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") };
+        create_empty_file(&root, &relative)?;
+        Ok(if prefix.is_empty() { relative } else { format!("{}/{relative}", prefix.trim_end_matches(['/', '\\'])) })
+    }
+
     /// List immediate entries of a directory in the actor's registered workspace.
     pub fn list_files(&self, actor: &ActorId, workspace: &WorkspaceId, relative_path: &str) -> Result<Vec<FileEntry>, Error> {
         if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
@@ -192,6 +215,33 @@ impl ToryoCore {
         git::verify(&root, &identity)?;
         Ok(root)
     }
+}
+
+fn create_empty_file(root: &Path, relative: &str) -> Result<(), Error> {
+    let path = relative_document_path(relative)?;
+    let name = path.file_name().ok_or(Error::InvalidInput)?;
+    let parent = match relative.rsplit_once('/') {
+        Some((dir, _)) => document_path(root, dir)?,
+        None => root.to_owned(),
+    };
+    #[cfg(unix)]
+    let created = {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+        let mut fd = open(root, flags, Mode::empty()).map_err(|_| Error::OutsideWorkspace)?;
+        for part in parent.strip_prefix(root).map_err(|_| Error::OutsideWorkspace)? {
+            fd = openat(&fd, part, flags, Mode::empty()).map_err(|_| Error::OutsideWorkspace)?;
+        }
+        openat(&fd, name, OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o666)).map_err(io::Error::from)
+    };
+    #[cfg(not(unix))]
+    let created = File::create_new(parent.join(name));
+    created.map(|_| ()).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => Error::DocumentDestinationExists,
+        io::ErrorKind::PermissionDenied => Error::Forbidden,
+        _ => read_error(e),
+    })
 }
 
 fn native_path(path: &str) -> Result<PathBuf, Error> {

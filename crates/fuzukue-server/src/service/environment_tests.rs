@@ -171,6 +171,32 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         else { anyhow::bail!("Could not open the unregistered folder"); };
     let id = entries.iter().find(|entry| entry.name == "source.txt")
         .and_then(|entry| entry.document_id.clone()).context("Missing source document")?;
+    let folder = fuzukue_server_protocol::ReferenceFolder { toryo_id: "fixture-os".into(), path: absolute(&project) };
+    let create = |dir: &str, name: &str| Request::CreateFile {
+        toryo_id: folder.toryo_id.clone(), reference: Some(folder.id()), dir: dir.into(), name: name.into(),
+    };
+    assert!(matches!(server.document_request(create("", "unregistered")).await,
+        Response::Error { code, .. } if code == "forbidden"));
+    server.store.add_reference_folder(&folder)?;
+    fs::create_dir(project.join("notes"))?;
+    for (dir, name) in [("..", "file"), ("/tmp", "file"), ("", "../file"), ("", r"a\b"), ("", "C:x")] {
+        assert!(matches!(server.document_request(create(dir, name)).await, Response::Error { code, .. } if code == "invalid_name"));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root, project.join("external"))?;
+        assert!(matches!(server.document_request(create("external", "escaped")).await, Response::Error { .. }));
+        assert!(!root.join("escaped").exists());
+    }
+    let created = server.document_request(create("notes", "日本語.rs")).await;
+    let Response::FileCreated { document: Some(created) } = created else {
+        anyhow::bail!("Could not create a file through Toryo: {created:?}");
+    };
+    assert!(matches!(server.document_request(Request::ReadDocument { document_id: created.id }).await,
+        Response::DocumentRead { snapshot, .. } if snapshot.text.is_empty()));
+    assert!(matches!(server.document_request(create("", "source.txt")).await,
+        Response::Error { code, .. } if code == "already_exists"));
+    assert_eq!(fs::read_to_string(project.join("source.txt"))?, "original");
     let original = DocumentSnapshot::new("original".into());
     assert!(matches!(server.document_request(Request::ReadDocument { document_id: id.clone() }).await,
         Response::DocumentRead { snapshot, .. } if snapshot == original));

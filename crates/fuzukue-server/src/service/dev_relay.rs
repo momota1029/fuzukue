@@ -213,6 +213,7 @@ mod tests {
             let mut io = BufReader::new(tls::authenticate(zno, &device.settings, &seed).await?);
             let offer = Hello::local(&[
                 negotiation::DURABLE_REPLAY,
+                negotiation::CREATE_FILE_PROTOCOL,
                 negotiation::CLIENT_PUSH_UPDATE,
                 negotiation::UPDATE_STATUS,
                 negotiation::MANAGED_UPDATE,
@@ -221,6 +222,7 @@ mod tests {
             for request in [
                 serde_json::to_value(Request::Hello { offer })?,
                 json!({"op":"list_threads"}),
+                json!({"op":"create_file", "toryo_id":"fixture", "dir":"..", "name":"outside.txt"}),
                 json!({"op":"create_thread","title":"From remote"}),
                 json!({"op":"update_status"}),
                 json!({"op":"managed_update_status"}),
@@ -237,8 +239,9 @@ mod tests {
                 let result: Value = serde_json::from_str(&reply)?;
                 match request["op"].as_str().unwrap() {
                     "hello" => {
-                        assert_eq!(result["enabled_capabilities"], json!(["durable_replay"]))
+                        assert_eq!(result["enabled_capabilities"], json!(["durable_replay", negotiation::CREATE_FILE_PROTOCOL]))
                     }
+                    "create_file" => assert_eq!(result["code"], "invalid_name"),
                     "list_threads" => assert_eq!(result["threads"][0]["id"], original),
                     "create_thread" => assert!(server
                         .store

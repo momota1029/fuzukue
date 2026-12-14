@@ -120,6 +120,19 @@ impl Client {
         }
     }
 
+    pub(super) fn open_folder_overview(&mut self, root: DocumentRoot, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_files(Pane::Main, window, cx);
+        if let Some(tab) = self.files_panes.main() {
+            tab.update(cx, |tab, cx| tab.navigate(Some(Folder { root, path }), window, cx));
+        }
+    }
+
+    pub(super) fn refresh_file_listings(&self, cx: &mut Context<Self>) {
+        for tab in [self.files_panes.main(), self.files_panes.right()].into_iter().flatten() {
+            tab.update(cx, |tab, cx| tab.load_listing(cx));
+        }
+    }
+
     pub(super) fn open_files(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_request.is_some() {
             return;

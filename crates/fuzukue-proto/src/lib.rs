@@ -100,7 +100,20 @@ pub const DURABLE_PROMPT_TEXT_LIMIT: usize = 256 * 1024;
 pub const THREAD_EDIT_PROTOCOL: u32 = 94;
 pub const USAGE_STATUS_PROTOCOL: u32 = 95;
 pub const WORKSPACE_FILE_REFERENCE_PROTOCOL: u32 = 96;
-pub const PROTOCOL_VERSION: u32 = WORKSPACE_FILE_REFERENCE_PROTOCOL;
+pub const CREATE_FILE_PROTOCOL: u32 = 97;
+pub const PROTOCOL_VERSION: u32 = CREATE_FILE_PROTOCOL;
+
+pub fn supports_create_file(protocol: u32) -> bool {
+    protocol >= CREATE_FILE_PROTOCOL
+}
+
+#[cfg(test)]
+#[test]
+fn create_file_requires_protocol_97() {
+    assert!(!supports_create_file(WORKSPACE_FILE_REFERENCE_PROTOCOL));
+    assert!(supports_create_file(CREATE_FILE_PROTOCOL));
+    assert!(supports_create_file(PROTOCOL_VERSION));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1356,6 +1369,7 @@ pub enum ClientMsg {
     FindFiles { request: u64, query: String, hidden: bool, recent: Vec<String> },
     ResolveFile { request: u64, path: String, lookup_deck: bool },
     NewDocument { request: u64, name: String },
+    CreateFile { request: u64, dir: String, name: String },
     CreateWorkspace { request: u64, parent: String, name: String, kind: WorkspaceKind },
     /// 切り替え前にキューへ入った操作が、切り替え先へ届くのを防ぐ。
     InWorkspace { id: String, request: Box<ClientMsg> },
@@ -3107,6 +3121,7 @@ pub enum ServerEvent {
     FileMatches { request: u64, result: Result<FilePage, String> },
     FileResolved { request: u64, result: Result<ResolvedFile, String> },
     DocumentCreated { request: u64, result: Result<String, String> },
+    FileCreated { request: u64, result: Result<String, CreateFileError> },
     WorkspaceCreated { request: u64, result: Result<String, String> },
     Threads {
         threads: Vec<ThreadView>,
