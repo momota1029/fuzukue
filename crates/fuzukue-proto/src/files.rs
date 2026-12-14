@@ -37,3 +37,16 @@ pub struct FileDeck {
     pub path: String,
     pub card: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CreateFileError {
+    AlreadyExists,
+    InvalidName,
+    Other(String),
+}
+
+pub fn valid_file_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', '\0'])
+        && name.as_bytes().get(1) != Some(&b':')
+}

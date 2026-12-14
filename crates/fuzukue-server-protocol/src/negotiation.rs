@@ -28,6 +28,8 @@ pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 /// Snapshots have no event cursor and are never replayed as history.
 pub const TAB_WORK_EVENTS: &str = "tab_work_events";
 pub const FILE_STREAM: &str = "file_stream";
+/// Additive on the Dev relay, independent of the Workbench protocol number.
+pub const CREATE_FILE_PROTOCOL: &str = "create_file_v1";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Hello {
@@ -108,6 +110,15 @@ impl HelloAck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_file_requires_an_explicit_offer_from_both_peers() {
+        let current = Hello::local(&[CREATE_FILE_PROTOCOL]);
+        let previous = Hello::local(&[DOCUMENT_EVENTS]);
+        assert!(!previous.negotiate(&current).unwrap().supports(CREATE_FILE_PROTOCOL));
+        assert!(!current.negotiate(&previous).unwrap().supports(CREATE_FILE_PROTOCOL));
+        assert!(current.negotiate(&current).unwrap().supports(CREATE_FILE_PROTOCOL));
+    }
 
     #[test]
     fn negotiates_highest_common_version_and_capabilities() {

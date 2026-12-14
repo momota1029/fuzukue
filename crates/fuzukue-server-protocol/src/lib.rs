@@ -543,6 +543,8 @@ pub enum Request {
     ListDocumentRoots,
     ListEnvironments,
     ListEnvironmentFiles { toryo_id: String, path: String },
+    /// None selects the configured project. A reference selects a server-stored folder by ID.
+    CreateFile { toryo_id: String, reference: Option<String>, dir: String, name: String },
     ResolveEnvironmentPath { toryo_id: String, path: String },
     ListFiles { toryo_id: String, relative_path: String },
     ListLegacyTabDocuments { toryo_id: String },
@@ -802,6 +804,20 @@ pub struct ReferenceFolder {
     pub path: String,
 }
 
+impl ReferenceFolder {
+    /// Select a registered root without accepting an absolute destination from a client.
+    pub fn id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(self.path.as_bytes()))
+    }
+}
+
+pub fn valid_creation_path(dir: &str, name: &str) -> bool {
+    let component = |part: &str| !matches!(part, "" | "." | "..")
+        && !part.contains(['/', '\\', '\0']) && part.as_bytes().get(1) != Some(&b':');
+    component(name) && (dir.is_empty() || dir.split('/').all(component))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DevelopmentEnvironment {
     pub name: String,
@@ -1035,6 +1051,7 @@ pub enum Response {
         display_name: String,
     },
     DocumentRoots { roots: Vec<DocumentRoot> },
+    FileCreated { document: Option<Document> },
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
     EnvironmentPath { local_path: Option<String> },

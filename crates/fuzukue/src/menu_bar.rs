@@ -504,6 +504,19 @@ impl Workbench {
                 },
             ));
         }
+        let supported = fuzukue_proto::supports_create_file(self.protocol);
+        for (id, label, operation, enabled) in [
+            ("menu-open-folder", tr!("menu-open-folder"), crate::file_browser::FileOperation::OpenFolder, self.file_browser_supported()),
+            ("menu-new-file", tr!("menu-new-file"), crate::file_browser::FileOperation::NewFile, supported),
+        ] {
+            let label = if enabled { label.to_owned() } else { format!("{label}  ({})", tr!("file-create-update")) };
+            items.push(menu_item(id, label, None, move |this, window, cx| {
+                let mut anchor = this.app_menu.button_bounds.get();
+                anchor.origin.y = anchor.bottom().max(TITLE_BAR_HEIGHT);
+                this.change_app_menu(MenuInput::Outside, window, cx);
+                this.toggle_file_flyout(None, operation.clone(), anchor, window, cx);
+            }).disabled(!enabled || self.workspaces.pending));
+        }
         items.extend([
             menu_item(
                 "menu-new-thread",

@@ -182,6 +182,63 @@ fn name_order(a: &str, b: &str) -> Ordering {
         .then_with(|| a.cmp(b))
 }
 
+// Sidebar folders are workspace-relative. Resolve the parent, then walk it
+// from the pinned workspace descriptor, never opening an existing leaf.
+pub(crate) fn create_file(project: &Path, dir: &str, name: &str) -> Result<String, fuzukue_proto::CreateFileError> {
+    use fuzukue_proto::CreateFileError;
+    if !fuzukue_proto::valid_file_name(name) {
+        return Err(CreateFileError::InvalidName);
+    }
+    let path = if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") };
+    let parent = (|| -> Result<File> {
+        let root = Root::new(project)?;
+        let relative = root.resolve(dir, true)?;
+        for target in [Path::new(&path), &relative.join(name)] {
+            ensure!(!crate::inbox::is_workspace_upload_path(target)
+                && !fuzukue_proto::is_thread_save_artifact(target), "private workspace path");
+        }
+        root.open(&relative, DIRECTORY)
+    })().map_err(|e| CreateFileError::Other(format!("{e:#}")))?;
+    openat(&parent, name, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o666)).map_err(|e| match e {
+            rustix::io::Errno::EXIST => CreateFileError::AlreadyExists,
+            _ => CreateFileError::Other(e.to_string()),
+        })?;
+    Ok(path)
+}
+
+#[cfg(test)]
+#[test]
+fn create_file_is_exclusive_and_keeps_the_exact_name() {
+    let project = crate::test_support::TestDir::new();
+    project.write("notes/existing", "untouched");
+    for (dir, name, path) in [("", ".env", ".env"), ("notes", "無題", "notes/無題"),
+        ("notes", "a test.rs", "notes/a test.rs")] {
+        assert_eq!(create_file(project.path(), dir, name).unwrap(), path);
+        assert_eq!(std::fs::read(project.path().join(path)).unwrap(), b"");
+    }
+    assert_eq!(create_file(project.path(), "notes", "existing"), Err(fuzukue_proto::CreateFileError::AlreadyExists));
+    assert_eq!(std::fs::read(project.path().join("notes/existing")).unwrap(), b"untouched");
+}
+
+#[cfg(test)]
+#[test]
+fn create_file_rejects_traversal_and_symlink_escapes() {
+    use std::os::unix::fs::symlink;
+    let project = crate::test_support::TestDir::new();
+    let outside = crate::test_support::TestDir::new();
+    project.write("sub/file", "existing");
+    symlink(outside.path(), project.path().join("escape")).unwrap();
+    symlink(outside.path().join("target"), project.path().join("leaf")).unwrap();
+    for name in ["", ".", "..", "/x", "sub/x", r"sub\x", "C:x", "a\0b", "leaf"] {
+        assert!(create_file(project.path(), "", name).is_err(), "{name:?}");
+    }
+    for dir in ["..", "sub/..", "/tmp", "C:/tmp", r"..\sub", "escape", "sub/file"] {
+        assert!(create_file(project.path(), dir, "target").is_err(), "{dir:?}");
+    }
+    assert!(!outside.path().join("target").exists());
+}
+
 pub(crate) fn new_document(project: &Path, mut name: String) -> Result<String> {
     name = name.trim().to_owned();
     ensure!(!name.is_empty() && valid_path(&name) && !hidden_path(&name)

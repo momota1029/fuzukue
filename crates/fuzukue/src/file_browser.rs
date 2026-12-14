@@ -1,6 +1,7 @@
 //! Folder navigation and file search within the workspace.
 
 mod workspace_tree;
+pub(crate) use workspace_tree::FileOperation;
 
 use std::{collections::{HashMap, VecDeque}, time::Duration};
 
@@ -41,9 +42,14 @@ pub(super) struct Files {
     pub(super) paper_file: Option<(String, String)>,
 }
 
+enum CreationTarget {
+    Material { session: String },
+    Workspace { dir: String },
+}
+
 struct DocumentForm {
     input: Entity<InputState>,
-    session: String,
+    target: CreationTarget,
     request: Option<u64>,
     error: Option<String>,
 }
@@ -606,20 +612,39 @@ impl Workbench {
 
 impl Workbench {
     pub(super) fn start_new_document(&mut self, session: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_creation(CreationTarget::Material { session }, window, cx);
+    }
+
+    fn start_new_file(&mut self, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_creation(CreationTarget::Workspace { dir }, window, cx);
+    }
+
+    fn start_creation(&mut self, target: CreationTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, destination) = match &target {
+            CreationTarget::Material { .. } => (tr!("thread-new-document"), None),
+            CreationTarget::Workspace { dir } => (tr!("menu-new-file"), Some(if dir.is_empty() {
+                self.file_root_name().to_owned()
+            } else {
+                join(self.file_root_name(), dir)
+            })),
+        };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("thread-document-name")));
         cx.subscribe_in(&input, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && !crate::composing(input, window, cx) {
                 this.request_new_document(cx);
             }
         }).detach();
-        self.files.document = Some(DocumentForm { input: input.clone(), session, request: None, error: None });
+        self.files.document = Some(DocumentForm { input: input.clone(), target, request: None, error: None });
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let body = view.update(cx, |this, cx| {
                 let form = this.files.document.as_ref()?;
                 Some(v_flex().gap_3()
-                    .child(Input::new(&input).id("document-name"))
-                    .children(form.error.as_ref().map(|error| div().text_sm().text_color(cx.theme().danger).child(error.clone())))
+                    .children(destination.as_ref().map(|path| h_flex().gap_2().min_w_0()
+                        .child(Symbol::Folder.tinted(cx.theme().muted_foreground).size(px(16.)))
+                        .child(div().min_w_0().text_sm().child(path.clone()))))
+                    .child(Input::new(&input).id("document-name").disabled(form.request.is_some()))
+                    .children(form.error.as_ref().map(|error| div().id("document-create-error").text_sm().text_color(cx.theme().danger).child(error.clone())))
                     .child(h_flex().justify_end().gap_2()
                         .child(Button::new("document-cancel").ghost().label(tr!("threads-cancel"))
                             .disabled(form.request.is_some())
@@ -632,7 +657,7 @@ impl Workbench {
                             .on_click(cx.listener(|this, _, _, cx| this.request_new_document(cx))))))
             }).ok().flatten();
             let view = view.clone();
-            dialog.title(tr!("thread-new-document")).w(px(380.)).overlay_closable(false).close_button(false)
+            dialog.title(title).w(px(380.)).overlay_closable(false).close_button(false)
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| {
                     view.update(cx, |this, _| {
@@ -653,14 +678,20 @@ impl Workbench {
     fn request_new_document(&mut self, cx: &mut Context<Self>) {
         let request = self.files.request();
         let Some(form) = self.files.document.as_mut().filter(|form| form.request.is_none()) else { return };
-        let name = form.input.read(cx).value().trim().to_owned();
-        form.error = if name.is_empty() {
-            Some(tr!("thread-document-name-required").into())
-        } else if self.out.send(ClientMsg::NewDocument { request, name }).is_ok() {
-            form.request = Some(request);
-            None
-        } else {
-            Some(tr!("file-browser-disconnected").into())
+        let value = form.input.read(cx).value().to_string();
+        let message = match &form.target {
+            CreationTarget::Material { .. } if value.trim().is_empty() => Err(tr!("thread-document-name-required")),
+            CreationTarget::Material { .. } => Ok(ClientMsg::NewDocument { request, name: value.trim().to_owned() }),
+            CreationTarget::Workspace { .. } if !fuzukue_proto::supports_create_file(self.protocol) => Err(tr!("file-create-update")),
+            CreationTarget::Workspace { .. } if !fuzukue_proto::valid_file_name(&value) => Err(tr!("file-create-invalid")),
+            CreationTarget::Workspace { dir } => Ok(ClientMsg::CreateFile { request, dir: dir.clone(), name: value }),
+        };
+        form.error = match message.and_then(|message| self.out.send(message).map_err(|_| tr!("file-browser-disconnected"))) {
+            Ok(()) => {
+                form.request = Some(request);
+                None
+            }
+            Err(reason) => Some(reason.into()),
         };
         cx.notify();
     }
@@ -671,7 +702,8 @@ impl Workbench {
         let Some(form) = self.files.document.as_mut().filter(|form| form.request == Some(request)) else { return };
         match result {
             Ok(path) => {
-                let session = form.session.clone();
+                let CreationTarget::Material { session } = &form.target else { return };
+                let session = session.clone();
                 self.files.document = None;
                 self.files.listings.remove("");
                 window.close_dialog(cx);
@@ -686,6 +718,37 @@ impl Workbench {
         cx.notify();
     }
 
+
+    pub(super) fn on_file_created(
+        &mut self, request: u64, result: Result<String, fuzukue_proto::CreateFileError>,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        use fuzukue_proto::CreateFileError;
+        let Some(form) = self.files.document.as_mut().filter(|form| form.request == Some(request)) else { return };
+        let CreationTarget::Workspace { dir } = &form.target else { return };
+        match result {
+            Ok(path) => {
+                let dir = dir.clone();
+                self.files.document = None;
+                window.close_dialog(cx);
+                self.files.listings.remove(&dir);
+                self.files.pending.retain(|_, path| *path != dir);
+                self.request_file_list(&dir, cx);
+                self.open_created_source(path.clone(), window, cx);
+                self.notice = Some(tr!("file-created", path = path).into());
+            }
+            Err(reason) => {
+                form.request = None;
+                form.error = Some(match reason {
+                    CreateFileError::AlreadyExists => tr!("file-create-exists").to_owned(),
+                    CreateFileError::InvalidName => tr!("file-create-invalid").to_owned(),
+                    CreateFileError::Other(detail) => tr!("file-create-error", detail = detail),
+                });
+                form.input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
 
     pub(super) fn reset_workspace_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.files.document.is_some() {
@@ -783,6 +846,15 @@ mod tests {
             modified_ms: None,
             document: None,
         }
+    }
+
+    #[test]
+    fn creation_roots_keep_registered_paths_and_only_one_workspace_root() {
+        let folder = |path| entry(path, FileKind::Directory);
+        let roots = workspace_tree::folder_roots(
+            &[folder("a/notes"), folder("b/notes"), folder("a/notes"), folder("")], folder(""));
+        assert_eq!(roots.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["a/notes", "b/notes", ""]);
+        assert_eq!(workspace_tree::folder_roots(&[], folder(""))[0].path, "");
     }
 
     #[test]

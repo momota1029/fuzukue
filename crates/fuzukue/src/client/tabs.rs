@@ -112,6 +112,9 @@ impl Client {
             };
             let available = !mods.alt && !window.has_active_dialog(cx);
             let consumed = view.update(cx, |this, cx| {
+                if this.folder_picker.is_some() {
+                    return false;
+                }
                 if available {
                     if mods.number_of_modifiers() == 0 && key.key == "escape" && this.main_menu_open {
                         this.close_main_menu(cx);
@@ -839,6 +842,15 @@ impl Client {
                             cx.listener(|this, _, window, cx| this.confirm_close(window, cx)),
                         ),
                 )
+        } else if let Some(message) = &self.creation_notice {
+            h_flex().gap_2()
+                .child(div().min_w_0().flex_1().child(message.clone()))
+                .child(touch_button("dismiss-file-notice").ghost()
+                    .label(self.locale.text("fuzukue-client-close"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.creation_notice = None;
+                        cx.notify();
+                    })))
         } else {
             return None;
         };

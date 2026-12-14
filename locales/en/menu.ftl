@@ -35,6 +35,17 @@ menu-button-tooltip = Menu (Alt / Alt+F10)
 search-button-tooltip = Search ({ $shortcut })
 
 menu-open-file = Open file…
+menu-open-folder = Open folder…
+menu-new-file = New file…
+workspace-browse = Browse files and folders
+file-create-here = Create here…
+file-create-no-roots = Open a folder first to choose where to create the file.
+file-create-update = Server update required
+file-create-invalid = Enter a file name without / or \ or a drive prefix. The names . and .. are reserved.
+file-create-exists = That name is already in use. Choose another name.
+file-create-error = Could not create the file. { $detail }
+file-created = Created { $path }.
+file-created-uneditable = Created { $path }. This file cannot be edited here.
 file-browser-back = Back to parent folder
 file-browser-root = Workspace
 file-browser-name-placeholder = File or folder name

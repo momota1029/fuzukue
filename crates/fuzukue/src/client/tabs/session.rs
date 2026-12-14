@@ -47,6 +47,12 @@ impl Session {
         }
     }
 
+    pub(crate) fn can_create_file(&self, address: SocketAddr) -> bool {
+        self.address == address && self.idle.as_ref().is_some_and(|socket| {
+            socket.supports(negotiation::CREATE_FILE_PROTOCOL) == Some(true)
+        })
+    }
+
     pub(crate) fn can_read_page(&self, address: SocketAddr) -> bool {
         self.address == address && self.idle.as_ref().is_some_and(can_page)
     }

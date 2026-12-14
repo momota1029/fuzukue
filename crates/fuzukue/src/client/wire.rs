@@ -89,6 +89,7 @@ impl Connection {
             negotiation::CHAT_TITLE_UPDATES,
             negotiation::THREAD_HISTORY_PAGES,
             negotiation::FILE_STREAM,
+            negotiation::CREATE_FILE_PROTOCOL,
             negotiation::TAB_WORK_EVENTS,
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CLIENT_PUSH_UPDATE,
@@ -148,6 +149,11 @@ impl Connection {
     }
 
     fn append_request(&mut self, buffer: &mut Vec<u8>, request: &Request) -> Result<()> {
+        if matches!(request, Request::CreateFile { .. })
+            && self.supports(negotiation::CREATE_FILE_PROTOCOL) != Some(true)
+        {
+            anyhow::bail!("Server update required to create files");
+        }
         let started = Instant::now();
         let legacy = self
             .peer

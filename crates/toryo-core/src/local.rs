@@ -108,6 +108,12 @@ pub enum Request {
         artifact: ArtifactId,
         bytes: u64,
     },
+    CreateFile {
+        workspace: WorkspaceId,
+        reference: Option<String>,
+        dir: String,
+        name: String,
+    },
     WriteDocument {
         workspace: WorkspaceId,
         relative_path: String,
@@ -177,6 +183,7 @@ pub enum Response {
     FileChunk(fuzukue_server_protocol::FileChunk),
     FileRevision(String),
     DocumentWrite(fuzukue_server_protocol::DocumentWriteOutcome),
+    FileCreated(String),
     DocumentRenamed,
     Queue(Vec<crate::QueueItem>),
     Integration(crate::IntegrationReport),
@@ -467,6 +474,7 @@ async fn serve_request(
                         | Request::ObserveCommit { .. }
                         | Request::Submit { command: crate::Command { placement: crate::Placement::ConfiguredBuild | crate::Placement::ReleaseBuild, .. }, .. }
                         | Request::ReadSavedFile { .. }
+                        | Request::CreateFile { .. }
                         | Request::WriteDocument { .. }
                         | Request::RenameDocument { .. }
                 ) => request,
@@ -543,6 +551,9 @@ async fn serve_request(
         Request::ReadLog { artifact, bytes } => {
             session.read_log(artifact, bytes).await.map(Response::Log)
         }
+        Request::CreateFile { workspace, reference, dir, name } => session
+            .call(move |core, actor| core.create_file(actor, &workspace, reference.as_deref(), &dir, &name))
+            .await.map(Response::FileCreated),
         #[cfg(any(target_os = "linux", windows))]
         Request::WriteDocument { workspace, relative_path, expected_revision, text } => session
             .call(move |core, actor| {

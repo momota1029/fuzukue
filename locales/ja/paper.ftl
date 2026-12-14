@@ -95,7 +95,6 @@ paper-tex-open-log = 組版ログを開く
 material-card-view = カード表示
 material-tex = TeX
 material-pdf = PDF
-material-browse = ファイルを開く…
 material-open-tex = 資料メニューか検索から TeX ファイルを開きます。
 material-draft = この箇所について話す
 material-pdf-location = { $name }（{ $page } ページ）

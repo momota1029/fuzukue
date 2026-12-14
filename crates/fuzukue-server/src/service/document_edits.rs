@@ -23,6 +23,9 @@ impl Server {
     pub(super) async fn document_request(&self, request: Request) -> Response {
         use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
         match request {
+            Request::CreateFile { toryo_id, reference, dir, name } => {
+                self.create_file(toryo_id, reference, dir, name).await
+            }
             Request::ListEnvironments => Response::DocumentRoots {
                 roots: self.settings.available_environments().await,
             },
@@ -140,6 +143,56 @@ impl Server {
             }
             _ => unreachable!("document content requests only"),
         }
+    }
+
+    async fn create_file(&self, toryo_id: String, reference: Option<String>, dir: String, name: String) -> Response {
+        use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
+        if !fuzukue_server_protocol::valid_creation_path(&dir, &name) {
+            return error("invalid_name", "Use a relative directory and a single file name");
+        }
+        let Some(route) = self.settings.host(&toryo_id).filter(|route| route.writable) else {
+            return error("forbidden", "The selected environment is unavailable or read-only");
+        };
+        let _paths = self.document_paths.write().await;
+        let folder = match reference {
+            None => None,
+            Some(id) => {
+                let Ok(folders) = self.store.reference_folders() else {
+                    return error("storage", "Could not read saved folders");
+                };
+                let Some(folder) = folders.into_iter().find(|f| f.toryo_id == toryo_id && f.id() == id) else {
+                    return error("forbidden", "The selected folder is not registered");
+                };
+                Some(folder.path)
+            }
+        };
+        let root = if folder.as_deref().is_some_and(is_environment_path) {
+            ENVIRONMENT_DOCUMENT_ROOT
+        } else if !route.project_workspace.is_empty() && route.project_workspace != ENVIRONMENT_DOCUMENT_ROOT {
+            &route.project_workspace
+        } else {
+            return error("forbidden", "Choose a registered folder on this environment");
+        };
+        let reply = route.command(json!({
+            "op": "create_file", "workspace": root, "reference": folder, "dir": dir, "name": name,
+        }), "file_created").await;
+        let path = match reply {
+            Ok(serde_json::Value::String(path)) => path,
+            Err(cause) => return match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("DocumentDestinationExists") => error("already_exists", "That name is already in use"),
+                Some("OutsideWorkspace" | "Forbidden") => error("forbidden", "The folder is outside the workspace or not writable"),
+                Some("InvalidInput") => error("invalid_name", "Invalid file or folder name"),
+                Some("NotFound") => error("not_found", "The folder no longer exists"),
+                _ => error("toryo_unavailable", "Toryo could not confirm creation. Check the folder before retrying."),
+            },
+            _ => return error("toryo_unavailable", "Invalid creation receipt"),
+        };
+        let locator = DocumentLocator { toryo_id, root_id: root.into(), relative_path: path };
+        let document = match self.store.register_document(&locator, &name, None) {
+            Ok(DocumentOutcome::Accepted(document)) => Some(document),
+            _ => None, // The file exists even if opening an editor failed.
+        };
+        Response::FileCreated { document }
     }
 
     fn document_route(&self, id: &str) -> Result<(DocumentLocator, Toryo), Response> {

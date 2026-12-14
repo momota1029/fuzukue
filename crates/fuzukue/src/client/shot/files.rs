@@ -9,6 +9,115 @@ use super::{Runner, click_at};
 use crate::{fonts, sizes::TOUCH_TARGET};
 
 impl Runner {
+    pub(super) async fn verify_folder_actions(&self, cx: &mut AsyncApp) -> Result<()> {
+        let notes = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?).join("Notes");
+        let archive = notes.join("Archive");
+        self.wait(cx, "folder menu startup", |client| client.tabs_available()).await?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-file")?;
+        self.wait_visible(cx, "new-workspace-file").await?;
+        self.capture(cx, "dev-folder-menu.png")?;
+        self.click(cx, "open-folder")?;
+        self.wait_document_button(cx, "folder-root-1").await?;
+        self.hover(cx, "folder-root-1")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.assert_visible(cx, "folder-row-1-source.md", false)?;
+        self.hover(cx, "folder-row-1-Notes")?;
+        self.wait_visible(cx, "folder-row-2-Notes/Archive").await?;
+        self.capture(cx, "dev-folder-open.png")?;
+        self.click(cx, "folder-here-2")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        self.wait(cx, "saved folder overview", |client| client.files_panes.main_active).await?;
+        self.wait_visible(cx, "files-main-row-existing.md").await?;
+        self.click(cx, "sidebar-folder-menu")?;
+        self.wait_visible(cx, "new-workspace-file").await?;
+        self.capture(cx, "dev-folder-sidebar.png")?;
+        self.click(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.assert_visible(cx, "folder-root-2", false)?;
+        self.assert_visible(cx, "folder-here-0", false)?;
+        self.assert_visible(cx, "folder-picker-1", false)?;
+        self.capture(cx, "dev-folder-root.png")?;
+        self.hover(cx, "folder-root-0")?;
+        self.wait_visible(cx, "folder-row-1-Notes/Archive").await?;
+        self.assert_visible(cx, "folder-row-1-Notes/existing.md", false)?;
+        self.hover(cx, "folder-row-1-Notes/Archive")?;
+        self.wait_visible(cx, "folder-row-2-Notes/Archive/Drafts").await?;
+        cx.update_window(self.handle, |_, window, _| {
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            let root = bounds("folder-picker-0")?;
+            let child = bounds("folder-picker-1")?;
+            let grandchild = bounds("folder-picker-2")?;
+            let anchor = bounds("sidebar-folder-menu")?;
+            ensure!(root.left() == anchor.right() && root.top() == anchor.top());
+            ensure!(root.right() == child.left() && child.right() == grandchild.left());
+            ensure!(grandchild.right() <= window.viewport_size().width - gpui_kit::component::window_paddings(window).right);
+            ensure!(child.top() == bounds("folder-root-0")?.top());
+            ensure!(grandchild.top() == bounds("folder-row-1-Notes/Archive")?.top());
+            ensure!(bounds("folder-here-1")?.bottom() == bounds("folder-row-1-Notes/Archive")?.top());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dev-folder-new.png")?;
+        self.click(cx, "folder-here-2")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        self.wait_visible(cx, "file-create-name").await?;
+        self.paste_editor(cx, "existing.md")?;
+        self.capture(cx, "dev-folder-name.png")?;
+        self.click(cx, "file-create-submit")?;
+        self.wait_visible(cx, "file-create-error").await?;
+        self.capture(cx, "dev-folder-error.png")?;
+        ensure!(std::fs::read_to_string(archive.join("existing.md"))? == "untouched");
+        self.click(cx, "file-create-name")?;
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, "résumé.rs")?;
+        self.key(cx, "enter")?;
+        self.wait(cx, "new source tab", |client| !client.tab_busy && client.tabs.iter().any(|tab| {
+            tab.document.as_ref().is_some_and(|doc| doc.locator.relative_path == "Notes/Archive/résumé.rs")
+        })).await?;
+        ensure!(std::fs::read(archive.join("résumé.rs"))?.is_empty());
+        self.wait_visible(cx, "dismiss-file-notice").await?;
+        self.wait_visible(cx, "document-source-editor").await?;
+        self.capture(cx, "dev-folder-created.png")?;
+        self.click(cx, "dismiss-file-notice")?;
+        self.click(cx, "document-source-editor")?;
+        self.paste_editor(cx, "fn main() {}")?;
+        self.click(cx, "save-document-source")?;
+        self.wait(cx, "source saved through Toryo", |_| {
+            std::fs::read_to_string(archive.join("résumé.rs")).is_ok_and(|text| text.trim() == "fn main() {}")
+        }).await?;
+        self.click(cx, "sidebar-folder-menu")?;
+        self.wait_visible(cx, "open-folder").await?;
+        self.click(cx, "open-folder")?;
+        self.wait_document_button(cx, "folder-root-1").await?;
+        self.tap(cx, "folder-root-1")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        // Reach the workspace itself by keyboard from the main menu.
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-file")?;
+        self.click(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.key(cx, "up")?;
+        self.key(cx, "right")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.key(cx, "left")?;
+        self.assert_visible(cx, "folder-picker-1", false)?;
+        self.key(cx, "right")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "file-create-name").await?;
+        self.paste_editor(cx, "image.png")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "dismiss-file-notice").await?;
+        self.wait(cx, "new image tab", |client| !client.tab_busy && client.tabs.iter().any(|tab| {
+            tab.document.as_ref().is_some_and(|doc| doc.locator.relative_path == "image.png")
+        })).await?;
+        ensure!(std::fs::read(notes.parent().unwrap().join("image.png"))?.is_empty());
+        self.capture(cx, "dev-folder-uneditable.png")?;
+        Ok(())
+    }
+
     pub(super) async fn verify_files(&self, cx: &mut AsyncApp) -> Result<()> {
         self.wait(cx, "client startup", |view| {
             !view.fetching && !view.tab_busy

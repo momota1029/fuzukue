@@ -10,6 +10,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-folder-actions [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-rename [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-restart [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
@@ -51,7 +52,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             break
             ;;
-        --fuzukue-client-rename)
+        --fuzukue-client-rename|--fuzukue-client-folder-actions)
+            if [[ $1 == --fuzukue-client-folder-actions ]]; then export FUZUKUE_SHOT_FOLDER_ACTIONS=1; fi
             [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
             mode=fuzukue-client
             rename_fixture=true
@@ -133,6 +135,7 @@ if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
     if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
     if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
     if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
+    if [[ ${FUZUKUE_SHOT_FOLDER_ACTIONS:-} == 1 ]]; then stem=fuzukue-client-folder-actions; fi
     if [[ $restart_fixture == true ]]; then stem=fuzukue-client-restart; fi
 else
     if [[ ${1:-} == --url ]]; then
@@ -562,6 +565,11 @@ fi
             *) echo "Rename capture expects FUZUKUE_HARNESS_LANG=en or ja" >&2; exit 2 ;;
         esac
         if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then exec >"$FUZUKUE_SHOT_CLIENT_LOG" 2>&1; fi
+        if [[ ${FUZUKUE_SHOT_FOLDER_ACTIONS:-} == 1 ]]; then
+            export FUZUKUE_SHOT_DOCUMENT_ROOT="$run/document"
+            "${capture[@]}" --headless-shot "$out" "$address"
+            exit
+        fi
         "${capture[@]}" --headless-shot "$out" "$address" --document-rename --document "$run/document/source.md"
         "${capture[@]}" --headless-shot "$out" "$address" --document-rename-restart --document "$run/document/renamed.md"
         exit

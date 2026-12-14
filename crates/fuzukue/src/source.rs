@@ -386,6 +386,17 @@ impl Workbench {
         self.load_source_file(path, None, SourceOpen::SyncedTex(center), window, cx);
     }
 
+    pub(super) fn open_created_source(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        // New files are empty text, even when the suffix normally selects a viewer.
+        self.load_source_file(path.clone(), None, SourceOpen::Editor, window, cx);
+        let item = if crate::materials::is_tex(&path) {
+            crate::materials::Material::tex(&path)
+        } else {
+            crate::materials::Material::File { path }
+        };
+        self.mark_workspace_material(&item, cx);
+    }
+
     pub(super) fn open_workspace_source(
         &mut self, path: String, lines: Option<RangeInclusive<usize>>,
         window: &mut Window, cx: &mut Context<Self>,

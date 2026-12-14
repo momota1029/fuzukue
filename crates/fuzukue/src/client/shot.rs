@@ -99,6 +99,8 @@ pub(super) fn run(
                     runner.verify_chat_diagrams(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_CHAT_LINKS").as_deref() == Ok("1") {
                     runner.verify_chat_links(cx).await
+                } else if std::env::var("FUZUKUE_SHOT_FOLDER_ACTIONS").as_deref() == Ok("1") {
+                    runner.verify_folder_actions(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FILES").as_deref() == Ok("1") {
                     runner.verify_files(cx).await
                 } else if let Some(fixture) = memo_restart {

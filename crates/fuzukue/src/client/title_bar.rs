@@ -20,10 +20,21 @@ use gpui_kit::{
 use super::{
     appearance::{self, Appearance},
     connections::ConnectionForm,
-    document_browser::{document_roots, DocumentBrowser},
+    document_browser::{document_roots, DocumentBrowser, FolderAction},
     fonts,
     unexpected, wire, Client, RightArea,
 };
+
+type FolderAnchor = Rc<Cell<Bounds<Pixels>>>;
+
+// The initiating menu closes before the picker is drawn. Keep its visible
+// trigger as the anchor, below the title bar or beside the sidebar row.
+fn title_anchor(anchor: FolderAnchor) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) {
+    move |mut bounds, _, _| {
+        bounds.origin.y = bounds.bottom();
+        anchor.set(bounds);
+    }
+}
 
 struct ResidentSetting {
     root: Option<PathBuf>,
@@ -109,6 +120,7 @@ impl MenuGroup {
 impl Client {
     pub(super) fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
+        let anchor = FolderAnchor::default();
         let content = h_flex()
             .id("client-title-bar")
             .h_full()
@@ -117,24 +129,25 @@ impl Client {
             .justify_between()
             .gap(title_gap(window))
             .child(h_flex().id("title-menu-controls").h_full().min_w_0().gap(title_gap(window)).occlude()
-                .child(title_icon(
-                    "title-main-menu",
-                    self.locale.text("menu-button"),
-                    Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/menu.svg")),
-                )
-                .selected(self.main_menu_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if this.main_menu_open {
-                        this.close_main_menu(cx);
-                    } else {
-                        this.main_menu_open = true;
-                        cx.notify();
-                    }
-                })))
+                .child(div().relative().flex_none().on_prepaint(title_anchor(anchor.clone()))
+                    .child(title_icon(
+                        "title-main-menu",
+                        self.locale.text("menu-button"),
+                        Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/menu.svg")),
+                    )
+                    .selected(self.main_menu_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.main_menu_open {
+                            this.close_main_menu(cx);
+                        } else {
+                            this.main_menu_open = true;
+                            cx.notify();
+                        }
+                    }))))
                 .when(self.main_menu_open, |controls| {
                     let dropdown_bounds = Rc::new(Cell::new(None));
                     controls
-                        .child(self.main_menu_bar(dropdown_bounds.clone(), window, cx))
+                        .child(self.main_menu_bar(dropdown_bounds.clone(), anchor, window, cx))
                         .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             if !dropdown_bounds.get().is_some_and(|bounds| bounds.contains(&event.position)) {
                                 this.close_main_menu(cx);
@@ -177,6 +190,7 @@ impl Client {
     fn main_menu_bar(
         &self,
         dropdown_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        anchor: FolderAnchor,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -232,17 +246,17 @@ impl Client {
                             .shadow_md()
                             .occlude()
                             .on_prepaint(move |area, _, _| bounds.set(Some(area)))
-                            .child(self.main_menu_contents(group, cx)))
+                            .child(self.main_menu_contents(group, anchor.clone(), cx)))
                     })
             }))
     }
 
-    fn main_menu_contents(&self, group: MenuGroup, cx: &Context<Self>) -> gpui_kit::AnyElement {
+    fn main_menu_contents(&self, group: MenuGroup, anchor: FolderAnchor, cx: &Context<Self>) -> gpui_kit::AnyElement {
         let item = |id, key| touch_button(id).ghost().label(self.locale.text(key));
         let items = match group {
             MenuGroup::Developer => return self.developer_menu(cx),
             MenuGroup::File => {
-                let mut items = self.file_actions(None, cx);
+                let mut items = self.file_actions(None, anchor, cx);
                 items.push(item("open-files-main", "fuzukue-client-files-open-main")
                     .on_click(self.menu_action(None, cx, |this, window, cx| {
                         this.open_files(super::files_tab::Pane::Main, window, cx);
@@ -314,31 +328,33 @@ impl Client {
         cx.notify();
     }
 
-    fn title_add(&self, cx: &Context<Self>) -> Popover {
+    fn title_add(&self, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
-        Popover::new("title-add-popover")
-            .trigger(title_icon(
-                "title-add",
-                self.locale.text("fuzukue-client-add"),
-                Icon::new(IconName::Plus).data(include_bytes!("../../assets/icons/plus.svg")),
-            ))
-            .content(move |_, _, cx| {
-                let popup = cx.weak_entity();
-                view.update(cx, |this, cx| this.title_add_menu(&popup, cx).into_any_element())
-                    .unwrap_or_else(|_| div().into_any_element())
-            })
+        let anchor = FolderAnchor::default();
+        div().relative().flex_none().on_prepaint(title_anchor(anchor.clone()))
+            .child(Popover::new("title-add-popover")
+                .trigger(title_icon(
+                    "title-add",
+                    self.locale.text("fuzukue-client-add"),
+                    Icon::new(IconName::Plus).data(include_bytes!("../../assets/icons/plus.svg")),
+                ))
+                .content(move |_, _, cx| {
+                    let popup = cx.weak_entity();
+                    view.update(cx, |this, cx| this.title_add_menu(&popup, anchor.clone(), cx).into_any_element())
+                        .unwrap_or_else(|_| div().into_any_element())
+                }))
     }
 
     fn title_add_menu(
-        &self, popup: &WeakEntity<PopoverState>, cx: &Context<Self>,
+        &self, popup: &WeakEntity<PopoverState>, anchor: FolderAnchor, cx: &Context<Self>,
     ) -> impl IntoElement {
         v_flex().id("title-add-menu").w(px(238.)).gap(TARGET_GAP)
-            .children(self.file_actions(Some(popup), cx))
+            .children(self.file_actions(Some(popup), anchor, cx))
     }
 
-    fn file_actions(&self, popup: Option<&WeakEntity<PopoverState>>, cx: &Context<Self>) -> Vec<Button> {
+    fn file_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> Vec<Button> {
         let locale = self.locale;
-        vec![
+        let mut actions = vec![
             touch_button("new-thread")
                 .ghost()
                 .label(locale.text("fuzukue-client-new-thread"))
@@ -346,13 +362,35 @@ impl Client {
                 .on_click(self.menu_action(popup, cx, |this, window, cx| { this.create_thread(window, cx); })),
             touch_button("new-memo")
                 .ghost()
-                .label(locale.text("fuzukue-client-new-file"))
+                .label(locale.text("fuzukue-client-new-memo"))
                 .disabled(!self.tabs_available())
                 .on_click(self.menu_action(popup, cx, |this, window, cx| { this.create_memo(window, cx); })),
             touch_button("open-file")
                 .ghost()
                 .label(locale.text("fuzukue-client-open-file"))
                 .on_click(self.menu_action(popup, cx, |this, window, cx| { this.pick_document(window, cx); })),
+        ];
+        actions.extend(self.folder_actions(popup, anchor, cx));
+        actions
+    }
+
+    pub(super) fn folder_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> [Button; 2] {
+        let supported = self.tab_session.as_ref().is_some_and(|session| session.can_create_file(self.address));
+        let label = self.locale.text("menu-new-file");
+        let open_anchor = anchor.clone();
+        [
+            touch_button("open-folder").ghost().label(self.locale.text("menu-open-folder"))
+                .on_click(self.menu_action(popup, cx, move |this, window, cx| {
+                    this.pick_folder(FolderAction::Open, open_anchor.get(), window, cx);
+                })),
+            touch_button("new-workspace-file").ghost()
+                .label(if supported { label.to_owned() } else {
+                    format!("{label} ({})", self.locale.text("file-create-update"))
+                })
+                .disabled(!supported || !self.tabs_available())
+                .on_click(self.menu_action(popup, cx, move |this, window, cx| {
+                    this.pick_folder(FolderAction::Create, anchor.get(), window, cx);
+                })),
         ]
     }
 
@@ -565,27 +603,28 @@ impl Client {
 
     pub(super) fn pick_reference_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
-        DocumentBrowser::open_folder_picker(
-            self.address,
-            self.locale,
-            window,
-            cx,
-            move |folder, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.select_right_area(Some(RightArea::References), cx);
-                    this.save_reference_folder(folder, cx);
-                });
-            },
-        );
+        DocumentBrowser::open_folder_picker(self.address, self.locale, window, cx, move |folder, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.select_right_area(Some(RightArea::References), cx);
+                this.save_reference_folder(folder, None, window, cx);
+            });
+        });
     }
 
-    fn save_reference_folder(&mut self, folder: ReferenceFolder, cx: &mut Context<Self>) {
+    pub(super) fn save_reference_folder(&mut self, folder: ReferenceFolder, overview: Option<fuzukue_server_protocol::DocumentRoot>,
+        window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address;
-        cx.spawn(async move |view, cx| {
+        let path = folder.path.clone();
+        cx.spawn_in(window, async move |view, cx| {
             let response = wire::command(address, &Request::AddReferenceFolder { folder }).await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 match response {
-                    Ok(Response::ReferenceFolders { folders }) => this.reference_folders = folders,
+                    Ok(Response::ReferenceFolders { folders }) => {
+                        this.reference_folders = folders;
+                        if let Some(root) = overview {
+                            this.open_folder_overview(root, path, window, cx);
+                        }
+                    }
                     Ok(response) => this.document_error = Some(unexpected(response).to_string()),
                     Err(error) => this.document_error = Some(error.to_string()),
                 }

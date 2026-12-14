@@ -35,6 +35,17 @@ menu-button-tooltip = メニュー（Alt / Alt+F10）
 search-button-tooltip = 検索（{ $shortcut }）
 
 menu-open-file = ファイルを開く…
+menu-open-folder = フォルダーを開く…
+menu-new-file = 新しいファイル…
+workspace-browse = ファイルとフォルダー
+file-create-here = ここに作成…
+file-create-no-roots = 先に「フォルダーを開く…」で作成先を選んでください。
+file-create-update = サーバーの更新が必要
+file-create-invalid = / や \、ドライブ名を含まないファイル名を入力してください。「.」と「..」は使えません。
+file-create-exists = 同じ名前がすでに使われています。別の名前を入力してください。
+file-create-error = ファイルを作成できませんでした。{ $detail }
+file-created = { $path } を作成しました。
+file-created-uneditable = { $path } を作成しました。ここではこのファイルを編集できません。
 file-browser-back = 親フォルダーに戻る
 file-browser-root = ワークスペース
 file-browser-name-placeholder = ファイル名やフォルダー名

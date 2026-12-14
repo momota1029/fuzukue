@@ -6,7 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{DocumentSummary, EditorTab, EditorTabTarget, Memo, Request, Response};
 use gpui_kit::{
-    base::{Button as BaseButton, Disableable as _},
+    base::{Button as BaseButton, Disableable as _, ElementExt as _},
     component::{
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
         h_flex,
@@ -583,10 +583,13 @@ impl Client {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
                 }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
             )
-            .children(self.files_panes.main().map(|_| self.files_sidebar_tab(cx)))
+            .child(self.files_sidebar_tab(cx))
     }
 
     fn files_sidebar_tab(&self, cx: &Context<Self>) -> impl IntoElement {
+        let view = cx.weak_entity();
+        let anchor = Rc::new(Cell::new(Default::default()));
+        let record = anchor.clone();
         let label = self.locale.text("fuzukue-client-files");
         let close = self.locale.text("fuzukue-client-close");
         let selected = self.files_panes.main_active && !self.sidebar_search.visible;
@@ -607,9 +610,18 @@ impl Client {
                 .icon(icon(include_bytes!("../../assets/icons/folder.svg")))
                 .label(label).accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_files(pane, window, cx))))
-            .child(touch_button("files-sidebar-close").ghost()
+            .child(div().relative().flex_none().on_prepaint(move |bounds, _, _| record.set(bounds))
+                .child(Popover::new("sidebar-folder-actions").anchor(Anchor::TopRight)
+                    .trigger(touch_button("sidebar-folder-menu").ghost().icon(icon(MORE))
+                        .tooltip(self.locale.text("workspace-browse")).accessibility_label(self.locale.text("workspace-browse")))
+                    .content(move |_, _, cx| {
+                        let popup = cx.weak_entity();
+                        view.update(cx, |this, cx| v_flex().min_w(px(224.)).gap(crate::sizes::TARGET_GAP)
+                            .children(this.folder_actions(Some(&popup), anchor.clone(), cx))).unwrap()
+                    })))
+            .when(self.files_panes.main().is_some(), |row| row.child(touch_button("files-sidebar-close").ghost()
                 .icon(icon(CLOSE)).tooltip(close).accessibility_label(close)
-                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx))))
+                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx)))))
     }
 
     fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
