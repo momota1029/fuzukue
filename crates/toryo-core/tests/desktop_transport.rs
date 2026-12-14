@@ -196,7 +196,7 @@ async fn desktop_transport_runs_and_reads_a_job() {
                     workspace: workspace.clone(),
                 })
                 .await,
-            Response::Error(Error::SandboxUnavailable)
+            Response::Error(Error::WorkspaceApprovalRequired(workspace.clone()))
         );
         assert!(matches!(
             server

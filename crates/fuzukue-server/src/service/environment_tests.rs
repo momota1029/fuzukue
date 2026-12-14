@@ -25,6 +25,10 @@ impl toryo_core::Runner for FixtureRunner {
         }
     }
 
+    fn controls_with_network(&self, _: toryo_core::Mode) -> Option<Vec<toryo_core::ControlReport>> {
+        Some(vec![])
+    }
+
     fn run(&self, _: toryo_core::RunContext<'_>) -> toryo_core::RunOutcome {
         panic!("The Codex fixture uses its native agent adapter");
     }
@@ -233,6 +237,28 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
     } if current_revision == edited_revision));
 
+    // The Mac editor uses absolute environment paths. Preserve the document
+    // ID across a rename, including a replay after losing the first reply.
+    #[cfg(unix)]
+    {
+        let moved = std::path::Path::new(&entry.relative_path).with_file_name("改訂版.tex");
+        let rename = Request::RenameDocument {
+            document_id: document_id.clone(), operation_id: "rename-tex".into(),
+            destination: absolute(&moved), expected_revision: edited_revision.clone(),
+        };
+        for _ in 0..2 {
+            let receipt = server.document_request(rename.clone()).await;
+            assert!(matches!(&receipt, Response::DocumentRenamed {
+                document_id: id, locator, ..
+            } if id == &document_id && locator.relative_path == absolute(&moved)), "{receipt:?}");
+        }
+        assert!(!paper.exists());
+        assert_eq!(fs::read_to_string(&moved)?, edited_tex);
+        assert!(matches!(server.document_request(Request::ReadDocument {
+            document_id: document_id.clone(),
+        }).await, Response::DocumentRead { snapshot, .. } if snapshot.revision == edited_revision));
+    }
+
     // Opt-in probe of the checkout specified by the operator. It only reads Cargo.toml.
     if let Some(path) = std::env::var_os("FUZUKUE_TEST_ENVIRONMENT_DIRECTORY") {
         let path = std::path::PathBuf::from(path).join("Cargo.toml");
@@ -321,6 +347,83 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         assert!(matches!(instance.document_request(list.clone()).await, Response::FileEntries { .. }));
     }
 
+    serving.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Result<()> {
+    use crate::store::Action;
+    use fuzukue_server_protocol::{EventBody, PermissionMode, PromptKind};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let project = home.join("new folder");
+    fs::create_dir(&project)?;
+    fs::write(project.join("source.txt"), "original")?;
+    let executable = home.join("codex-fixture");
+    fs::write(&executable, include_str!("../../../toryo-core/tests/lifecycle/codex_fixture.py"))?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    let core = ToryoCore::with_codex_adapter(
+        home.join("toryo"), Arc::new(CopyBackend), Arc::new(FixtureRunner), Retention::default(),
+        toryo_core::CodexAdapter::new(executable),
+    )?;
+    let actor = ActorId("fixture".into());
+    let mut toryo = LocalServer::bind(core.clone(), actor.clone())?;
+    fs::write(home.join("owner-key"), toryo.enable_agent_access()?)?;
+    // A network opt-in exercises the real approval path even on Linux.
+    fs::write(home.join("config.toml"), format!(
+        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'fixture-os'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nwritable = true\nallow_network = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        toryo.socket_path().to_str().unwrap(),
+    ))?;
+    let mut server = fixture(home)?;
+    server.settings = crate::settings::Settings::load_with_routes(home, None)?;
+    let serving = tokio::spawn(toryo.serve());
+    for approve in [false, true] {
+        let thread = server.store.create("Folder review")?.id;
+        server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        server.store.admit(&thread, "request", "Use the folder")?;
+        let queued = crate::jobs::tools::call(&server, &thread, "delegate", json!({
+            "workspace":"fixture-os", "working_directory":project, "instruction":"check environment fixture",
+        }), None)?;
+        let job = server.store.active_workers()?.pop().unwrap();
+        assert_eq!(queued["job_id"], job.id);
+        let (pause, rx) = tokio::sync::watch::channel(false);
+        let run = crate::jobs::run_worker(&server, &job, rx);
+        let review = async {
+            loop {
+                if let Some(card) = server.store.pending_directory_card(&job.id)? {
+                    pause.send(true)?;
+                    return Ok::<_, anyhow::Error>(card);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let ((), card) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(run, review)
+        }).await??;
+        let workspace = core.list_workspaces(&actor, toryo_core::PageArgs {
+            after: None, limit: 10.try_into()?,
+        })?.items.pop().unwrap();
+        assert_eq!(workspace.state, toryo_core::WorkspaceState::Closed);
+        assert!(server.store.active_workers()?[0].remote.is_none());
+        assert!(server.store.get(&thread)?.unwrap().events.iter().any(|e| matches!(
+            &e.body, EventBody::WorkerPrompt { kind: PromptKind::Approval, text, .. }
+            if text.contains("new folder") && text.contains("Writable")
+                && text.contains("IP") && text.contains(&workspace.id.0)
+        )));
+        assert!(matches!(server.store.approve(&thread, &card, approve)?, Action::Accepted(_)));
+        assert_eq!(server.store.approve(&thread, &card, true)?, Action::Conflict);
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(Duration::from_secs(30), crate::jobs::run_worker(&server, &job, rx)).await??;
+        let status = serde_json::to_value(server.store.worker_status(&thread, Some(&job.id))?)?;
+        assert_eq!(status[0]["status"], if approve { "completed" } else { "cancelled" }, "{status}");
+        assert_eq!(core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::Writable)?.approved, approve);
+        assert!(!core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::ReadOnly)?.approved);
+    }
     serving.abort();
     Ok(())
 }

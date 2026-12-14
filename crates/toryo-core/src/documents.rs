@@ -9,13 +9,28 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod rename;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod write;
 #[cfg(unix)]
 mod generation;
 pub(crate) mod source;
+
+#[cfg(target_os = "macos")]
+fn rename_with_flags(source: &Path, destination: &Path, flags: libc::c_uint) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let destination = CString::new(destination.as_os_str().as_bytes())?;
+    // Both paths remain NUL-terminated and live through the call. Never
+    // fall back to an overwriting rename on filesystems without these flags.
+    if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
 
 pub(crate) struct BinarySnapshot {
     bytes: Vec<u8>,

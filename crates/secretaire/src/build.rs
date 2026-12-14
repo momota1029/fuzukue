@@ -1156,6 +1156,22 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn tex_runner_closes_inherited_pipes_after_the_driver_exits() -> Result<()> {
+        // A helper may still own both pipes when latexmk exits successfully.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 30 & printf pdf; printf warning >&2; exit 0"]);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_latex(&mut command, &Cancellation::default()),
+        ).await??;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"pdf");
+        assert_eq!(output.stderr, b"warning");
+        Ok(())
+    }
+
     fn assert_command(command: &Command, cwd: &Path, args: &[&str]) {
         let command = command.as_std();
         assert_eq!(command.get_program(), "latexmk");

@@ -612,7 +612,7 @@ fn execution_approval_is_persistent_and_scoped_to_workspace_and_mode() {
         .id;
     assert_eq!(
         service.open_workspace(&owner, &"open".into(), &ws),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(ws.clone()))
     );
     // An older state file can still contain the blanket flag. It confers no grant.
     drop(service);
@@ -662,7 +662,7 @@ fn execution_approval_is_persistent_and_scoped_to_workspace_and_mode() {
     );
     assert_eq!(
         service.open_workspace(&owner, &"open-other".into(), &other),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(other.clone()))
     );
     service.open_workspace(&owner, &"open".into(), &ws).unwrap();
     let input = service.observe_workspace(&owner, &ws).unwrap();

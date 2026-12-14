@@ -217,7 +217,7 @@ fn file_identity_at(path: &Path) -> Result<Option<FileIdentity>, Error> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn file_identity(_path: &Path, metadata: &fs::Metadata) -> Result<FileIdentity, Error> {
     use std::os::unix::fs::MetadataExt;
 
@@ -257,6 +257,11 @@ fn move_file(source: &Path, destination: &Path) -> Result<(), Error> {
             _ => read_error(error),
         }
     })
+}
+
+#[cfg(target_os = "macos")]
+fn move_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    super::rename_with_flags(source, destination, libc::RENAME_EXCL)
 }
 
 #[cfg(target_os = "linux")]

@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 # Exercise the interactive checkout handoff before testing the installer itself.
 python3 -I -B scripts/test-bootstrap-dev.py
 python3 -I -B scripts/test-dev-head.py
+python3 -I -B scripts/test-dev-mac.py
 python3 -I -B - <<'PY'
 import json
 import os

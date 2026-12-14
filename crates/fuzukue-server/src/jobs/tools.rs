@@ -102,7 +102,8 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
             fuzukue_server_protocol::is_environment_path(path) && !path.contains(['\r', '\n']),
             "Supply an absolute working_directory at the Git worktree root on {}", route.name()
         );
-        let workspace = super::select_working_directory(&route, path, turn.permission_mode).await
+        let call = super::directory::open_request(&route, path, turn.permission_mode);
+        let workspace = super::directory::open(&route, &call).await
             .map_err(|error| {
                 let message = format!("Could not open push working_directory {path} on {}: {error}", route.name());
                 error.context(message)
@@ -127,7 +128,9 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     }) {
         return Ok(outcome);
     }
-    if requires_push_approval(turn.permission_mode) {
+    let local_mac_dev = cfg!(target_os = "macos") && route.host == "developer"
+        && matches!(route.connection, Some(fuzukue_server_protocol::EnvironmentConnection::ThisPc { .. }));
+    if requires_push_approval(turn.permission_mode, local_mac_dev) {
         let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
             Some(decision)
         } else {
@@ -177,8 +180,8 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     Ok(value)
 }
 
-fn requires_push_approval(mode: fuzukue_server_protocol::PermissionMode) -> bool {
-    mode != fuzukue_server_protocol::PermissionMode::AllowAll
+fn requires_push_approval(mode: fuzukue_server_protocol::PermissionMode, local_mac_dev: bool) -> bool {
+    local_mac_dev || mode != fuzukue_server_protocol::PermissionMode::AllowAll
 }
 
 fn push_allowed(source: &str, mode: fuzukue_server_protocol::PermissionMode) -> bool {
@@ -221,7 +224,8 @@ mod push_tests {
             store.set_permission_mode(&thread, mode)?;
             store.admit(&thread, "request", "push")?;
             let turn = store.active_turn(&thread)?.unwrap();
-            assert_eq!(requires_push_approval(turn.permission_mode), expected);
+            assert_eq!(requires_push_approval(turn.permission_mode, false), expected);
+            assert!(requires_push_approval(turn.permission_mode, true));
             assert_eq!(turn.permission_mode, mode);
         }
         Ok(())
@@ -420,9 +424,9 @@ pub(crate) fn definitions() -> Vec<Value> {
     };
     vec![
         tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string}), &["job_id"], false),
-        tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
+        tool("consult", "Get optional read-only advice on consequential design choices or when explicitly requested. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
-        tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly and also permits a push in a worker-completion turn when the commit is the local branch tip. Other writable modes require user approval in a user turn.", json!({
+        tool("push", "Push one full commit SHA through Toryo. Use the approval card for the exact destination and commit. Outside local Mac Dev, Allow All also allows a direct push of the local tip on worker completion.", json!({
             "workspace":{"type":"string","description":"Development environment name. Omit for the default environment."},
             "working_directory":{"type":"string","description":"Absolute Git worktree root on that environment. Required unless the environment has a configured project workspace."},
             "remote":string,"branch":string,"commit":string,
@@ -431,11 +435,11 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_add", "Add actionable work from the conversation without asking first. Text is a short title; put details in the spec using todo_set_spec. Normally delegate actionable TODO work directly with its ID in closes. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["text"], false),
         tool("todo_edit", "Edit a TODO title in this thread. Text is a short title; put details in the spec using todo_set_spec.", json!({"id":{"type":"integer"},"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["id","text"], false),
         tool("todo_set_state", "Set a TODO to todo or done. Doing is derived from active linked jobs. Reopen an automatically completed TODO only when the delivered feature is missing required behavior or broken against the agreed specification. Pending or blocked integration, pending deployment or user verification, and tests prevented by sandbox limits are not reasons to reopen it; handle those separately. When setting done manually, verify the result and supply a short evidence note.", json!({"id":{"type":"integer"},"state":{"type":"string","enum":["todo","done"]},"evidence":string}), &["id","state"], false),
-        tool("todo_set_spec", "Store the short agreed specification and whether the item awaits the user's answer.", json!({"id":{"type":"integer"},"spec":string,"waiting":{"type":"boolean"}}), &["id","spec","waiting"], false),
+        tool("todo_set_spec", "Store a short specification. Set waiting only for an unresolved user decision.", json!({"id":{"type":"integer"},"spec":string,"waiting":{"type":"boolean"}}), &["id","spec","waiting"], false),
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Toryo uses commit_message if supplied, then the worker's proposed subject, then the title of the first available TODO in closes, then the first line of instruction. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job completes the item when it ends, except on user cancellation. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Toryo uses commit_message if supplied, then the worker's proposed subject, then the title of the first available TODO in closes, then the first line of instruction. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job can complete the item when it ends. User cancellation and a failure or interruption without a worker result leave the item open. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":{"type":"string","description":"Worker instructions in English. Start with a short task summary for the fallback result commit subject."},"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},

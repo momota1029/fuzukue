@@ -94,6 +94,13 @@ impl ToryoCore {
     pub fn open_directory(
         &self, actor: &ActorId, path: &Path, allow_network: bool, approval_workspace: Option<&WorkspaceId>,
     ) -> Result<Workspace, Error> {
+        self.open_directory_for_mode(actor, path, allow_network, approval_workspace, None)
+    }
+
+    pub(crate) fn open_directory_for_mode(
+        &self, actor: &ActorId, path: &Path, allow_network: bool,
+        approval_workspace: Option<&WorkspaceId>, mode: Option<Mode>,
+    ) -> Result<Workspace, Error> {
         let (root, identity) = git::identify_directory(path)?;
         if [&root, &identity.common].into_iter().any(|path| path.starts_with(&self.inner.store.root)) {
             return Err(Error::InvalidRoot);
@@ -103,10 +110,15 @@ impl ToryoCore {
         let matching = |entry: &&WorkspaceEntry| {
             &entry.owner == actor && entry.workspace.root == root && entry.identity == identity
         };
-        if let Some(entry) = runtime.state.workspaces.values().filter(matching).find(|entry| {
-            entry.workspace.settings.allow_network == allow_network
-                && (entry.per_request || entry.workspace.state == WorkspaceState::Open)
-        }) {
+        // Prefer an existing grant for the requested mode. Never close a
+        // running workspace to request a different grant.
+        let candidates = || runtime.state.workspaces.values().filter(matching)
+            .filter(|entry| entry.workspace.settings.allow_network == allow_network
+                && (entry.per_request || entry.workspace.state == WorkspaceState::Open));
+        if let Some(entry) = candidates().find(|entry| mode.is_none_or(|mode| {
+            self.inner.workspace_execution(entry, mode).allows()
+        })).or_else(|| candidates().find(|entry| entry.workspace.state == WorkspaceState::Closed)) {
+            self.validate_directory(entry, mode)?;
             if entry.workspace.state == WorkspaceState::Open {
                 return Ok(entry.workspace.clone());
             }
@@ -145,14 +157,24 @@ impl ToryoCore {
                 let next = self.inner.workspace_execution(&entry, mode);
                 let mut comparable = previous.policy;
                 comparable.workspace = workspace.id.clone();
-                if previous.approved && comparable == next.policy {
+                // Seatbelt reviews describe a particular folder. An environment
+                // template must not silently extend that trust to a new folder.
+                if previous.approved && comparable == next.policy
+                    && next.policy.runner != "macos-seatbelt"
+                {
                     entry.approvals.push(next.policy);
                 }
             }
         }
-        self.validate_open(&entry)?;
+        let validation = match self.validate_directory(&entry, mode) {
+            result @ (Ok(()) | Err(Error::WorkspaceApprovalRequired(_))) => result,
+            Err(error) => return Err(error),
+        };
+        // Only the owner can review this exact pinned, still-closed workspace.
+        // A retry of the original request finds the same ID.
         state.workspaces.insert(workspace.id.clone(), entry);
         self.inner.commit(&mut runtime, state)?;
+        validation?;
         drop(runtime);
         self.reopen_directory(actor, &workspace.id)
     }
@@ -561,6 +583,10 @@ impl ToryoCore {
     }
 
     fn validate_open(&self, entry: &WorkspaceEntry) -> Result<(), Error> {
+        self.validate_directory(entry, None)
+    }
+
+    fn validate_directory(&self, entry: &WorkspaceEntry, requested: Option<Mode>) -> Result<(), Error> {
         let workspace = &entry.workspace;
         let identity = &entry.identity;
         git::verify(&workspace.root, identity)?;
@@ -571,13 +597,36 @@ impl ToryoCore {
         {
             return Err(Error::SandboxUnavailable);
         }
-        if ![Mode::ReadOnly, Mode::Writable]
-            .into_iter()
-            .any(|mode| self.inner.workspace_execution(entry, mode).allows())
-        {
-            return Err(self.inner.sandbox_unavailable());
+        let mut pending = false;
+        for mode in [Mode::ReadOnly, Mode::Writable] {
+            if requested.is_some_and(|wanted| wanted != mode) {
+                continue;
+            }
+            let execution = self.inner.workspace_execution(entry, mode);
+            if execution.allows() {
+                return Ok(());
+            }
+            pending |= execution.policy.unavailable.is_none()
+                && execution.approval_required && !execution.approved;
         }
-        Ok(())
+        if pending {
+            Err(Error::WorkspaceApprovalRequired(workspace.id.clone()))
+        } else {
+            Err(self.inner.sandbox_unavailable())
+        }
+    }
+
+    /// Withdraw the owner's execution grants without deleting work or results.
+    /// This operation is only exposed through the offline owner CLI.
+    pub fn revoke_execution_approvals(&self, actor: &ActorId, id: &WorkspaceId) -> Result<(), Error> {
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.workspace(actor, id)?;
+        if entry.workspace.state != WorkspaceState::Closed {
+            return Err(Error::WorkspaceBusy);
+        }
+        let mut state = runtime.state.clone();
+        state.workspaces.get_mut(id).expect("workspace exists").approvals.clear();
+        self.inner.commit(&mut runtime, state)
     }
 
     /// Unregister a closed workspace while retaining its directory and saved results.

@@ -492,6 +492,8 @@ pub enum Error {
     RootOverlap,
     #[error("Git common directory is already registered")]
     RepositoryAlreadyRegistered,
+    #[error("workspace {0:?} needs owner approval of the execution policy")]
+    WorkspaceApprovalRequired(WorkspaceId),
     #[error("required command isolation is unavailable")]
     SandboxUnavailable,
     /// A runner reported a startup prerequisite failure before command admission.

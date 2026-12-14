@@ -89,6 +89,10 @@ impl Runner for Controlled {
         }
     }
 
+    fn controls_with_network(&self, _: Mode) -> Option<Vec<ControlReport>> {
+        Some(vec![])
+    }
+
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
         let input = fs::read_to_string(context.working_tree.join("source.txt")).unwrap();
         fs::write(context.stdout, &input).unwrap();
@@ -246,6 +250,39 @@ fn observe_commit_pins_an_older_tree_with_a_dirty_checkout() {
     started.finish.send(RunOutcome::Exit(0)).unwrap();
     assert_eq!(result(&core, &job).end, JobEnd::Exit(0));
     assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "uncommitted edits");
+}
+
+#[test]
+fn directory_owner_can_review_resume_and_revoke_a_pinned_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("new repository");
+    repo(&root);
+    let (core, _received) = core(&dir.path().join("management"));
+    let open = || core.open_directory(&owner(), &root, true, None);
+    let Err(Error::WorkspaceApprovalRequired(id)) = open() else {
+        panic!("expected a reviewable network opt-in");
+    };
+    assert_eq!(open(), Err(Error::WorkspaceApprovalRequired(id.clone())));
+    assert_eq!(core.get_workspace(&owner(), &id).unwrap().state, WorkspaceState::Closed);
+    let review = core.workspace_execution(&owner(), &id, Mode::Writable).unwrap();
+    assert!(review.approval_required && !review.approved);
+    assert!(review.policy.unavailable.is_none());
+    assert_eq!(core.approve_weak_isolation(&"other".into(), &"approve".into(), &id, &review.policy),
+        Err(Error::Forbidden));
+    let mut stale = review.policy.clone();
+    stale.revision += 1;
+    assert_eq!(core.approve_weak_isolation(&owner(), &"stale".into(), &id, &stale),
+        Err(Error::SandboxUnavailable));
+    core.approve_weak_isolation(&owner(), &"approve".into(), &id, &review.policy).unwrap();
+    let opened = open().unwrap();
+    assert_eq!(opened.id, id);
+    assert_eq!(opened.state, WorkspaceState::Open);
+    assert!(!core.workspace_execution(&owner(), &id, Mode::ReadOnly).unwrap().approved);
+    assert_eq!(core.revoke_execution_approvals(&owner(), &id), Err(Error::WorkspaceBusy));
+    core.close_workspace(&owner(), &"close".into(), &id).unwrap();
+    core.revoke_execution_approvals(&owner(), &id).unwrap();
+    core.approve_weak_isolation(&owner(), &"approve".into(), &id, &review.policy).unwrap();
+    assert_eq!(open(), Err(Error::WorkspaceApprovalRequired(id)));
 }
 
 #[test]

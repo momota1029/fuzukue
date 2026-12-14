@@ -28,15 +28,19 @@ generate a fresh Toryo request ID for each logical rename.
 
 Success is `{"type":"document_renamed"}`. The destination then holds the
 original file, with the same document revision, and the source path is vacant
-at the time of the move. The destination parent must already exist. Both path
-arguments are workspace-relative and use `/`. Toryo requires a readable
+at the time of the move. The destination parent must already exist. Registered
+workspaces use workspace-relative paths with `/`. The environment document
+root uses two absolute paths with the same parent directory. Toryo requires a readable
 UTF-8 source document, rejects Git metadata paths and symlink traversal, and
 rejects identical path arguments. An occupied destination, including a
 directory or dangling symlink, returns `DocumentDestinationExists`. A stale
 source returns `DocumentRevisionChanged` when it reaches the revision check.
 These failures preserve the source and any existing destination.
 
-Linux uses `renameat2(RENAME_NOREPLACE)`. Windows uses `MoveFileExW` without
+Linux uses `renameat2(RENAME_NOREPLACE)`. macOS uses `renamex_np` with
+`RENAME_EXCL`. Both track the source device and inode for replay. On a
+case-insensitive volume, a case-only change can resolve to the existing
+source and be rejected as occupied. Windows uses `MoveFileExW` without
 replacement or cross-volume copy flags. The operating system enforces
 destination exclusivity even if another process creates the destination
 after validation. Unsupported platforms and cross-filesystem moves return

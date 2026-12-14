@@ -77,8 +77,13 @@ impl CodexAdapter {
                     }
                 }
                 .await;
-                rpc.shutdown().await.map_err(Error::AgentSettings)?;
-                result.map_err(Error::AgentSettings)
+                match (result, rpc.shutdown().await) {
+                    (Ok(model), Ok(())) => Ok(model),
+                    (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(Error::AgentSettings(error)),
+                    (Err(error), Err(cleanup)) => Err(Error::AgentSettings(format!(
+                        "{error}. Codex cleanup also failed: {cleanup}"
+                    ))),
+                }
             })
         }
         #[cfg(not(any(unix, windows)))]

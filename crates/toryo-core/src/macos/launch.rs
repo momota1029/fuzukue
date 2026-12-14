@@ -189,6 +189,45 @@ fn finish(
 
 struct ChildGroup(libc::pid_t);
 
+/// Tokio owns the direct child. Observe its exit without taking over reaping.
+pub(crate) async fn stop_agent_group(
+    child: &mut tokio::process::Child,
+    name: &str,
+) -> Result<(), String> {
+    use tokio::time::{sleep, timeout};
+
+    let Some(pid) = child.id() else { return Ok(()) };
+    let mut group = ChildGroup(pid as libc::pid_t);
+    // waitid(WNOWAIT) reserves the PID until our last possible signal.
+    // Darwin returns EPERM for a group containing only a zombie.
+    let done = group.poll_leader()
+        .map_err(|e| format!("could not observe {name} leader: {e}"))?.is_some();
+    if !done || !matches!(group.group_members(), GroupMembers::LeaderOnly) {
+        if let Err(error) = group.signal_group() {
+            // The child may have exited between waitid and kill. Require
+            // positive evidence of exit, then verify the group below.
+            if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
+                || !matches!(group.poll_leader(), Ok(Some(_)))
+            {
+                return Err(format!("could not stop {name} process group: {error}"));
+            }
+        }
+    }
+    timeout(Duration::from_secs(3), child.wait())
+        .await
+        .map_err(|_| format!("{name} did not stop"))?
+        .map_err(|e| format!("could not reap {name}: {e}"))?;
+    // No signals after reaping. libproc snapshots can miss a new child.
+    timeout(Duration::from_secs(3), async {
+        while !group.group_is_empty()
+            .map_err(|e| format!("could not verify {name} process group: {e}"))?
+        {
+            sleep(POLL_INTERVAL).await;
+        }
+        Ok(())
+    }).await.map_err(|_| format!("{name} process group still has descendants"))?
+}
+
 impl ProcessGroup for ChildGroup {
     fn poll_leader(&mut self) -> io::Result<Option<i32>> {
         let info = retry_interrupted(|| {

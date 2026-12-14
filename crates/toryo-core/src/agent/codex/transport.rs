@@ -63,6 +63,19 @@ fn launch_args(provider: crate::ModelProvider) -> Vec<&'static str> {
     args
 }
 
+// A Finder launch has no login shell. Keep inherit=none for credentials
+// and supply only known tool directories to native command processes.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_shell_path(home: Option<&Path>) -> String {
+    let mut path = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin".to_owned();
+    if let Some(home) = home.and_then(Path::to_str)
+        .filter(|s| s.starts_with('/') && !s.contains(':') && !s.contains(char::is_control))
+    {
+        path.push_str(&format!(":{home}/.cargo/bin"));
+    }
+    format!("shell_environment_policy.set.PATH={}", toml::Value::String(path))
+}
+
 impl Server {
     pub(super) fn start(
         adapter: &CodexAdapter,
@@ -88,6 +101,10 @@ impl Server {
         target: Option<&Path>,
     ) -> Result<Self, String> {
         let mut args = launch_args(provider);
+        #[cfg(target_os = "macos")]
+        let shell_path = mac_shell_path(std::env::home_dir().as_deref());
+        #[cfg(target_os = "macos")]
+        args.extend(["-c", shell_path.as_str()]);
         if resident {
             // The desk uses a read-only sandbox and needs native file reads for attachments.
             args.extend([
@@ -372,7 +389,12 @@ impl Server {
             .map_err(|error| format!("could not stop Codex Job Object: {error}"))
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    async fn stop_group(&mut self) -> Result<(), String> {
+        crate::macos::stop_agent_group(&mut self.child, "Codex").await
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
     async fn stop_group(&mut self) -> Result<(), String> {
         self.signal_group()?;
         timeout(Duration::from_secs(3), self.child.wait())
@@ -398,10 +420,71 @@ impl Server {
     }
 }
 
+#[cfg(all(test, unix))]
+mod shutdown_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture(dir: &Path, script: &str) -> CodexAdapter {
+        let path = dir.join("app-server");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        CodexAdapter::new(path)
+    }
+
+    #[test]
+    fn settings_return_the_catalog_result_when_the_leader_exits_on_eof() {
+        let temp = tempfile::tempdir().unwrap();
+        let adapter = fixture(temp.path(), r#"
+            read -r initialize
+            echo '{"id":1,"result":{}}'
+            read -r initialized
+            read -r list
+            echo '{"id":2,"result":{"data":[{"id":"alias","model":"fixture"}]}}'
+            while read -r ignored; do :; done
+            exit 0
+        "#);
+        let check = |name| {
+            let request = serde_json::from_value(json!({
+                "workspace":"test", "snapshot":"snapshot", "adapter":"codex",
+                "model":name, "instruction":"", "permissions":{"mode":"ReadOnly"}
+            })).unwrap();
+            adapter.validate(temp.path(), &request, crate::ModelProvider::Openai)
+        };
+        assert_eq!(check("alias").unwrap(), "fixture");
+        assert!(check("unknown").unwrap_err().to_string().contains("model unknown is unavailable"));
+    }
+
+    #[tokio::test]
+    async fn exited_leader_does_not_hide_a_live_descendant() {
+        let temp = tempfile::tempdir().unwrap();
+        let adapter = fixture(temp.path(), "sleep 30 & echo ready; exit 0");
+        let mut server = Server::start(&adapter, temp.path(), None, crate::ModelProvider::Openai, None).unwrap();
+        let mut line = String::new();
+        server.stdout.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "ready\n");
+        // Only the descendant still holds the write end. EOF proves cleanup.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        server.stop_group().await.unwrap();
+        assert_eq!(timeout(Duration::from_secs(2), server.stdout.read_line(&mut line)).await.unwrap().unwrap(), 0);
+    }
+}
+
 #[cfg(test)]
 mod provider_tests {
     use super::launch_args;
     use crate::ModelProvider;
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_worker_path_only_adds_known_tool_directories() {
+        let setting = super::mac_shell_path(Some(std::path::Path::new("/Users/My Home")));
+        let parsed: toml::Table = toml::from_str(&setting).unwrap();
+        assert_eq!(parsed["shell_environment_policy"]["set"]["PATH"].as_str(),
+            Some("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/Users/My Home/.cargo/bin"));
+        assert_eq!(super::mac_shell_path(Some(std::path::Path::new("/x:."))), super::mac_shell_path(None));
+        assert!(launch_args(ModelProvider::Openai).contains(&"shell_environment_policy.inherit=\"none\""));
+    }
 
     #[test]
     fn openrouter_overrides_are_per_process_and_reference_only_an_env_name() {
