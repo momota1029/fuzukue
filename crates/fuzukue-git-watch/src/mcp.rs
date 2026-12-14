@@ -183,7 +183,11 @@ fn tools() -> Value {
             "name": "push",
             "description": "Request front desk approval for Toryo to push one full commit SHA to a named remote and branch.",
             "annotations": {"destructiveHint": true, "openWorldHint": true},
-            "inputSchema": object(json!({"workspace": text, "remote": text, "branch": text, "commit": text}), &["workspace", "remote", "branch", "commit"])
+            "inputSchema": object(json!({
+                "workspace": text,
+                "working_directory": {"type": "string", "description": "Absolute Git worktree root on the selected environment. Required unless it has a configured project workspace."},
+                "remote": text, "branch": text, "commit": text
+            }), &["workspace", "remote", "branch", "commit"])
         }
     ]})
 }

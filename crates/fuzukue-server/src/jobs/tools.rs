@@ -1,4 +1,5 @@
 use super::{Delegate, catalog};
+use crate::bridge::RemoteError;
 use crate::service::Server;
 use crate::store::Turn;
 use anyhow::{Context, Result, bail, ensure};
@@ -70,6 +71,7 @@ impl CompletionNotice {
 #[serde(deny_unknown_fields)]
 struct Push {
     workspace: Option<String>,
+    working_directory: Option<String>,
     remote: String,
     branch: String,
     commit: String,
@@ -93,6 +95,27 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
         require_local_tip: turn.source() != "user",
     };
     ensure!(push.valid(), "Supply a remote name, branch name, and full commit SHA");
+    // Resolve the checkout before hashing the command so approvals and
+    // receipts cannot be reused for a different repository on the same host.
+    if let Some(path) = &args.working_directory {
+        ensure!(
+            fuzukue_server_protocol::is_environment_path(path) && !path.contains(['\r', '\n']),
+            "Supply an absolute working_directory at the Git worktree root on {}", route.name()
+        );
+        let workspace = super::select_working_directory(&route, path, turn.permission_mode).await
+            .map_err(|error| {
+                let message = format!("Could not open push working_directory {path} on {}: {error}", route.name());
+                error.context(message)
+            })?;
+        ensure!(!workspace.is_empty(), "Toryo returned no workspace ID for {path} on {}", route.name());
+        push.workspace = toryo_core::WorkspaceId(workspace);
+    } else {
+        ensure!(
+            !push.workspace.0.is_empty(),
+            "No project workspace is configured for {}. Supply the absolute Git worktree root as working_directory.",
+            route.name()
+        );
+    }
     let identity = serde_json::to_vec(&(&turn.thread_id, turn.cursor, &route.host, &push))?;
     let request_id = format!("push-{:x}", Sha256::digest(identity));
     push.request_id = toryo_core::RequestId(request_id.clone());
@@ -108,11 +131,13 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
         let decision = if let Some(decision) = server.store.prompt_decision(turn, &request_id)? {
             Some(decision)
         } else {
+            let source = args.working_directory.as_ref()
+                .map_or_else(|| route.name().to_owned(), |path| format!("{path} on {}", route.name()));
             let event = EventBody::Approval {
                 prompt_id: request_id.clone(),
                 text: format!(
-                    "Push commit {} from {} to {} / refs/heads/{}",
-                    push.commit.0, route.name(), push.remote, push.branch,
+                    "Push commit {} from {source} to {} / refs/heads/{}",
+                    push.commit.0, push.remote, push.branch,
                 ),
             };
             crate::desk::ask(server, turn, &request_id, event).await?
@@ -126,14 +151,21 @@ pub(crate) async fn push(server: &Server, turn: &Turn, args: Value) -> Result<Va
     }
 
     let value = loop {
-        let response = route.command(json!({"op":"push", "push":push}), "push_outcome").await;
-        if response.as_ref().err().and_then(|error| error.downcast_ref::<crate::bridge::RemoteError>())
-            .is_some_and(|error| error.kind() == "Pending")
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            continue;
+        let error = match route.command(json!({"op":"push", "push":push}), "push_outcome").await {
+            Ok(receipt) => break receipt,
+            Err(error) => error,
+        };
+        match error.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+            Some("Pending") => tokio::time::sleep(std::time::Duration::from_millis(500)).await,
+            Some("NotFound") => return Err(error.context(format!(
+                "Toryo push workspace {} was not found on {}", push.workspace.0, route.name()
+            ))),
+            Some("InvalidRoot") => return Err(error.context(format!(
+                "Push requires a Git worktree root. Check {} on {}.",
+                args.working_directory.as_deref().unwrap_or(&push.workspace.0), route.name()
+            ))),
+            _ => return Err(error),
         }
-        break response?;
     };
     let outcome: toryo_core::PushOutcome = serde_json::from_value(value.clone())?;
     ensure!(outcome.request_id == push.request_id, "Invalid Toryo push receipt");
@@ -390,7 +422,11 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("retry_integration", "Retry a stopped Toryo integration after addressing its cause. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string}), &["job_id"], false),
         tool("consult", "Consult a strong independent model read-only before new or changed features and for important design forks. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
-        tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly and also permits a push in a worker-completion turn when the commit is the local branch tip. Other writable modes require user approval in a user turn.", json!({"workspace":string,"remote":string,"branch":string,"commit":string}), &["remote", "branch", "commit"], false),
+        tool("push", "Push one full commit SHA through Toryo. Allow All pushes directly and also permits a push in a worker-completion turn when the commit is the local branch tip. Other writable modes require user approval in a user turn.", json!({
+            "workspace":{"type":"string","description":"Development environment name. Omit for the default environment."},
+            "working_directory":{"type":"string","description":"Absolute Git worktree root on that environment. Required unless the environment has a configured project workspace."},
+            "remote":string,"branch":string,"commit":string,
+        }), &["remote", "branch", "commit"], false),
         tool("todo_list", "List this thread's open TODOs. Set include_done to read history.", json!({"include_done":{"type":"boolean"}}), &[], true),
         tool("todo_add", "Add actionable work from the conversation without asking first. Text is a short title; put details in the spec using todo_set_spec. Normally delegate actionable TODO work directly with its ID in closes. Check the existing list to avoid duplicates. Human-only checks belong in chat, not this list.", json!({"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["text"], false),
         tool("todo_edit", "Edit a TODO title in this thread. Text is a short title; put details in the spec using todo_set_spec.", json!({"id":{"type":"integer"},"text":{"type":"string","description":"Short TODO title; put details in todo_set_spec"}}), &["id","text"], false),

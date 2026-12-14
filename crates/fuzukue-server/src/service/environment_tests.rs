@@ -30,6 +30,81 @@ impl toryo_core::Runner for FixtureRunner {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn desk_push_resolves_a_repository_on_the_selected_environment() -> Result<()> {
+    use crate::jobs::tools::{definitions, push};
+    use fuzukue_server_protocol::{PermissionMode, negotiation::{Hello, INTEGRATION_QUEUE}};
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir()?;
+    let bridge = home.path().join("fixture-bridge");
+    let hello = Hello::local(&[INTEGRATION_QUEUE]);
+    let ack = hello.negotiate(&hello).unwrap();
+    fs::write(&bridge, format!(r#"#!/usr/bin/env python3
+import json
+def reply(kind, value):
+    print(json.dumps(dict(type=kind, value=value)), flush=True)
+print('{}', flush=True)
+assert json.loads(input())['op'] == 'hello'
+print('{}', flush=True)
+request = json.loads(input())
+if request['op'] == 'agent':
+    assert request['call']['op'] == 'open_directory'
+    path = request['call']['path']
+    assert path in ('/checkout', '/other')
+    reply('workspace_info', dict(id='workspace-' + path[1:]))
+else:
+    assert request['op'] == 'owner_command' and request['command']['op'] == 'push'
+    push = request['command']['push']
+    if push['workspace'] in ('workspace-checkout', 'workspace-other', 'workspace-legacy'):
+        reply('push_outcome', dict(request_id=push['request_id'], status='pushed',
+              remote_ref='refs/heads/main', commit=push['commit']))
+    else:
+        reply('error', 'NotFound')
+"#, json!({"type":"authenticated", "hello":hello}), json!({"type":"hello_ack","value":ack})))?;
+    fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+    let route = |host: &str, project: &str| format!(
+        "[[toryo]]\nhost = {host:?}\ndistro = 'fixture'\nuser = 'fixture'\nbridge = {bridge:?}\nsocket = '/fixture'\nowner_key_file = 'owner-key'\nproject_model = 'fixture'\nwritable = true\n{project}\n"
+    );
+    fs::write(home.path().join("owner-key"), "fixture-key")?;
+    fs::write(home.path().join("config.toml"), format!(
+        "default_workspace = 'developer'\n[models]\nfront = 'fixture'\n{}{}{}",
+        route("developer", ""), route("legacy", "project_workspace = 'workspace-legacy'"),
+        route("stale", "project_workspace = 'workspace-gone'"),
+    ))?;
+    let mut server = fixture(home.path())?;
+    server.settings = crate::settings::Settings::load_with_routes(home.path(), None)?;
+    let thread = server.store.create("Push")?.id;
+    server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+    server.store.admit(&thread, "request", "Push")?;
+    let turn = server.store.active_turn(&thread)?.unwrap();
+    let mut args = json!({"remote":"origin", "branch":"main", "commit":"a".repeat(40)});
+    for explicit in [false, true] {
+        if explicit { args["workspace"] = json!("developer"); }
+        let error = push(&server, &turn, args.clone()).await.unwrap_err().to_string();
+        assert!(error.contains("developer") && error.contains("working_directory"), "{error}");
+    }
+    let tool = definitions().into_iter().find(|tool| tool["name"] == "push").unwrap();
+    assert_eq!(tool["inputSchema"]["properties"]["working_directory"]["type"], "string");
+    args["working_directory"] = json!("relative");
+    assert!(push(&server, &turn, args.clone()).await.unwrap_err().to_string().contains("absolute"));
+    args["working_directory"] = json!("/checkout");
+    let receipt = push(&server, &turn, args.clone()).await?;
+    assert_eq!(receipt["status"], "pushed");
+    args.as_object_mut().unwrap().remove("workspace");
+    assert_eq!(push(&server, &turn, args.clone()).await?, receipt);
+    args["working_directory"] = json!("/other");
+    assert_ne!(push(&server, &turn, args.clone()).await?["request_id"], receipt["request_id"]);
+    args.as_object_mut().unwrap().remove("working_directory");
+    args["workspace"] = json!("legacy");
+    assert_eq!(push(&server, &turn, args.clone()).await?["status"], "pushed");
+    args["workspace"] = json!("stale");
+    let error = push(&server, &turn, args).await.unwrap_err().to_string();
+    assert!(error.contains("workspace-gone") && error.contains("stale"), "{error}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     let fixture_dir = tempfile::tempdir()?;
