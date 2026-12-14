@@ -1016,12 +1016,17 @@ def main():
                         help="Export only the promoted update-capable Windows Dev executable")
     export.add_argument("--prepare-zno-client", action="store_true",
                         help="Export the verified Windows Dev client locally without launching it")
+    parser.add_argument("--revoke-workspace", metavar="ID", help="Withdraw Mac Dev command approvals while Dev is closed")
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--windows-wsl2", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-launch", action="store_true", help="Register the shortcut without opening the app")
     parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
+    if args.revoke_workspace is not None:
+        if (sys.platform != "darwin" or args.install or args.start or args.prepare_zno_client
+                or args.export_zno_update or not re.fullmatch(r"workspace-[0-9a-f]{16}", args.revoke_workspace)):
+            parser.error("Use --revoke-workspace workspace-ID separately with the Mac Dev launcher")
     if (args.prepare_zno_client or args.export_zno_update) and (args.install or args.start):
         parser.error("Use Dev client export separately from install or start")
     if (args.install and args.start) or (not args.install and (args.dry_run or args.rollback or args.no_launch)):
@@ -1051,7 +1056,13 @@ def main():
     dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
     after_install = None
     try:
-        if args.prepare_zno_client or args.export_zno_update:
+        if args.revoke_workspace:
+            folder = dev.verify(dev.state.get("current") or dev.state.get("pending"))
+            sp.check_call([folder / "toryo", "dev-revoke", root / "toryo", args.revoke_workspace])
+            if dev.state.get("mac_project") == args.revoke_workspace:
+                dev.publish(mac_project=None)
+            print("Toryo の実行許可を取り消しました。", args.revoke_workspace)
+        elif args.prepare_zno_client or args.export_zno_update:
             dev.prepare_zno(update_only=args.export_zno_update)
         elif args.install:
             after_install = dev.install(args.rollback, args.dry_run, args.no_launch)

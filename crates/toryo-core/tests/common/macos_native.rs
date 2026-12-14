@@ -99,7 +99,7 @@ fn assert_network(label: &str, allow_network: bool, allow_local_connections: boo
     }
     assert_eq!(
         core.open_workspace(&owner, &"open-unapproved".into(), &ws),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(ws.clone()))
     );
     let mut other_policy = execution.policy.clone();
     other_policy.allow_local_connections = !allow_local_connections;

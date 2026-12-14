@@ -34,6 +34,15 @@ async fn main() -> anyhow::Result<()> {
             return dev_setup::run(state.as_ref(), checkout.as_ref(), previous.to_str());
         }
     }
+    #[cfg(any(target_os = "macos", all(test, unix)))]
+    if let [action, state, workspace] = args.as_slice() {
+        if action == "dev-revoke" {
+            let core = toryo_core::ToryoCore::open_for_setup(std::path::Path::new(state))?;
+            core.revoke_execution_approvals(&"developer".into(), &workspace.to_string_lossy().as_ref().into())?;
+            core.shutdown()?;
+            return Ok(());
+        }
+    }
     if args.first().is_some_and(|arg| arg == "cache") {
         use std::path::Path;
         use toryo_core::build_cache;

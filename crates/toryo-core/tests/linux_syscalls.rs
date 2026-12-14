@@ -340,7 +340,7 @@ fn linux_full_network_requires_workspace_policy_approval() {
         .unwrap();
     assert_eq!(
         core.open_workspace(&owner, &"open-unapproved".into(), &workspace),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(workspace.clone()))
     );
     let full_policy = core
         .workspace_execution(&owner, &workspace, Mode::ReadOnly)
@@ -442,7 +442,7 @@ fn linux_full_network_requires_workspace_policy_approval() {
         .unwrap();
     assert_eq!(
         core.open_workspace(&owner, &"open-after-replay".into(), &workspace),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(workspace.clone()))
     );
 }
 

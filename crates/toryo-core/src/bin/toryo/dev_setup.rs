@@ -98,6 +98,8 @@ fn confirm(checkout: &Path, executions: &[toryo_core::WorkspaceExecution]) -> Re
     eprintln!("この作業先の上記モードを許可すると、依頼に応じて読み取りや作業コピーの編集を実行できます。");
     eprintln!("「編集のみ」では作業コピー内の通常のコマンドを個別確認なしで実行できます。外部への送信は許可しません。");
     eprintln!("テスト用コマンドの IP 通信は禁止。Mac 上の認証情報を含むファイルの読み取りや、子プロセスの完全な停止は保証できません。");
+    eprintln!("この Mac・ユーザー・作業先・実行方針に限り、次回以降も有効です。");
+    eprintln!("取り消しは Dev 終了後に ~/.fuzukue-dev/fuzukue-dev --revoke-workspace {}", executions[0].policy.workspace.0);
     eprint!("信頼できる作業先に限り yes で許可（空欄はチャットのみ）> ");
     io::stderr().flush()?;
     let mut answer = String::new();

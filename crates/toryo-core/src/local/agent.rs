@@ -17,7 +17,14 @@ pub enum AgentCall {
         include_directories: bool,
         slots: std::num::NonZeroU32,
     },
-    OpenDirectory { path: String, #[serde(default)] allow_network: bool, approval_workspace: Option<crate::WorkspaceId> },
+    OpenDirectory {
+        path: String,
+        #[serde(default)]
+        allow_network: bool,
+        approval_workspace: Option<crate::WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::Mode>,
+    },
     Capabilities {
         runtime: crate::AgentRuntime,
         provider: crate::ModelProvider,
@@ -163,8 +170,10 @@ pub(super) async fn serve(
         AgentCall::SetWorkspaceSlots { workspace, include_directories, slots } => session
             .call(move |core, actor| core.resize_workspaces(actor, workspace.as_ref(), include_directories, slots))
             .await.map(|()| Response::WorkspaceSlotsSet),
-        AgentCall::OpenDirectory { path, allow_network, approval_workspace } => session
-            .call(move |core, actor| core.open_directory(actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref()))
+        AgentCall::OpenDirectory { path, allow_network, approval_workspace, mode } => session
+            .call(move |core, actor| core.open_directory_for_mode(
+                actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref(), mode,
+            ))
             .await.map(Response::WorkspaceInfo),
         AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
             crate::agent_capabilities(runtime, provider),

@@ -4,7 +4,7 @@ use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
     Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
-    INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
+    DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -67,6 +67,9 @@ impl fmt::Display for RemoteError {
         if let Some(reason) = self.0["AgentSettings"].as_str() {
             return write!(f, "Toryo rejected the Codex settings: {reason}");
         }
+        if let Some(reason) = self.0["SandboxUnavailableWithReason"].as_str() {
+            return write!(f, "Toryo command isolation unavailable: {reason}");
+        }
         write!(f, "Toryo rejected the request ({})", self.kind())
     }
 }
@@ -97,7 +100,7 @@ impl Session {
         let mut durable_replay = false;
         let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
-            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION, FILE_STREAM]);
+            let offer = Hello::local(&[DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION, FILE_STREAM, DIRECTORY_MODE]);
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
             };
@@ -293,6 +296,7 @@ impl Toryo {
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let required_capability = match call["op"].as_str() {
+            Some("open_directory") if call.get("mode").is_some() => Some(DIRECTORY_MODE),
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),

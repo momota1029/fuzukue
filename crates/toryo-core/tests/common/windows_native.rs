@@ -85,7 +85,7 @@ fn assert_windows_public_execution(allow_network: bool) {
     assert_windows_controls(&execution.policy, ControlStatus::Planned, allow_network);
     assert_eq!(
         core.open_workspace(&owner, &"open".into(), &workspace),
-        Err(Error::SandboxUnavailable)
+        Err(Error::WorkspaceApprovalRequired(workspace.clone()))
     );
     let mut other_network_policy = execution.policy.clone();
     other_network_policy.allow_network = !allow_network;

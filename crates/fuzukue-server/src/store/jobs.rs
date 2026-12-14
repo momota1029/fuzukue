@@ -588,6 +588,13 @@ impl Store {
         })
     }
 
+    pub(crate) fn pending_directory_card(&self, job: &str) -> Result<Option<String>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT id FROM worker_prompts WHERE job_id = ?1 AND closed = 0 AND id LIKE 'directory-%'",
+            [job], |row| row.get(0),
+        ).optional()?))
+    }
+
     pub(crate) fn worker_permission(
         &self, job: &WorkerJob, card: &str,
     ) -> Result<(fuzukue_server_protocol::PermissionMode, i64, bool)> {
@@ -837,7 +844,11 @@ pub(super) fn decide(
     event: &EventBody,
 ) -> Result<Action> {
     if let EventBody::ApprovalDecided { approved, .. } = event {
-        if *approved && super::permission_mode(tx, thread)? == fuzukue_server_protocol::PermissionMode::Plan {
+        // Plan may review the read-only folder policy. It can never grant
+        // writes or answer a worker command approval in the affirmative.
+        if *approved && !prompt.starts_with("directory-ReadOnly-")
+            && super::permission_mode(tx, thread)? == fuzukue_server_protocol::PermissionMode::Plan
+        {
             return Ok(Action::Conflict);
         }
         if !current_approval_card(tx, thread, prompt, permission_generation(tx, thread)?)? {

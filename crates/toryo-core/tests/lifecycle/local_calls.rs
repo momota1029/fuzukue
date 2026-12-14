@@ -228,7 +228,7 @@ async fn standalone_workspace_approval_from_fresh_registration() {
     }
     assert_eq!(
         Fixture::call_at(&path, open.clone()).await,
-        Response::Error(Error::SandboxUnavailable)
+        Response::Error(Error::WorkspaceApprovalRequired(workspace.clone()))
     );
     let mut stale = read_only.policy.clone();
     stale.revision += 1;

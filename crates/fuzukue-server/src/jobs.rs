@@ -20,6 +20,7 @@ use tokio::{
 };
 use toryo_core::AgentOutcome;
 
+mod directory;
 mod document_edits;
 mod native;
 pub(crate) mod overview;
@@ -275,7 +276,15 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
             };
             if let Some(path) = &spec.working_directory {
-                let workspace = select_working_directory(&route, path, turn.permission_mode).await?;
+                let workspace = match directory::select_working_directory(
+                    server, job, &turn, &route, path, pause.clone(),
+                ).await? {
+                    directory::Selection::Ready(id) => id,
+                    directory::Selection::Paused => return Ok(()),
+                    directory::Selection::Declined => return complete(
+                        server, job, "cancelled", "Folder execution was not approved.", None, None, None,
+                    ),
+                };
                 if workspace != route.project_workspace {
                     route.test = None;
                 }
@@ -1344,16 +1353,6 @@ impl Remote {
         }
         call
     }
-}
-
-async fn select_working_directory(route: &Toryo, path: &str, permission: PermissionMode) -> Result<String> {
-    let workspace = route.agent(json!({
-        "op":"open_directory", "path":path,
-        "allow_network":worker_writable(route.writable, permission) && route.allow_network,
-        "approval_workspace":(route.environment_policy_from_project && !route.project_workspace.is_empty())
-            .then_some(&route.project_workspace),
-    }), "workspace_info").await?;
-    Ok(text_field(&workspace, "id")?.to_owned())
 }
 
 async fn observe(route: &Toryo, workspace: &str) -> Result<String> {
