@@ -259,6 +259,7 @@ pub(super) async fn reply(
                     images.push(image);
                 }
             }
+            server.checkpoint(turn, turn.work.as_ref(), None, &[])?;
             if images.is_empty() {
                 process.send(&text).await.map_err(|error| anyhow!(error))?;
             } else {
@@ -266,7 +267,7 @@ pub(super) async fn reply(
                 content.extend(images);
                 process.send_content(&Value::Array(content)).await.map_err(|error| anyhow!(error))?;
             }
-            follow(server, turn, &mut process, model).await
+            follow(server, turn, &mut process, model, launch.resume.as_deref()).await
         }
         .await;
         match result {
@@ -328,7 +329,7 @@ fn context_window(model: &str, requested_model: &str, reported: Option<u64>) -> 
     })
 }
 
-async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, requested_model: &str) -> Result<Outcome> {
+async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, requested_model: &str, resume: Option<&str>) -> Result<Outcome> {
     let deadline = sleep(Duration::from_secs(300));
     tokio::pin!(deadline);
     let mut tick = interval(Duration::from_millis(100));
@@ -354,6 +355,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, reque
         match (frame["type"].as_str(), frame["subtype"].as_str()) {
             (Some("system"), Some("init")) => {
                 session = frame["session_id"].as_str().map(str::to_owned);
+                anyhow::ensure!(resume.is_none() || session.as_deref() == resume, "Claude resumed a different session");
                 model = frame["model"].as_str().map(str::to_owned);
                 let connected = frame["mcp_servers"].as_array().is_some_and(|servers| {
                     servers
@@ -409,6 +411,8 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, reque
             }
             (Some("result"), Some("success")) if frame["is_error"] != true => {
                 let session = session.context("Claude Code omitted its desk session ID")?;
+                anyhow::ensure!(frame["session_id"].as_str().is_none_or(|id| id == session),
+                    "Claude replied for a different session");
                 let output = frame["result"].as_str().unwrap_or_default();
                 let model_name = model.as_deref().unwrap_or(requested_model);
                 let reported_window = ["model_usage_since_last_result", "modelUsage"].into_iter()

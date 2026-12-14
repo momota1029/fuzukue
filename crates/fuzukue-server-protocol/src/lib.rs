@@ -344,6 +344,8 @@ pub struct RunningWorkUnavailable {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
     GetRateLimits,
+    /// Reopen the desk transport without submitting or regenerating a message.
+    ReconnectBackend { thread_id: String, backend: ConversationBackend },
     /// Explicitly compact the existing desk session. The revision from OpenWork
     /// is single-use, including across clients, disconnects and server restarts.
     CompactContext { thread_id: String, revision: String },
@@ -737,6 +739,8 @@ pub struct Event {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkerReport {
+    /// The associated desk turn failed. Older clients can display the progress text.
+    BackendDisconnected { backend: ConversationBackend },
     Milestone {
         job_id: String,
         event_id: String,

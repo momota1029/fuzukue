@@ -70,20 +70,18 @@ pub(crate) struct Delegate {
     generation: Option<fuzukue_server_protocol::DocumentGeneration>,
 }
 
-pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
-    if turn.had_desk_approval() {
-        return finish_desk(server, &turn, "failed", vec![Event::Progress {
-            text: "Server restarted during a desk tool approval. Check the tool's outcome before retrying.".into(),
-            worker_report: None,
-        }]);
-    }
+pub async fn run_desk(server: &Arc<Server>, mut turn: Turn) -> Result<()> {
     if turn.cancel {
         return finish_desk(server, &turn, "cancelled", Vec::new());
+    }
+    if turn.desk_backend().is_some() || turn.had_desk_approval() {
+        return finish_desk(server, &turn, "failed", vec![desk_failure(&turn,
+            "Server restarted during a desk turn. Check the outcome before retrying.".into())]);
     }
     if let Some((document, edit, request_id)) = server.store.turn_document_edit(&turn)? {
         return document_edits::run(server, &turn, &document, &edit, request_id).await;
     }
-    let result = desk_reply(server, &turn).await;
+    let result = desk_reply(server, &mut turn).await;
     if server.store.cancel_requested(&turn)? {
         return finish_desk(server, &turn, "cancelled", Vec::new());
     }
@@ -99,15 +97,17 @@ pub async fn run_desk(server: &Arc<Server>, turn: Turn) -> Result<()> {
                 worker_report: None,
             },
         ),
-        Err(error) => (
-            "failed",
-            Event::Progress {
-                text: format!("Front desk: {error:#}"),
-                worker_report: None,
-            },
-        ),
+        Err(error) => ("failed", desk_failure(&turn, format!("Front desk: {error:#}"))),
     };
     finish_desk(server, &turn, status, vec![event])
+}
+
+fn desk_failure(turn: &Turn, text: String) -> Event {
+    Event::Progress {
+        text,
+        worker_report: turn.desk_backend().map(|backend|
+            fuzukue_server_protocol::WorkerReport::BackendDisconnected { backend }),
+    }
 }
 
 fn empty_reply_message(server: &Server, turn: &Turn) -> Result<String> {
@@ -143,7 +143,7 @@ Use consult for an explicit request or when independent advice would help with a
     Ok(developer)
 }
 
-async fn desk_reply(server: &Server, turn: &Turn) -> Result<Option<String>> {
+async fn desk_reply(server: &Server, turn: &mut Turn) -> Result<Option<String>> {
     if turn.request_id.starts_with(fuzukue_server_protocol::GITHUB_COMMENT_REQUEST_PREFIX) {
         let item: fuzukue_server_protocol::GitHubInboxItem = serde_json::from_str(&turn.text)?;
         let history = desk::history(&server.store, turn)?;
