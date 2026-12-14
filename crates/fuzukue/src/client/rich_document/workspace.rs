@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Result;
 use fuzukue_i18n::Locale;
-use fuzukue_server_protocol::DocumentLocator;
+use fuzukue_server_protocol::{negotiation::WritingCapabilities, DocumentLocator};
 use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
@@ -50,6 +50,20 @@ pub(super) enum Format {
     Source,
 }
 
+// The shared toolbar follows the active editor, including SudaRe in TeX manuscript mode.
+fn writing_commands(
+    format: Format,
+    source: bool,
+    editable: bool,
+    negotiated: WritingCapabilities,
+) -> WritingCapabilities {
+    if editable && (format == Format::Tex || (format == Format::Markdown && source)) {
+        negotiated
+    } else {
+        WritingCapabilities::default()
+    }
+}
+
 fn format(path: &Path) -> Format {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext)
@@ -73,7 +87,7 @@ pub(super) struct Workspace {
     source: Option<Entity<EditorState>>,
     // The disk version while the shared document has unapplied changes.
     pub(super) draft_base: Option<String>,
-    reference: Option<Entity<Viewer>>,
+    pub(super) reference: Option<Entity<Viewer>>,
     reference_error: Option<String>,
     reference_task: Option<Task<()>>,
     paths: Option<DocumentPaths>,
@@ -484,6 +498,12 @@ impl Viewer {
     pub(super) fn workspace_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.as_ref().unwrap();
         let source = workspace.source.is_some();
+        let writing = writing_commands(
+            workspace.format,
+            source,
+            self.is_editable_text() && (source || self.manuscript_input().is_some()),
+            self.remote.as_ref().map(|remote| remote.writing).unwrap_or_default(),
+        );
         let theme = cx.theme();
         let source_label = workspace.locale.text(match (workspace.format, source) {
             (Format::Tex, true) => "fuzukue-client-document-manuscript",
@@ -539,6 +559,24 @@ impl Viewer {
                             )
                         },
                     )
+                    .when(writing.synctex_navigation, |row| {
+                        row.child(
+                            touch_button("show-in-pdf")
+                                .label(workspace.locale.text("fuzukue-client-show-in-pdf"))
+                                .ghost()
+                                .disabled(self.saving() || self.rename_pending)
+                                .on_click(cx.listener(|this, _, window, cx| this.show_in_pdf(window, cx))),
+                        )
+                    })
+                    .when(writing.citations, |row| {
+                        row.child(
+                            touch_button("insert-citation")
+                                .label(workspace.locale.text("fuzukue-client-insert-citation"))
+                                .ghost()
+                                .disabled(self.saving() || self.rename_pending)
+                                .on_click(cx.listener(|this, _, window, cx| this.insert_citation(window, cx))),
+                        )
+                    })
                     .child(
                         touch_button("toggle-document-reference")
                             .label(workspace.locale.text("fuzukue-client-show-reference"))
@@ -727,5 +765,28 @@ impl Viewer {
                 || self.document.source.clone(),
                 |input| input.read(cx).value().to_string(),
             )
+    }
+}
+
+#[cfg(test)]
+mod writing_tests {
+    use super::*;
+
+    #[test]
+    fn writing_commands_follow_the_active_editor_and_negotiation() {
+        let none = WritingCapabilities::default();
+        let both = WritingCapabilities { synctex_navigation: true, citations: true };
+        let citations = WritingCapabilities { citations: true, ..none };
+        let navigation = WritingCapabilities { synctex_navigation: true, ..none };
+        for source in [false, true] {
+            for negotiated in [both, citations, navigation, none] {
+                assert_eq!(writing_commands(Format::Tex, source, true, negotiated), negotiated);
+                assert_eq!(writing_commands(Format::Tex, source, false, negotiated), none);
+                assert_eq!(writing_commands(Format::Source, source, true, negotiated), none);
+                let expected = if source { negotiated } else { none };
+                assert_eq!(writing_commands(Format::Markdown, source, true, negotiated), expected);
+                assert_eq!(writing_commands(Format::Markdown, source, false, negotiated), none);
+            }
+        }
     }
 }

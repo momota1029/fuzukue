@@ -1,11 +1,13 @@
 use crate::sizes::touch_button;
 
 pub(super) mod diagram;
+mod citations;
 mod figures;
 mod reader;
 mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
+mod synctex_navigation;
 mod tex;
 mod workspace;
 
