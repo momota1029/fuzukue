@@ -570,11 +570,15 @@ project_model = "fixture-worker"
         )
         claude.chmod(0o700)
         process = None
+        dev_probe = home / "server.probe"
+        dev_clear = dev_probe.with_suffix(".clear")
+        check_dev_idle = os.getenv("FUZUKUE_TEST_DEV_IDLE") == "1"
 
         def start():
             nonlocal process
             process = subprocess.Popen([server_binary, "serve", "--home", home],
-                                       env={**os.environ, "FUZUKUE_SERVER_CODEX": str(fixture),
+                                       env={**os.environ, "FUZUKUE_DEV_IDLE": str(dev_probe),
+                                            "FUZUKUE_SERVER_CODEX": str(fixture),
                                             "FUZUKUE_SERVER_CLAUDE": str(claude)})
             for _ in range(150):
                 try:
@@ -651,10 +655,25 @@ project_model = "fixture-worker"
                     assert snapshot["context_compaction"]["state"] == "running"
                     reject("busy", **body)
                     reject("busy", op="post_message", thread_id=thread, client_request_id="blocked", text="blocked")
+                    if check_dev_idle:
+                        # The command socket has already closed. The provider still
+                        # holds the request permit across the 250 ms idle checks.
+                        probe = "poll:" + "1" * 32
+                        dev_probe.write_text(probe)
+                        time.sleep(0.75)
+                        assert not dev_clear.exists(), "Dev allowed restart during compaction"
                     (home / "release-stream-compaction").touch()
                 if snapshot["context_compaction"]["state"] == "running":
                     snapshot = recv(reader)["work"]
                 assert snapshot["context_compaction"]["state"] == expected, snapshot
+                if mode == "hold" and check_dev_idle:
+                    for _ in range(100):
+                        if dev_clear.exists() and dev_clear.read_text() == probe:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("Dev did not become idle after compaction")
+                    dev_probe.unlink()
                 assert snapshot.get("context_used_percent") == percent, snapshot
                 assert snapshot["todos"] == initial["todos"]
                 reject("stale_context", **body)

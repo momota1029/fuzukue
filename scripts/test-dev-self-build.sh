@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # Exercise the interactive checkout handoff before testing the installer itself.
 python3 -I -B scripts/test-bootstrap-dev.py
+python3 -I -B scripts/test-dev-head.py
 python3 -I -B - <<'PY'
 import json
 import os
@@ -353,7 +354,7 @@ for _ in range(500):
     git("init", "-q", "-b", "work", cwd=fork)
     git("remote", "add", "origin", origin, cwd=fork)
     git("remote", "add", "upstream", upstream, cwd=fork)
-    for file in ["scripts/dev-self-build.py", "scripts/dev-launcher.py", "scripts/install-dev.sh", "scripts/install-dev.ps1",
+    for file in ["scripts/dev-self-build.py", "scripts/dev-launcher.py", "scripts/dev-launcher.rs", "scripts/install-dev.sh", "scripts/install-dev.ps1",
                  "crates/fuzukue/src/client/developer.rs"]:
         (fork / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(file, fork / file)
@@ -422,7 +423,25 @@ entry['main']()
 """)
     for name in ["cc", "c++", "pkg-config", "xcrun", "rustc"]:
         stub(name, "sys.exit(0)")
-    stub("rustc.exe", "print('host: x86_64-pc-windows-msvc')")
+    stub("rustc.exe", r"""
+if "-vV" in sys.argv:
+    print('host: x86_64-pc-windows-msvc')
+else:
+    code = Path("launcher.rs").read_text()
+    assert 'windows_subsystem = "windows"' in code and 'creation_flags(CREATE_NO_WINDOW)' in code
+    assert Path("entry.txt").read_text().startswith("--distribution\nUbuntu-Fixture\n")
+    launcher = Path("fuzukue-dev.exe")
+    launcher.write_text('''#!/bin/sh
+if [ "$1" = "--cargo" ]; then
+  exec cargo.exe build --locked --release --manifest-path crates/fuzukue/Cargo.toml --features dev-relay --bin fuzukue-client --bin fuzukue-dev-relay --target-dir dev-target
+fi
+test "$1" = "--relay" || exit 1
+exe="./$2-fuzukue-dev-relay.exe"
+shift 2
+exec "$exe" "$@"
+''')
+    launcher.chmod(0o700)
+""")
     # No GUI command is real. Check the selected artifact and lock ordering
     # at the point the installer hands off to the desktop.
     desktop_tool = r"""
@@ -436,6 +455,7 @@ if tool == "powershell.exe":
         print(r"C:\Users\Test User\AppData\Local")
         sys.exit()
     script = base64.b64decode(sys.argv[-1]).decode("utf-16-le")
+    assert "fuzukue-dev.exe" in script and "$link.TargetPath -eq $legacy" in script
     assert "SpecialFolder]::Programs" in script and "CreateShortcut" in script
     assert "fuzukue Dev.lnk" in script and "Start-Process -FilePath $path" in script
     assert "[IO.File]::Move" in script and "Refusing to replace" in script
@@ -542,6 +562,33 @@ if name == 'fuzukue-client':
         time.sleep(.05)
     else:
         sys.exit(4)
+    if os.getenv("REMOTE_HEAD"):
+        def send(name, **data):
+            temp = box / 'send.tmp'
+            temp.write_text(json.dumps(data))
+            temp.replace(box / (name + '.json'))
+        sent = root / 'request'
+        for _ in range(800):
+            info = json.loads((box / 'progress.json').read_text())
+            if info['completed']:
+                assert info['completed'] == json.loads(sent.read_text())
+                assert json.loads((root / 'versions.json').read_text())['current']['commit'] == sha
+                (root / 'received').write_text(sha)
+                sys.exit(0)
+            if info['phase'] == 'idle' and not sent.exists():
+                sent.write_text(json.dumps(info['ticket']))
+                send('head', op='head', ticket=info['ticket'])
+            elif info['phase'] in ('waiting', 'confirm', 'switching'):
+                vote = dict(op='check', ticket=info['ticket'], challenge=info['challenge'], hold='clear')
+                send('host', **vote)
+                if info['phase'] == 'switching':
+                    assert not info['work']
+                    send('host-quit', **vote)
+                    sys.exit(0)
+                send('peer' if info['phase'] == 'waiting' else 'grant', **vote)
+            assert info['phase'] != 'failed', info
+            time.sleep(.03)
+        sys.exit(8)
     if not (home / 'built').exists():
         (box / 'action').write_text('head')
         for _ in range(300):
@@ -585,6 +632,12 @@ elif name == 'fuzukue-server':
 else:
     sys.exit(3)
 for _ in range(1500):
+    if os.getenv('REMOTE_HEAD'):
+        probe = Path(os.environ['FUZUKUE_DEV_IDLE'])
+        try:
+            probe.with_suffix('.clear').write_text(probe.read_text())
+        except FileNotFoundError:
+            pass
     if Path(os.environ['FUZUKUE_IDLE_SHUTDOWN_FILE']).exists():
         if policy.exists() and name == 'fuzukue-server':
             assert not active.exists()
@@ -623,6 +676,7 @@ for i, arg in enumerate(sys.argv):
         binary = target / (name + ('.exe' if windows else ''))
         revision = 'mismatch' if name == os.environ.get('BAD_ID') else sha
         probe = 'if [ "$2" = --dev-update ]; then echo ' + revision + ' dev-client-v1; exit 0; fi\n'
+        probe += 'if [ "$2" = --dev-head ]; then echo ' + revision + ' dev-head-v1; exit 0; fi\n'
         binary.write_text('#!/bin/sh\n' + probe + 'if [ "$1" = --build-id ]; then echo ' + revision +
                           '; else exec runtime ' + name + ' ' + sha + ' "$@"; fi\n')
         binary.chmod(0o700)
@@ -846,6 +900,15 @@ for i, arg in enumerate(sys.argv):
                 for event in ["server-start", "relay-start", "relay-end", "server-end"]]
             assert (root / "port").read_text() == "45680"
             assert not (root / "active").exists()
+            if maintainer:
+                env["REMOTE_HEAD"] = "1"
+                updated = launch()
+                assert (root / "received").read_text() == next_sha
+                assert updated["current"]["commit"] == next_sha
+                assert updated["previous"] == rolled_back["current"] and not updated["pending"]
+                assert updated["promotion"] == rolled_back["promotion"] + 1
+                del env["REMOTE_HEAD"]
+                print("Authenticated mailbox fixture: automatic HEAD switch and promotion receipt passed")
             (root / "zno-relay.json").unlink()
             print("Dev client export, opt-in, fresh per-run handoff, switch and rollback teardown passed")
         assert git("rev-parse", "HEAD", cwd=fork) == next_sha and not git("status", "--porcelain", cwd=fork)

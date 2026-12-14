@@ -48,6 +48,7 @@ impl Runner {
         self.update(cx, |_, window, _| check_chat_status_layout(window, false))??;
         self.click(cx, "context-compact")?;
         self.wait(cx, "explicit compaction selection", |view| view.drafts[&thread].compaction.is_some()).await?;
+        self.wait(cx, "compaction reply", |view| view.pending_compactions == 0).await?;
         // Fixture mode has no provider. Exercise each shared snapshot while
         // leaving the panel open, including the transition to unknown usage.
         for (state, file) in [
@@ -55,8 +56,12 @@ impl Runner {
             ("failed", "context-failed.png"),
             ("awaiting_usage", "context-awaiting.png"),
         ] {
-            self.update(cx, |view, _, cx| {
+            self.update(cx, |view, window, cx| {
+                use fuzukue_server_protocol::enrollment::dev::control::Hold;
                 view.open_work["context_compaction"] = json!({"state":state, "revision":"next"});
+                // The draft still protects the window once compaction finishes.
+                let expected = if state == "running" { Hold::Work } else { Hold::Draft };
+                ensure!(view.dev_hold(window, cx) == expected);
                 if state == "awaiting_usage" {
                     view.open_work["context_used_percent"] = json!(null);
                 }

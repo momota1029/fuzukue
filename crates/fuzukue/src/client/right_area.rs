@@ -135,6 +135,9 @@ impl Client {
         }
         let thread = thread.to_owned();
         let revision = revision.to_owned();
+        // A tab can close or switch before the server takes the request permit.
+        // Count only outstanding acknowledgements, never stale draft revisions.
+        self.pending_compactions += 1;
         self.drafts.get_mut(&thread).expect("selected draft").compaction =
             Some(CompactRequest { revision: revision.clone(), error: None });
         let address = self.address;
@@ -144,16 +147,17 @@ impl Client {
                 thread_id: thread.clone(), revision: revision.clone(),
             }).await;
             let error = match response {
-                Ok(Response::Accepted { thread_id, .. }) if thread_id == thread => return,
-                Ok(Response::Error { code, .. }) if code == "unsupported_compaction" => "unsupported",
-                Ok(Response::Error { code, .. }) if code == "busy" => "busy",
-                _ => "unconfirmed",
+                Ok(Response::Accepted { thread_id, .. }) if thread_id == thread => None,
+                Ok(Response::Error { code, .. }) if code == "unsupported_compaction" => Some("unsupported"),
+                Ok(Response::Error { code, .. }) if code == "busy" => Some("busy"),
+                _ => Some("unconfirmed"),
             };
             let _ = view.update(cx, |this, cx| {
+                this.pending_compactions -= 1;
                 if let Some(request) = this.drafts.get_mut(&thread).and_then(|d| d.compaction.as_mut())
                     .filter(|r| r.revision == revision)
                 {
-                    request.error = Some(error);
+                    request.error = error;
                     cx.notify();
                 }
             });

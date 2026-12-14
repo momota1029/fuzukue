@@ -322,6 +322,8 @@ impl Server {
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
+        #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+        let dev_probe = std::env::var_os("FUZUKUE_DEV_IDLE").map(PathBuf::from);
         let idle_hint = std::env::var_os("FUZUKUE_V2_IDLE").map(PathBuf::from);
         let idle_file = match native {
             Some(native) => Some(native.root.join("native-drain")),
@@ -467,6 +469,19 @@ impl Server {
                             return Ok(());
                         }
                         (native.check_workers)()?;
+                    }
+                    #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+                    if let Some(probe) = dev_probe.as_ref().filter(|file| file.is_file()) {
+                        // The update uses the relay mailbox, never a desk turn
+                        // or an application request holding this same lock.
+                        if let Ok(_gate) = requests.try_write() {
+                            if jobs.is_empty() && workers.is_empty() && self.store
+                                .pending_work(&running, &running_workers)
+                                .is_ok_and(|work| !work.external && !work.turns && !work.workers)
+                            {
+                                fuzukue_server_protocol::enrollment::dev::report_idle(probe);
+                            }
+                        }
                     }
                     if let Some(path) = &idle_hint {
                         fuzukue_server_protocol::update::report_idle(path, || {

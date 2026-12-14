@@ -1,8 +1,9 @@
 use super::*;
+use fuzukue_server_protocol::enrollment::dev::control::{Hold, Phase, Progress};
 use gpui_kit::{base::StyledExt as _, Role};
 use std::fs;
 
-#[derive(serde::Deserialize, PartialEq)]
+#[derive(serde::Deserialize, PartialEq, Default)]
 struct Status {
     checkout: String,
     branch: String,
@@ -12,11 +13,23 @@ struct Status {
     detail: String,
     ready: String,
     previous: String,
+    #[serde(default)]
+    compiled: u32,
+    #[serde(default)]
+    errors: u32,
+    #[serde(default)]
+    step: String,
 }
 
 pub(super) struct Panel {
     directory: Option<PathBuf>,
     status: Status,
+    pub(super) progress: Option<Progress>,
+    #[cfg(any(
+        feature = "dev-relay",
+        all(target_os = "linux", feature = "headless-shot")
+    ))]
+    remote: bool,
     _watch: Option<Task<()>>,
 }
 
@@ -29,19 +42,55 @@ impl Panel {
         .then_some(path)
     }
 
-    pub(super) fn start(cx: &mut Context<Client>) -> Option<Self> {
+    #[cfg(any(
+        all(windows, feature = "dev-relay"),
+        all(target_os = "linux", feature = "headless-shot")
+    ))]
+    pub(super) fn remote() -> Self {
+        Self {
+            directory: None,
+            status: Status::default(),
+            remote: true,
+            progress: None,
+            _watch: None,
+        }
+    }
+
+    pub(super) fn start(window: &mut Window, cx: &mut Context<Client>) -> Option<Self> {
+        #[cfg(all(windows, feature = "dev-relay"))]
+        if std::env::var_os("FUZUKUE_REMOTE_ENROLLED").is_some()
+            && remote_enrollment::configured().is_some()
+        {
+            return Some(Self::remote());
+        }
         let directory = Self::start_allowed()?;
         let path = directory.join("status.json");
         let read = move || serde_json::from_slice::<Status>(&fs::read(&path).ok()?).ok();
         let status = read()?;
         fs::write(directory.join("connected"), env!("FUZUKUE_CLIENT_BUILD_ID")).ok()?;
-        let watch = cx.spawn(async move |view, cx| loop {
-            smol::Timer::after(Duration::from_millis(500)).await;
+        let folder = directory.clone();
+        let watch = cx.spawn_in(window, async move |view, cx| loop {
+            smol::Timer::after(Duration::from_millis(200)).await;
             if let Some(status) = read() {
                 if view
-                    .update(cx, |client, cx| {
+                    .update_in(cx, |client, _window, cx| {
+                        let progress = read_progress(&folder);
+                        #[cfg(any(
+                            feature = "dev-relay",
+                            all(target_os = "linux", feature = "headless-shot")
+                        ))]
+                        if let Some(state) = &progress {
+                            if matches!(
+                                state.phase,
+                                Phase::Waiting | Phase::Confirm | Phase::Switching
+                            ) || state.completed.is_some()
+                            {
+                                report(&folder, state, client.dev_hold(_window, cx), cx);
+                            }
+                        }
                         if let Some(panel) = &mut client.developer {
-                            if panel.status != status {
+                            if panel.status != status || panel.progress != progress {
+                                panel.progress = progress;
                                 panel.status = status;
                                 cx.notify();
                             }
@@ -56,6 +105,12 @@ impl Panel {
         Some(Self {
             directory: Some(directory),
             status,
+            progress: None,
+            #[cfg(any(
+                feature = "dev-relay",
+                all(target_os = "linux", feature = "headless-shot")
+            ))]
+            remote: false,
             _watch: Some(watch),
         })
     }
@@ -65,6 +120,8 @@ impl Panel {
         Self {
             directory: None,
             _watch: None,
+            progress: None,
+            remote: false,
             status: Status {
                 checkout: "/home/demo/fuzukue".into(),
                 branch: "feature/palette".into(),
@@ -73,6 +130,9 @@ impl Panel {
                 phase: phase.into(),
                 detail: detail.into(),
                 previous: "cfa33c124a".into(),
+                compiled: 0,
+                errors: 0,
+                step: String::new(),
                 ready: if phase == "ready" {
                     "10a02aab12".into()
                 } else {
@@ -88,11 +148,22 @@ impl Client {
         let Some(panel) = &self.developer else {
             return div().into_any_element();
         };
+        #[cfg(any(
+            feature = "dev-relay",
+            all(target_os = "linux", feature = "headless-shot")
+        ))]
+        if panel.remote {
+            return self.remote_developer_menu(cx);
+        }
+        let progress = panel
+            .progress
+            .as_ref()
+            .filter(|state| !matches!(state.phase, Phase::Idle | Phase::Local));
         let s = &panel.status;
         let busy = matches!(
             s.phase.as_str(),
-            "starting" | "fetch" | "merge" | "services" | "client" | "close"
-        );
+            "starting" | "fetch" | "merge" | "services" | "client" | "verify" | "close"
+        ) || progress.is_some_and(|p| !p.available());
         let source = s
             .source
             .as_deref()
@@ -144,9 +215,19 @@ impl Client {
                     })),
             );
         }
-        let phase = self
-            .locale
-            .format(&format!("dev-status-{}", s.phase), &args);
+        let phase = if s.phase == "error" && s.detail.is_empty() {
+            self.locale
+                .text(failure_key(match s.step.as_str() {
+                    "services" => Phase::Services,
+                    "client" => Phase::Client,
+                    "verify" => Phase::Verify,
+                    _ => Phase::Checking,
+                }))
+                .to_owned()
+        } else {
+            self.locale
+                .format(&format!("dev-status-{}", s.phase), &args)
+        };
         let origin = source
             .map(|name| format!("{name} → momota1029/fuzukue"))
             .unwrap_or_else(|| self.locale.text("dev-local-only").to_owned());
@@ -163,23 +244,304 @@ impl Client {
                     .gap_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(div().font_semibold().child(format!("{}  ·  {:.12}", s.branch, s.head)))
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(format!("{}  ·  {:.12}", s.branch, s.head)),
+                    )
                     .child(div().text_xs().text_color(muted).child(s.checkout.clone()))
                     .child(div().text_xs().text_color(muted).child(origin)),
             )
             .child(actions)
+            .children(progress.map(|state| self.build_log(state, cx)))
+            .when(progress.is_none(), |panel| {
+                panel.child(
+                    v_flex()
+                        .p_2()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .when(warning, |status| status.text_color(cx.theme().danger))
+                        .child(phase)
+                        .when(s.compiled > 0 || s.errors > 0, |panel| {
+                            panel.child(
+                                div()
+                                    .text_xs()
+                                    .child(self.build_counts(s.compiled, s.errors)),
+                            )
+                        })
+                        .when(!s.detail.is_empty() && s.detail != s.head, |status| {
+                            status
+                                .child(div().text_xs().whitespace_normal().child(s.detail.clone()))
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(any(
+    feature = "dev-relay",
+    all(target_os = "linux", feature = "headless-shot")
+))]
+fn report(directory: &std::path::Path, progress: &Progress, hold: Hold, cx: &mut Context<Client>) {
+    use fuzukue_server_protocol::enrollment::dev::control::Control;
+    let vote = Control::Check {
+        ticket: progress.ticket,
+        challenge: progress.challenge,
+        hold,
+    };
+    let write = |name: &str| -> Result<()> {
+        let temp = directory.join("host.tmp");
+        fs::write(&temp, serde_json::to_vec(&vote)?)?;
+        fs::rename(temp, directory.join(name))?;
+        Ok(())
+    };
+    if write("host.json").is_err()
+        || progress.phase != Phase::Switching
+        || hold != Hold::Clear
+        || progress.work
+        || progress.peer != Hold::Clear
+    {
+        return;
+    }
+    let live = |name: &str| {
+        let path = directory.join(name);
+        fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(1))
+    };
+    // No yield between the local draft check and quitting. Both the worker
+    // reservation and the authenticated peer lease must still be live.
+    if live("progress.json")
+        && live("grant.json")
+        && read_progress(directory).as_ref() == Some(progress)
+        && fs::read(directory.join("grant.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            == Some(vote.clone())
+        && write("host-quit.json").is_ok()
+    {
+        cx.quit();
+    }
+}
+
+fn read_progress(directory: &std::path::Path) -> Option<Progress> {
+    let state: Progress =
+        serde_json::from_slice(&fs::read(directory.join("progress.json")).ok()?).ok()?;
+    state.validate().ok()?;
+    Some(state)
+}
+
+fn failure_key(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Checking => "dev-head-checkout-error",
+        Phase::Services => "dev-head-services-error",
+        Phase::Client => "dev-head-client-error",
+        Phase::Verify => "dev-head-verify-error",
+        _ => "dev-head-failed",
+    }
+}
+
+fn phase_key(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Idle => "dev-head-idle",
+        Phase::Local => "dev-head-local",
+        Phase::Checking => "dev-head-checking",
+        Phase::Services => "dev-status-services",
+        Phase::Client => "dev-status-client",
+        Phase::Verify => "dev-status-verify",
+        Phase::Waiting => "dev-head-waiting",
+        Phase::Confirm => "dev-head-confirm",
+        Phase::Switching => "dev-head-switching",
+        Phase::Failed => "dev-head-failed",
+    }
+}
+
+impl Client {
+    fn progress_lines(&self, state: &Progress) -> Vec<String> {
+        let mut lines = Vec::new();
+        let show_wait =
+            matches!(state.phase, Phase::Waiting | Phase::Confirm) || state.completed.is_some();
+        if show_wait {
+            for (device, hold) in [("HNO3", state.host), ("ZnO", state.peer)] {
+                let key = match hold {
+                    Hold::Clear => continue,
+                    Hold::Offline => "dev-hold-offline",
+                    Hold::Draft => "dev-hold-draft",
+                    Hold::Saving => "dev-hold-saving",
+                    Hold::Work => "dev-hold-work",
+                    Hold::Window => "dev-hold-window",
+                };
+                lines.push(format!("{device} · {}", self.locale.text(key)));
+            }
+            if state.work {
+                lines.push(self.locale.text("dev-hold-jobs").to_owned());
+            }
+        }
+        lines
+    }
+
+    fn build_counts(&self, compiled: u32, errors: u32) -> String {
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("count", compiled.to_string());
+        args.set("errors", errors.to_string());
+        self.locale.format("dev-head-log", &args)
+    }
+
+    fn build_log(&self, state: &Progress, cx: &Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let title = self
+            .locale
+            .text(if state.phase == Phase::Idle && state.completed.is_some() {
+                "dev-head-promoted"
+            } else if state.phase == Phase::Failed {
+                failure_key(
+                    state
+                        .log
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|p| *p != Phase::Failed)
+                        .unwrap_or(Phase::Failed),
+                )
+            } else {
+                phase_key(state.phase)
+            });
+        v_flex()
+            .p_2()
+            .gap_1()
+            .text_sm()
+            .whitespace_normal()
             .child(
-                v_flex()
-                    .p_2()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .when(warning, |status| status.text_color(cx.theme().danger))
-                    .child(phase)
-                    .when(!s.detail.is_empty() && s.detail != s.head, |status| {
-                        status.child(div().text_xs().whitespace_normal().child(s.detail.clone()))
-                    }),
+                div()
+                    .font_semibold()
+                    .when(state.phase == Phase::Failed, |d| {
+                        d.text_color(cx.theme().danger)
+                    })
+                    .child(title),
             )
+            .children(
+                self.progress_lines(state)
+                    .into_iter()
+                    .map(|line| div().text_sm().child(line)),
+            )
+            .when_some(state.commit.as_ref(), |log, commit| {
+                log.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("HEAD · {:.12}", commit)),
+                )
+            })
+            .when(!state.log.is_empty(), |log| {
+                let mut previous = Vec::new();
+                for phase in &state.log {
+                    if matches!(
+                        phase,
+                        Phase::Checking | Phase::Services | Phase::Client | Phase::Verify
+                    ) && !previous.contains(phase)
+                    {
+                        previous.push(*phase);
+                    }
+                }
+                log.child(
+                    div()
+                        .mt_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(self.build_counts(state.compiled, state.errors)),
+                )
+                .children(previous.into_iter().map(|p| {
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format!("· {}", self.locale.text(phase_key(p))))
+                }))
+            })
+            .into_any_element()
+    }
+
+    #[cfg(any(
+        feature = "dev-relay",
+        all(target_os = "linux", feature = "headless-shot")
+    ))]
+    pub(super) fn dev_progress_notice(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let panel = self.developer.as_ref()?;
+        let notice = &self.client_update.dev;
+        let remote = notice.snapshot.as_ref().map(|(_, progress)| progress);
+        let state = if panel.remote {
+            remote
+        } else {
+            panel.progress.as_ref()
+        };
+        let requested = panel.remote && notice.requested();
+        if !requested
+            && state.is_none_or(|p| matches!(p.phase, Phase::Idle | Phase::Local | Phase::Failed))
+        {
+            return None;
+        }
+        let key = match state {
+            None => "dev-head-reconnect",
+            Some(p) if requested && p.completed.is_some() => "dev-head-promoted",
+            Some(p) if requested && p.available() => "dev-head-checking",
+            Some(p) => phase_key(p.phase),
+        };
+        let detail = state
+            .map(|p| self.progress_lines(p).join("\n"))
+            .filter(|s| !s.is_empty());
+        Some(client_push::popup(self.locale.text(key), detail, div(), cx).into_any_element())
+    }
+
+    #[cfg(any(
+        feature = "dev-relay",
+        all(target_os = "linux", feature = "headless-shot")
+    ))]
+    fn remote_developer_menu(&self, cx: &Context<Self>) -> AnyElement {
+        let notice = &self.client_update.dev;
+        let snapshot = notice.snapshot.as_ref();
+        let enabled = notice.can_request();
+        v_flex()
+            .id("developer-menu")
+            .w_full()
+            .gap_2()
+            .p_2()
+            .text_sm()
+            .child(
+                div().font_semibold().child(
+                    snapshot
+                        .map(|(image, _)| format!("HNO3 · {:.12}", image.commit))
+                        .unwrap_or_else(|| "HNO3".to_owned()),
+                ),
+            )
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(self.locale.text("dev-head-description")),
+            )
+            .child(
+                touch_button("dev-head-request")
+                    .primary()
+                    .w_full()
+                    .role(Role::MenuItem)
+                    .label(self.locale.text("dev-head-request"))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|client, _, _, cx| {
+                        client.client_update.dev.request_head();
+                        cx.notify();
+                    })),
+            )
+            .child(if let Some((_, state)) = snapshot {
+                self.build_log(state, cx)
+            } else {
+                div()
+                    .whitespace_normal()
+                    .child(self.locale.text("dev-head-reconnect"))
+                    .into_any_element()
+            })
             .into_any_element()
     }
 }

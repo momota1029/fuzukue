@@ -42,16 +42,42 @@ async fn bounded<T>(
     .await
 }
 
-async fn open(
-    address: SocketAddr,
-    fetch: Option<&Current>,
-) -> Result<(Current, Box<dyn WireStream>)> {
+pub(super) async fn connect(address: SocketAddr) -> Result<Box<dyn WireStream>> {
     bounded(IO_TIMEOUT, async {
         let remote = remote_enrollment::configured().context("No Dev enrollment")?;
         remote.wait(address).await?;
         let socket = TcpStream::connect(address).await?;
         socket.set_nodelay(true)?;
-        let mut stream = remote.stream(socket).await?;
+        remote.stream(socket).await
+    })
+    .await
+}
+
+pub(super) async fn control(
+    stream: &mut Box<dyn WireStream>,
+    request: &dev::control::Control,
+) -> Result<(Current, dev::control::Progress)> {
+    bounded(
+        Duration::from_millis(3500),
+        dev::control::exchange(&mut stream.compat(), request),
+    )
+    .await
+}
+
+pub(super) async fn progress(address: SocketAddr) -> Result<(Current, dev::control::Progress)> {
+    control(
+        &mut connect(address).await?,
+        &dev::control::Control::Poll {},
+    )
+    .await
+}
+
+async fn open(
+    address: SocketAddr,
+    fetch: Option<&Current>,
+) -> Result<(Current, Box<dyn WireStream>)> {
+    bounded(IO_TIMEOUT, async {
+        let mut stream = connect(address).await?;
         let image = dev::request(&mut (&mut stream).compat(), fetch).await?;
         Ok((image, stream))
     })
@@ -99,6 +125,54 @@ fn lock(root: &Path) -> Result<File> {
     Ok(lock)
 }
 
+// Independent launches do not share GPUI's window list. Every live
+// process holds its own file. A crashed process leaves an unlocked file.
+static WINDOW: std::sync::OnceLock<File> = std::sync::OnceLock::new();
+
+fn register_window(root: &Path) -> Result<()> {
+    let file = File::create(root.join(format!("dev-window-{}", std::process::id())))?;
+    file.try_lock()?;
+    WINDOW
+        .set(file)
+        .map_err(|_| anyhow::anyhow!("Duplicate Dev registration"))
+}
+
+fn check_windows(root: &Path, cleanup: bool) -> Result<()> {
+    let ours = format!("dev-window-{}", std::process::id());
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != ours.as_str()
+            && name
+                .to_string_lossy()
+                .strip_prefix("dev-window-")
+                .is_some_and(|id| id.parse::<u32>().is_ok())
+        {
+            let file = File::open(entry.path())?;
+            file.try_lock()?;
+            // Only the switch lock excludes a concurrent registration
+            // between File::create and try_lock. UI polls must be read-only.
+            if cleanup {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn other_windows() -> bool {
+    directory()
+        .and_then(|root| check_windows(&root, false))
+        .is_err()
+}
+
+pub(super) fn reserve_window() -> Result<File> {
+    let root = directory()?;
+    let guard = lock(&root)?;
+    check_windows(&root, true).context("Another Dev client is open")?;
+    Ok(guard)
+}
+
 fn directory() -> Result<PathBuf> {
     Ok(std::env::current_exe()?
         .parent()
@@ -108,6 +182,11 @@ fn directory() -> Result<PathBuf> {
 
 fn start(root: &Path, name: &str) -> Command {
     let mut command = Command::new(root.join(name));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     command.current_dir(root);
     command
 }
@@ -135,7 +214,7 @@ fn acknowledge() -> Result<()> {
 
 pub(super) fn prepare(address: SocketAddr, expected: Current) -> Result<install::Handoff> {
     let root = directory()?;
-    let guard = lock(&root)?;
+    let guard = reserve_window()?;
     ensure!(!root.join(JOURNAL).try_exists()?, "Unfinished Dev switch");
     let stage = smol::block_on(async {
         let (_, stream) = open(address, Some(&expected)).await?;
@@ -349,6 +428,7 @@ pub(crate) fn startup(arg: Option<OsString>) -> Result<bool> {
                 "Wrong Dev build ID"
             );
             trial.target.verify(&root.join(CLIENT))?;
+            register_window(&root)?;
             TRIAL.store(true, Ordering::Release);
             return Ok(false);
         }
@@ -367,6 +447,7 @@ pub(crate) fn startup(arg: Option<OsString>) -> Result<bool> {
         start(&root, HELPER).arg("--dev-restore").spawn()?;
         return Ok(true);
     }
+    register_window(&root)?;
     Ok(false)
 }
 
@@ -409,6 +490,24 @@ mod tests {
                 rollback: false,
             },
         })
+    }
+
+    #[test]
+    fn dev_update_waits_for_other_processes_and_reclaims_only_stale_markers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let path = root.join("dev-window-0");
+        let file = File::create(&path)?;
+        file.try_lock()?;
+        assert!(check_windows(root, false).is_err());
+        let _guard = lock(root)?;
+        assert!(check_windows(root, true).is_err());
+        drop(file);
+        check_windows(root, false)?;
+        assert!(path.exists());
+        check_windows(root, true)?;
+        assert!(!path.exists());
+        Ok(())
     }
 
     #[test]
@@ -486,6 +585,8 @@ mod tests {
             #[cfg(windows)]
             let mut command = {
                 let mut cmd = Command::new("powershell.exe");
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
                 cmd.args(["-NoProfile", "-NonInteractive", "-Command", match case {
                     "exit" => "exit 1",
                     "timeout" => "[Threading.Thread]::Sleep(30000)",

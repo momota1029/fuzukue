@@ -1,6 +1,39 @@
 //! ZnO only. Never feed Dev metadata into the distribution updater.
 use super::*;
-use fuzukue_server_protocol::enrollment::dev::Current;
+#[cfg(feature = "dev-relay")]
+use fuzukue_server_protocol::enrollment::dev::control::Control;
+#[cfg(any(test, feature = "dev-relay"))]
+use fuzukue_server_protocol::enrollment::dev::control::Phase;
+use fuzukue_server_protocol::enrollment::{
+    dev::{
+        control::{Hold, Progress},
+        Current,
+    },
+    Id,
+};
+
+#[cfg_attr(not(feature = "dev-relay"), allow(dead_code))]
+struct Intent {
+    ticket: Id,
+    base: Current,
+    sent: bool,
+    started: std::time::Instant,
+}
+
+#[cfg(any(test, feature = "dev-relay"))]
+impl Intent {
+    fn promoted(&self, image: &Current, progress: &Progress) -> bool {
+        self.sent
+            && progress.completed == Some(self.ticket)
+            && self.base.promotion.checked_add(1) == Some(image.promotion)
+            && progress.phase == Phase::Idle
+    }
+}
+
+#[cfg(any(test, feature = "dev-relay"))]
+fn ready(progress: &Progress) -> bool {
+    !progress.work && progress.host == Hold::Clear
+}
 
 #[cfg(feature = "dev-relay")]
 mod restart;
@@ -9,6 +42,8 @@ pub(crate) use restart::{connected, restored, startup};
 
 #[derive(Default)]
 pub(crate) struct Notice {
+    pub(crate) snapshot: Option<(Current, Progress)>,
+    request: Option<Intent>,
     offer: Option<Current>,
     dismissed: Option<Current>,
     busy: bool,
@@ -16,6 +51,32 @@ pub(crate) struct Notice {
 }
 
 impl Notice {
+    pub(crate) fn requested(&self) -> bool {
+        self.request.is_some()
+    }
+
+    pub(crate) fn can_request(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|(_, p)| p.available())
+            && self.request.is_none()
+            && !self.busy
+    }
+
+    pub(crate) fn request_head(&mut self) {
+        if let Some((base, state)) = &self.snapshot {
+            if self.can_request() {
+                self.request = Some(Intent {
+                    ticket: state.ticket,
+                    base: base.clone(),
+                    sent: false,
+                    started: std::time::Instant::now(),
+                });
+                self.message = None;
+                #[cfg(feature = "dev-relay")]
+                reconnected();
+            }
+        }
+    }
+
     // Only fresh, authenticated snapshots are actionable. Keep the dismissal
     // across a disconnect, but not across a new promotion of the same image.
     pub(crate) fn observe(&mut self, running: (&str, &str), current: Option<Current>) -> bool {
@@ -65,30 +126,131 @@ pub(super) fn watch(
             return;
         };
         loop {
-            // Do not wait for an edge. The first query also covers an offline
-            // startup, and the timer covers missed or pooled reconnections.
-            let snapshot = restart::current(address).await.ok();
-            if view
-                .update_in(cx, |client, _, cx| {
-                    if client
-                        .client_update
-                        .dev
-                        .observe((install::BUILD_ID, &hash), snapshot)
-                    {
-                        cx.notify();
+            let reply = async {
+                // Connect first. A final vote is made from fresh UI state and
+                // held only on this authenticated, short-lived connection.
+                let mut stream = restart::connect(address).await?;
+                let request = view.update_in(cx, |client, window, cx| {
+                    let hold = client.dev_hold(window, cx);
+                    let notice = &mut client.client_update.dev;
+                    let Some(request) = notice.request.as_mut() else {
+                        return Ok(Some(Control::Poll {}));
+                    };
+                    let Some((_, progress)) = &notice.snapshot else {
+                        return Ok(Some(Control::Poll {}));
+                    };
+                    if request.ticket != progress.ticket {
+                        return Ok(Some(Control::Poll {}));
                     }
-                })
-                .is_err()
-            {
-                return;
+                    if !request.sent {
+                        if request.started.elapsed() > Duration::from_secs(15) {
+                            notice.request = None;
+                            notice.message = Some("dev-head-failed");
+                            cx.notify();
+                            return Ok(Some(Control::Poll {}));
+                        }
+                        request.sent = true;
+                        return Ok(Some(Control::Head {
+                            ticket: request.ticket,
+                        }));
+                    }
+                    if !matches!(progress.phase, Phase::Waiting | Phase::Confirm) {
+                        return Ok(Some(Control::Poll {}));
+                    }
+                    let vote = Control::Check {
+                        ticket: request.ticket,
+                        challenge: progress.challenge,
+                        hold,
+                    };
+                    if progress.phase == Phase::Confirm && hold == Hold::Clear {
+                        // Prevent a keystroke, new window or paste between the
+                        // vote and host exit. Only this final round is synchronous.
+                        let _guard = restart::reserve_window()?;
+                        smol::block_on(restart::control(&mut stream, &vote))?;
+                        return Ok::<_, anyhow::Error>(None);
+                    }
+                    Ok(Some(vote))
+                })??;
+                if let Some(message) = request {
+                    let result = restart::control(&mut stream, &message).await;
+                    if result.is_err() && matches!(message, Control::Check { .. }) {
+                        return restart::progress(address).await;
+                    }
+                    result
+                } else {
+                    restart::progress(address).await
+                }
             }
-            smol::Timer::after(Duration::from_secs(2)).await;
+            .await;
+            // Hosts predating the HEAD capability still offer normal updates.
+            let current = match &reply {
+                Ok((image, _)) => Some(image.clone()),
+                Err(_) => restart::current(address).await.ok(),
+            };
+            let Ok(interval) = view.update_in(cx, |client, window, cx| {
+                let running = (install::BUILD_ID, hash.as_str());
+                let hold = client.dev_hold(window, cx);
+                let notice = &mut client.client_update.dev;
+                let changed = notice.observe(running, current);
+                let mut snapshot = reply.ok();
+                if let Some((_, progress)) = snapshot.as_mut() {
+                    if notice.requested() {
+                        progress.peer = hold;
+                    } else if progress.completed.is_some() {
+                        progress.completed = None;
+                    }
+                }
+                let refreshed = notice.snapshot != snapshot;
+                notice.snapshot = snapshot;
+                let mut apply = false;
+                if let Some(request) = &notice.request {
+                    if let Some((image, progress)) = &notice.snapshot {
+                        if request.promoted(image, progress) {
+                            if (image.commit.as_str(), image.sha256.as_str()) == running {
+                                notice.request = None;
+                                notice.message = Some("dev-head-current");
+                            } else if hold == Hold::Clear && ready(progress) && !notice.busy {
+                                notice.offer = Some(image.clone());
+                                apply = true;
+                            }
+                        } else if request.ticket != progress.ticket
+                            || image != &request.base
+                            || (request.sent
+                                && progress.available()
+                                && request.started.elapsed() > Duration::from_secs(15))
+                        {
+                            notice.request = None;
+                            notice.message = Some("dev-head-failed");
+                        }
+                    }
+                }
+                let active = notice.request.is_some();
+                let voting = active
+                    && notice.snapshot.as_ref().is_some_and(|(_, state)| {
+                        matches!(state.phase, Phase::Waiting | Phase::Confirm)
+                    });
+                if changed || refreshed || active {
+                    cx.notify();
+                }
+                if apply {
+                    client.restart_dev(window, cx);
+                }
+                if voting {
+                    Duration::from_millis(450)
+                } else if active {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(30)
+                }
+            }) else {
+                return;
+            };
             smol::future::race(
                 async {
                     let _ = wake.recv().await;
                 },
                 async {
-                    smol::Timer::after(Duration::from_secs(28)).await;
+                    smol::Timer::after(interval).await;
                 },
             )
             .await;
@@ -97,23 +259,68 @@ pub(super) fn watch(
 }
 
 impl Client {
-    fn dev_restart_protected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.restart_protected(window, cx)
+    pub(crate) fn dev_hold(&self, window: &mut Window, cx: &mut Context<Self>) -> Hold {
+        if cx.windows().len() != 1 || window.has_active_dialog(cx) {
+            return Hold::Window;
+        }
+        #[cfg(feature = "dev-relay")]
+        if crate::remote_enrollment::configured().is_some() && restart::other_windows() {
+            return Hold::Window;
+        }
+        if self.list_error.is_some() || self.stream_error.is_some() {
+            return Hold::Offline;
+        }
+        if self.tabs.iter().any(|tab| tab.is_saving(cx))
+            || self.edit_reviews.values().any(|review| review.busy)
+            || self
+                .document_commands
+                .values()
+                .any(|command| command.sending)
+            || self
+                .drafts
+                .values()
+                .any(|draft| draft.post.is_some() || draft.action_pending)
+        {
+            return Hold::Saving;
+        }
+        if self.pending_compactions != 0
+            || self.selected.as_ref().and_then(|id| self.drafts.get(id))
+                .is_some_and(|draft| self.compacting(draft))
+            || self.transcript.as_ref().is_some_and(|thread| thread.active)
+            || self.open_work["jobs"].as_array().is_some_and(|jobs| {
+                jobs.iter().any(|job| {
+                    job["open"] != false
+                        && matches!(
+                            job["state"].as_str(),
+                            Some("queued" | "running" | "cancelling" | "approval")
+                        )
+                })
+            })
+        {
+            return Hold::Work;
+        }
+        if self.restart_protected(window, cx)
             || self.tabs.iter().any(|tab| {
-                tab.memo
-                    .as_ref()
-                    .is_some_and(|memo| crate::composing(&memo.input, window, cx))
+                tab.has_unsaved_changes(cx)
+                    || tab
+                        .memo
+                        .as_ref()
+                        .is_some_and(|memo| crate::composing(&memo.input, window, cx))
                     || tab.viewer.as_ref().is_some_and(|viewer| {
                         viewer.update(cx, |viewer, cx| viewer.editing_in_progress(window, cx))
                     })
             })
+        {
+            return Hold::Draft;
+        }
+        Hold::Clear
     }
 
     fn restart_dev(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.client_update.dev.busy || self.client_update.dev.offer.is_none() {
             return;
         }
-        if self.dev_restart_protected(window, cx) {
+        if self.dev_hold(window, cx) != Hold::Clear {
             self.client_update.dev.message = Some("dev-client-protected");
             cx.notify();
             return;
@@ -127,18 +334,35 @@ impl Client {
             cx.notify();
             let address = self.address;
             let fetch = expected.clone();
+            let automatic = notice.request.as_ref().map(|intent| intent.ticket);
             let task = cx.background_spawn(async move {
                 smol::unblock(move || restart::prepare(address, fetch)).await
             });
             cx.spawn_in(window, async move |view, cx| {
                 let outcome = task.await;
+                let fresh = if automatic.is_some() {
+                    restart::progress(address).await.ok()
+                } else {
+                    None
+                };
                 let _ = view.update_in(cx, |client, window, cx| {
-                    // The user can keep typing throughout download and staging.
-                    // Never await or auto-retry after this final safety check.
-                    let protected = client.dev_restart_protected(window, cx);
+                    // Dropping the unreleased pipe cancels staging on new work.
+                    let protected = client.dev_hold(window, cx) != Hold::Clear;
                     let notice = &mut client.client_update.dev;
                     notice.busy = false;
-                    if notice.offer.as_ref() != Some(&expected) {
+                    if automatic.is_some()
+                        && (protected
+                            || !fresh.as_ref().is_some_and(|(image, state)| {
+                                image == &expected
+                                    && ready(state)
+                                    && notice.request.as_ref().is_some_and(|intent| {
+                                        Some(intent.ticket) == automatic
+                                            && intent.promoted(image, state)
+                                    })
+                            }))
+                    {
+                        reconnected();
+                    } else if notice.offer.as_ref() != Some(&expected) {
                         if notice.offer.is_none() {
                             notice.message = Some("dev-client-failed");
                         }
@@ -148,8 +372,8 @@ impl Client {
                     } else {
                         match outcome.and_then(|handoff| handoff.release()) {
                             Ok(()) => cx.quit(),
-                            Err(error) => {
-                                eprintln!("Dev update failed: {error:#}");
+                            Err(_) => {
+                                notice.request = None;
                                 notice.message = Some("dev-client-failed");
                                 reconnected();
                             }
@@ -164,8 +388,16 @@ impl Client {
 
     pub(super) fn dev_update_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notice = &self.client_update.dev;
-        if self.client_update.error.is_some() {
+        if self.client_update.error.is_some()
+            || (self.main_menu_open
+                && self.main_menu_group == Some(crate::title_bar::MenuGroup::Developer))
+        {
             return None;
+        }
+        if !notice.busy {
+            if let Some(progress) = self.dev_progress_notice(cx) {
+                return Some(progress);
+            }
         }
         if notice.offer.is_none() && notice.message.is_none() && !notice.busy {
             return None;
@@ -173,6 +405,8 @@ impl Client {
         let rollback = notice.offer.as_ref().is_some_and(|image| image.rollback);
         let title = self.locale.text(if notice.busy {
             "fuzukue-client-update-downloading"
+        } else if notice.message == Some("dev-head-current") {
+            "dev-title"
         } else if notice.message == Some("dev-client-protected") {
             "fuzukue-client-update-deferred-title"
         } else if notice.message.is_some() {
@@ -223,6 +457,56 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_update_auto_switch_requires_requested_promotion_and_both_idle() {
+        let base = Current {
+            commit: "a".repeat(40),
+            sha256: "1".repeat(64),
+            size: 10,
+            promotion: 5,
+            rollback: false,
+        };
+        let mut state = Progress {
+            ticket: [8; 16],
+            challenge: [4; 16],
+            completed: None,
+            phase: Phase::Idle,
+            peer: Hold::Offline,
+            host: Hold::Offline,
+            work: true,
+            commit: None,
+            compiled: 0,
+            errors: 0,
+            log: vec![],
+        };
+        let mut notice = Notice::default();
+        notice.request_head();
+        assert!(!notice.requested());
+        notice.snapshot = Some((base.clone(), state.clone()));
+        notice.request_head();
+        assert!(!notice.can_request());
+        let mut image = base.clone();
+        image.promotion += 1;
+        let intent = notice.request.as_mut().unwrap();
+        state.completed = Some(intent.ticket);
+        assert!(!intent.promoted(&image, &state));
+        intent.sent = true;
+        assert!(intent.promoted(&image, &state));
+        assert!(!intent.promoted(&base, &state));
+        assert!(!ready(&state));
+        state.host = Hold::Clear;
+        assert!(!ready(&state));
+        state.work = false;
+        assert!(ready(&state));
+        state.host = Hold::Saving;
+        assert!(!ready(&state));
+        state.phase = Phase::Waiting;
+        assert!(!intent.promoted(&image, &state));
+        state.phase = Phase::Idle;
+        state.completed = Some([9; 16]);
+        assert!(!intent.promoted(&image, &state));
+    }
 
     #[cfg(feature = "dev-relay")]
     #[test]

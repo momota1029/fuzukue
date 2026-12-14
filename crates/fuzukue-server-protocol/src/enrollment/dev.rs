@@ -74,3 +74,31 @@ pub async fn request(
     );
     Ok(current)
 }
+
+pub mod control;
+
+/// Per-run WSL worker probe. The caller holds its admission lock throughout
+/// the final, short reservation. A lost supervisor cannot strand the worker.
+pub fn report_idle(path: &Path) {
+    use std::{thread, time::Instant};
+    let start = Instant::now();
+    let Ok(probe) = fs::read_to_string(path) else {
+        return;
+    };
+    let Some(nonce) = probe.strip_prefix("hold:").or_else(|| probe.strip_prefix("poll:")) else {
+        return;
+    };
+    if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let clear = path.with_extension("clear");
+    if fs::write(&clear, &probe).is_err() || !probe.starts_with("hold:") {
+        return;
+    }
+    while start.elapsed() < Duration::from_secs(2)
+        && fs::read_to_string(path).ok().as_ref() == Some(&probe)
+    {
+        thread::sleep(Duration::from_millis(25));
+    }
+    let _ = fs::remove_file(clear);
+}

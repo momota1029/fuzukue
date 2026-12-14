@@ -153,6 +153,7 @@ struct Client {
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
     drafts: HashMap<String, Draft>,
+    pending_compactions: usize,
     sidebar_search: sidebar::Search,
     sidebar: sidebar::Sidebar,
     sound_setting: Entity<alerts::SoundSetting>,
@@ -229,7 +230,7 @@ impl Client {
             _alert_watch: alerts::watch(address, window, cx),
             _update_watch: client_push::watch(address, window, cx),
             client_update: Default::default(),
-            developer: developer::Panel::start(cx),
+            developer: developer::Panel::start(window, cx),
             _rate_limit_watch: rate_limits::watch(address, cx),
             rate_limit_reset: None,
             rate_limits: Vec::new(),
@@ -259,6 +260,7 @@ impl Client {
             edit_reviews: HashMap::new(),
             transcript: None,
             drafts: HashMap::new(),
+            pending_compactions: 0,
             scroll,
             paged_history: None,
             history_page_task: None,
@@ -1678,6 +1680,10 @@ fn main() -> Result<()> {
             && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-update"))
         {
             println!("{} dev-client-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        } else if cfg!(all(windows, target_arch = "x86_64", feature = "dev-relay"))
+            && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-head"))
+        {
+            println!("{} dev-head-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
         } else {
             println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
         }
