@@ -88,7 +88,9 @@ impl Executable {
         use std::os::unix::fs::MetadataExt;
         let name = Path::new(name);
         #[cfg(windows)]
-        let name = if name.extension().is_none() { name.with_extension("exe") } else { name.to_owned() };
+        let with_extension = name.with_extension("exe");
+        #[cfg(windows)]
+        let name = if name.extension().is_none() { with_extension.as_path() } else { name };
         let inspect = |path: PathBuf| {
             let path = path.canonicalize().ok()?;
             let metadata = path.metadata().ok()?;
@@ -109,7 +111,7 @@ impl Executable {
             return inspect(cwd.join(name));
         }
         std::env::split_paths(&std::env::var_os("PATH")?)
-            .find_map(|dir| inspect(cwd.join(dir).join(&name)))
+            .find_map(|dir| inspect(cwd.join(dir).join(name)))
     }
 }
 
@@ -752,6 +754,15 @@ async fn follow_compaction(
     bail!("Codex closed the compaction stream")
 }
 
+// A launcher may survive an upgrade, or the package can change mid-turn.
+// Only inspect native error fields, never text written by the model or user.
+fn missing_helper(error: &Value) -> bool {
+    error["message"].as_str().is_some_and(|message| {
+        message.contains("codex-code-mode-host") && (message.contains("ENOENT")
+            || message.contains("No such file or directory") || message.contains("(os error 2)"))
+    })
+}
+
 async fn follow(
     events: &mut mpsc::UnboundedReceiver<Value>,
     thread: &str,
@@ -782,6 +793,11 @@ async fn follow(
             continue;
         }
         match frame["method"].as_str() {
+            Some("error" | "item/completed") if params["turnId"] == turn
+                && (missing_helper(&params["error"]) || missing_helper(&params["item"]["error"])) =>
+            {
+                bail!("Codex could not start codex-code-mode-host")
+            }
             Some(method) if native_request(method) && (params["turnId"].is_null() || params["turnId"] == turn) => {
                 if let Some(approval) = approval {
                     let started = TokioInstant::now();
@@ -910,7 +926,7 @@ async fn dispatch(
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    if native || matches!(method, "error" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 // A desk may be persisting deltas or waiting on an approval.
@@ -965,6 +981,33 @@ async fn send(rpc: &mut CodexTransport, frame: Value) -> Result<()> {
     rpc.send(frame)
         .await
         .map_err(|_| anyhow::anyhow!("Could not send to the Codex app-server"))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_a_successful_matching_thread_and_turn_can_supply_the_reply() -> Result<()> {
+    for status in ["completed", "failed", "interrupted"] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        for (thread, turn) in [("desk", "earlier"), ("another", "current")] {
+            tx.send(json!({"method":"item/completed", "params":{
+                "threadId":thread, "turnId":turn, "item":{"type":"agentMessage","text":"stale"}
+            }}))?;
+            tx.send(json!({"method":"turn/completed", "params":{
+                "threadId":thread, "turn":{"id":turn,"status":"completed"}
+            }}))?;
+        }
+        tx.send(json!({"method":"item/agentMessage/delta", "params":{
+            "threadId":"desk", "turnId":"current", "itemId":"reply", "delta":"new"
+        }}))?;
+        tx.send(json!({"method":"turn/completed", "params":{
+            "threadId":"desk", "turn":{"id":"current","status":status}
+        }}))?;
+        drop(tx);
+        let reply = follow(&mut events, "desk", "current", &|| Ok(false), None,
+            RPC_TIMEOUT, &mut ContextUsage::default()).await?;
+        assert_eq!(reply.as_deref(), (status == "completed").then_some("new"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

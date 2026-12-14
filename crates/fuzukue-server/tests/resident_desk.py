@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import socket
 import sqlite3
@@ -23,6 +24,8 @@ from restart_client import recv, replay, request, send, terminal
 
 
 def codex_fixture():
+    # The live process keeps the sibling path from its own installation.
+    helper = Path("mock-codex").resolve().with_name("codex-code-mode-host")
     state_file = Path("mock-codex.json")
     state = json.loads(state_file.read_text()) if state_file.exists() else {}
     held = {}
@@ -180,10 +183,32 @@ def codex_fixture():
             thread = params["threadId"]
             received = json.loads(params["input"][0]["text"])
             original = received.get("original_request", received.get("event_text", ""))
+            with Path("desk-inputs").open("a") as log:
+                print(original or "<follow-up>", file=log)
+            if original == "lost-ack":
+                os._exit(9)
             assert params["effort"] == state[thread][1]
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if original.startswith("upgrade-"):
+                assert thread in memory_threads
+                try:
+                    version = subprocess.check_output([helper], text=True).strip()
+                except FileNotFoundError as error:
+                    held[thread] = turn, "missing-helper"
+                    emit(method="error", params={"threadId": thread, "turnId": turn,
+                         "error": {"message": str(error)}})
+                    answer(thread, turn, "Unreliable reply after helper failure")
+                else:
+                    answer(thread, turn, version)
+                continue
+            if original == "interrupted":
+                # A late answer and even a partial result from the current
+                # turn must not become the reply to a failed request.
+                answer(thread, f"turn-{sequence - 1}", "Earlier answer")
+                answer(thread, turn, "Incomplete answer", "interrupted")
+                continue
             if original == "parallel-a":
                 emit(method="thread/tokenUsage/updated", params={"threadId": thread, "turnId": turn,
                      "tokenUsage": {"last": {"totalTokens": 91000}, "modelContextWindow": 100000}})
@@ -337,7 +362,11 @@ def codex_fixture():
         elif method == "turn/interrupt":
             thread = params["threadId"]
             turn, message = held.pop(thread)
-            assert message == "cancel" and turn == params["turnId"]
+            assert turn == params["turnId"]
+            if message == "missing-helper":
+                emit(id=identifier, error={"code": -1, "message": "Turn already finished"})
+                continue
+            assert message == "cancel"
             emit(id=identifier, result={})
             answer(thread, turn, None, "interrupted")
             continue
@@ -558,11 +587,22 @@ project_model = "fixture-worker"
         (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
         fixture = home / "mock-codex"
         fixture_log = home / "codex-fixture.log"
-        fixture.write_text(
-            "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--fixture"])
-            + " 2>>" + shlex.quote(str(fixture_log)) + "\n"
-        )
-        fixture.chmod(0o700)
+        def install(version):
+            directory = home / version / "bin"
+            directory.mkdir(parents=True)
+            cli = directory / "codex"
+            cli.write_text(
+                "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--fixture"])
+                + " 2>>" + shlex.quote(str(fixture_log)) + "\n"
+            )
+            cli.chmod(0o700)
+            helper = directory / "codex-code-mode-host"
+            helper.write_text(f"#!/bin/sh\necho {version}\n")
+            helper.chmod(0o700)
+            fixture.unlink(missing_ok=True)
+            fixture.symlink_to(cli)
+
+        install("0.172.0")
         claude = home / "mock-claude"
         claude.write_text(
             "#!/bin/sh\nexec " + shlex.join([sys.executable, str(Path(__file__).resolve()), "--claude-fixture"])
@@ -578,7 +618,8 @@ project_model = "fixture-worker"
             nonlocal process
             process = subprocess.Popen([server_binary, "serve", "--home", home],
                                        env={**os.environ, "FUZUKUE_DEV_IDLE": str(dev_probe),
-                                            "FUZUKUE_SERVER_CODEX": str(fixture),
+                                            "PATH": str(home) + os.pathsep + os.environ["PATH"],
+                                            "FUZUKUE_SERVER_CODEX": fixture.name,
                                             "FUZUKUE_SERVER_CLAUDE": str(claude)})
             for _ in range(150):
                 try:
@@ -792,6 +833,46 @@ project_model = "fixture-worker"
 
             restarted_pid = int((home / "app-server.pid").read_text())
             assert restarted_pid != pid
+            upgrade = create("CLI upgrade")
+            finish(upgrade, post(upgrade, "upgrade-before"), reply="0.172.0")
+            session = saved(upgrade)
+            # Rotating the shared app-server must let an unrelated turn finish.
+            other = create("Still streaming")
+            streaming = post(other, "Stream Codex")
+            list(replay(address, other, streaming, lambda row: row["type"] == "reply_preview",
+                        capabilities=("desk_reply_preview",)))
+            install("0.177.4")
+            shutil.rmtree(home / "0.172.0")
+            finish(upgrade, post(upgrade, "upgrade-after"), reply="0.177.4")
+            release = home / "release-stream-codex"
+            release.touch()
+            finish(other, streaming, reply="Hello from Codex")
+            release.unlink()
+            dead(restarted_pid)
+            assert saved(upgrade) == session
+            helper = fixture.resolve().with_name("codex-code-mode-host")
+            hidden = helper.rename(helper.with_suffix(".old"))
+            before = int((home / "app-server.pid").read_text())
+            finish(upgrade, post(upgrade, "upgrade-broken-helper"), "failed")
+            hidden.rename(helper)
+            finish(upgrade, post(upgrade, "upgrade-recovered"), reply="0.177.4")
+            dead(before)
+            events = finish(upgrade, post(upgrade, "interrupted"), "failed")
+            assert events[-2]["worker_report"] == {"kind": "backend_disconnected", "backend": "codex"}
+            finish(upgrade, post(upgrade, "lost-ack"), "failed")
+            fixture.unlink()
+            finish(upgrade, post(upgrade, "missing-cli"), "failed")
+            reconnect = dict(op="reconnect_backend", thread_id=upgrade, backend="codex")
+            reject("backend_unavailable", **reconnect)
+            fixture.symlink_to(home / "0.177.4/bin/codex")
+            assert request(address, **reconnect)["type"] == "accepted"
+            restarted_pid = int((home / "app-server.pid").read_text())
+            finish(upgrade, post(upgrade, "upgrade-resumed"), reply="0.177.4")
+            assert saved(upgrade) == session
+            assert (home / "desk-inputs").read_text().splitlines()[-8:] == [
+                "upgrade-before", "Stream Codex", "upgrade-after", "upgrade-broken-helper", "upgrade-recovered",
+                "interrupted", "lost-ack", "upgrade-resumed",
+            ]
             stop(hard=True)
             dead(restarted_pid)
             config.write_text(text.replace("fixture-front", "changed-front").replace('"low"', '"high"'))
@@ -939,7 +1020,14 @@ project_model = "fixture-worker"
 
             new_pid = int(saved(switch)[0].split("-")[0])
             event_thread = create("External events")
+            (home / "cancel-ready").unlink(missing_ok=True)
             busy = post(event_thread, "cancel")
+            for _ in range(200):
+                if (home / "cancel-ready").exists():
+                    break
+                time.sleep(0.025)
+            assert (home / "cancel-ready").exists()
+            sent = (home / "desk-inputs").read_text().splitlines().count("cancel")
             event = dict(op="external_event", thread_id=event_thread,
                          idempotency_key="fixture-one", text="Wake this thread")
             for _ in range(2):
@@ -950,10 +1038,9 @@ project_model = "fixture-worker"
             with config.open("a") as stream:
                 stream.write('\n[desk.mcp_servers.approval_fixture]\ncommand = "mock-mcp"\n')
             start()
-            request(address, op="cancel", thread_id=event_thread)
-            cancelled = list(replay(address, event_thread, busy - 1, terminal))
-            assert cancelled[-1]["outcome"] == "cancelled", cancelled
-            events = list(replay(address, event_thread, cancelled[-1]["cursor"], terminal))
+            failed = finish(event_thread, busy, "failed")
+            assert (home / "desk-inputs").read_text().splitlines().count("cancel") == sent
+            events = list(replay(address, event_thread, failed[-1]["cursor"], terminal))
             assert events[0]["text"] == event["text"], events
             assert events[-1]["outcome"] == "completed", events
             assert request(address, **event)["type"] == "external_event_accepted"
@@ -987,7 +1074,7 @@ project_model = "fixture-worker"
         finally:
             stop()
 
-    print("Resident desk: background chat titles, model discovery, backend switching, history handoff, attachments, "
+    print("Resident desk: CLI upgrade, reconnect without replay, background chat titles, model discovery, backend switching, history handoff, attachments, "
           "manual compaction, concurrent replies, cancel, crash, restart, MCP memory and approvals, and shutdown passed")
 
 
