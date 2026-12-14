@@ -123,9 +123,11 @@ pub(super) fn run(
                     }
                 } else if attachments {
                     runner.verify_attachments(address, cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CONNECTION_PICKER").is_some() {
+                    super::connections::verify_startup(address, &runner.output, true, cx).await
                 } else {
                     async {
-                        super::connections::verify_startup(address, &runner.output, cx).await?;
+                        super::connections::verify_startup(address, &runner.output, false, cx).await?;
                         runner.verify(address, cx).await
                     }.await
                 };

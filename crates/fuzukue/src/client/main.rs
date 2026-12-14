@@ -132,7 +132,7 @@ struct Post {
 struct Client {
     address: SocketAddr,
     connection_file: PathBuf,
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
     launcher: Option<gpui_kit::WeakEntity<connections::Launcher>>,
     locale: Locale,
     threads: Vec<ThreadSummary>,
@@ -225,7 +225,7 @@ impl Client {
         let mut client = Self {
             address,
             connection_file: client_state_dir().join(connections::FILE_NAME),
-            #[cfg(windows)]
+            #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
             launcher: None,
             locale,
             sidebar_search,

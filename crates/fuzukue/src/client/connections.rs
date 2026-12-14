@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, App, Context, Entity, Task, Window,
+    px, App, Context, Entity, FocusHandle, Task, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +168,12 @@ pub(super) struct Launcher {
     pending: Option<Task<()>>,
     retrying: bool,
     client: Option<Entity<Client>>,
+    picker: Option<Picker>,
+}
+
+struct Picker {
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
 }
 
 impl Launcher {
@@ -192,6 +198,7 @@ impl Launcher {
             pending: None,
             retrying: false,
             client: None,
+            picker: None,
         };
         #[cfg(feature = "dev-relay")]
         if client_push::dev::restored() {
@@ -227,6 +234,14 @@ impl Launcher {
             return;
         }
         self.error = None;
+        if self.client.as_ref().is_some_and(|client| client.read(cx).address == address) {
+            match self.save_selection(destination) {
+                Ok(()) => self.back(window, cx),
+                Err(error) => self.error = Some(format!("{error:#}")),
+            }
+            cx.notify();
+            return;
+        }
         self.pending = Some(cx.spawn_in(window, async move |view, cx| {
             let result = loop {
                 let result = match wire::command(address, &Request::ListThreads).await {
@@ -257,27 +272,19 @@ impl Launcher {
                         this.locale.text("fuzukue-client-connection-failed"),
                         error.root_cause(),
                     ));
+                } else if let Err(error) = this.save_selection(destination) {
+                    this.error = Some(format!("{error:#}"));
                 } else {
-                    if let Some(destination) = destination {
-                        match Connections::save_destination(&this.path, destination, true) {
-                            Ok(saved) => {
-                                this.saved = saved;
-                                this.config_error = None;
-                            }
-                            Err(error) => {
-                                this.error = Some(format!("{error:#}"));
-                                cx.notify();
-                                return;
-                            }
-                        }
+                    if this.picker.take().is_some() {
+                        window.blur(cx);
                     }
                     let document = this.document.take();
-                    #[cfg(windows)]
+                    #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
                     let launcher = cx.weak_entity();
                     this.client = Some(cx.new(|cx| {
                         let mut client = Client::new(address, document, window, cx);
                         client.connection_file = this.path.clone();
-                        #[cfg(windows)]
+                        #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
                         {
                             client.launcher = Some(launcher);
                         }
@@ -299,12 +306,45 @@ impl Launcher {
         cx.notify();
     }
 
-    #[cfg(windows)]
+    fn save_selection(&mut self, destination: Option<Destination>) -> Result<()> {
+        if let Some(destination) = destination {
+            self.saved = Connections::save_destination(&self.path, destination, true)?;
+            self.config_error = None;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
     pub(super) fn choose_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.client = None;
+        let picker = Picker {
+            focus: cx.focus_handle(),
+            previous_focus: window.focused(cx),
+        };
+        picker.focus.focus(window, cx);
+        self.picker = Some(picker);
         self.form = ConnectionForm::new(window, cx);
         self.error = None;
         self.reload();
+        cx.notify();
+    }
+
+    #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
+    pub(super) fn connection_picker_open(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        self.pending = None;
+        self.retrying = false;
+        self.error = None;
+        if let Some(focus) = picker.previous_focus {
+            focus.focus(window, cx);
+        } else {
+            window.blur(cx);
+        }
         cx.notify();
     }
 
@@ -368,7 +408,7 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(client) = &self.client {
+        if let Some(client) = self.client.as_ref().filter(|_| self.picker.is_none()) {
             return client.clone().into_any_element();
         }
         let title = super::title_bar::touch_title_bar(
@@ -394,6 +434,18 @@ impl Render for Launcher {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .when_some(self.picker.as_ref(), |screen, picker| {
+                screen.track_focus(&picker.focus).on_key_down(cx.listener(
+                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && event.keystroke.modifiers.number_of_modifiers() == 0
+                        {
+                            this.back(window, cx);
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+            })
             .child(title)
             .child(
                 v_flex()
@@ -410,10 +462,19 @@ impl Render for Launcher {
                             .max_w_full()
                             .gap_3()
                             .child(
-                                div()
-                                    .text_xl()
-                                    .font_semibold()
-                                    .child(locale.text("fuzukue-client-connection-title")),
+                                h_flex()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(div().text_xl().font_semibold()
+                                        .child(locale.text("fuzukue-client-connection-title")))
+                                    .when(self.picker.is_some(), |heading| {
+                                        heading.child(touch_button("client-connection-back")
+                                            .outline()
+                                            .label(locale.text("fuzukue-client-connection-back"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.back(window, cx);
+                                            })))
+                                    }),
                             )
                             .children(self.config_error.iter().chain(self.error.iter()).map(
                                 |error| {
@@ -525,6 +586,7 @@ mod tests {
 pub(super) async fn verify_startup(
     address: SocketAddr,
     output: &Path,
+    check_picker: bool,
     cx: &mut gpui_kit::AsyncApp,
 ) -> Result<()> {
     use std::time::{Duration, Instant};
@@ -546,6 +608,11 @@ pub(super) async fn verify_startup(
     let (handle, view) = open(path.clone(), cx)?;
     ensure!(view.update(cx, |view, _| view.pending.is_none()
         && view.client.is_none()));
+    cx.update_window(handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        ensure!(window.shot_element_bounds("client-connection-back").is_none());
+        Ok::<_, anyhow::Error>(())
+    })??;
     super::shot::capture(
         cx,
         handle,
@@ -606,6 +673,150 @@ pub(super) async fn verify_startup(
         smol::Timer::after(Duration::from_millis(10)).await;
     }
     ensure!(view.update(cx, |view, _| view.client.is_some()));
+    if check_picker {
+        verify_picker(address, output, handle, &view, cx).await?;
+    }
     cx.update_window(handle, |_, window, _| window.remove_window())?;
+    Ok(())
+}
+
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+async fn verify_picker(
+    address: SocketAddr,
+    output: &Path,
+    handle: gpui_kit::AnyWindowHandle,
+    view: &Entity<Launcher>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    use anyhow::ensure;
+    use gpui_kit::{AsyncApp, Focusable as _, Keystroke, OperatingSystem};
+    use smol::net::{TcpListener, TcpStream};
+
+    use super::shot::{capture, click};
+
+    let title = "Connection picker fixture";
+    let draft_text = "Draft to keep when returning from the connection picker";
+    let Response::Thread { thread } = wire::command(address, &Request::CreateThread {
+        title: title.into(),
+    }).await? else {
+        anyhow::bail!("Could not create the fixture conversation");
+    };
+    let client = view.update(cx, |view, _| view.client.as_ref().map(Entity::downgrade))
+        .context("Missing client before opening the picker")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while client.update(cx, |client, _| client.tab_busy)? {
+        ensure!(Instant::now() < deadline, "Client tabs did not load");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    cx.update_window(handle, |_, window, cx| {
+        client.update(cx, |client, cx| client.open_conversation(thread.id.clone(), window, cx))
+    })??;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !client.update(cx, |client, _| client.selected.as_ref() == Some(&thread.id)
+        && client.transcript.is_some() && client.drafts.contains_key(&thread.id))? {
+        ensure!(Instant::now() < deadline, "Fixture conversation did not open");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    let composer_focus = cx.update_window(handle, |_, window, cx| {
+        client.update(cx, |client, cx| {
+            client.drafts[&thread.id].input.update(cx, |input, cx| {
+                input.set_value(draft_text, window, cx);
+                let focus = input.focus_handle(cx);
+                focus.focus(window, cx);
+                focus
+            })
+        })
+    })??;
+
+    let open_picker = |cx: &mut AsyncApp| -> Result<()> {
+        click(cx, handle, "title-main-menu")?;
+        click(cx, handle, "fuzukue-client-menu-connection")?;
+        click(cx, handle, "choose-client-connection")
+    };
+    let check_session = |cx: &mut AsyncApp, picker_open: bool| -> Result<()> {
+        view.update(cx, |view, cx| {
+            ensure!(view.connection_picker_open() == picker_open);
+            let active = view.client.as_ref().context("Missing active client")?;
+            ensure!(*active == client, "Client entity changed");
+            let active = active.read(cx);
+            ensure!(active.address == address && active.selected.as_ref() == Some(&thread.id));
+            ensure!(active.drafts[&thread.id].input.read(cx).value().as_ref() == draft_text);
+            Ok(())
+        })
+    };
+    let submit = |cx: &mut AsyncApp, name: &str, address: SocketAddr| -> Result<()> {
+        cx.update_window(handle, |_, window, cx| {
+            let form = view.read(cx).form.clone();
+            form.name.update(cx, |input, cx| input.set_value(name, window, cx));
+            form.address.update(cx, |input, cx| input.set_value(address.to_string(), window, cx));
+        })?;
+        click(cx, handle, "connect-client")
+    };
+
+    open_picker(cx)?;
+    check_session(cx, true)?;
+    capture(cx, handle, &output.join("fuzukue-client-connection-picker.png"))?;
+    click(cx, handle, "client-connection-back")?;
+    check_session(cx, false)?;
+    capture(cx, handle, &output.join("fuzukue-client-connection-back.png"))?;
+
+    open_picker(cx)?;
+    cx.update_window(handle, |_, window, cx| {
+        view.read(cx).form.address.read(cx).focus_handle(cx).focus(window, cx);
+        window.draw(cx).clear(cx);
+        let esc = Keystroke::parse_with_os("escape", OperatingSystem::Linux)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        window.dispatch_keystroke(esc, cx);
+        ensure!(window.focused(cx).as_ref() == Some(&composer_focus), "Esc did not restore composer focus");
+        Ok::<_, anyhow::Error>(())
+    })??;
+    check_session(cx, false)?;
+
+    open_picker(cx)?;
+    submit(cx, "Fixture server", address)?;
+    check_session(cx, false)?;
+
+    // Hold the new probe open so Back can cancel it before the fixture relay starts forwarding.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let alternate = listener.local_addr()?;
+    open_picker(cx)?;
+    submit(cx, "Fixture relay", alternate)?;
+    ensure!(view.update(cx, |view, _| view.pending.is_some()));
+    check_session(cx, true)?;
+    click(cx, handle, "client-connection-back")?;
+    check_session(cx, false)?;
+    ensure!(view.update(cx, |view, _| view.pending.is_none() && view.saved.default == Some(address)));
+
+    let _relay = smol::spawn(async move {
+        while let Ok((incoming, _)) = listener.accept().await {
+            smol::spawn(async move {
+                let Ok(outgoing) = TcpStream::connect(address).await else { return };
+                let _ = smol::future::race(
+                    smol::io::copy(incoming.clone(), outgoing.clone()),
+                    smol::io::copy(outgoing, incoming),
+                ).await;
+            }).detach();
+        }
+    });
+    open_picker(cx)?;
+    submit(cx, "Fixture relay", alternate)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |view, _| view.pending.is_some()) {
+        ensure!(Instant::now() < deadline, "Switching to the relay did not finish");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    let relay_client = view.update(cx, |view, cx| {
+        ensure!(!view.connection_picker_open(), "Switch failed: {:?}", view.error);
+        ensure!(Connections::load(&view.path)?.default == Some(alternate));
+        let active = view.client.as_ref().context("Missing client after switching")?;
+        ensure!(*active != client && active.read(cx).address == alternate);
+        Ok::<_, anyhow::Error>(active.downgrade())
+    })?;
+    open_picker(cx)?;
+    click(cx, handle, "client-connection-back")?;
+    ensure!(view.update(cx, |view, _| !view.connection_picker_open()
+        && view.client.as_ref().is_some_and(|active| *active == relay_client)));
     Ok(())
 }

@@ -274,11 +274,15 @@ impl Client {
                     .on_click(self.menu_action(None, cx, |this, window, cx| {
                         this.connection_dialog(window, cx);
                     }))];
-                #[cfg(windows)]
+                #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
                 let items = {
                     let mut items = items;
+                    #[cfg(windows)]
+                    let native = cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_some();
+                    #[cfg(not(windows))]
+                    let native = false;
                     if self.launcher.is_some()
-                        && cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_none()
+                        && !native
                         && super::remote_enrollment::configured().is_none()
                     {
                         items.push(item("choose-client-connection", "fuzukue-client-choose-connection")
@@ -289,7 +293,8 @@ impl Client {
                                 }
                             })));
                     }
-                    if cx.try_global::<super::enrollment_commands::NativeEnrollment>().is_some() {
+                    #[cfg(windows)]
+                    if native {
                         items.push(item("send-client-key", "fuzukue-client-send-key")
                             .on_click(self.menu_action(None, cx, |this, window, cx| { this.send_key_dialog(window, cx); })));
                     }

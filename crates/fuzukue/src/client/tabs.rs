@@ -112,6 +112,12 @@ impl Client {
             };
             let available = !mods.alt && !window.has_active_dialog(cx);
             let consumed = view.update(cx, |this, cx| {
+                #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
+                if this.launcher.as_ref().and_then(|launcher| launcher.upgrade()).is_some_and(|launcher| {
+                    launcher.read(cx).connection_picker_open()
+                }) {
+                    return false;
+                }
                 if this.folder_picker.is_some() {
                     return false;
                 }

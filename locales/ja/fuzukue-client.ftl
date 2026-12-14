@@ -270,6 +270,7 @@ fuzukue-client-model-effort-xhigh = 非常に高い
 fuzukue-client-model-effort-max = 最大
 fuzukue-client-model-selection-failed = モデル設定を保存できませんでした。利用可能なモデルを確認して再試行してください。
 fuzukue-client-connection-title = fuzukue に接続
+fuzukue-client-connection-back = 戻る
 fuzukue-client-connection-address = 接続先アドレス
 fuzukue-client-connection-invalid-address = IP アドレスとポートを入力してください（例 100.x.y.z:49964）。
 fuzukue-client-connection-failed = 接続できませんでした

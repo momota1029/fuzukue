@@ -270,6 +270,7 @@ fuzukue-client-model-effort-xhigh = Extra high
 fuzukue-client-model-effort-max = Maximum
 fuzukue-client-model-selection-failed = The model setting could not be saved. Check availability and try again.
 fuzukue-client-connection-title = Connect to fuzukue
+fuzukue-client-connection-back = Back
 fuzukue-client-connection-address = Connection address
 fuzukue-client-connection-invalid-address = Enter an IP address and port, for example 100.x.y.z:49964.
 fuzukue-client-connection-failed = Could not connect
