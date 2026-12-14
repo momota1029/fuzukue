@@ -11,6 +11,36 @@ const FIXTURE_ENTERED: &str = "TORYO_MACOS_LOOPBACK_FIXTURE_ENTERED";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[test]
+fn macos_seatbelt_grants_stay_with_the_reviewed_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = "owner".into();
+    let core = ToryoCore::open(temp.path().join("management")).unwrap();
+    let project = temp.path().join("project");
+    let other = temp.path().join("other");
+    repo(&project);
+    repo(&other);
+
+    let Err(Error::WorkspaceApprovalRequired(id)) =
+        core.open_directory(&owner, &project, false, None)
+    else {
+        panic!("an offline Seatbelt workspace needs its own review");
+    };
+    let review = core.workspace_execution(&owner, &id, Mode::Writable).unwrap();
+    assert_eq!(review.policy.runner, "macos-seatbelt");
+    assert!(review.approval_required && !review.approved && review.policy.unavailable.is_none());
+    core.approve_weak_isolation(&owner, &"approve".into(), &id, &review.policy).unwrap();
+    assert_eq!(core.open_directory(&owner, &project, false, None).unwrap().id, id);
+    let Err(Error::WorkspaceApprovalRequired(second)) =
+        core.open_directory(&owner, &other, false, Some(&id))
+    else {
+        panic!("a template cannot approve a different folder");
+    };
+    assert_ne!(second, id);
+    assert_eq!(core.get_workspace(&owner, &second).unwrap().state, WorkspaceState::Closed);
+    assert!(!core.workspace_execution(&owner, &second, Mode::Writable).unwrap().approved);
+}
+
+#[test]
 #[ignore = "requires native macOS CI with a reachable non-loopback TCP endpoint"]
 fn macos_network_off() {
     assert_network("off", false, false);

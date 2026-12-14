@@ -846,10 +846,17 @@ pub(super) fn decide(
     if let EventBody::ApprovalDecided { approved, .. } = event {
         // Plan may review the read-only folder policy. It can never grant
         // writes or answer a worker command approval in the affirmative.
-        if *approved && !prompt.starts_with("directory-ReadOnly-")
-            && super::permission_mode(tx, thread)? == fuzukue_server_protocol::PermissionMode::Plan
-        {
-            return Ok(Action::Conflict);
+        if *approved && super::permission_mode(tx, thread)? == fuzukue_server_protocol::PermissionMode::Plan {
+            // Directory review happens before a remote worker exists. A
+            // native prompt from a running worker cannot opt into this path.
+            let before_submission: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM worker_prompts p JOIN worker_jobs j ON j.id = p.job_id
+                 WHERE p.id = ?1 AND j.thread_id = ?2 AND j.remote IS NULL)",
+                params![prompt, thread], |row| row.get(0),
+            )?;
+            if !before_submission || !prompt.starts_with("directory-ReadOnly-") {
+                return Ok(Action::Conflict);
+            }
         }
         if !current_approval_card(tx, thread, prompt, permission_generation(tx, thread)?)? {
             return Ok(Action::Conflict);
@@ -1572,6 +1579,31 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn plan_only_accepts_a_read_only_directory_before_submission() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(&dir.path().join("permissions.sqlite3"))?;
+    let thread = db.create("Review a folder")?.id;
+    db.set_permission_mode(&thread, PermissionMode::Plan)?;
+    db.admit(&thread, "message", "Inspect this folder")?;
+    db.delegate(&thread, "project", &serde_json::json!({"instruction":"Inspect"}), 4)?;
+    let job = db.active_workers()?.pop().unwrap();
+    let decide = |prompt: &str, remote: Option<&str>| -> Result<Action> {
+        db.checkpoint_worker(&job, remote, &[EventBody::WorkerPrompt {
+            job_id: job.id.clone(), kind: PromptKind::Approval, approval_choices: None,
+            prompt_id: prompt.into(), text: "Review".into(),
+        }])?;
+        db.approve(&thread, prompt, true)
+    };
+    assert_eq!(decide("directory-Writable-stale", None)?, Action::Conflict);
+    assert!(matches!(decide("directory-ReadOnly-review", None)?, Action::Accepted(_)));
+    assert_eq!(decide("directory-ReadOnly-spoof", Some("{}"))?, Action::Conflict);
+    Ok(())
 }
 
 #[cfg(test)]

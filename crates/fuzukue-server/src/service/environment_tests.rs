@@ -136,6 +136,28 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
     } if current_revision == edited_revision));
 
+    // The Mac editor uses absolute environment paths. Preserve the document
+    // ID across a rename, including a replay after losing the first reply.
+    #[cfg(unix)]
+    {
+        let moved = std::path::Path::new(&entry.relative_path).with_file_name("改訂版.tex");
+        let rename = Request::RenameDocument {
+            document_id: document_id.clone(), operation_id: "rename-tex".into(),
+            destination: absolute(&moved), expected_revision: edited_revision.clone(),
+        };
+        for _ in 0..2 {
+            let receipt = server.document_request(rename.clone()).await;
+            assert!(matches!(&receipt, Response::DocumentRenamed {
+                document_id: id, locator, ..
+            } if id == &document_id && locator.relative_path == absolute(&moved)), "{receipt:?}");
+        }
+        assert!(!paper.exists());
+        assert_eq!(fs::read_to_string(&moved)?, edited_tex);
+        assert!(matches!(server.document_request(Request::ReadDocument {
+            document_id: document_id.clone(),
+        }).await, Response::DocumentRead { snapshot, .. } if snapshot.revision == edited_revision));
+    }
+
     // Opt-in probe of the checkout specified by the operator. It only reads Cargo.toml.
     if let Some(path) = std::env::var_os("FUZUKUE_TEST_ENVIRONMENT_DIRECTORY") {
         let path = std::path::PathBuf::from(path).join("Cargo.toml");

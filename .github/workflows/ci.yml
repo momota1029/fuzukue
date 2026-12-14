@@ -116,7 +116,8 @@ jobs:
           cargo test --locked -p toryo-core --bin toryo dev_setup
           cargo test --locked -p toryo-core --lib -- shutdown_tests documents:: long_multibyte_tmpdir cli_transport_interrupts --test-threads=1
           cargo test --locked -p toryo-core --test lifecycle directory_owner
-          cargo test --locked -p fuzukue-server --lib environment_tests -- --test-threads=1
+          cargo test --locked -p toryo-core --test platform macos_seatbelt_grants
+          cargo test --locked -p fuzukue-server --lib -- environment_tests mac_review_matches --test-threads=1
       - name: Build the server and desktop from the clone
         if: ${{ inputs.build-macos-desktop }}
         env:

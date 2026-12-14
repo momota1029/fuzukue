@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import socket
 import subprocess as sp
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -23,6 +24,9 @@ class MacDev(unittest.TestCase):
         self.home = Path(tmp.name)
         self.bin = self.home / "node 22" / "bin"
         self.bin.mkdir(parents=True)
+        # Use the interpreter running the suite, including on Macs where
+        # /usr/bin/python3 is older than the Dev installer requires.
+        (self.bin / "python3").symlink_to(sys.executable)
         env = patch.dict(os.environ, HOME=str(self.home), PATH=f".:{self.bin}:/usr/bin:/bin",
                          OPENAI_API_KEY=secret)
         env.start()
@@ -147,6 +151,14 @@ class MacDev(unittest.TestCase):
             with listener.accept()[0] as client:
                 self.assertEqual(client.recv(1), b"")
         self.assertIn("Toryo unreachable", self.doctor())
+
+    def test_doctor_needs_no_gnu_tools_or_login_shell(self):
+        self.stub("codex")
+        with patch.dict(os.environ, PATH=str(self.bin)):
+            result = sp.run(["/bin/sh", scripts / "doctor-mac.sh"], text=True,
+                            capture_output=True, check=True)
+        self.assertIn("codex 1.2.3", result.stdout)
+        self.assertNotIn(secret, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
