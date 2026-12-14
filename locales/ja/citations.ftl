@@ -1,0 +1,10 @@
+citations-query = キー、タイトル、著者、年で検索
+citations-searching = 文献を検索中…
+citations-empty = 一致する文献がありません
+citations-failed = 文献を読み込めません。保存済みのファイルを確認し、もう一度お試しください。
+citations-unsupported = このホストは引用の検索に対応していません。
+citations-changed = 挿入位置が変わりました。引用の一覧を開き直してください。
+citations-hint = ↑ ↓  選択     Enter  挿入     Esc  キャンセル
+citations-undefined = 未定義の引用
+citations-unused = 未使用の文献
+citations-saved = 保存済みファイルの引用
