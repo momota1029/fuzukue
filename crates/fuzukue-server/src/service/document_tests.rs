@@ -732,6 +732,19 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     let note = entries.iter().find(|e| e.name == "note.txt").unwrap().document_id.clone().unwrap();
     assert_eq!(note, legacy.id);
     assert!(!entries.iter().any(|e| e.name == ".git"));
+    let manuscript = "本文🌸".repeat(100_000);
+    fs::write(root.join("note.txt"), &manuscript)?;
+    let range = |offset, revision| Request::ReadDocumentRange {
+        document_id: note.clone(), offset, length: fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES, revision,
+    };
+    let Response::DocumentRangeRead { chunk, .. } = server.document_request(range(0, None)).await
+        else { anyhow::bail!("first text range failed") };
+    assert!(chunk.has_more && manuscript.starts_with(&chunk.text));
+    assert_eq!(chunk.total_bytes, manuscript.len());
+    let next = || range(chunk.text.len(), Some(chunk.revision.clone()));
+    assert!(matches!(server.document_request(next()).await, Response::DocumentRangeRead { .. }));
+    fs::write(root.join("note.txt"), "first")?;
+    assert!(matches!(server.document_request(next()).await, Response::Error { code, .. } if code == "revision_changed"));
     let image = entries.iter().find(|e| e.name == "image.png").unwrap().document_id.clone().unwrap();
     let pdf = entries.iter().find(|e| e.name == "sample.pdf").unwrap().document_id.clone().unwrap();
     assert!(entries.iter().any(|e| e.name == "folder" && e.is_directory && e.document_id.is_none()));

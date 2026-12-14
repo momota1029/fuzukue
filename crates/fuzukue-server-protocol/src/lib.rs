@@ -567,6 +567,13 @@ pub enum Request {
     /// start at offset zero and end when size bytes have been received.
     ReadFileStream { document_id: DocumentId },
     WatchFile { document_id: DocumentId, revision: String },
+    /// UTF-8 byte offsets. A continuation must name the first chunk's revision.
+    ReadDocumentRange {
+        document_id: DocumentId,
+        offset: usize,
+        length: usize,
+        revision: Option<String>,
+    },
     ReadDocument {
         document_id: DocumentId,
     },
@@ -1057,6 +1064,7 @@ pub enum Response {
     EnvironmentPath { local_path: Option<String> },
     FileChunk { document_id: DocumentId, chunk: FileChunk },
     FileChanged { document_id: DocumentId, revision: Option<String> },
+    DocumentRangeRead { document_id: DocumentId, chunk: DocumentChunk },
     DocumentRead {
         document_id: DocumentId,
         snapshot: DocumentSnapshot,
