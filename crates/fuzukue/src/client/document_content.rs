@@ -184,6 +184,21 @@ impl DocumentFile {
         }
     }
 
+    /// WatchFile only sees the PDF hash. Inspect the current sidecar identity
+    /// after a missing-location error without downloading the entire PDF.
+    pub(super) async fn current_pdf_build(&self, address: SocketAddr) -> Result<Option<PdfRevision>> {
+        let request = Request::ReadFileChunk { document_id: self.id.clone(), offset: 0 };
+        match wire::command(address, &request).await? {
+            Response::FileChunk { document_id, chunk }
+                if document_id == self.id && chunk.offset == 0 && chunk.media_type == "application/pdf"
+                    && chunk.pdf_revision.as_ref().is_none_or(|build| build.pdf_sha256 == chunk.revision) =>
+            {
+                Ok(chunk.pdf_revision)
+            }
+            response => Err(read_response_error(response)),
+        }
+    }
+
     async fn read_binary(
         &self,
         address: SocketAddr,

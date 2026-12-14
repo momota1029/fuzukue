@@ -23,7 +23,8 @@ pub(super) struct Remote {
     read_notice: Option<String>,
     save_notice: Option<SaveNotice>,
     latest: Option<DocumentSnapshot>,
-    pdf: Option<Entity<gpui_pdf::PdfView>>,
+    pub(super) pdf: Option<Entity<gpui_pdf::PdfView>>,
+    pub(super) navigation: synctex_navigation::Navigation,
     image: Option<Arc<RenderImage>>,
     fragment: Option<String>,
 }
@@ -99,6 +100,7 @@ impl Viewer {
             save_notice: None,
             latest: None,
             pdf: None,
+            navigation: Default::default(),
             image: None,
             fragment: None,
         });
@@ -252,7 +254,12 @@ impl Viewer {
         remote.read_notice = None;
         if let Content::Pdf { pdf_revision, .. } = &content {
             // A rebuilt sidecar can change without changing the PDF bytes.
-            remote.pdf_revision.clone_from(pdf_revision);
+            if &remote.pdf_revision != pdf_revision {
+                if let Some(notice) = remote.build_changed(cx) {
+                    self.notice = Some(notice);
+                }
+                remote.pdf_revision.clone_from(pdf_revision);
+            }
         }
         if remote.revision.as_deref() == Some(content.revision()) {
             remote.latest = None;
@@ -405,8 +412,13 @@ impl Viewer {
 
     pub(super) fn remote_body(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
         let remote = self.remote.as_ref()?;
+        if let Some(reference) = self.workspace.as_ref().and_then(|w| w.reference.as_ref()) {
+            if let Some(pane) = &reference.read(cx).remote {
+                pane.navigation.owner.replace(Some(cx.weak_entity()));
+            }
+        }
         if let Some(pdf) = &remote.pdf {
-            return Some(pdf.clone().into_any_element());
+            return Some(self.located_source(cx).unwrap_or_else(|| pdf.clone().into_any_element()));
         }
         if let Some(image) = &remote.image {
             return Some(
@@ -475,6 +487,7 @@ impl Viewer {
     pub(super) fn release_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(remote) = &mut self.remote {
             remote.read_task = None;
+            remote.clear_navigation(cx);
             if let Some(pdf) = remote.pdf.take() {
                 pdf.update(cx, |pdf, cx| pdf.release(window, cx));
             }

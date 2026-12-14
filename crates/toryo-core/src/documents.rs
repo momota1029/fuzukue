@@ -36,6 +36,7 @@ fn rename_with_flags(source: &Path, destination: &Path, flags: libc::c_uint) -> 
 
 pub(crate) struct BinarySnapshot {
     bytes: Vec<u8>,
+    pdf_revision: Option<fuzukue_server_protocol::PdfRevision>,
     revision: String,
     media_type: &'static str,
 }
@@ -46,7 +47,7 @@ impl BinarySnapshot {
         let start = offset as usize;
         let end = (start + FILE_CHUNK_BYTES).min(self.bytes.len());
         Ok(FileChunk {
-            pdf_revision: None,
+            pdf_revision: self.pdf_revision.clone(),
             revision: self.revision.clone(), media_type: self.media_type.into(),
             size: self.bytes.len() as u64, offset, data: STANDARD.encode(&self.bytes[start..end]),
         })
@@ -185,9 +186,12 @@ impl ToryoCore {
         if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
         let media_type = binary_type(&path).ok_or(Error::InvalidInput)?;
         let mut bytes = Vec::new();
-        File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
+        File::open(&path).map_err(read_error)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
         if bytes.len() as u64 > MAX_FILE_BYTES { return Err(Error::DocumentTooLarge); }
-        Ok(BinarySnapshot { revision: format!("{:x}", Sha256::digest(&bytes)), bytes, media_type })
+        let revision = format!("{:x}", Sha256::digest(&bytes));
+        let pdf_revision = (media_type == "application/pdf")
+            .then(|| synctex_navigation::completed_build(&path, &revision)).flatten();
+        Ok(BinarySnapshot { revision, pdf_revision, bytes, media_type })
     }
 
     // A watcher needs a digest, not a base64 chunk or all the source text.
