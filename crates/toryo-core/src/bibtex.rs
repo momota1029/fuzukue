@@ -1,15 +1,20 @@
 //! BibTeX parser shared with the workspace bibliography checker.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
 
 use anyhow::{ensure, Context, Result};
 
 pub struct Entry {
     pub kind: String,
     pub fields: BTreeMap<String, String>,
+    /// UTF-8 bytes from the opening @ through the closing brace or parenthesis.
+    pub span: Range<usize>,
+    /// The key token alone, excluding delimiters, whitespace and comments.
+    pub key_span: Range<usize>,
 }
 
 pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
     let mut parser = Parser {
+        len: input.len(),
         rest: input,
         strings: [
             "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
@@ -36,12 +41,14 @@ pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
 }
 
 struct Parser<'a> {
+    len: usize,
     rest: &'a str,
     strings: BTreeMap<String, String>,
 }
 
 impl<'a> Parser<'a> {
     fn entry(&mut self, entries: &mut BTreeMap<String, Entry>) -> Result<()> {
+        let start = self.len - self.rest.len() - 1; // consumed @
         let kind = self.token()?.to_ascii_lowercase();
         let end = if self.eat('{') {
             Some('}')
@@ -72,6 +79,8 @@ impl<'a> Parser<'a> {
             }
             _ => {
                 let key = self.token()?.to_owned();
+                let key_end = self.len - self.rest.len();
+                let key_span = key_end - key.len()..key_end;
                 ensure!(!entries.contains_key(&key), "duplicate BibTeX key: {key}");
                 let mut fields = BTreeMap::new();
                 while !self.eat(end) {
@@ -83,7 +92,16 @@ impl<'a> Parser<'a> {
                     // BibTeX uses the first occurrence of a repeated field.
                     fields.entry(name).or_insert(value);
                 }
-                entries.insert(key, Entry { kind, fields });
+                let span = start..self.len - self.rest.len();
+                entries.insert(
+                    key,
+                    Entry {
+                        kind,
+                        fields,
+                        span,
+                        key_span,
+                    },
+                );
             }
         }
         Ok(())
@@ -190,6 +208,18 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn writing_bibtex_spans_are_exact_utf8_byte_ranges() {
+        let entry = "@Article( % key next\r\n  山2026 , title = {空 (青)} )";
+        let input = format!("% @misc{{ignored}}\n@string{{a = \"海\"}}\n{entry} @misc{{ k }}");
+        let entries = super::parse(&input).unwrap();
+        assert_eq!(entries.len(), 2);
+        for (key, text) in [("山2026", entry), ("k", "@misc{ k }")] {
+            assert_eq!(&input[entries[key].span.clone()], text);
+            assert_eq!(&input[entries[key].key_span.clone()], key);
+        }
+    }
+
     #[test]
     fn writing_bibtex_keeps_keys_and_expands_string_fields() {
         let entries = super::parse(
