@@ -111,6 +111,10 @@ impl Turn {
         self.work.as_ref().is_some_and(|work| work["desk_approval"] == true)
     }
 
+    pub fn desk_backend(&self) -> Option<ConversationBackend> {
+        model_backend(self.work.as_ref()?["desk_backend"].as_str())
+    }
+
 }
 
 fn back_up_before_migration(path: &Path, version: u32) -> Result<()> {

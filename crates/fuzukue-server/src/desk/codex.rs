@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsString,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
     time::{Duration, Instant},
 };
@@ -67,8 +67,52 @@ pub struct CodexDesk {
 }
 
 struct Instance {
+    executable: Option<Executable>,
     connection: Connection,
     driver: JoinHandle<Result<()>>,
+}
+
+// A running app-server can still refer to helpers beside its original binary
+// after a package manager retargets the CLI symlink and removes that directory.
+#[derive(PartialEq)]
+struct Executable {
+    path: PathBuf,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    file: (u64, u64),
+}
+
+impl Executable {
+    fn identify(name: &std::ffi::OsStr, cwd: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let name = Path::new(name);
+        #[cfg(windows)]
+        let with_extension = name.with_extension("exe");
+        #[cfg(windows)]
+        let name = if name.extension().is_none() { with_extension.as_path() } else { name };
+        let inspect = |path: PathBuf| {
+            let path = path.canonicalize().ok()?;
+            let metadata = path.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            #[cfg(unix)]
+            if metadata.mode() & 0o111 == 0 {
+                return None;
+            }
+            Some(Self {
+                path, modified: metadata.modified().ok()?,
+                #[cfg(unix)]
+                file: (metadata.dev(), metadata.ino()),
+            })
+        };
+        if name.components().count() > 1 {
+            return inspect(cwd.join(name));
+        }
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .find_map(|dir| inspect(cwd.join(dir).join(name)))
+    }
 }
 
 #[derive(Clone)]
@@ -124,14 +168,32 @@ impl CodexDesk {
     pub async fn connection(
         &self, home: &Path, usage: &Arc<crate::rate_limits::Usage>,
     ) -> Result<Connection> {
+        self.connect(home, usage, false).await
+    }
+
+    pub(super) async fn connect(
+        &self, home: &Path, usage: &Arc<crate::rate_limits::Usage>, force: bool,
+    ) -> Result<Connection> {
         let mut slot = self.instance.lock().await;
+        let program = executable();
+        let identity = Executable::identify(&program, home);
         if let Some(instance) = slot.as_ref().filter(|instance| {
-            !instance.driver.is_finished() && !instance.connection.commands.is_closed()
+            !force && identity.is_some() && instance.executable == identity
+                && !instance.driver.is_finished() && !instance.connection.commands.is_closed()
         }) {
             return Ok(instance.connection.clone());
         }
 
-        let mut rpc = CodexTransport::start_resident(&executable(), home)
+        // Retire this generation's idle threads. Other conversations keep their
+        // own sender until their turn ends, then drive() closes the old process.
+        if let Some(instance) = slot.take() {
+            let idle = instance.connection.commands.strong_count() == 1;
+            drop(instance.connection);
+            if idle {
+                let _ = instance.driver.await;
+            }
+        }
+        let mut rpc = CodexTransport::start_resident(&program, home)
             .map_err(|_| anyhow::anyhow!("Could not launch the front desk Codex app-server"))?;
         rpc.initialize_as("fuzukue-server")
             .await
@@ -163,10 +225,18 @@ impl CodexDesk {
             disabled_mcp: Arc::new(disabled_mcp),
         };
         *slot = Some(Instance {
+            executable: identity,
             connection: connection.clone(),
             driver,
         });
         Ok(connection)
+    }
+
+    pub(super) async fn invalidate(&self, connection: &Connection) {
+        let mut slot = self.instance.lock().await;
+        if let Some(instance) = slot.as_mut().filter(|i| i.connection.commands.same_channel(&connection.commands)) {
+            instance.executable = None;
+        }
     }
 
     pub async fn release_closed(&self, store: &crate::store::Store) -> Result<()> {
@@ -424,11 +494,11 @@ impl Connection {
         }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let result = follow(&mut events, turn, &|| Ok(false), None, remaining, &mut Default::default()).await;
+        let result = follow(&mut events, thread, turn, &|| Ok(false), None, remaining, &mut Default::default()).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }
-        result?.context("Status summarization returned no text")
+        result?.context("Status summarization did not complete")
     }
 
     pub async fn turn(
@@ -473,8 +543,11 @@ impl Connection {
         let turn = field(&started["turn"], "id")?;
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
         let mut usage = ContextUsage::default();
-        let result = follow(&mut events, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
-        if let Ok(Some(output)) = result {
+        let result = follow(&mut events, thread, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
+        if let Ok(output) = result {
+            // Failed and interrupted are terminal. Never turn them into empty
+            // successful replies (which would send a follow-up), or interrupt twice.
+            let output = output.context("Codex desk turn did not complete")?;
             // An isolated consultation has no desk MCP servers and its own
             // context. Only the resumable front session owns this meter.
             if mcp_servers.is_some() {
@@ -499,9 +572,12 @@ impl Connection {
                 return Err(error);
             }
         }
-        follow(&mut events, turn, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
+        follow(&mut events, thread, turn, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
             .await
             .context("Codex did not finish its interrupted desk turn")?;
+        if cancelled()? {
+            return Ok(None);
+        }
         result
     }
 
@@ -678,8 +754,18 @@ async fn follow_compaction(
     bail!("Codex closed the compaction stream")
 }
 
+// A launcher may survive an upgrade, or the package can change mid-turn.
+// Only inspect native error fields, never text written by the model or user.
+fn missing_helper(error: &Value) -> bool {
+    error["message"].as_str().is_some_and(|message| {
+        message.contains("codex-code-mode-host") && (message.contains("ENOENT")
+            || message.contains("No such file or directory") || message.contains("(os error 2)"))
+    })
+}
+
 async fn follow(
     events: &mut mpsc::UnboundedReceiver<Value>,
+    thread: &str,
     turn: &str,
     cancelled: &impl Fn() -> Result<bool>,
     approval: Option<&McpApproval<'_>>,
@@ -698,14 +784,20 @@ async fn follow(
             frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
             _ = sleep_until(deadline) => bail!("Codex desk turn timed out"),
             _ = tick.tick() => {
-                if cancelled()? {
-                    return Ok(None);
-                }
+                ensure!(!cancelled()?, "Codex desk turn cancelled");
                 continue;
             }
         };
         let params = &frame["params"];
+        if params["threadId"] != thread {
+            continue;
+        }
         match frame["method"].as_str() {
+            Some("error" | "item/completed") if params["turnId"] == turn
+                && (missing_helper(&params["error"]) || missing_helper(&params["item"]["error"])) =>
+            {
+                bail!("Codex could not start codex-code-mode-host")
+            }
             Some(method) if native_request(method) && (params["turnId"].is_null() || params["turnId"] == turn) => {
                 if let Some(approval) = approval {
                     let started = TokioInstant::now();
@@ -724,8 +816,7 @@ async fn follow(
                     Some("completed") => Ok(Some(final_text.filter(|text: &String| !text.trim().is_empty())
                         .or_else(|| (!preview.trim().is_empty()).then_some(preview))
                         .unwrap_or(draft))),
-                    Some("interrupted") => Ok(Some(String::new())),
-                    _ => bail!("Codex desk turn failed"),
+                    _ => Ok(None),
                 };
             }
             Some("item/completed") if params["turnId"] == turn
@@ -750,7 +841,7 @@ async fn follow(
                 draft_id = Some(item_id.to_owned());
                 draft.push_str(delta);
                 preview.push_str(delta);
-                if let Some(approval) = approval {
+                if let Some(approval) = approval.filter(|a| a.mcp_servers.is_some()) {
                     super::preview(approval.server, approval.turn, delta, replace)?;
                 }
             }
@@ -774,6 +865,7 @@ async fn follow(
 fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
     value[name]
         .as_str()
+        .filter(|s| name != "id" || !s.is_empty())
         .with_context(|| format!("Codex omitted {name}"))
 }
 
@@ -834,7 +926,7 @@ async fn dispatch(
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    if native || matches!(method, "error" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 // A desk may be persisting deltas or waiting on an approval.
@@ -889,6 +981,33 @@ async fn send(rpc: &mut CodexTransport, frame: Value) -> Result<()> {
     rpc.send(frame)
         .await
         .map_err(|_| anyhow::anyhow!("Could not send to the Codex app-server"))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_a_successful_matching_thread_and_turn_can_supply_the_reply() -> Result<()> {
+    for status in ["completed", "failed", "interrupted"] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        for (thread, turn) in [("desk", "earlier"), ("another", "current")] {
+            tx.send(json!({"method":"item/completed", "params":{
+                "threadId":thread, "turnId":turn, "item":{"type":"agentMessage","text":"stale"}
+            }}))?;
+            tx.send(json!({"method":"turn/completed", "params":{
+                "threadId":thread, "turn":{"id":turn,"status":"completed"}
+            }}))?;
+        }
+        tx.send(json!({"method":"item/agentMessage/delta", "params":{
+            "threadId":"desk", "turnId":"current", "itemId":"reply", "delta":"new"
+        }}))?;
+        tx.send(json!({"method":"turn/completed", "params":{
+            "threadId":"desk", "turn":{"id":"current","status":status}
+        }}))?;
+        drop(tx);
+        let reply = follow(&mut events, "desk", "current", &|| Ok(false), None,
+            RPC_TIMEOUT, &mut ContextUsage::default()).await?;
+        assert_eq!(reply.as_deref(), (status == "completed").then_some("new"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -95,6 +95,8 @@ pub(super) fn run(
                     runner.verify_client_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CONTEXT").is_some() {
                     runner.verify_compaction(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_RECONNECT").is_some() {
+                    runner.verify_reconnect(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
                     runner.verify_chat_diagrams(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_CHAT_LINKS").as_deref() == Ok("1") {
@@ -146,6 +148,35 @@ struct Runner {
 }
 
 impl Runner {
+    async fn verify_reconnect(&self, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::{ConversationBackend, Event, WorkerReport};
+        self.wait(cx, "initial chats", |view| !view.fetching).await?;
+        self.update(cx, |view, window, cx| view.load_threads(Some("観測ノート".into()), window, cx))?;
+        self.wait(cx, "new chat", |view| view.transcript.is_some()).await?;
+        self.update(cx, |view, _, cx| {
+            for (index, body) in [
+                EventBody::UserMessage {
+                    client_request_id: "fixture".into(), text: "前回の観測記録を開いて".into(),
+                    attachments: vec![], regenerates: None,
+                },
+                EventBody::Progress {
+                    text: "Front desk: Codex app-server stopped".into(),
+                    worker_report: Some(WorkerReport::BackendDisconnected { backend: ConversationBackend::Codex }),
+                },
+                EventBody::TurnFinished { outcome: "failed".into() },
+            ].into_iter().enumerate() {
+                view.apply_transcript_event(Event { cursor: index as u64 + 1, body });
+            }
+            cx.notify();
+        })?;
+        self.wait_visible(cx, "reconnect-backend").await?;
+        self.capture(cx, "reconnect-backend.png")?;
+        self.click(cx, "reconnect-backend")?;
+        self.wait(cx, "reconnected without sending input", |view| {
+            view.transcript.as_ref().is_some_and(|t| t.reconnect.is_none() && !t.active && t.cursor == 3)
+        }).await
+    }
+
     async fn verify_dev_update(&self, cx: &mut AsyncApp) -> Result<()> {
         use fuzukue_server_protocol::enrollment::dev::Current;
         self.wait(cx, "initial tabs", |view| !view.tab_busy && !view.fetching).await?;

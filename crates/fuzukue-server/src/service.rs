@@ -935,6 +935,17 @@ impl Server {
                 Ok(Request::CompactContext { thread_id, revision }) => {
                     self.compact_context(&thread_id, &revision, &mut output).await?;
                 }
+                Ok(Request::ReconnectBackend { thread_id, backend }) => {
+                    let response = match self.store.last_cursor(&thread_id)? {
+                        None => missing(),
+                        Some(_) if self.store.active_turn(&thread_id)?.is_some() => error("busy", "The desk is busy"),
+                        Some(cursor) => match self.desk.reconnect(&self.home, backend).await {
+                            Ok(()) => Response::Accepted { thread_id, cursor },
+                            Err(_) => error("backend_unavailable", "Could not reconnect the desk backend"),
+                        },
+                    };
+                    send(&mut output, response).await?;
+                }
                 Ok(Request::GetRateLimits) => {
                     let providers = self.desk.rate_limits.current().await;
                     send(&mut output, Response::RateLimits { providers }).await?;
@@ -1437,6 +1448,7 @@ impl Server {
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
             | Request::WatchConversationAlerts | Request::GetRateLimits | Request::CompactContext { .. }
+            | Request::ReconnectBackend { .. }
             | Request::RunningWorkChallenge | Request::RunningWorkStatus { .. }
             | Request::GetRoleModelSettings { .. } | Request::StreamRoleModelSettings { .. }
             | Request::SetRoleModel { .. }

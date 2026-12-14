@@ -118,7 +118,7 @@ pub(crate) fn prepare_workspace(home: &Path) -> Result<&Path> {
 
 fn preview(server: &Server, turn: &Turn, text: &str, replace: bool) -> Result<()> {
     if !text.is_empty() {
-        server.checkpoint(turn, None, None, &[EventBody::ReplyPreview {
+        server.checkpoint(turn, turn.work.as_ref(), None, &[EventBody::ReplyPreview {
             text: text.to_owned(),
             replace,
         }])?;
@@ -188,12 +188,12 @@ impl Desk {
     }
 
     pub async fn reply(
-        &self, server: &Server, turn: &Turn, request: Request<'_>, cwd: &Path,
+        &self, server: &Server, turn: &mut Turn, request: Request<'_>, cwd: &Path,
     ) -> Result<Option<String>> {
         let developer = request.developer;
         let first = self.reply_once(server, turn, request, cwd).await?;
         retry_empty(first, || async {
-            let retry_turn = Turn {
+            let mut retry_turn = Turn {
                 thread_id: turn.thread_id.clone(), cursor: turn.cursor, text: turn.text.clone(),
                 attachments: Vec::new(), request_id: turn.request_id.clone(), work: turn.work.clone(),
                 cancel: turn.cancel, permission_mode: turn.permission_mode,
@@ -202,14 +202,14 @@ impl Desk {
                 developer,
                 input: serde_json::json!({"instruction": "Please reply to the user now in the conversation's language."}),
             };
-            self.reply_once(server, &retry_turn, request, cwd).await
+            self.reply_once(server, &mut retry_turn, request, cwd).await
         }).await
     }
 
     async fn reply_once(
         &self,
         server: &Server,
-        turn: &Turn,
+        turn: &mut Turn,
         mut request: Request<'_>,
         cwd: &Path,
     ) -> Result<Option<String>> {
@@ -225,6 +225,8 @@ impl Desk {
             );
         }
         let next = server.resolve_role_model(&turn.thread_id, ModelRole::Front)?;
+        let backend = next.backend.unwrap_or(ConversationBackend::Codex);
+        turn.work.get_or_insert_with(|| serde_json::json!({}))["desk_backend"] = serde_json::json!(backend);
         let model = next.model.as_str();
         let effort = next.effort.as_deref();
         let saved = store.conversation(&turn.thread_id)?;
@@ -260,21 +262,22 @@ impl Desk {
             if !opened.resumed {
                 request.input["history"] = serde_json::to_value(history(store, turn)?)?;
             }
+            if saved.as_ref() != Some(&conversation) {
+                store.set_conversation(&turn.thread_id, &conversation)?;
+            }
+            // After sending turn/start, even a lost acknowledgement may mean
+            // tools ran. A recovered checkpoint must never resubmit that input.
+            server.checkpoint(turn, turn.work.as_ref(), None, &[])?;
             connection
                 .turn(&conversation, request.input.to_string(), server, turn, mcp_servers)
                 .await
         }
         .await;
-        if matches!(&result, Ok(Some(_))) && saved.as_ref() != Some(&conversation) {
-            if let Err(error) = store.set_conversation(&turn.thread_id, &conversation) {
-                connection.disconnect(conversation.id).await;
-                return Err(error);
-            }
-        }
         if result.is_ok() {
             connection.keep(conversation.id, turn.permission_mode);
         } else {
             connection.disconnect(conversation.id).await;
+            self.codex.invalidate(&connection).await;
         }
         result
     }
@@ -343,6 +346,20 @@ impl Desk {
 
     pub(crate) async fn release_closed(&self, store: &Store) -> Result<()> {
         self.codex.release_closed(store).await
+    }
+
+    pub(crate) async fn reconnect(&self, home: &Path, backend: ConversationBackend) -> Result<()> {
+        match backend {
+            ConversationBackend::Codex => {
+                self.codex.connect(home, &self.rate_limits, true).await?;
+            }
+            ConversationBackend::Claude => {
+                // Claude launches per turn. Probe a new process without a user prompt.
+                let models = discover_models(claude::models(home)).await?;
+                anyhow::ensure!(!models.is_empty(), "Claude Code is unavailable");
+            }
+        }
+        Ok(())
     }
 
     pub async fn shutdown(&self) {

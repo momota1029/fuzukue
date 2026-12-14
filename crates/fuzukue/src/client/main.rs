@@ -1018,6 +1018,11 @@ impl Client {
                 draft.action_pending = false;
                 match result {
                     Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
+                        if matches!(request, Request::ReconnectBackend { .. }) && this.selected.as_ref() == Some(&id) {
+                            if let Some(transcript) = &mut this.transcript {
+                                transcript.reconnect = None;
+                            }
+                        }
                         if let Some(text) = answer {
                             if draft.input.read(cx).value().as_ref() == text
                                 && !composing(&draft.input, window, cx)
@@ -1027,6 +1032,9 @@ impl Client {
                                     .update(cx, |input, cx| input.set_value("", window, cx));
                             }
                         }
+                    }
+                    _ if matches!(request, Request::ReconnectBackend { .. }) => {
+                        draft.error = Some(this.locale.text("fuzukue-client-reconnect-failed").into());
                     }
                     Ok(response) => draft.error = Some(unexpected(response).to_string()),
                     Err(err) => draft.error = Some(err.to_string()),
@@ -1323,6 +1331,26 @@ impl Client {
             .h_full()
             .bg(background)
             .child(transcript)
+            .children(self.selected.as_ref().and_then(|id| {
+                use fuzukue_server_protocol::ConversationBackend;
+                let backend = self.transcript.as_ref().filter(|t| !t.active)?.reconnect?;
+                let message = match backend {
+                    ConversationBackend::Codex => "fuzukue-client-reconnect-codex",
+                    ConversationBackend::Claude => "fuzukue-client-reconnect-claude",
+                };
+                let id = id.clone();
+                Some(v_flex().w_full().max_w(px(CHAT_COLUMN_WIDTH)).mx_auto().px(padding)
+                    .pb_2().gap_1().items_start()
+                    .child(div().text_sm().child(self.locale.text(message)))
+                    .child(touch_button("reconnect-backend")
+                        .label(self.locale.text("fuzukue-client-reconnect-backend"))
+                        .disabled(!self.can_send(&self.drafts[&id]))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.action(id.clone(), Request::ReconnectBackend {
+                                thread_id: id.clone(), backend,
+                            }, None, window, cx);
+                        }))))
+            }))
             .children(self.selected.as_ref().and_then(|id| {
                 let draft = &self.drafts[id];
                 let transcript = self.transcript.as_ref()?;
