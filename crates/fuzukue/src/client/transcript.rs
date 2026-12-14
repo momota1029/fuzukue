@@ -4,7 +4,7 @@ use fuzukue_i18n::{FluentArgs, Locale};
 
 use super::progress_data::{JobProgress, PendingApproval};
 
-use fuzukue_server_protocol::{Attachment, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread, WorkerReport};
+use fuzukue_server_protocol::{Attachment, ConversationBackend, DocumentCreation, DocumentEditReference, Event, EventBody, Pending, PromptKind, Thread, WorkerReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -41,6 +41,7 @@ pub(crate) struct Transcript {
     pub(crate) pending: Option<Pending>,
     pub(crate) permission_mode: fuzukue_server_protocol::PermissionMode,
     pub(crate) progress: Option<String>,
+    pub(super) reconnect: Option<ConversationBackend>,
     locale: Option<Locale>,
     reply: Option<usize>,
     reply_preview: Option<usize>,
@@ -85,6 +86,7 @@ impl Transcript {
         self.cursor = event.cursor;
         match event.body {
             EventBody::UserMessage { text, attachments, client_request_id, regenerates } => {
+                self.reconnect = None;
                 self.active = true;
                 self.turn_started = Some((self.cursor, std::time::Instant::now()));
                 self.regenerate_current_turn = !["worker:", "external:", "scheduled:"].iter()
@@ -255,6 +257,7 @@ impl Transcript {
                 self.push(Role::Status, format!("Desk answered: {text}"));
             }
             EventBody::WorkerEvent { status, text, .. } => {
+                self.reconnect = None;
                 self.active = true;
                 self.turn_started = Some((self.cursor, std::time::Instant::now()));
                 self.regeneratable_reply = None;
@@ -311,6 +314,10 @@ impl Transcript {
             }
             EventBody::Progress { text, worker_report } => {
                 match worker_report {
+                    Some(WorkerReport::BackendDisconnected { backend }) => {
+                        self.reconnect = Some(backend);
+                        self.progress = Some(text);
+                    }
                     Some(WorkerReport::Milestone { job_id, message, step, total, .. }) => {
                         self.job_progress.entry(job_id).or_default().milestone(Some(message), step, total);
                     }
@@ -423,6 +430,36 @@ impl Transcript {
             attachments: Vec::new(),
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn failed_preview_and_reconnect_action_do_not_carry_into_the_next_request() {
+    let mut transcript = Transcript::default();
+    let message = |id: &str| EventBody::UserMessage {
+        client_request_id: id.into(), text: id.into(), attachments: vec![], regenerates: None,
+    };
+    for (index, body) in [
+        message("first"),
+        EventBody::ReplyPreview { text: "unfinished".into(), replace: true },
+        EventBody::Progress {
+            text: "lost connection".into(),
+            worker_report: Some(WorkerReport::BackendDisconnected { backend: ConversationBackend::Codex }),
+        },
+        EventBody::TurnFinished { outcome: "failed".into() },
+        message("second"),
+        EventBody::ReplyDelta { text: "second reply".into(), document_edit: None },
+        EventBody::TurnFinished { outcome: "completed".into() },
+    ].into_iter().enumerate() {
+        transcript.apply(Event { cursor: index as u64 + 1, body });
+        if index == 3 {
+            assert_eq!(transcript.reconnect, Some(ConversationBackend::Codex));
+            assert_eq!(transcript.lines.last().unwrap().role, Role::Error);
+        }
+    }
+    assert!(transcript.reconnect.is_none());
+    assert!(transcript.hidden_replies.contains(&1));
+    assert_eq!(transcript.lines.last().unwrap().text, "second reply");
 }
 
 #[cfg(test)]

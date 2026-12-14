@@ -84,6 +84,7 @@ fn handle(s: &mut State, q: Q) -> R {
     }
     match q {
         Q::GetRateLimits => R::RateLimits { providers: s.rate_limits.clone() },
+        Q::ReconnectBackend { thread_id, .. } => R::Accepted { thread_id, cursor: 0 },
         Q::GetChatDefaults => R::ChatDefaults { settings: s.chat_defaults },
         Q::SetChatDefaults { default_permission_mode, max_active_jobs_per_thread, toryo_slots_per_workspace } => {
             if toryo_slots_per_workspace.is_some_and(|slots| {
