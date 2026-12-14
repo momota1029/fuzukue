@@ -1002,6 +1002,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.enable_citations(cx);
         let wide = self.wide(window);
         self.geometry = Measurements::default();
         let theme = cx.theme();
