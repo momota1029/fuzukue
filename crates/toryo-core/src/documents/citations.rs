@@ -81,6 +81,7 @@ impl Manuscript {
             if seen.len() > 512 || bytes > 2 * 1024 * 1024 {
                 return Err(Error::DocumentTooLarge);
             }
+            let mut position = key_positions(&source);
             scan(&source, |command, value, range| {
                 match command {
                     "input" | "include" => {
@@ -94,11 +95,16 @@ impl Manuscript {
                         }
                     }
                     "nocite" if value == "*" => paper.all = true,
-                    _ => paper.sites.push(UndefinedCitation {
-                        key: value.to_owned(),
-                        file: file.clone(),
-                        range: offsets(range),
-                    }),
+                    _ => {
+                        let (line, column) = position(range.start);
+                        paper.sites.push(UndefinedCitation {
+                            key: value.to_owned(),
+                            file: file.clone(),
+                            range: offsets(range),
+                            line: Some(line),
+                            column: Some(column),
+                        });
+                    }
                 }
                 Ok(())
             })?;
@@ -112,18 +118,27 @@ impl Manuscript {
         let mut unused = Vec::new();
         let mut budget = BIB_BYTES;
         for bib_file in &self.declared {
-            for (key, entry) in bibliography(&self.root, bib_file, &mut budget)? {
+            let bib = bibliography(&self.root, bib_file, &mut budget)?;
+            let first = unused.len();
+            for (key, entry) in bib.entries {
                 if !self.all && !used.contains(key.as_str()) {
                     unused.push(UnusedCitation {
                         key: key.clone(),
                         bib_file: bib_file.clone(),
                         range: offsets(entry.key_span),
+                        line: None,
                     });
                 }
                 defined.insert(key);
             }
+            // Declared files are sorted by path, but the parser returns entries by key.
+            let entries = &mut unused[first..];
+            entries.sort_by_key(|entry| entry.range.start);
+            let mut position = key_positions(&bib.text);
+            for entry in entries {
+                entry.line = Some(position(entry.range.start).0);
+            }
         }
-        unused.sort_by(|a, b| (&a.bib_file, a.range.start).cmp(&(&b.bib_file, b.range.start)));
         let undefined = self
             .sites
             .into_iter()
@@ -150,7 +165,7 @@ impl Manuscript {
             let mut matches = Vec::new();
             for file in files {
                 let entries = match bibliography(&self.root, &file, &mut budget) {
-                    Ok(entries) => entries,
+                    Ok(bib) => bib.entries,
                     Err(error) if declared => return Err(error),
                     Err(_) => continue, // An unrelated malformed file cannot break the picker.
                 };
@@ -266,6 +281,27 @@ impl Manuscript {
     }
 }
 
+// Walk each saved file once in key order, counting Unicode characters, not bytes.
+fn key_positions(text: &str) -> impl FnMut(usize) -> (usize, usize) + '_ {
+    let (mut previous, mut line, mut column) = (0, 1, 1);
+    move |offset| {
+        // A nested citation in an optional argument can precede its outer key.
+        if offset < previous {
+            (previous, line, column) = (0, 1, 1);
+        }
+        for ch in text[previous..offset].chars() {
+            if ch == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        previous = offset;
+        (line, column)
+    }
+}
+
 fn offsets(range: Range<usize>) -> DocumentRange {
     DocumentRange {
         start: range.start,
@@ -320,11 +356,13 @@ fn resolve(root: &Path, file: &str, value: &str, ext: &str) -> Result<Option<Str
 
 // Libraries can be larger than the editable document limit. Bound total input per query.
 const BIB_BYTES: usize = 16 * 1024 * 1024;
-fn bibliography(
-    root: &Path,
-    file: &str,
-    budget: &mut usize,
-) -> Result<std::collections::BTreeMap<String, bibtex::Entry>, Error> {
+
+struct Bibliography {
+    text: String,
+    entries: std::collections::BTreeMap<String, bibtex::Entry>,
+}
+
+fn bibliography(root: &Path, file: &str, budget: &mut usize) -> Result<Bibliography, Error> {
     let path = document_path(root, file)?;
     let meta = fs::symlink_metadata(&path).map_err(read_error)?;
     if !meta.is_file() {
@@ -342,7 +380,8 @@ fn bibliography(
     *budget = budget
         .checked_sub(text.len())
         .ok_or(Error::DocumentTooLarge)?;
-    bibtex::parse(&text).map_err(|_| Error::InvalidInput)
+    let entries = bibtex::parse(&text).map_err(|_| Error::InvalidInput)?;
+    Ok(Bibliography { text, entries })
 }
 
 fn names(value: &str) -> Vec<String> {
@@ -552,6 +591,9 @@ mod tests {
             ["不明", "不明", "missing"]
         );
         assert_eq!(result.undefined[1].file, "sub/more.tex");
+        assert_eq!(result.undefined[1].line, Some(3));
+        assert_eq!(result.undefined[1].column, Some(2));
+        assert_eq!(result.undefined[2].column, Some(6));
         for site in result.undefined {
             let data = fs::read_to_string(dir.path().join(site.file)).unwrap();
             assert_eq!(&data[site.range.start..site.range.end], site.key);
@@ -559,6 +601,7 @@ mod tests {
         assert_eq!(result.unused.len(), 1);
         let entry = &result.unused[0];
         assert_eq!(entry.bib_file, "extra.bib");
+        assert_eq!(entry.line, Some(2));
         let data = fs::read_to_string(dir.path().join(&entry.bib_file)).unwrap();
         assert_eq!(&data[entry.range.start..entry.range.end], "unused");
         let other = Manuscript::load(&dir.path().join("other.tex"))
@@ -571,6 +614,39 @@ mod tests {
         let result = Manuscript::load(&main).unwrap().diagnostics().unwrap();
         assert!(result.unused.is_empty());
         assert_eq!(result.undefined[0].key, "undefined");
+    }
+
+    #[test]
+    fn locations_use_each_saved_file_and_the_key_line_in_multiline_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let main = root.join("main.tex");
+        fs::write(&main, r"\input{part}\bibliography{reading}").unwrap();
+        fs::write(root.join("part.tex"), "a\r\n日本語\\cite{x, y}").unwrap();
+        fs::write(
+            root.join("reading.bib"),
+            "% 題\r\n@book{\r\n  z}\r\n\r\n@misc{a}",
+        )
+        .unwrap();
+        let result = Manuscript::load(&main).unwrap().diagnostics().unwrap();
+        let sites: Vec<_> = result
+            .undefined
+            .iter()
+            .map(|s| (s.file.as_str(), s.line, s.column))
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                ("part.tex", Some(2), Some(10)),
+                ("part.tex", Some(2), Some(13))
+            ]
+        );
+        let entries: Vec<_> = result
+            .unused
+            .iter()
+            .map(|s| (s.key.as_str(), s.line))
+            .collect();
+        assert_eq!(entries, [("z", Some(3)), ("a", Some(5))]);
     }
 
     #[cfg(unix)]

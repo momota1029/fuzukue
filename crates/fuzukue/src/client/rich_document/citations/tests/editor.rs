@@ -32,9 +32,16 @@ impl Runner {
             .await?;
         self.click(cx, "toggle-document-source")?;
         self.wait_document_button(cx, "insert-citation").await?;
+        self.wait_editor(cx, "automatic citation diagnostics", |v, _| {
+            v.shot_notice_mentions("introduction.md:8:30")
+                && v.shot_notice_mentions("reading.bib:1")
+                && v.shot_notice_mentions("reading.bib:2")
+        })
+        .await?;
+        self.capture(cx, "citation-diagnostics.png")?;
         self.key(cx, "ctrl-end")?;
         self.key(cx, "left")?;
-        self.click(cx, "insert-citation")?;
+        self.key(cx, "ctrl-shift-k")?;
         self.wait_document_button(cx, "citation-query").await?;
         self.wait_document_button(cx, "citation-result-0").await?;
         self.paste_editor(cx, "practice")?;
@@ -60,8 +67,6 @@ impl Runner {
         self.key(cx, "ctrl-shift-k")?;
         self.wait_document_button(cx, "citation-result-0").await?;
         self.key(cx, "escape")?;
-        smol::Timer::after(Duration::from_millis(450)).await;
-        self.capture(cx, "citation-diagnostics.png")?;
         self.key(cx, "ctrl-o")?;
         self.pick_editor_file(cx, dir, "paper-editor.tex").await?;
         self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;

@@ -386,8 +386,9 @@ impl Viewer {
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn shot_notice_mentions(&self, text: &str) -> bool {
-        self.remote_notices()
+        [self.workspace_notice(), self.notice.as_deref()]
             .into_iter()
+            .chain(self.remote_notices())
             .flatten()
             .any(|notice| notice.contains(text))
     }

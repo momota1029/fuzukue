@@ -60,6 +60,9 @@ fn writing_requests_and_replies_round_trip() {
         json!({"type":"citation_diagnostics",
             "undefined":[{"key":"b","file":"章.tex","range":{"start":3,"end":4}}],
             "unused":[{"key":"c","bib_file":"refs.bib","range":{"start":7,"end":8}}]}),
+        json!({"type":"citation_diagnostics",
+            "undefined":[{"key":"b","file":"章.tex","range":{"start":3,"end":4},"line":1,"column":2}],
+            "unused":[{"key":"c","bib_file":"refs.bib","range":{"start":7,"end":8},"line":1}]}),
     ] {
         let response: Response = serde_json::from_value(frame.clone()).unwrap();
         assert_eq!(serde_json::to_value(response).unwrap(), frame);

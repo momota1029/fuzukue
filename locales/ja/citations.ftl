@@ -8,4 +8,3 @@ citations-hint = ↑ ↓  選択     Enter  挿入     Esc  キャンセル
 citations-undefined = 未定義の引用
 citations-unused = 未使用の文献
 citations-saved = 保存済みファイルの引用
-citations-bytes = バイト

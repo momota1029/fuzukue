@@ -31,6 +31,12 @@ pub struct UndefinedCitation {
     pub file: String,
     /// Byte range of just this key at the citation site.
     pub range: DocumentRange,
+    /// One-based line of the key in the saved file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// One-based column in Unicode scalar values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +47,9 @@ pub struct UnusedCitation {
     pub bib_file: String,
     /// Byte range of just the key in the entry header.
     pub range: DocumentRange,
+    /// One-based line of the key in the saved file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

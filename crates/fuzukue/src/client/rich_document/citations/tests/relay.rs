@@ -106,8 +106,11 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
                 (Request::CheckCitations { .. }, Response::CitationDiagnostics(result)) => {
                     assert_eq!(result.undefined[0].key, "unknown");
                     assert_eq!(result.undefined[0].file, "chapter.tex");
+                    assert_eq!(result.undefined[0].line, Some(1));
+                    assert_eq!(result.undefined[0].column, Some(14));
                     assert_eq!(result.unused[0].key, "unused");
                     assert_eq!(result.unused[0].bib_file, "book.bib");
+                    assert_eq!(result.unused[0].line, Some(2));
                 }
                 _ => anyhow::bail!("unexpected reply {line}"),
             }

@@ -183,38 +183,43 @@ impl Viewer {
 }
 
 fn messages(data: &CitationDiagnostics, locale: Locale, root: &str, source: &str) -> Vec<String> {
-    let row = |label: &str, key: &str, file: &str, range: &DocumentRange| {
-        let position = if file == root && source.get(range.start..range.end) == Some(key) {
-            let prefix = &source[..range.start];
-            let line = 1 + prefix.bytes().filter(|&b| b == b'\n').count();
-            let column = 1 + prefix.rsplit('\n').next().unwrap_or("").chars().count();
-            format!("{file}:{line}:{column}")
-        } else {
-            format!(
-                "{file}  ·  {} {}–{}",
-                locale.text("citations-bytes"),
-                range.start,
-                range.end
-            )
+    let row = |label: &str, key: &str, file: &str, line, column| {
+        let position = match (line, column) {
+            (Some(line), Some(column)) => format!("{file}:{line}:{column}"),
+            (Some(line), None) => format!("{file}:{line}"),
+            (None, _) => file.to_owned(),
         };
         format!("{label}  ·  {key}    {position}")
     };
     data.undefined
         .iter()
-        .map(|s| {
+        .map(|site| {
+            let mut position = (site.line, site.column);
+            // Older hosts only sent spans. Only the root text is available locally.
+            if site.line.is_none()
+                && site.file == root
+                && source.get(site.range.start..site.range.end) == Some(&site.key)
+            {
+                let prefix = &source[..site.range.start];
+                let line = 1 + prefix.bytes().filter(|&b| b == b'\n').count();
+                let column = 1 + prefix.rsplit('\n').next().unwrap_or("").chars().count();
+                position = (Some(line), Some(column));
+            }
             row(
                 locale.text("citations-undefined"),
-                &s.key,
-                &s.file,
-                &s.range,
+                &site.key,
+                &site.file,
+                position.0,
+                position.1,
             )
         })
-        .chain(data.unused.iter().map(|s| {
+        .chain(data.unused.iter().map(|entry| {
             row(
                 locale.text("citations-unused"),
-                &s.key,
-                &s.bib_file,
-                &s.range,
+                &entry.key,
+                &entry.bib_file,
+                entry.line,
+                None,
             )
         }))
         .collect()
@@ -246,4 +251,31 @@ fn paint(
             cx.notify();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_display_saved_locations_and_handle_legacy_spans() {
+        let data: CitationDiagnostics = serde_json::from_value(serde_json::json!({
+            "undefined": [
+                {"key":"x","file":"part.tex","range":{"start":21,"end":22},"line":3,"column":8},
+                {"key":"y","file":"main.tex","range":{"start":4,"end":5}}
+            ],
+            "unused": [
+                {"key":"z","bib_file":"reading.bib","range":{"start":9,"end":10},"line":2},
+                {"key":"w","bib_file":"older.bib","range":{"start":9,"end":10}}
+            ]
+        }))
+        .unwrap();
+        for locale in Locale::available() {
+            let lines = messages(&data, locale, "main.tex", "\n章y");
+            assert!(lines[0].ends_with("part.tex:3:8"));
+            assert!(lines[1].ends_with("main.tex:2:2"));
+            assert!(lines[2].ends_with("reading.bib:2"));
+            assert!(lines[3].ends_with("older.bib"));
+        }
+    }
 }
