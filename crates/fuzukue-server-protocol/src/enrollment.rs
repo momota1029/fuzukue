@@ -15,6 +15,7 @@ use crate::{
     signed_update::{self, Artifact, Channel, Release, Role, WINDOWS_X64},
 };
 
+pub mod dev;
 pub mod storage;
 pub mod tailscale;
 pub mod tls;

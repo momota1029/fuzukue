@@ -5,7 +5,9 @@ use std::{net::Ipv4Addr, sync::Arc};
 use tokio::{io::AsyncReadExt, net::TcpListener, task::JoinSet};
 
 mod provision;
+pub(crate) mod publication;
 pub use provision::client;
+use publication::Publication;
 
 fn local_app_data() -> Result<PathBuf> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing Windows profile")?);
@@ -62,6 +64,7 @@ struct Target {
     instance: Instance,
     port: u16,
     pin: Key,
+    current: Option<enrollment::dev::Current>,
 }
 
 impl Target {
@@ -71,10 +74,14 @@ impl Target {
         self.instance.connect(socket, self.pin, kind).await
     }
 
-    async fn session(&self, auth: Arc<RemoteAuth>, socket: TcpStream) -> Result<()> {
+    async fn session(
+        &self,
+        auth: Arc<RemoteAuth>,
+        socket: TcpStream,
+        publication: Option<Arc<Publication>>,
+    ) -> Result<()> {
         socket.set_nodelay(true)?;
-        let (mut remote, id, peer, address) =
-            timeout(IO_TIMEOUT, auth.authenticate(socket)).await??;
+        let (remote, id, peer, address) = timeout(IO_TIMEOUT, auth.authenticate(socket)).await??;
         let device = &self.instance.device;
         ensure!(
             id == device.settings.delivery && peer == device.peer,
@@ -83,10 +90,7 @@ impl Target {
         auth.check(id)?;
         tokio::select! {
             result = auth.expires(id, peer, address) => result,
-            result = async {
-                let stream = timeout(IO_TIMEOUT, self.connect(Kind::Client)).await??;
-                bridge(&auth, id, &mut remote, stream).await
-            } => result,
+            result = publication::route(&auth, id, remote, publication.as_deref(), self.connect(Kind::Client)) => result,
         }
     }
 
@@ -100,6 +104,18 @@ impl Target {
         auth.check(id)?;
         let auth = Arc::new(auth);
         // The listener may exist only while this exact WSL server is alive.
+        let publication = self
+            .current
+            .clone()
+            .map(|current| {
+                Publication::open(
+                    current,
+                    &std::env::current_exe()?,
+                    fuzukue_server_protocol::update::BUILD_ID,
+                )
+                .map(Arc::new)
+            })
+            .transpose()?;
         let mut lease = timeout(IO_TIMEOUT, self.connect(Kind::Lease)).await??;
         let listener = TcpListener::bind(endpoint).await?;
         ensure!(listener.local_addr()? == endpoint, "Wrong Dev listener");
@@ -119,7 +135,8 @@ impl Target {
                     let (socket, _) = accepted?;
                     if sessions.len() < 64 {
                         let (auth, target) = (auth.clone(), target.clone());
-                        sessions.spawn(async move { target.session(auth, socket).await });
+                        let image = publication.clone();
+                        sessions.spawn(async move { target.session(auth, socket, image).await });
                     }
                 }
             }

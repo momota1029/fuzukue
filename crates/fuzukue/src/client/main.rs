@@ -1643,7 +1643,13 @@ fn client_state_dir() -> PathBuf {
 
 fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--build-id")) {
-        println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        if cfg!(all(windows, target_arch = "x86_64", feature = "dev-relay"))
+            && std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--dev-update"))
+        {
+            println!("{} dev-client-v1", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        } else {
+            println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
+        }
         return Ok(());
     }
     #[cfg(all(windows, feature = "dev-relay"))]
@@ -1680,6 +1686,12 @@ fn main() -> Result<()> {
         bail!("FUZUKUE_CLIENT_STATE_DIR must use an absolute path");
     }
     let mut args = std::env::args_os().skip(1).peekable();
+    #[cfg(feature = "dev-relay")]
+    if cfg!(windows) && std::env::var_os("FUZUKUE_REMOTE_ENROLLED").is_some()
+        && client_push::dev::startup(args.next())?
+    {
+        return Ok(());
+    }
     if let Some(flag) = args.next_if(client_push::update_command_requested) {
         return client_push::command(flag, args);
     }

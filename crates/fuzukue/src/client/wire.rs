@@ -106,6 +106,10 @@ impl Connection {
             Response::Error { code, message } => bail!("{code}: {message}"),
             _ => bail!("Invalid fuzukue-server handshake"),
         }
+        #[cfg(feature = "dev-relay")]
+        if connection.enrolled {
+            super::client_push::dev::reconnected();
+        }
         Ok(connection)
     }
 

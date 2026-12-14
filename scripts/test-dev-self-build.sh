@@ -90,6 +90,10 @@ with tempfile.TemporaryDirectory() as tmp:
     old = dev.state["pending"]
     assert old["commit"] == first
     dev.promote(old)
+    assert dev.state["promotion"] == 1 and not dev.state["rollback"]
+    dev.promote(old)
+    assert dev.state["promotion"] == 1
+    refused(lambda: dev.prepare_zno(update_only=True))  # legacy executable
 
     (repo / "dirty").touch()
     refused(dev.build)
@@ -120,14 +124,17 @@ with tempfile.TemporaryDirectory() as tmp:
     dev.build(True)
     new = dev.state["pending"]
     assert tip == new["commit"] and dev.state["current"] == old
+    refused(lambda: dev.relay_current(new, None, None))
     dev.request("pending")
     assert dev.queued == new and dev.state["current"] == old
     dev.promote(new)
+    assert dev.state["promotion"] == 2 and not dev.state["rollback"]
     dev.queued = None
     dev.request("previous")
     assert dev.queued == old
     dev.promote(old)
     assert dev.state["current"] == old and dev.state["previous"] == new
+    assert dev.state["promotion"] == 3 and dev.state["rollback"]
     local = commit("local", "mine")
     dev.inspect()
     tip = commit("other", "theirs", source)
@@ -499,6 +506,13 @@ if name == 'fuzukue-dev-relay':
     target = json.loads(sys.stdin.readline())
     assert (root / 'instance').read_text() == fingerprint(target['instance'])
     assert target['port'] == int((root / 'port').read_text()) and target['pin'] == [7]*32
+    state = json.loads((root / 'versions.json').read_text())
+    version = state['current']
+    assert version['commit'] == sha and state['pending'] is None
+    assert target['current'] == dict(
+        commit=sha, sha256=version['hashes']['fuzukue-client.exe'],
+        size=(root / version['id'] / 'fuzukue-client.exe').stat().st_size,
+        promotion=state['promotion'], rollback=state['rollback'])
     assert (root / 'connected').read_text() == sha and not active.exists()
     active.touch()
     record('relay-start')
@@ -608,7 +622,8 @@ for i, arg in enumerate(sys.argv):
         name = sys.argv[i+1]
         binary = target / (name + ('.exe' if windows else ''))
         revision = 'mismatch' if name == os.environ.get('BAD_ID') else sha
-        binary.write_text('#!/bin/sh\nif [ "$1" = --build-id ]; then echo ' + revision +
+        probe = 'if [ "$2" = --dev-update ]; then echo ' + revision + ' dev-client-v1; exit 0; fi\n'
+        binary.write_text('#!/bin/sh\n' + probe + 'if [ "$1" = --build-id ]; then echo ' + revision +
                           '; else exec runtime ' + name + ' ' + sha + ' "$@"; fi\n')
         binary.chmod(0o700)
 """)
@@ -802,15 +817,29 @@ for i, arg in enumerate(sys.argv):
         setup()
         candidate = json.loads(record.read_text())
         assert candidate["current"] == state["current"] and candidate["pending"]["commit"] == next_sha
+        if system == "windows":
+            # Even with a scheduled pending launch, export only the last good
+            # client. No relay, invitation, profile or enrollment changes.
+            result = sp.check_output([launcher, "--export-zno-update"], env=env, text=True)
+            export, = set((home / "Windows Local/fuzukue-dev").glob("zno-*")) - {dest}
+            image, = export.iterdir()
+            assert image.name == module["REMOTE_CLIENT"]
+            assert module["digest"](image) == candidate["current"]["hashes"]["fuzukue-client.exe"]
+            assert f"$clientHash = '{module['digest'](image)}'" in result
+            assert f"$commit = '{tree}'" in result and next_sha not in result
+            assert json.loads(record.read_text()) == candidate and not (root / "events").exists()
         setup("--rollback", "--dry-run")
         assert json.loads(record.read_text()) == candidate
         setup("--rollback")
         assert json.loads(record.read_text())["next"] == "current"
         setup()
-        assert launch()["current"]["commit"] == next_sha
+        promoted = launch()
+        assert promoted["current"]["commit"] == next_sha and not promoted["rollback"]
         setup("--rollback")
         assert json.loads(record.read_text())["next"] == "previous"
-        assert launch()["current"]["commit"] == tree
+        rolled_back = launch()
+        assert rolled_back["current"]["commit"] == tree and rolled_back["rollback"]
+        assert rolled_back["promotion"] == promoted["promotion"] + 1
         if system == "windows":
             assert (root / "events").read_text().splitlines() == [
                 event + " " + version for version in [next_sha, tree]

@@ -1,13 +1,13 @@
 # Windows 開発版から同じ WSL の会話を開く
 
-対象は HNO3 の Windows と WSL2 で動く [fuzukue Dev](dev-self-build.md) と、ZnO の専用クライアント 1 台です。既定は無効です。**実機への配置、登録、起動、疎通確認は TODO 148** で、ZnO の接続準備ができたと本人から連絡を受けた後に行います。
+対象は HNO3 の Windows と WSL2 で動く [fuzukue Dev](dev-self-build.md) と、ZnO の専用クライアント 1 台です。既定は無効です。登録済みの端末は[既存クライアントの移行](#登録済みの-zno-を-69364d72f-から移す)から始めます。
 
 ## 動作と権限
 
 - HNO3 の Windows 版 Dev をビルドすると、同じコミットから WSL のサービス、Windows クライアント、中継用 EXE ができます。監督プロセスは各ビルド ID と SHA-256 を検証します。ローカルのクライアントが接続を報告した後で、登録済みの開発版に限り中継を開始します。常駐タスクは作りません。
 - Windows は登録した自機の Tailscale IPv4 とポートだけで待ち受けます。有効な登録が 1 件で、指定したホスト、stable ID、ログイン、鍵 ID、世代、公開鍵、TLS pin と一致することが条件です。接続ごとに実ソケットの WhoIs と、TLS 1.3 に結び付いた使い切りの所持証明を確認します。接続中も登録と端末を再確認し、失効、照合失敗、期限切れで切断します。
 - WSL の同じ `fuzukue-server` が通常のローカル接続に加えて、本起動専用のループバックポートを開きます。起動ごとの秘密は監督プロセスから子の標準入力だけに渡ります。TLS pin、接続ごとの TLS exporter、制御用とデータ用の区別、端末情報を使って双方を照合します。通常のローカルポートに中継する経路はありません。
-- ZnO からは HNO3 の `~/.fuzukue-dev/server` にある既存の会話を閲覧・編集でき、通常の認証済みリモート利用と同じ操作ができます。読み取り専用ではありません。所有者用の稼働状況、更新状態、更新の購読・取得、管理更新は利用できません。Dev のクライアントは配布用の更新を監視しません。
+- ZnO からは HNO3 の `~/.fuzukue-dev/server` にある既存の会話を閲覧・編集でき、通常の認証済みリモート利用と同じ操作ができます。読み取り専用ではありません。所有者用の稼働状況、通常版の更新状態・購読・取得、管理更新は利用できません。Dev のクライアントは配布用の更新を監視しません。
 - ローカルウィンドウの終了、サービスの終了、監督プロセスとのパイプ切断、WSL との制御接続の切断で中継を終了します。ビルド切替時は中継を先に閉じてから処理の完了を待ちます。次の起動は新しいポートと鍵を使用します。非対応の旧ビルドへのロールバックではローカルだけが動作します。
 
 ## 配置前の条件
@@ -16,7 +16,85 @@
 2. Windows 側の Tailscale CLI と各ユーザーの CurrentUser DPAPI が必要です。両機の stable ID、ZnO のログイン、自機ごとの Tailscale IPv4 を照合します。ホスト名や IP だけで端末を選びません。Dev 専用の未使用ポートを決め、tailnet と Windows の受信規則を ZnO から HNO3 の該当ポートへの通信に限定します。
 3. 初回のファイルと SHA-256 の照合に、本人が確認した管理経路を使います。秘密鍵、既存の登録、プロファイル、配布フィード、署名鍵はコピーしません。dogfood のインストーラー、receiver、自己更新、ポート転送は使いません。
 
-## HNO3 で書き出す
+## 登録済みの ZnO を 69364d72f から移す
+
+旧クライアントには通知と取得の機能がないため、最初の 1 回だけ専用 EXE を手渡しします。**登録済みなら「初回登録」の操作は不要です。** 招待状、端末鍵、登録ファイル、TLS pin、ネットワーク設定、会話 DB は移動・再作成しません。以下は実際の切替を行うときの手順です。
+
+### HNO3 で監督スクリプトと Dev を更新する
+
+変更を取り込んだ信頼済みのクリーンな Git checkout が必要です。監督スクリプトもインストール時のコミットに固定されるため、既存のメニューでビルドするだけでは更新通知を有効化できません。HNO3 の Dev を閉じ、仕事の完了を待ちます。Windows の x64 MSVC と SDK を使える WSL2 で checkout のルートから実行します。Git Bash の `link.exe` が選択されないことを `where.exe link.exe` で確認します。
+
+```sh
+/bin/sh scripts/install-dev.sh --trusted-checkout "$(pwd -P)" --windows-wsl2 --no-launch
+~/.fuzukue-dev/fuzukue-dev
+```
+
+ローカルで接続し、目的のコミットが `running` になったことを確認します。いったん閉じてコマンドが戻ってから、同じ WSL で次を実行します。監督プロセスのロックを共有するため、起動中は書き出せません。
+
+```sh
+~/.fuzukue-dev/fuzukue-dev --export-zno-update
+```
+
+出力のコミットが目的のものと一致することを確認します。失敗して以前の版に戻った場合、目的のビルドは配布できません。出力先は Windows の `%LOCALAPPDATA%\fuzukue-dev\zno-<ビルドID>-…` です。**中の `fuzukue-dev-client.exe` 1 ファイルだけ**を ZnO の一時フォルダーに渡します。出力された `$clientHash` と `$commit` の 2 行は照合できる管理経路で伝えます。HNO3 は通常どおり Dev を開き、中継の起動を確認します。
+
+### ZnO で専用 EXE だけを交換する
+
+作業を保存し、ZnO の Dev を閉じます。登録に使った Windows ユーザーで、受け取った EXE のある一時フォルダーへ移動します。PowerShell に HNO3 で確認した変数の 2 行を貼り、そのまま次を実行します。ハッシュの照合後にビルド ID を検査し、同じフォルダー内で以前の版を退避しながら交換します。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
+$root = Join-Path $env:LOCALAPPDATA 'fuzukue-dev-zno'
+$exe = Join-Path $root 'fuzukue-dev-client.exe'
+$incoming = Join-Path $PWD 'fuzukue-dev-client.exe'
+$backup = Join-Path $root 'before-dev-updates.bak'
+if ($clientHash -notmatch '^[a-fA-F0-9]{64}$' -or $commit -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') { throw 'Check HNO3 values' }
+if (Get-Process -Name fuzukue-dev-client,dev-restart -ErrorAction SilentlyContinue) { throw 'Close ZnO Dev first' }
+if ((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath (Join-Path $root 'dev-switch.bin'))) { throw 'Check previous switch' }
+foreach ($file in @($root,$exe,(Join-Path $root 'identity\remote-enrollment.json'),(Join-Path $root 'identity\device-key.bin'))) {
+    if ((Get-Item -Force -LiteralPath $file).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected link' }
+}
+$stage = Join-Path $root ("bootstrap-" + [guid]::NewGuid() + ".exe")
+$probe = "$stage.txt"
+try {
+    [IO.File]::Copy($incoming,$stage)
+    if ((Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $clientHash) { throw 'Wrong client hash' }
+    $p = Start-Process -FilePath $stage -ArgumentList '--build-id','--dev-update' -RedirectStandardOutput $probe -Wait -PassThru
+    if ($p.ExitCode -ne 0 -or (Get-Content -Raw -LiteralPath $probe).Trim() -cne "$commit dev-client-v1") { throw 'Wrong Dev build' }
+    $p.Dispose()
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.File]::Replace($stage,$exe,$backup)
+            break
+        } catch [IO.IOException] {
+            if ($attempt -ge 20 -or (Test-Path -LiteralPath $backup)) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $clientHash) { throw 'Installed hash mismatch' }
+} finally {
+    Remove-Item -LiteralPath $stage,$probe -Force -ErrorAction SilentlyContinue
+}
+Get-FileHash -LiteralPath $exe,$backup -Algorithm SHA256
+```
+
+交換が成功したら同じ PowerShell で `Start-Process -FilePath $exe` を実行します。既存の会話と設定を確認します。手動交換後に起動・接続できない場合は、ZnO の Dev を閉じ、退避したハッシュを確認してから同じ PowerShell で戻せます。
+
+```powershell
+if (Get-Process -Name fuzukue-dev-client,dev-restart -ErrorAction SilentlyContinue) { throw 'Close ZnO Dev first' }
+[IO.File]::Replace($backup,$exe,(Join-Path $root 'failed-bootstrap.bak'))
+```
+
+## 次回以降の通知と復旧
+
+- HNO3 はローカルクライアントの接続成功後に `current` を保存します。その後でのみ、監督プロセスが検証した同じビルドの Windows x64 クライアントを中継に公開します。`pending`、失敗した起動、任意のパスや URL は対象外です。中継は専用 EXE の SHA-256 とサイズを検証し、稼働中は書き換え・削除を許しません。
+- ZnO は起動・再接続時と約 30 秒ごとに現在の版を問い合わせます。オフラインの間に何度切り替わっても対象は現在の 1 件です。照合には完全なコミット ID と EXE の SHA-256 を使います。通知には両方の先頭 12 桁を表示します。同じコミットの再ビルドでも実体が変われば通知します。「閉じる」で同じ切替の通知をその起動中は抑止します。再び確認したい場合は ZnO の Dev を開き直します。
+- 更新は任意です。「再起動して更新」を押すまでダウンロードも再起動も行いません。以前の版への切り戻しや履歴の異なるブランチへの切替は明示し、「このビルドに切り替えて再起動」で選択できます。更新非対応の中継では通知しません。中継自体がない旧版ではリモート接続もできません。
+- 認証済みの Dev TLS 接続がメタデータと本体の完全性を保護します。取得と切替の前後にコミット・ハッシュ・サイズ・切替番号・切り戻し表示を再照合します。ホストの切替、破損、中断の際に古い通知を使って更新することはできません。通常の配布フィード、遠隔管理、所有者 API は使えません。
+- 未送信の入力、添付、未保存の文書・メモ、保存中の操作やダイアログがある場合は保留します。ダウンロード中の入力も再確認します。作業後に自分で再試行してください。HNO3 側のサービスや進行中の仕事を終了する操作はありません。
+- 専用フォルダー内の `dev-restart.exe` が、終了した旧 EXE を退避してから交換します。新しいクライアントが起動して約 60 秒以内に認証・会話一覧取得を完了できない場合や、接続後の版が一致しない場合は、以前の EXE を戻して再起動します。交換中に電源が切れた場合は通常の専用 EXE を開き直します。端末に紐づく DPAPI 保護済みの `dev-switch.bin` と退避版を検証して復旧します。復旧できない場合はファイルを削除せず、専用 EXE のみを信頼済みの書き出しから復元します。`identity` と `profile` は保持してください。
+
+## 未登録の端末向けに HNO3 で書き出す
 
 WSL の次の操作は、検証済みの current から Windows の `%LOCALAPPDATA%\fuzukue-dev\zno-<ビルドID>-…` へローカルに書き出すだけです。起動、配送、登録は行いません。
 
@@ -69,10 +147,9 @@ install -m 600 -- "$device_file" "$HOME/.fuzukue-dev/zno-relay.json"
 
 実機では同じ会話 ID の閲覧とテスト会話での相互反映、再接続、他端末からの拒否、終了・切替後の待ち受け停止、旧接続の終了、失効、他のインストールへの影響がないことを確認します。Windows との相互運用、標準入力の EOF、DPAPI、WhoIs、ファイアウォールは Linux の模擬試験では確認できません。
 
-## 停止、失効、更新
+## 停止、失効
 
 - 次回から無効にするには Dev 終了後に WSL の `zno-relay.json` を別名に退避します。即時に失効させるには HNO3 の同じ Windows ユーザーで `& $tool revoke $keyId` を実行します。失効後の再登録は新しい書き出しと招待状を使い、ZnO では旧 `identity` を安全に退避してから新しい鍵を作ります。
-- ZnO の更新は手動です。互換性がある間は HNO3 のビルド切替後も同じ登録を使えます。クライアントを更新するときは新しい current から書き出し、ハッシュを照合した専用 EXE のみを終了中に交換します。更新用のサービスやフィードは追加しません。
 - 起動に失敗したら同じ run の `server.log`、`relay.log` と監督プロセスの出力を確認します。照合失敗時に認証なしで再試行する経路はありません。設定を直し、次の Dev 起動で再試行します。
 
 ## 実機に接続しないテスト
@@ -80,6 +157,8 @@ install -m 600 -- "$device_file" "$HOME/.fuzukue-dev/zno-relay.json"
 ```sh
 bash scripts/test-dev-self-build.sh
 cargo test --locked -p fuzukue-server --features dev-relay --lib dev_relay
+RUST_FONTCONFIG_DLOPEN=1 cargo test --locked --manifest-path crates/fuzukue/Cargo.toml --features dev-relay --bin fuzukue-client dev_update
+FUZUKUE_SHOT_DEV_UPDATE=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/dev-update-shots
 ```
 
-一時ホーム、模擬プロセス、メモリー上の双方向ストリームと一時 DB を使います。実機の登録情報や Tailscale、実ポートは不要です。
+一時ホーム、模擬プロセス、メモリー上の双方向ストリームと一時 DB を使います。撮影には Xvfb とループバック接続が必要です。Windows x64 MSVC でもクライアントのテストを実行すると、テスト用の端末 ID に対する DPAPI の照合を検査します。実機の登録情報や Tailscale は不要です。

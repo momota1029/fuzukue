@@ -2,14 +2,15 @@
 //! channel must convey both fingerprints. Neither machine exports a seed.
 use super::*;
 use fuzukue_server_protocol::{
-    enrollment::{CREDENTIAL, REMOTE_SETTINGS},
+    enrollment::{
+        dev::{digest as executable_hash, CLIENT, HELPER},
+        CREDENTIAL, REMOTE_SETTINGS,
+    },
     signed_update::{hash, revision},
     update::BUILD_ID,
 };
 use ring::signature::{UnparsedPublicKey, ED25519};
-use sha2::{Digest, Sha256};
 
-const CLIENT: &str = "fuzukue-dev-client.exe";
 const INVITE: &str = "dev-invitation.json";
 const DEVICE: &str = "dev-device.json";
 const DOMAIN: &[u8] = b"fuzukue Dev client enrollment v1\0";
@@ -49,16 +50,6 @@ impl Invitation {
             .verify(&self.message()?, &STANDARD.decode(&self.signature)?)
             .map_err(|_| anyhow::anyhow!("Invalid Dev invitation signature"))
     }
-}
-
-fn executable_hash(exe: &Path) -> Result<String> {
-    ensure!(
-        fs::symlink_metadata(exe)?.file_type().is_file(),
-        "Expected a regular Dev executable"
-    );
-    let mut digest = Sha256::new();
-    std::io::copy(&mut fs::File::open(exe)?, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn verified_file(path: &Path, expected: &str) -> Result<Vec<u8>> {
@@ -250,6 +241,9 @@ pub fn client(args: Vec<OsString>) -> Result<bool> {
     let remote = exe
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case(CLIENT));
+    let helper = exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(HELPER));
     let control = std::env::var_os("FUZUKUE_DEV_CONTROL");
     for (key, _) in std::env::vars_os() {
         let upper = key.to_string_lossy().to_ascii_uppercase();
@@ -260,7 +254,7 @@ pub fn client(args: Vec<OsString>) -> Result<bool> {
             std::env::remove_var(key);
         }
     }
-    if !remote {
+    if !remote && !helper {
         let [address] = args.as_slice() else {
             bail!("Use the Dev supervisor")
         };
@@ -280,13 +274,15 @@ pub fn client(args: Vec<OsString>) -> Result<bool> {
         return Ok(false);
     }
     let root = private_dir("fuzukue-dev-zno")?;
+    let name = if helper { HELPER } else { CLIENT };
     ensure!(
-        exe.canonicalize()? == root.join(CLIENT).canonicalize()?,
+        fs::symlink_metadata(root.join(name))?.file_type().is_file()
+            && exe.canonicalize()? == root.join(name).canonicalize()?,
         "Wrong Dev client location"
     );
     if let [verb, fingerprint, local] = args.as_slice() {
         ensure!(
-            verb == "--enroll-dev",
+            !helper && verb == "--enroll-dev",
             "Expected --enroll-dev SHA256 ZNO_IPV4"
         );
         enroll(
@@ -297,7 +293,12 @@ pub fn client(args: Vec<OsString>) -> Result<bool> {
         return Ok(true);
     }
     ensure!(
-        args.is_empty(),
+        if helper {
+            matches!(args.as_slice(), [flag] if flag == "--dev-switch" || flag == "--dev-restore")
+        } else {
+            args.is_empty()
+                || matches!(args.as_slice(), [flag] if flag == "--dev-trial" || flag == "--dev-restored")
+        },
         "This client uses its enrolled Dev server only"
     );
     let profile = root.join("profile");
@@ -306,6 +307,10 @@ pub fn client(args: Vec<OsString>) -> Result<bool> {
     ensure!(identity.is_dir(), "Enroll the Dev client before opening it");
     storage::private_root(&identity)?;
     let settings = Settings::load(&identity)?;
+    ensure!(
+        settings.receiver.is_none(),
+        "Expected a Dev device without a receiver"
+    );
     let seed = storage::unprotect(
         &storage::read_small(&identity.join(CREDENTIAL), 8192)?,
         &settings.delivery,

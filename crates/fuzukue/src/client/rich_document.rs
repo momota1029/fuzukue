@@ -208,6 +208,13 @@ impl Viewer {
         }
     }
 
+    #[cfg(any(feature = "dev-relay", all(target_os = "linux", feature = "headless-shot")))]
+    pub(super) fn editing_in_progress(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.tex_composing(cx) || self.drag.is_some() || self.edit.is_some()
+            || self.workspace.as_ref().and_then(Workspace::source_input)
+                .is_some_and(|input| crate::composing(input, window, cx))
+    }
+
     pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.source_is_dirty(cx) || self.edit.as_ref().is_some_and(|edit| edit.is_dirty(cx))
     }

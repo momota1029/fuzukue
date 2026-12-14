@@ -359,3 +359,11 @@ dev-status-ready = 検証済み・再起動可能
 dev-status-close = 下書きを保存してウィンドウを閉じてください。作業が完了してから再起動します。
 dev-status-error = 停止
 dev-status-conflict = 競合を解消し git add と git commit 後に HEAD をビルド。中止は git merge --abort。
+
+dev-client-available = Dev クライアントの更新があります
+dev-client-rollback = Dev ホストが以前のビルドまたは別のブランチに切り替わりました
+dev-client-version = HNO3 · { $commit } · SHA-256 { $hash }
+dev-client-switch = このビルドに切り替えて再起動
+dev-client-protected = 作業を保存し、編集中の操作を終えてから再試行してください。
+dev-client-failed = Dev への接続を確かめて再試行してください。クライアントは変更されていません。
+dev-client-restored = 新しい Dev クライアントの起動または再接続に失敗したため、以前の版に戻しました。

@@ -293,19 +293,30 @@ class Developer:
                 "Windows copy mismatch")
         return native
 
-    def prepare_zno(self):
+    def prepare_zno(self, *, update_only=False):
         version = self.state.get("current")
         require(self.windows and version and RELAY in version["hashes"],
                 "Start a relay-capable Windows Dev build locally first")
         folder = self.verify(version)
+        if update_only:
+            client = self.windows_copy(version, folder / self.client)
+            relay = self.windows_copy(version, folder / RELAY)
+            require(self.relay_current(version, client, relay),
+                    "Promote a Windows Dev build with client updates first")
         # The tool stays on HNO3. Only the isolated client subdirectory is for ZnO.
         dest = Path(tempfile.mkdtemp(dir=self.desktop, prefix="zno-" + version["id"] + "-"))
-        (dest / "client").mkdir()
-        for name, path in ((RELAY, dest / RELAY), (self.client, dest / "client" / REMOTE_CLIENT)):
+        artifacts = [(self.client, dest / REMOTE_CLIENT)]
+        if not update_only:
+            (dest / "client").mkdir()
+            artifacts = [(RELAY, dest / RELAY), (self.client, dest / "client" / REMOTE_CLIENT)]
+        for name, path in artifacts:
             shutil.copy2(folder / name, path)
             require(digest(path) == version["hashes"][name], "Dev export hash mismatch")
             print(f"{version['hashes'][name]}  {path}")
         print("Prepared locally from", version["commit"])
+        if update_only:
+            print(f"$clientHash = '{version['hashes'][self.client]}'")
+            print(f"$commit = '{version['commit']}'")
         return dest
 
     def verify(self, version):
@@ -325,10 +336,35 @@ class Developer:
         self.state = state
 
     def promote(self, version):
-        if version != self.state.get("current"):
-            self.publish(current=version, previous=self.state.get("current"), pending=None, next=None)
+        old = self.state.get("current")
+        if version != old:
+            # A promotion is a transition, even when rebuilding the same HEAD.
+            # Keep its direction across restarts and pending builds.
+            rollback = version == self.state.get("previous")
+            if old and not rollback and old["commit"] != version["commit"]:
+                # An older checkout or a divergent branch must not be described
+                # as a forward update. A missing history is also ambiguous.
+                try:
+                    self.git("merge-base", "--is-ancestor", old["commit"], version["commit"])
+                except sp.CalledProcessError:
+                    rollback = True
+            self.publish(current=version, previous=old, pending=None, next=None,
+                         promotion=self.state.get("promotion", 0) + 1, rollback=rollback)
         elif self.state.get("next"):
             self.publish(next=None)
+
+    def relay_current(self, version, client, relay):
+        require(version == self.state.get("current"), "Dev client is not promoted")
+        # Older relay builds reject unknown bootstrap fields. Probe the binaries
+        # themselves, including builds produced by an earlier supervisor.
+        expected = version["commit"] + " dev-client-v1"
+        if not all(output(path, "--build-id", "--dev-update", cwd=path.parent,
+                          timeout=30).strip() == expected for path in (relay, client)):
+            return {}
+        require(digest(client) == version["hashes"][self.client], "Dev client changed")
+        return dict(current=dict(commit=version["commit"], sha256=version["hashes"][self.client],
+                                 size=client.stat().st_size, promotion=self.state.get("promotion", 1),
+                                 rollback=self.state.get("rollback", False)))
 
     def request(self, action):
         if self.queued:
@@ -440,10 +476,13 @@ class Developer:
                 return marker.exists() and marker.read_text() == version["commit"]
             wait(connected)
             if instance:
-                relay = Relay(self.windows_copy(version, folder / RELAY),
-                              dict(instance=instance, port=int(target[1]), pin=json.loads(target[2])),
-                              run / "relay.log", [client, *(proc for proc, _ in workers)])
+                tool = self.windows_copy(version, folder / RELAY)
+                self.verify(version)
             self.promote(version)
+            if instance:
+                relay = Relay(tool, dict(instance=instance, port=int(target[1]), pin=json.loads(target[2]),
+                                         **self.relay_current(version, exe, tool)),
+                              run / "relay.log", [client, *(proc for proc, _ in workers)])
             try:
                 self.inspect()
                 self.status("running", version["commit"])
@@ -587,7 +626,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trusted-checkout", required=True, type=Path)
     parser.add_argument("--start", choices=["current", "previous", "pending"])
-    parser.add_argument("--prepare-zno-client", action="store_true",
+    export = parser.add_mutually_exclusive_group()
+    export.add_argument("--export-zno-update", action="store_true",
+                        help="Export only the promoted update-capable Windows Dev executable")
+    export.add_argument("--prepare-zno-client", action="store_true",
                         help="Export the verified Windows Dev client locally without launching it")
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--windows-wsl2", action="store_true")
@@ -595,8 +637,8 @@ def main():
     parser.add_argument("--no-launch", action="store_true", help="Register the shortcut without opening the app")
     parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
-    if args.prepare_zno_client and (args.install or args.start):
-        parser.error("Use --prepare-zno-client separately from install or start")
+    if (args.prepare_zno_client or args.export_zno_update) and (args.install or args.start):
+        parser.error("Use Dev client export separately from install or start")
     if (args.install and args.start) or (not args.install and (args.dry_run or args.rollback or args.no_launch)):
         parser.error("Use --dry-run, --no-launch or --rollback with install-dev, and --start with the launcher")
     os.umask(0o077)
@@ -623,8 +665,8 @@ def main():
     dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
     after_install = None
     try:
-        if args.prepare_zno_client:
-            dev.prepare_zno()
+        if args.prepare_zno_client or args.export_zno_update:
+            dev.prepare_zno(update_only=args.export_zno_update)
         elif args.install:
             after_install = dev.install(args.rollback, args.dry_run, args.no_launch)
         else:

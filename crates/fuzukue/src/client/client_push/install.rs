@@ -18,7 +18,7 @@ use std::{
 };
 
 #[path = "../../updater/replace.rs"]
-mod replace;
+pub(super) mod replace;
 
 pub(super) const BUILD_ID: &str = env!("FUZUKUE_CLIENT_BUILD_ID");
 pub(in crate::client_push) const INIT_ARG: &str = "--initialize-client-update";
@@ -270,7 +270,7 @@ pub(super) fn identity() -> Result<ClientIdentity> {
     })
 }
 
-pub(super) struct Handoff(ChildStdin);
+pub(super) struct Handoff(pub(super) ChildStdin);
 
 impl Handoff {
     pub(super) fn release(mut self) -> Result<()> {
@@ -397,7 +397,7 @@ pub(super) fn startup_error() -> Option<String> {
     std::env::var(ERROR_ENV).ok()
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().context("Missing update directory")?)?;
     file.write_all(bytes)?;

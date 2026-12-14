@@ -193,6 +193,10 @@ impl Launcher {
             retrying: false,
             client: None,
         };
+        #[cfg(feature = "dev-relay")]
+        if client_push::dev::restored() {
+            launcher.update_error = Some(launcher.locale.text("dev-client-restored").into());
+        }
         launcher.reload();
         if let Some(error) = failure {
             launcher.error = Some(error);
@@ -276,6 +280,11 @@ impl Launcher {
                         #[cfg(windows)]
                         {
                             client.launcher = Some(launcher);
+                        }
+                        #[cfg(feature = "dev-relay")]
+                        if let Err(error) = client_push::dev::connected() {
+                            eprintln!("Dev trial failed: {error:#}");
+                            cx.quit();
                         }
                         client.client_update.error = this.update_error.take();
                         if let Err(error) = client_push::connected() {

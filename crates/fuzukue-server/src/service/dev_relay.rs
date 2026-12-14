@@ -200,8 +200,8 @@ mod tests {
             let (outer, id) = auth
                 .authenticate_peer(win, &device.peer, async { Ok(true) })
                 .await?;
-            let inner = session.connect(relay, pin, Kind::Client).await?;
-            dev::bridge(&auth, id, outer, inner).await
+            let inner = session.connect(relay, pin, Kind::Client);
+            dev::publication::route(&auth, id, outer, None, inner).await
         };
         let backend = async {
             let (kind, mut stream) = session.accept(&acceptor, wsl).await?;

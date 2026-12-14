@@ -87,6 +87,8 @@ pub(super) fn run(
                     runner.profile_tab_switches(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_HISTORY_PROFILE").is_some() {
                     runner.profile_history(address, cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_DEV_UPDATE").is_some() {
+                    runner.verify_dev_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
@@ -136,6 +138,50 @@ struct Runner {
 }
 
 impl Runner {
+    async fn verify_dev_update(&self, cx: &mut AsyncApp) -> Result<()> {
+        use fuzukue_server_protocol::enrollment::dev::Current;
+        self.wait(cx, "initial tabs", |view| !view.tab_busy && !view.fetching).await?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-thread")?;
+        self.wait(cx, "new chat", |view| view.selected.is_some() && !view.tab_busy).await?;
+        let mut offer = Current {
+            commit: "0123456789abcdef".repeat(2) + "12345678",
+            sha256: "a0b1c2d3e4f5abcd".repeat(4),
+            size: 1234, promotion: 5, rollback: false,
+        };
+        let running = ("previous", "previous");
+        let input = self.update(cx, |view, window, cx| {
+            let input = view.drafts[view.selected.as_ref().unwrap()].input.clone();
+            input.update(cx, |input, cx| input.set_value("まだ送っていないメッセージ", window, cx));
+            view.client_update.dev.observe(running, Some(offer.clone()));
+            cx.notify();
+            input
+        })?;
+        self.capture(cx, "dev-update-available.png")?;
+        self.click(cx, "dev-update-apply")?;
+        self.assert_visible(cx, "dev-update-apply", false)?;
+        self.capture(cx, "dev-update-deferred.png")?;
+        ensure!(self.update(cx, |_, _, cx| input.read(cx).value() == "まだ送っていないメッセージ")?);
+        self.click(cx, "dev-update-dismiss")?;
+        self.click(cx, "dev-update-dismiss")?;
+        self.update(cx, |view, _, cx| {
+            view.client_update.dev.observe(running, None);
+            view.client_update.dev.observe(running, Some(offer.clone()));
+            cx.notify();
+        })?;
+        self.assert_visible(cx, "client-update-popup", false)?;
+        offer.rollback = true;
+        offer.promotion += 1;
+        offer.commit = "76543210".repeat(5);
+        offer.sha256 = "9876fedc".repeat(8);
+        self.update(cx, |view, _, cx| {
+            view.client_update.dev.observe(running, Some(offer));
+            cx.notify();
+        })?;
+        self.capture(cx, "dev-update-rollback.png")?;
+        Ok(())
+    }
+
     async fn verify_client_update(&self, cx: &mut AsyncApp) -> Result<()> {
         use fuzukue_server_protocol::{signed_update::LINUX_X64, update::{ClientIdentity, ClientUpdate}};
         self.wait(cx, "initial thread list", |view| !view.fetching).await?;

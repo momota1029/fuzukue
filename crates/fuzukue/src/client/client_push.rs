@@ -27,9 +27,13 @@ use std::{
 use super::{unexpected, wire::Connection, Client};
 
 mod install;
+#[cfg(any(feature = "dev-relay", all(target_os = "linux", feature = "headless-shot")))]
+pub(super) mod dev;
 
 #[derive(Default)]
 pub(super) struct Panel {
+    #[cfg(any(feature = "dev-relay", all(target_os = "linux", feature = "headless-shot")))]
+    pub(super) dev: dev::Notice,
     offer: Option<ClientUpdate>,
     dismissed: Option<u64>,
     failed_sequence: Option<u64>,
@@ -128,9 +132,13 @@ pub(super) fn watch(
     window: &mut Window,
     cx: &mut Context<Client>,
 ) -> Task<()> {
-    if cfg!(all(windows, feature = "dev-relay")) {
-        // Both Windows Dev clients are updated from verified supervisor builds.
-        return Task::ready(());
+    #[cfg(feature = "dev-relay")]
+    if cfg!(windows) {
+        return if std::env::var_os("FUZUKUE_REMOTE_ENROLLED").is_some() {
+            dev::watch(address, window, cx)
+        } else {
+            Task::ready(())
+        };
     }
     if let Some(profile) = std::env::var_os("FUZUKUE_V2_PROFILE") {
         let root = std::path::PathBuf::from(profile);
@@ -196,6 +204,23 @@ enum Restart {
 }
 
 impl Client {
+    fn restart_protected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        cx.windows().len() != 1 || window.has_active_dialog(cx)
+            || self.tab_busy || self.close_request.is_some() || self.list_error.is_some()
+            || self.activating.is_some() || !self.pending_created_tabs.is_empty()
+            || self.edit_reviews.values().any(|review| review.busy)
+            || self.stream_error.is_some() || self.fetching || self.closing_tab.is_some()
+            || self.tabs.iter().any(|tab| self.tab_has_draft(tab, cx))
+            || self.drafts.values().any(|draft| {
+                draft.post.is_some() || draft.action_pending || draft.picking_attachments
+                    || !draft.attachments.pending.is_empty() || !draft.input.read(cx).value().is_empty()
+                    || super::composing(&draft.input, window, cx)
+            })
+            || self.document_commands.values().any(|command| command.sending
+                || !command.input.read(cx).value().is_empty()
+                || super::composing(&command.input, window, cx))
+    }
+
     fn restart_to_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sequence) = self
             .client_update
@@ -209,21 +234,7 @@ impl Client {
         }
         if let Some(root) = &self.client_update.distribution {
             // Do not yield between the last draft check and quitting.
-            let protected = cx.windows().len() != 1 || window.has_active_dialog(cx)
-                || self.tab_busy || self.close_request.is_some() || self.list_error.is_some()
-                || self.activating.is_some() || !self.pending_created_tabs.is_empty()
-                || self.edit_reviews.values().any(|review| review.busy)
-                || self.stream_error.is_some() || self.fetching || self.closing_tab.is_some()
-                || self.tabs.iter().any(|tab| self.tab_has_draft(tab, cx))
-                || self.drafts.values().any(|draft| {
-                    draft.post.is_some() || draft.action_pending || draft.picking_attachments
-                        || !draft.attachments.pending.is_empty() || !draft.input.read(cx).value().is_empty()
-                        || super::composing(&draft.input, window, cx)
-                })
-                || self.document_commands.values().any(|command| command.sending
-                    || !command.input.read(cx).value().is_empty()
-                    || super::composing(&command.input, window, cx));
-            if protected || !idle(root) || local_offer(root) != self.client_update.offer {
+            if self.restart_protected(window, cx) || !idle(root) || local_offer(root) != self.client_update.offer {
                 self.client_update.deferred = true;
                 self.client_update.error = Some(self.locale.text("fuzukue-client-update-deferred").into());
                 cx.notify();
@@ -291,6 +302,10 @@ impl Client {
     }
 
     pub(super) fn client_update_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        #[cfg(any(feature = "dev-relay", all(target_os = "linux", feature = "headless-shot")))]
+        if let Some(notice) = self.dev_update_notice(cx) {
+            return Some(notice);
+        }
         let panel = &self.client_update;
         let offer = panel.visible_offer();
         if panel.error.is_none() && offer.is_none() {

@@ -359,3 +359,11 @@ dev-status-ready = Verified build ready
 dev-status-close = Save drafts and close the window. Restart waits for active work.
 dev-status-error = Stopped
 dev-status-conflict = Conflicts. Resolve, git add and git commit, then build HEAD. To cancel, run git merge --abort.
+
+dev-client-available = A Dev client update is ready
+dev-client-rollback = The Dev host rolled back or changed branches
+dev-client-version = HNO3 · { $commit } · SHA-256 { $hash }
+dev-client-switch = Switch to this build and restart
+dev-client-protected = Save your work and finish pending edits, then try again.
+dev-client-failed = Check the Dev connection and try again. Your client is unchanged.
+dev-client-restored = The new Dev client could not start or reconnect. The previous client has been restored.

@@ -48,7 +48,7 @@ pub(crate) fn replace_with(
     Ok(())
 }
 
-fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+pub(crate) fn replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
