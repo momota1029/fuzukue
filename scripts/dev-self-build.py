@@ -9,14 +9,18 @@ import re
 import runpy
 import shlex
 import shutil
+import stat
 import subprocess as sp
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
 CANONICAL = "momota1029/fuzukue"
 SERVICES = ("toryo", "toryo-server", "fuzukue-server")
+RELAY = "fuzukue-dev-relay.exe"
+REMOTE_CLIENT = "fuzukue-dev-client.exe"
 
 
 def require(condition, message):
@@ -44,6 +48,57 @@ def github(url):
     return match and match[1]
 
 
+def bootstrap(proc, data):
+    # Never persist the handoff key or expose it in argv or the environment.
+    line = json.dumps(data, separators=(",", ":")).encode() + b"\n"
+    require(len(line) <= 16384, "Dev relay configuration is too large")
+    proc.stdin.write(line)
+    proc.stdin.flush()
+
+
+class Relay:
+    def __init__(self, exe, target, log, owners):
+        self.done = threading.Event()
+        with log.open("w") as stream:
+            self.proc = sp.Popen([exe, "run"], cwd=exe.parent, stdin=sp.PIPE,
+                                 stdout=stream, stderr=stream, env=dict(os.environ, WSLENV=""))
+        try:
+            bootstrap(self.proc, target)
+            # Builds can block the main supervisor loop for minutes. A closed
+            # desktop or dead worker must end the relay even during a build.
+            self.thread = threading.Thread(target=self.guard, args=(owners, log))
+            self.thread.start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def guard(self, owners, log):
+        try:
+            while not self.done.wait(.2):
+                if any(proc.poll() is not None for proc in owners):
+                    break
+                if self.proc.poll() is not None:
+                    print(f"Dev relay stopped. See {log}", file=sys.stderr, flush=True)
+                    break
+        finally:
+            self.stop()
+
+    def stop(self):
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except sp.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+
+
 class Developer:
     def __init__(self, checkout, root, desktop, *, dry_run=False):
         require(checkout.is_absolute() and checkout.resolve(strict=True) == checkout,
@@ -52,7 +107,7 @@ class Developer:
         self.windows = desktop != root
         self.platform = "windows" if self.windows else sys.platform
         self.client = "fuzukue-client" + (".exe" if self.windows else "")
-        self.names = (*SERVICES, self.client)
+        self.names = (*SERVICES, self.client, RELAY) if self.windows else (*SERVICES, self.client)
         for path in {root, desktop}:
             require(path.resolve() == path and not path.is_relative_to(checkout)
                     and not checkout.is_relative_to(path), "Unsafe developer directory")
@@ -173,7 +228,8 @@ class Developer:
         self.status("services", sha)
         sp.check_call(["cargo", "build", "--locked", "--release", "--target-dir", "dev-target",
                        "-p", "fuzukue-server", "-p", "toryo-core", "--bin", "fuzukue-server",
-                       "--bin", "toryo-server", "--bin", "toryo"], cwd=src, env=env)
+                       "--bin", "toryo-server", "--bin", "toryo",
+                       *(["--features", "fuzukue-server/dev-relay"] if self.windows else [])], cwd=src, env=env)
         for name in SERVICES:
             shutil.copy2(src / "dev-target/release" / name, dest / name)
         shutil.rmtree(src / "dev-target")
@@ -182,10 +238,13 @@ class Developer:
             src = native
             env["WSLENV"] = "FUZUKUE_CLIENT_BUILD_ID/w"
         sp.check_call(["cargo.exe" if self.windows else "cargo", "build", "--locked", "--release",
-                       "--manifest-path", "crates/fuzukue/Cargo.toml", "--features", "fuzukue-client",
-                       "--bin", "fuzukue-client", "--target-dir", "dev-target"], cwd=src, env=env)
-        shutil.copy2(src / "dev-target/release" / self.client, dest / self.client)
-        (dest / self.client).chmod(0o700)
+                       "--manifest-path", "crates/fuzukue/Cargo.toml", "--features",
+                       "dev-relay" if self.windows else "fuzukue-client", "--bin", "fuzukue-client",
+                       *(["--bin", "fuzukue-dev-relay"] if self.windows else []),
+                       "--target-dir", "dev-target"], cwd=src, env=env)
+        for name in self.names[len(SERVICES):]:
+            shutil.copy2(src / "dev-target/release" / name, dest / name)
+            (dest / name).chmod(0o700)
         if self.windows:
             shutil.rmtree(src)
         elif self.platform == "darwin":
@@ -218,7 +277,7 @@ class Developer:
         self.verify(version)
         for name in self.names:
             executable = dest / name
-            if self.windows and name == self.client:
+            if self.windows and name.endswith(".exe"):
                 executable = self.windows_copy(version, executable)
             require(output(executable, "--build-id", timeout=30, cwd=executable.parent).strip() == sha,
                     f"Build ID mismatch: {name}")
@@ -227,16 +286,34 @@ class Developer:
         self.status("ready", sha)
 
     def windows_copy(self, version, source):
-        native = self.box / (version["id"] + ".exe")
+        native = self.box / (version["id"] + "-" + source.name)
         if not native.exists():
             shutil.copy2(source, native)
-        require(digest(native) == version["hashes"][self.client], "Windows copy mismatch")
+        require(native.resolve() == native and digest(native) == version["hashes"][source.name],
+                "Windows copy mismatch")
         return native
+
+    def prepare_zno(self):
+        version = self.state.get("current")
+        require(self.windows and version and RELAY in version["hashes"],
+                "Start a relay-capable Windows Dev build locally first")
+        folder = self.verify(version)
+        # The tool stays on HNO3. Only the isolated client subdirectory is for ZnO.
+        dest = Path(tempfile.mkdtemp(dir=self.desktop, prefix="zno-" + version["id"] + "-"))
+        (dest / "client").mkdir()
+        for name, path in ((RELAY, dest / RELAY), (self.client, dest / "client" / REMOTE_CLIENT)):
+            shutil.copy2(folder / name, path)
+            require(digest(path) == version["hashes"][name], "Dev export hash mismatch")
+            print(f"{version['hashes'][name]}  {path}")
+        print("Prepared locally from", version["commit"])
+        return dest
 
     def verify(self, version):
         require(version and re.fullmatch("[0-9a-f]{32}", version["id"]), "No such developer build")
         folder = self.root / version["id"]
         for name in self.names:
+            if name == RELAY and name not in version["hashes"]:
+                continue  # Pre-relay rollback builds can still run locally.
             path = folder / name
             require(path.resolve() == path and path.stat().st_size and os.access(path, os.X_OK)
                     and digest(path) == version["hashes"][name], f"Verification failed: {name}")
@@ -272,6 +349,21 @@ class Developer:
 
     def session(self, version):
         folder = self.verify(version)
+        instance = None
+        policy = self.root / "zno-relay.json"
+        if self.windows and (policy.exists() or policy.is_symlink()):
+            info = policy.lstat()
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and not info.st_mode & 0o022 and info.st_nlink == 1 and info.st_size <= 8192,
+                    "Expected a private, regular Dev device file")
+            if RELAY in version["hashes"]:
+                try:
+                    device = json.loads(policy.read_bytes())
+                except ValueError as error:
+                    raise RuntimeError("Invalid Dev device file") from error
+                instance = dict(device=device, secret=list(os.urandom(32)))
+            else:
+                print("Dev relay unavailable on this older build", file=sys.stderr)
         run = Path(tempfile.mkdtemp(dir=self.root, prefix="run-"))
         box = self.box
         for name in ("connected", "action", "status.json"):
@@ -289,13 +381,18 @@ class Developer:
             service_path.append(local_bin)
         workers = []
 
-        def spawn(name, args, log):
+        def spawn(name, args, log, handoff=None):
             stop = run / (name + ".idle")
             with log.open("w") as stream:
                 proc = sp.Popen([folder / name, *args], stdout=stream, stderr=stream,
+                                stdin=sp.PIPE if handoff else None,
                                 cwd=folder, env=dict(env, PATH=os.pathsep.join(service_path),
+                                                     **({"FUZUKUE_DEV_RELAY": "1"} if handoff else {}),
                                                      FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
             workers.append((proc, stop))
+            if handoff:
+                with proc.stdin:
+                    bootstrap(proc, handoff)
             return proc
 
         def wait(probe):
@@ -308,6 +405,7 @@ class Developer:
             raise RuntimeError(f"Startup timed out: {run}")
 
         client = None
+        relay = None
         try:
             log = run / "toryo.log"
             spawn("toryo-server", [self.root / "toryo", "developer", "--agent-owner",
@@ -320,8 +418,14 @@ class Developer:
                 f'owner_key_file = {json.dumps(str(key))}\n[toryo.connection]\n'
                 f'kind = "this_pc"\nendpoint = {json.dumps(socket)}\n')
             server_log = run / "server.log"
-            spawn("fuzukue-server", ["serve", "--home", home], server_log)
+            spawn("fuzukue-server", ["serve", "--home", home], server_log, instance)
             address = wait(lambda: re.search(r"listening on (127\.0\.0\.1:\d+)\s", server_log.read_text()))[1]
+            if instance:
+                def handoff_ready():
+                    log = server_log.read_text()
+                    require("Dev handoff failed:" not in log, f"Dev handoff failed: {server_log}")
+                    return re.search(r"(?m)^Dev handoff (\d+) (\[[\d,]+\])$", log)
+                target = wait(handoff_ready)
             exe = folder / self.client
             env.update(FUZUKUE_DEV_CONTROL=str(box), FUZUKUE_CLIENT_STATE_DIR=str(self.desktop / "profile"))
             if self.windows:
@@ -335,6 +439,10 @@ class Developer:
                 marker = box / "connected"
                 return marker.exists() and marker.read_text() == version["commit"]
             wait(connected)
+            if instance:
+                relay = Relay(self.windows_copy(version, folder / RELAY),
+                              dict(instance=instance, port=int(target[1]), pin=json.loads(target[2])),
+                              run / "relay.log", [client, *(proc for proc, _ in workers)])
             self.promote(version)
             try:
                 self.inspect()
@@ -350,6 +458,8 @@ class Developer:
                 time.sleep(.25)
             return self.queued if client.returncode == 0 else None
         finally:
+            if relay:
+                relay.close()
             if client and client.poll() is None:
                 print("Close the developer window to continue / 開発版を閉じてください", flush=True)
                 client.wait()
@@ -398,8 +508,11 @@ class Developer:
         print(f"Sync source: {source} → {CANONICAL}" if source else "Local HEAD only / 取得元なし")
         print(f"{self.platform}  {self.repo} [{branch}] {sha}\n"
               f"Developer state: {self.root}\nDesktop: {self.desktop}\nLauncher: {launcher}")
+        # An older installed supervisor could already have built this SHA
+        # without the Windows relay feature. Keep it for local rollback only.
         choice = next((key for key in ("current", "pending")
-                       if (self.state.get(key) or {}).get("commit") == sha), None)
+                       if (self.state.get(key) or {}).get("commit") == sha
+                       and (not self.windows or RELAY in self.state[key]["hashes"])), None)
         if choice:
             try:
                 self.verify(self.state[choice])
@@ -474,12 +587,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trusted-checkout", required=True, type=Path)
     parser.add_argument("--start", choices=["current", "previous", "pending"])
+    parser.add_argument("--prepare-zno-client", action="store_true",
+                        help="Export the verified Windows Dev client locally without launching it")
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--windows-wsl2", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--no-launch", action="store_true", help="Register the shortcut without opening the app")
     parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
+    if args.prepare_zno_client and (args.install or args.start):
+        parser.error("Use --prepare-zno-client separately from install or start")
     if (args.install and args.start) or (not args.install and (args.dry_run or args.rollback or args.no_launch)):
         parser.error("Use --dry-run, --no-launch or --rollback with install-dev, and --start with the launcher")
     os.umask(0o077)
@@ -506,7 +623,9 @@ def main():
     dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
     after_install = None
     try:
-        if args.install:
+        if args.prepare_zno_client:
+            dev.prepare_zno()
+        elif args.install:
             after_install = dev.install(args.rollback, args.dry_run, args.no_launch)
         else:
             dev.run(args.start)

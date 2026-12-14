@@ -32,6 +32,9 @@ use zeroize::Zeroizing;
 
 use crate::enrollment_transfer::{copy_executable, finish_package, package_digest, write_file};
 
+#[cfg(all(feature = "dev-relay", any(windows, test)))]
+pub mod dev;
+
 const SERVER_FILE: &str = "server.json";
 const TLS_KEY: &str = "tls-key.bin";
 const OFFER: &str = "offer.json";
@@ -188,6 +191,8 @@ pub(crate) struct RemoteAuth {
     pin: Key,
     node: String,
     attempts: Mutex<HashMap<Id, VecDeque<Instant>>>,
+    #[cfg(all(feature = "dev-relay", any(windows, test)))]
+    dev_device: Option<crate::dev_handoff::Identity>,
     #[cfg(test)]
     test_transport: Option<(SocketAddr, HashMap<SocketAddr, Peer>)>,
 }
@@ -216,6 +221,8 @@ impl RemoteAuth {
             pin,
             node: host.node,
             attempts: Mutex::new(HashMap::new()),
+            #[cfg(all(feature = "dev-relay", any(windows, test)))]
+            dev_device: None,
             #[cfg(test)]
             test_transport: None,
         })
@@ -265,7 +272,17 @@ impl RemoteAuth {
         let Authentication::Identify(id) = read_frame(&mut stream).await? else {
             bail!("Expected an enrollment key ID");
         };
+        #[cfg(all(feature = "dev-relay", any(windows, test)))]
+        if self.dev_device.is_some() {
+            self.check(id)?;
+        }
         let device = self.registry.find(id)?.filter(|device| {
+            #[cfg(all(feature = "dev-relay", any(windows, test)))]
+            if self.dev_device.as_ref().is_some_and(|expected| {
+                expected.peer != device.peer || expected.settings != device.settings
+            }) {
+                return false;
+            }
             !device.revoked
                 && &device.peer == peer
                 && device.settings.server_node == self.node
@@ -321,6 +338,10 @@ impl RemoteAuth {
     }
 
     pub(crate) fn check(&self, id: Id) -> Result<()> {
+        #[cfg(all(feature = "dev-relay", any(windows, test)))]
+        if let Some(expected) = &self.dev_device {
+            return self.check_dev(id, expected);
+        }
         ensure!(
             self.registry.is_active(id)?,
             "Remote enrollment has been revoked"
@@ -950,6 +971,8 @@ pub(crate) mod tests {
             pin,
             node: settings.server_node.clone(),
             attempts: Mutex::default(),
+            #[cfg(feature = "dev-relay")]
+            dev_device: None,
             test_transport: None,
         };
         (auth, settings, peer, seed)

@@ -128,6 +128,10 @@ pub(super) fn watch(
     window: &mut Window,
     cx: &mut Context<Client>,
 ) -> Task<()> {
+    if cfg!(all(windows, feature = "dev-relay")) {
+        // Both Windows Dev clients are updated from verified supervisor builds.
+        return Task::ready(());
+    }
     if let Some(profile) = std::env::var_os("FUZUKUE_V2_PROFILE") {
         let root = std::path::PathBuf::from(profile);
         return cx.spawn_in(window, async move |view, cx| loop {

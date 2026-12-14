@@ -109,23 +109,19 @@ pub fn server_binding(connection: &rustls::ServerConnection) -> Result<Key> {
     Ok(connection.export_keying_material([0; 32], BINDING, None)?)
 }
 
-pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+/// TLS 1.3 with an exact raw server key pin. The caller must still prove its identity.
+pub async fn connect_pinned<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
-    settings: &Settings,
-    seed: &[u8],
+    address: std::net::IpAddr,
+    pin: Key,
 ) -> Result<TlsStream<S>> {
-    settings.validate()?;
-    let key = pair(seed).map_err(|_| Reprovision("The protected device key is invalid"))?;
-    if super::public(&key) != settings.client_public {
-        return Err(Reprovision("The protected device key does not match this enrollment").into());
-    }
     let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(Pinned(settings.tls_pin)))
+        .with_custom_certificate_verifier(Arc::new(Pinned(pin)))
         .with_no_client_auth();
-    let mut stream = TlsConnector::from(Arc::new(config))
-        .connect(ServerName::IpAddress(settings.endpoint.ip().into()), stream)
+    TlsConnector::from(Arc::new(config))
+        .connect(ServerName::IpAddress(address.into()), stream)
         .await
         .map_err(|error| {
             if error
@@ -136,7 +132,20 @@ pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
             } else {
                 anyhow::Error::from(error)
             }
-        })?;
+        })
+}
+
+pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    settings: &Settings,
+    seed: &[u8],
+) -> Result<TlsStream<S>> {
+    settings.validate()?;
+    let key = pair(seed).map_err(|_| Reprovision("The protected device key is invalid"))?;
+    if super::public(&key) != settings.client_public {
+        return Err(Reprovision("The protected device key does not match this enrollment").into());
+    }
+    let mut stream = connect_pinned(stream, settings.endpoint.ip(), settings.tls_pin).await?;
     let binding = stream
         .get_ref()
         .1

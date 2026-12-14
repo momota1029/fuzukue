@@ -35,6 +35,10 @@ pub(super) fn initialize(address: Option<SocketAddr>) -> Result<Option<SocketAdd
         .parent()
         .context("Client has no installation directory")?
         .to_path_buf();
+    #[cfg(all(windows, feature = "dev-relay"))]
+    if std::env::var_os("FUZUKUE_REMOTE_ENROLLED").is_some() {
+        return activate(root.join("identity"), address).map(Some);
+    }
     let exists = |name| -> Result<bool> {
         match std::fs::symlink_metadata(root.join(name)) {
             Ok(_) => Ok(true),

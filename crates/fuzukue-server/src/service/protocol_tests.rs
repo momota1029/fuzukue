@@ -728,7 +728,7 @@ async fn client_update_push_catchup_and_signed_tls_download() -> Result<()> {
         let serve = async {
             let (stream, id) = auth.authenticate_peer(server_io, &peer, async { Ok(true) }).await?;
             let (input, output) = tokio::io::split(stream);
-            server.client_with_shutdown(input, output, &RwLock::new(false), false, Some((&auth, id))).await
+            server.client_with_shutdown(input, output, &RwLock::new(false), Access::Enrolled(&auth, id)).await
         };
         let fetch = async {
             let stream = tls::authenticate(client_io, &settings, &seed).await?;

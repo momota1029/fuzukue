@@ -150,6 +150,24 @@ with tempfile.TemporaryDirectory() as tmp:
     (dev.verify(new) / "toryo").write_text("corrupt")
     refused(lambda: dev.verify(new))
     assert dev.verify(old).parent == root
+    # No Dev startup on an unsafe or malformed allowlist, even if the
+    # user has inherited environment variables for a different installation.
+    policy = dev.root / "zno-relay.json"
+    policy.symlink_to(official)
+    refused(lambda: dev.session(old))
+    policy.unlink()
+    policy.write_text("invalid")
+    refused(lambda: dev.session(old))
+    policy.write_text("{}")
+    policy.chmod(0o666)
+    refused(lambda: dev.session(old))
+    policy.unlink()
+    assert not (dev.root / "server").exists() and official.read_text() == "stable"
+    relay_path = dev.verify(old) / module["RELAY"]
+    original_relay = relay_path.read_bytes()
+    relay_path.write_text("damaged")
+    refused(dev.prepare_zno)
+    relay_path.write_bytes(original_relay)
     # Both checkout shapes run the same build and integration code. Only the
     # network boundary is replaced by a local repository in Fixture.git.
     for remote in ("origin", "upstream"):
@@ -208,6 +226,21 @@ with tempfile.TemporaryDirectory() as tmp:
     import sys
     tools = base / "tools"
     tools.mkdir()
+    # Owner loss closes the supervisor pipe without needing the action loop
+    # (which may be blocked building the next version).
+    pipe_child = tools / "relay"
+    pipe_child.write_text(f"""#!{sys.executable}
+import json, sys
+assert sys.argv[1:] == ['run'] and json.loads(sys.stdin.readline()) == {{'fixture': True}}
+assert sys.stdin.read() == ''
+""")
+    pipe_child.chmod(0o700)
+    with sp.Popen([sys.executable, "-c", "pass"]) as owner:
+        relay = module["Relay"](pipe_child, {"fixture": True}, base / "relay.log", [owner])
+        try:
+            assert relay.proc.wait(timeout=5) == 0
+        finally:
+            relay.close()
     for tool in ("cargo", "cargo.exe", "codesign"):
         command = tools / tool
         command.write_text(f"""#!{sys.executable}
@@ -249,7 +282,7 @@ for idx, arg in enumerate(sys.argv):
         for name in supervisor.names:
             path = folder / name
             path.write_text(f"""#!{sys.executable}
-import json, os, socket, sys, time, tomllib
+import json, os, socket, stat, sys, time, tomllib
 from pathlib import Path
 name = Path(sys.argv[0]).name
 root = Path(sys.argv[0]).parent.parent
@@ -276,8 +309,11 @@ if name == 'fuzukue-client':
 if name == 'toryo-server':
     endpoint = root / 'fixture.sock'
     endpoint.unlink(missing_ok=True)
-    listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(endpoint))
+    if sys.platform == 'linux':
+        os.mknod(endpoint, stat.S_IFSOCK | 0o600)
+    else:
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(str(endpoint))
     print(endpoint, flush=True)
 else:
     config = tomllib.loads((root / 'server/config.toml').read_text())
@@ -443,16 +479,47 @@ with (Path.home() / 'sign').open('a') as log:
     # All launchers start the same simulated services. On first connection,
     # send the exact request used by the developer menu and wait for the build.
     stub("runtime", """
-import socket, time, json, tomllib, shutil
+import socket, stat, time, json, tomllib, shutil, hashlib
 name, sha, *args = sys.argv[1:]
 home = Path.home()
 root = home / '.fuzukue-dev'
+policy = root / 'zno-relay.json'
+active = root / 'active'
+events = root / 'events'
+def record(event):
+    with events.open('a') as out:
+        print(event, sha, file=out)
+def fingerprint(instance):
+    assert len(instance['secret']) == 32 and instance['device'] == json.loads(policy.read_text())
+    return hashlib.sha256(bytes(instance['secret'])).hexdigest()
+assert not any(key.startswith(('FUZUKUE_UPDATE_', 'FUZUKUE_DOGFOOD_', 'FUZUKUE_REMOTE_')) for key in os.environ)
+if name == 'fuzukue-dev-relay':
+    assert args == ['run'] and os.environ['WSLENV'] == ''
+    assert not os.getenv('FUZUKUE_DEV_CONTROL') and not os.getenv('FUZUKUE_CLIENT_STATE_DIR')
+    target = json.loads(sys.stdin.readline())
+    assert (root / 'instance').read_text() == fingerprint(target['instance'])
+    assert target['port'] == int((root / 'port').read_text()) and target['pin'] == [7]*32
+    assert (root / 'connected').read_text() == sha and not active.exists()
+    active.touch()
+    record('relay-start')
+    assert sys.stdin.read() == ''
+    active.unlink()
+    record('relay-end')
+    sys.exit(0)
 if name == 'fuzukue-client':
     assert args == ['127.0.0.1:45678']
     box = Path(os.environ['FUZUKUE_DEV_CONTROL'])
     desktop = home / 'Windows Local/fuzukue-dev' if os.environ['FAKE_OS'] == 'windows' else root
     assert box.parent == desktop and Path(os.environ['FUZUKUE_CLIENT_STATE_DIR']) == desktop / 'profile'
+    (root / 'connected').write_text(sha)
     (box / 'connected').write_text(sha)
+    if policy.exists():
+        for _ in range(200):
+            if active.exists():
+                break
+            time.sleep(.02)
+        else:
+            sys.exit(7)
     for _ in range(300):
         status = json.loads((box / 'status.json').read_text())
         if status['phase'] == 'running':
@@ -475,20 +542,39 @@ if os.environ.get('CHECK_LOCAL_CLI'):
     for tool in ['codex', 'claude']:
         assert shutil.which(tool) == str(home / '.local/bin' / tool)
 if name == 'toryo-server':
-    sock = socket.socket(socket.AF_UNIX)
     endpoint = root / 'dev.sock'
     endpoint.unlink(missing_ok=True)
-    sock.bind(str(endpoint))
+    if sys.platform == 'linux':
+        os.mknod(endpoint, stat.S_IFSOCK | 0o600)
+    else:
+        sock = socket.socket(socket.AF_UNIX)
+        sock.bind(str(endpoint))
     print(endpoint, flush=True)
 elif name == 'fuzukue-server':
     assert args == ['serve', '--home', str(root / 'server')]
     settings = tomllib.loads((root / 'server/config.toml').read_text())
     assert settings['port'] == 0 and settings['toryo'][0]['connection']['endpoint'] == str(root / 'dev.sock')
     print('fuzukue-server listening on 127.0.0.1:45678', flush=True)
+    if policy.exists():
+        assert os.environ['FUZUKUE_DEV_RELAY'] == '1' and not active.exists()
+        instance = json.loads(sys.stdin.read())
+        value = fingerprint(instance)
+        previous = root / 'instance'
+        assert not previous.exists() or previous.read_text() != value
+        previous.write_text(value)
+        port = root / 'port'
+        port.write_text(str(1+int(port.read_text()) if port.exists() else 45679))
+        print('Dev handoff', port.read_text(), json.dumps([7]*32, separators=(',',':')), flush=True)
+        record('server-start')
+    else:
+        assert 'FUZUKUE_DEV_RELAY' not in os.environ
 else:
     sys.exit(3)
 for _ in range(1500):
     if Path(os.environ['FUZUKUE_IDLE_SHUTDOWN_FILE']).exists():
+        if policy.exists() and name == 'fuzukue-server':
+            assert not active.exists()
+            record('server-end')
         break
     time.sleep(.02)
 """)
@@ -508,8 +594,10 @@ windows = sys.argv[0].endswith('.exe')
 assert windows == (os.environ['FAKE_OS'] == 'windows' and 'fuzukue-client' in sys.argv)
 if windows:
     assert os.environ['WSLENV'] == 'FUZUKUE_CLIENT_BUILD_ID/w'
+    assert 'dev-relay' in sys.argv and 'fuzukue-dev-relay' in sys.argv
     assert not Path("wsl-generated").exists()
 elif os.environ['FAKE_OS'] == 'windows':
+    assert 'fuzukue-server/dev-relay' in sys.argv
     Path("wsl-generated").touch()
 with (Path.home() / 'builds').open('a') as log:
     print(sha, file=log)
@@ -654,7 +742,7 @@ for i, arg in enumerate(sys.argv):
         assert shortcut.exists() and state["desktop_installed"]
         assert state["platform"] == system and state["checkout"] == str(fork)
         assert state["next"] == "pending" and state["pending"]["commit"] == tree
-        assert len(state["pending"]["hashes"]) == 4
+        assert len(state["pending"]["hashes"]) == (5 if system == "windows" else 4)
         assert os.access(launcher, os.X_OK) and not (root / "server").exists()
         assert (home / "sign").exists() == (system == "darwin")
         assert (home / "Windows Local/fuzukue-dev").exists() == (system == "windows")
@@ -667,6 +755,14 @@ for i, arg in enumerate(sys.argv):
         assert shortcut.exists() and opened.read_text().splitlines() == [str(shortcut)]
         assert builds.read_text().splitlines() == [tree, tree]
         assert json.loads(record.read_text()) == state
+        if system == "windows":
+            # Same commit produced by the pre-relay supervisor is not reusable
+            # for a new install, even though it remains a valid rollback.
+            legacy = json.loads(record.read_text())
+            del legacy["pending"]["hashes"][module["RELAY"]]
+            record.write_text(json.dumps(legacy))
+            assert "Build client, server and Toryo" in setup("--dry-run")
+            record.write_text(json.dumps(state))
 
         # The desktop launch does not source a login shell.
         local_bin = home / ".local/bin"
@@ -684,6 +780,19 @@ for i, arg in enumerate(sys.argv):
         state = launch()
         assert state["current"]["commit"] == tree and not state.get("next")
         assert (home / "built").read_text() == tree and builds.read_text().splitlines() == [tree] * 4
+        assert not (root / "events").exists()
+        if system == "windows":
+            env.update(FUZUKUE_DOGFOOD_TAILSCALE_LISTEN="bad", FUZUKUE_REMOTE_ENROLLMENT="bad",
+                       FUZUKUE_UPDATE_INSTALL="bad", FUZUKUE_UPDATE_FEED="bad")
+            sp.run([launcher, "--prepare-zno-client"], env=env, check=True)
+            dest, = (home / "Windows Local/fuzukue-dev").glob("zno-*")
+            client, = (dest / "client").iterdir()
+            assert client.name == "fuzukue-dev-client.exe"
+            assert module["digest"](client) == state["current"]["hashes"]["fuzukue-client.exe"]
+            assert module["digest"](dest / module["RELAY"]) == state["current"]["hashes"][module["RELAY"]]
+            assert not (root / "events").exists() and json.loads(record.read_text()) == state
+            (root / "zno-relay.json").write_text('{"peer":{"node":"fixture-ZnO"}}')
+            (root / "zno-relay.json").chmod(0o600)
         previous_launcher = launcher.read_bytes()
         next_sha = commit("tracked", "update", fork)
         env.update(EXPECTED_TREE="update", BAD_ID="toryo")
@@ -702,6 +811,14 @@ for i, arg in enumerate(sys.argv):
         setup("--rollback")
         assert json.loads(record.read_text())["next"] == "previous"
         assert launch()["current"]["commit"] == tree
+        if system == "windows":
+            assert (root / "events").read_text().splitlines() == [
+                event + " " + version for version in [next_sha, tree]
+                for event in ["server-start", "relay-start", "relay-end", "server-end"]]
+            assert (root / "port").read_text() == "45680"
+            assert not (root / "active").exists()
+            (root / "zno-relay.json").unlink()
+            print("Dev client export, opt-in, fresh per-run handoff, switch and rollback teardown passed")
         assert git("rev-parse", "HEAD", cwd=fork) == next_sha and not git("status", "--porcelain", cwd=fork)
         assert (fork / ".git/config").read_bytes() == config
         assert all((home / n).read_text() == "untouched" for n in ["fuzukue", "fuzukue-self-update", "labo"])

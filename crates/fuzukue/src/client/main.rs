@@ -1646,6 +1646,10 @@ fn main() -> Result<()> {
         println!("{}", env!("FUZUKUE_CLIENT_BUILD_ID"));
         return Ok(());
     }
+    #[cfg(all(windows, feature = "dev-relay"))]
+    if fuzukue_server::remote_enrollment::dev::client(std::env::args_os().skip(1).collect())? {
+        return Ok(());
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--send-client-key")) {
         return fuzukue_server::remote_enrollment::send_client_key(std::env::args_os().skip(2));

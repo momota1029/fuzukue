@@ -40,6 +40,8 @@ mod operator;
 mod native;
 mod tab_inactivity;
 mod document_renames;
+#[cfg(all(feature = "dev-relay", target_os = "linux"))]
+mod dev_relay;
 
 #[cfg(test)]
 mod document_tests;
@@ -51,6 +53,29 @@ mod protocol_tests;
 mod tab_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
+
+enum Access<'a> {
+    Local,
+    Network,
+    Enrolled(&'a RemoteAuth, fuzukue_server_protocol::enrollment::Id),
+    #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+    DevRelay(&'a crate::dev_handoff::Identity),
+}
+
+impl Access<'_> {
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Local | Self::Network => Ok(()),
+            Self::Enrolled(auth, id) => auth.check(*id),
+            #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+            Self::DevRelay(device) => device.validate(),
+        }
+    }
+
+    fn updates(&self) -> bool {
+        matches!(self, Self::Local | Self::Network | Self::Enrolled(..))
+    }
+}
 
 struct EventReplay {
     after: u64,
@@ -99,6 +124,14 @@ pub struct Server {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+    if dev_relay::enabled() {
+        anyhow::ensure!(!std::env::vars_os().any(|(name, _)| {
+            let name = name.to_string_lossy();
+            name.starts_with("FUZUKUE_UPDATE_") || name.starts_with("FUZUKUE_DOGFOOD_")
+                || name == "FUZUKUE_REMOTE_ENROLLMENT"
+        }), "Unexpected managed environment for Dev");
+    }
     let _update_lease = fuzukue_server_protocol::update::runtime_lease()?;
     let home = std::path::absolute(settings::home_from_args()?)?;
     let _instance = fuzukue_server_protocol::resident::server_lease(&home)?;
@@ -306,6 +339,19 @@ impl Server {
         };
         tokio::pin!(serve_operator);
         let mut connections = JoinSet::new();
+        #[cfg(all(feature = "dev-relay", target_os = "linux"))]
+        if dev_relay::enabled() {
+            anyhow::ensure!(native.is_none() && self.settings.listen_address == Ipv4Addr::LOCALHOST
+                && self.settings.port == 0 && self.settings.client_update.is_none(),
+                "Expected isolated Dev settings");
+            let (server, requests) = (Arc::clone(&self), Arc::clone(&requests));
+            connections.spawn(async move {
+                if let Err(error) = dev_relay::start(server, requests).await {
+                    eprintln!("Dev handoff failed: {error:#}");
+                }
+                Ok(())
+            });
+        }
         let (tailnet_clients, mut tailnet) = mpsc::channel(1);
         if let Some(native) = native {
             (native.publish_ready)(listener.local_addr()?)?;
@@ -361,7 +407,8 @@ impl Server {
                     connections.spawn(async move {
                         stream.set_nodelay(true)?;
                         let (input, output) = stream.into_split();
-                        server.client_with_shutdown(input, output, &requests, peer.ip().is_loopback(), None).await
+                        let access = if peer.ip().is_loopback() { Access::Local } else { Access::Network };
+                        server.client_with_shutdown(input, output, &requests, access).await
                     });
                 }
                 Some((socket, auth)) = tailnet.recv() => {
@@ -378,7 +425,7 @@ impl Server {
                             let (input, mut output) = tokio::io::split(stream);
                             let result = tokio::select! {
                                 result = auth.expires(id, peer, address) => result,
-                                result = server.client_with_shutdown(input, &mut output, &requests, false, Some((&auth, id))) => result,
+                                result = server.client_with_shutdown(input, &mut output, &requests, Access::Enrolled(&auth, id)) => result,
                             };
                             let closed = tokio::time::timeout(client_updates::WRITE_TIMEOUT, output.shutdown()).await;
                             result?;
@@ -539,7 +586,7 @@ impl Server {
         input: impl AsyncRead + Unpin,
         output: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        self.client_with_shutdown(input, output, &RwLock::new(false), true, None).await
+        self.client_with_shutdown(input, output, &RwLock::new(false), Access::Local).await
     }
 
     async fn client_with_shutdown(
@@ -547,8 +594,7 @@ impl Server {
         input: impl AsyncRead + Unpin,
         mut output: impl AsyncWrite + Unpin,
         requests: &RwLock<bool>,
-        local: bool,
-        enrollment: Option<(&RemoteAuth, fuzukue_server_protocol::enrollment::Id)>,
+        access: Access<'_>,
     ) -> Result<()> {
         let mut input = BufReader::new(input);
         let mut status_nonce: Option<[u8; 32]> = None;
@@ -558,7 +604,8 @@ impl Server {
         let mut update_status = false;
         let mut client_push = false;
         let mut managed_update = false;
-        let operator = operator::Operator::configured()?;
+        let local = matches!(access, Access::Local);
+        let operator = if local { operator::Operator::configured()? } else { None };
         let mut negotiated_documents = None;
         let mut thread_history_pages = false;
         let mut file_stream = false;
@@ -587,9 +634,7 @@ impl Server {
                 .await?;
                 return Ok(());
             }
-            if let Some((auth, id)) = enrollment {
-                auth.check(id)?;
-            }
+            access.check()?;
             let can_negotiate = std::mem::replace(&mut first, false);
             let request = serde_json::from_slice::<Request>(&frame);
             let mut permit = Some(requests.read().await);
@@ -646,6 +691,9 @@ impl Server {
                         negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
                     ];
+                    if !access.updates() {
+                        capabilities.retain(|&cap| !matches!(cap, negotiation::UPDATE_STATUS | negotiation::CLIENT_PUSH_UPDATE));
+                    }
                     if local && operator.is_some() && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").is_none() {
                         capabilities.push(negotiation::MANAGED_UPDATE);
                     }

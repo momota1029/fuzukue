@@ -7,6 +7,8 @@ mod model_roles;
 pub mod service;
 mod rate_limits;
 pub mod remote_enrollment;
+#[cfg(feature = "dev-relay")]
+mod dev_handoff;
 mod enrollment_transfer;
 pub mod enrollment_receiver;
 mod settings;
