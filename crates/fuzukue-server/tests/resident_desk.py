@@ -70,6 +70,8 @@ def codex_fixture():
             continue
         if method == "initialize":
             result = {"userAgent": "fixture"}
+        elif method == "account/rateLimits/read":
+            result = {}
         elif method == "account/read":
             assert params == {"refreshToken": False}
             result = {"account": {"type": "chatgpt"} if not Path("codex-signed-out").exists() else None}
@@ -103,7 +105,7 @@ def codex_fixture():
                 "memory_save", "memory_list", "memory_read", "memory_update",
                 "memory_delete", "memory_condense", "memory_restore", "memo_read", "memo_search",
                 "delegate", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
-                "answer_worker", "cancel_job", "push",
+                "answer_worker", "cancel_job", "push", "retry_integration",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",
             }
@@ -149,6 +151,31 @@ def codex_fixture():
             result = {"data": [{"name": "registered", "runtimeStatus": "disabled", "tools": {}}]}
             if params["threadId"] in mcp_threads:
                 result["data"].append({"name": "approval_fixture", "tools": {}})
+        elif method == "thread/compact/start":
+            thread = params["threadId"]
+            assert params == {"threadId": thread} and thread in memory_threads
+            with Path("compactions").open("a") as log:
+                print(thread, file=log)
+            mode = Path("compact-mode").read_text()
+            if mode == "unsupported":
+                emit(id=identifier, error={"code": -32601, "message": "Method not found"})
+                continue
+            turn = "compaction"
+            scope = {"threadId": thread, "turnId": turn}
+            # Notifications can arrive before the start acknowledgement.
+            emit(method="turn/started", params={"threadId": thread, "turn": {"id": turn}})
+            emit(id=identifier, result={})
+            if mode == "hold":
+                wait_for_stream_release("compaction")
+            if mode != "missing":
+                emit(method="item/completed", params=dict(scope, item={"id": "summary", "type": "contextCompaction"}))
+            if mode != "unknown":
+                emit(method="thread/tokenUsage/updated", params=dict(scope,
+                     tokenUsage={"last": {"totalTokens": 18000}, "modelContextWindow": 100000}))
+            emit(method="thread/tokenUsage/updated", params=dict(scope, turnId="other",
+                 tokenUsage={"last": {"totalTokens": 1}, "modelContextWindow": 100000}))
+            answer(thread, turn, None, "failed" if mode == "error" else "completed")
+            continue
         elif method == "turn/start":
             thread = params["threadId"]
             received = json.loads(params["input"][0]["text"])
@@ -157,6 +184,9 @@ def codex_fixture():
             sequence += 1
             turn = f"turn-{sequence}"
             emit(id=identifier, result={"turn": {"id": turn, "status": "inProgress"}})
+            if original == "parallel-a":
+                emit(method="thread/tokenUsage/updated", params={"threadId": thread, "turnId": turn,
+                     "tokenUsage": {"last": {"totalTokens": 91000}, "modelContextWindow": 100000}})
             if original == "Stream Codex":
                 for delta in ("Hello", " from Codex"):
                     emit(method="item/agentMessage/delta", params={
@@ -410,6 +440,27 @@ def claude_fixture(args):
         request = json.loads(line)
         if request["type"] == "control_request":
             assert request["request"]["subtype"] == "initialize"
+            if request["request_id"] == "desk-compact":
+                session = "513af9b4-08ec-4a78-8be1-2c5b844e0458"
+                assert args[args.index("--resume") + 1] == session
+                assert "--no-session-persistence" not in args and args[args.index("--tools") + 1] == ""
+                mode = Path("compact-mode").read_text()
+                commands = [] if mode == "unsupported" else [{"name": "compact"}]
+                emit(type="control_response", response={"subtype": "success", "request_id": "desk-compact",
+                                                         "response": {"commands": commands}})
+                prompt = sys.stdin.readline()
+                if not commands:
+                    if prompt:
+                        Path("unexpected-compact").touch()
+                    return
+                assert json.loads(prompt)["message"]["content"] == "/compact"
+                emit(type="system", subtype="init", session_id=session)
+                if mode != "missing":
+                    emit(type="system", subtype="compact_boundary", session_id=session,
+                         compact_metadata={"trigger": "manual", "post_tokens": 42000})
+                emit(type="result", subtype="success", is_error=False, session_id=session,
+                     usage={"input_tokens": 190000}, modelUsage={"fixture-sonnet-actual": {"contextWindow": 200000}})
+                return
             assert "--no-session-persistence" in args
             emit(type="control_response", response={
                 "subtype": "success", "request_id": request["request_id"],
@@ -577,6 +628,38 @@ project_model = "fixture-worker"
                 return db.execute("SELECT conversation_id, model, effort FROM desk_conversations "
                                   "WHERE thread_id = ?", [thread]).fetchone()
 
+        def work(thread):
+            return request(address, op="watch_open_work", thread_id=thread)["work"]
+
+        def reject(code, **body):
+            with socket.create_connection(address, timeout=5) as conn, conn.makefile("rb") as reader:
+                send(conn, **body)
+                response = recv(reader)
+                assert response["type"] == "error" and response["code"] == code, response
+
+        def compact(thread, mode, expected, percent=None):
+            before = request(address, op="get_thread", thread_id=thread)
+            session = saved(thread)
+            (home / "compact-mode").write_text(mode)
+            with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+                send(conn, op="watch_open_work", thread_id=thread)
+                initial = recv(reader)["work"]
+                body = dict(op="compact_context", thread_id=thread, revision=initial["context_compaction"]["revision"])
+                assert request(address, **body)["type"] == "accepted"
+                snapshot = recv(reader)["work"]
+                if mode == "hold":
+                    assert snapshot["context_compaction"]["state"] == "running"
+                    reject("busy", **body)
+                    reject("busy", op="post_message", thread_id=thread, client_request_id="blocked", text="blocked")
+                    (home / "release-stream-compaction").touch()
+                if snapshot["context_compaction"]["state"] == "running":
+                    snapshot = recv(reader)["work"]
+                assert snapshot["context_compaction"]["state"] == expected, snapshot
+                assert snapshot.get("context_used_percent") == percent, snapshot
+                assert snapshot["todos"] == initial["todos"]
+                reject("stale_context", **body)
+            assert saved(thread) == session and request(address, op="get_thread", thread_id=thread) == before
+
         def dead(pid):
             # A killed orphan can be a zombie until the test environment reaps it.
             for _ in range(100):
@@ -636,6 +719,20 @@ project_model = "fixture-worker"
             assert saved(b)[0].split("-")[0] == str(pid)
             assert saved(a) == first
 
+            # High usage alone must not launch an operation. Require a provider
+            # boundary without adding chat events or switching sessions.
+            assert work(a)["context_used_percent"] == 91 and not (home / "compactions").exists()
+            other = work(b)
+            compact(a, "hold", "completed", 18)
+            assert (home / "compactions").read_text().splitlines() == [first[0]]
+            assert work(b)["context_compaction"] == other["context_compaction"]
+            compact(a, "missing", "failed", 18)
+            compact(a, "error", "failed", 18)
+            compact(a, "unknown", "awaiting_usage")
+            compact(a, "unsupported", "unsupported")
+            finish(a, post(a, "remember compacted thread"), reply="remember compacted thread")
+            assert saved(a) == first
+
             # Change each settings scope while a turn is in progress and report
             # the model and effort captured by the original turn.
             snapshot_a, snapshot_b = create("Snapshot"), create("Snapshot release")
@@ -688,6 +785,8 @@ project_model = "fixture-worker"
             stop()
             (home / "mock-codex.json").unlink()
             start()
+            compact(a, "normal", "failed")
+            assert not (home / "mock-codex.json").exists(), "compaction created a replacement thread"
             finish(a, post(a, "fallback"), reply="fallback")
             replacement = saved(a)
             assert replacement[0] != changed[0]
@@ -781,6 +880,10 @@ project_model = "fixture-worker"
 
             finish(switch, post(switch, "First Claude turn"), reply="Claude native reply")
             assert settings()["last_used"] == {**chosen, "model": "fixture-sonnet-actual"}
+            compact(switch, "normal", "completed", 21)
+            compact(switch, "missing", "failed", 21)
+            compact(switch, "unsupported", "unsupported", 21)
+            assert not (home / "unexpected-compact").exists()
             finish(switch, post(switch, "Resume Claude turn"), reply="Claude native reply")
             check_stream(switch, "Claude")
             finish(switch, post(switch, "Empty then retry"), reply="Retry succeeded")
@@ -866,7 +969,7 @@ project_model = "fixture-worker"
             stop()
 
     print("Resident desk: background chat titles, model discovery, backend switching, history handoff, attachments, "
-          "concurrent replies, cancel, crash, restart, MCP memory and approvals, and shutdown passed")
+          "manual compaction, concurrent replies, cancel, crash, restart, MCP memory and approvals, and shutdown passed")
 
 
 if __name__ == "__main__":

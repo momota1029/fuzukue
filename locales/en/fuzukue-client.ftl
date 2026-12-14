@@ -297,6 +297,16 @@ fuzukue-client-resolve-conflict = Resolve conflict: { $title }
 fuzukue-client-integration-retry = Retry integration
 fuzukue-client-status-todo = TODO { $doing }/{ $total }
 fuzukue-client-status-context = context { $percent }%
+fuzukue-client-context-unknown = Context —
+fuzukue-client-context-compact = Compact context
+fuzukue-client-context-description = Summarize what the AI uses in this conversation. Your chat history, TODOs and drafts will stay intact.
+fuzukue-client-context-busy = Wait for the current reply to finish.
+fuzukue-client-context-unsupported = Manual compaction is unavailable for this conversation.
+fuzukue-client-context-running = Compacting…
+fuzukue-client-context-failed = Compaction failed
+fuzukue-client-context-unconfirmed = Unconfirmed
+fuzukue-client-context-completed = Compacted
+fuzukue-client-context-awaiting = Compacted. Usage will appear with the next measurement.
 
 fuzukue-client-rate-limits = Provider rate limits
 fuzukue-client-rate-limit-summary = { $provider } { $percent }%

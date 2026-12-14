@@ -1,4 +1,4 @@
-use super::{active, create, create_turn, document_renames, last_cursor, title, Action, Store, Turn};
+use super::{desk_busy, create, create_turn, document_renames, last_cursor, title, Action, Store, Turn};
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
@@ -327,7 +327,7 @@ impl Store {
                     if title(tx, thread_id)?.is_none() {
                         return Ok(DocumentOutcome::MissingThread);
                     }
-                    if active(tx, thread_id)?.is_some() {
+                    if desk_busy(tx, thread_id)? {
                         return Ok(DocumentOutcome::Busy);
                     }
                     thread_id.to_owned()

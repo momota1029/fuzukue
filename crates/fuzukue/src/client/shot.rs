@@ -1,5 +1,6 @@
 mod arrows;
 mod chat_diagrams;
+mod compaction;
 mod document_rename;
 mod editor;
 mod files;
@@ -91,6 +92,8 @@ pub(super) fn run(
                     runner.verify_dev_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CONTEXT").is_some() {
+                    runner.verify_compaction(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
                     runner.verify_chat_diagrams(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FILES").as_deref() == Ok("1") {
@@ -1926,7 +1929,7 @@ fn check_chat_status_layout(window: &Window, active: bool) -> Result<()> {
     let input = window.shot_element_bounds("chat-input-box").context("Missing composer input")?;
     let composer = window.shot_element_bounds("chat-composer").context("Missing composer")?;
     ensure!(row.size.height == px(44.), "Status strip must be 44 px tall");
-    for (name, target) in [("work toggle", toggle), ("chat settings", settings)] {
+    for (name, target) in [("work toggle", toggle), ("context", context), ("chat settings", settings)] {
         ensure!(target.size.height >= px(44.) && target.size.width >= px(44.), "{name} must have a 44 px target");
         ensure!(target.top() >= row.top() && target.bottom() <= row.bottom(), "{name} must fit in the strip");
     }

@@ -37,3 +37,17 @@ fn staged_fonts_load_with_client_preferences() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn snapshot_without_optional_compaction_state_still_imports() -> anyhow::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let parent = fixture.path().canonicalize()?;
+    let root = parent.join("windows");
+    let home = root.join("server");
+    fs::create_dir_all(&home)?;
+    let source = Store::open(&home.join(DATABASE))?;
+    source.write(|tx| Ok(tx.execute_batch("DROP TABLE desk_compactions")?))?;
+    drop(source);
+    import_history(&root, &parent.join("stage"), true, None, false)?;
+    Ok(())
+}

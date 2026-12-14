@@ -297,6 +297,16 @@ fuzukue-client-resolve-conflict = 競合を解消: { $title }
 fuzukue-client-integration-retry = 取り込みをやり直す
 fuzukue-client-status-todo = TODO { $doing }/{ $total }
 fuzukue-client-status-context = コンテキスト { $percent }%
+fuzukue-client-context-unknown = コンテキスト —
+fuzukue-client-context-compact = コンパクトにする
+fuzukue-client-context-description = この会話で AI が参照する内容を要約します。表示中の履歴、TODO、下書きはそのまま残ります。
+fuzukue-client-context-busy = 応答が終わるまで待ってください。
+fuzukue-client-context-unsupported = この会話では手動圧縮を利用できません。
+fuzukue-client-context-running = 圧縮中…
+fuzukue-client-context-failed = 圧縮に失敗
+fuzukue-client-context-unconfirmed = 圧縮を確認できません
+fuzukue-client-context-completed = 圧縮完了
+fuzukue-client-context-awaiting = 圧縮が完了しました。使用率は次の測定時に表示します。
 
 fuzukue-client-rate-limits = プロバイダーごとの利用枠
 fuzukue-client-rate-limit-summary = { $provider } { $percent }%

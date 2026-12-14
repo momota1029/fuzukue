@@ -112,6 +112,7 @@ struct Draft {
     post: Option<Post>,
     error: Option<String>,
     action_pending: bool,
+    compaction: Option<right_area::CompactRequest>,
     worker_answer: Option<String>,
     attachments: attachments::Attachments,
     picking_attachments: bool,
@@ -395,6 +396,7 @@ impl Client {
                 post: None,
                 error: None,
                 action_pending: false,
+                compaction: None,
                 worker_answer: None,
                 attachments: attachments::Attachments::default(),
                 picking_attachments: false,
@@ -799,6 +801,7 @@ impl Client {
 
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
+            && !self.compacting(draft)
             && self.transcript.as_ref().is_some_and(|transcript| {
                 !transcript.active || self.pending_answer(draft).is_some()
             })
@@ -1089,7 +1092,7 @@ impl Client {
     fn permission_menu(&self, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
         let transcript = self.transcript.as_ref()?;
         let current = transcript.permission_mode;
-        let disabled = transcript.active || self.drafts[id].action_pending || self.stream_error.is_some();
+        let disabled = transcript.active || self.compacting(&self.drafts[id]) || self.drafts[id].action_pending || self.stream_error.is_some();
         let locale = self.locale.clone();
         let id = id.to_owned();
         let view = cx.weak_entity();
