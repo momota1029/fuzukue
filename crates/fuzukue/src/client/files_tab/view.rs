@@ -593,6 +593,8 @@ impl FilesTab {
                 .into_any_element(),
             Preview::Image(data) => img(data.clone())
                 .id(self.pane.id("preview-image"))
+                .absolute()
+                .inset_0()
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
@@ -650,7 +652,7 @@ impl FilesTab {
                                 })),
                         ),
                 )
-                .child(div().flex_1().min_h_0().w_full().child(body))
+                .child(div().relative().flex_1().min_h_0().w_full().child(body))
                 .into_any_element(),
         )
     }

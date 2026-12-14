@@ -1,3 +1,5 @@
+mod link;
+
 use crate::sizes::touch_button;
 
 use fuzukue_rich_document::chat::{reply_parts, ReplyPart};
@@ -7,7 +9,7 @@ use gpui_kit::{
         text::TextView,
     },
     prelude::*,
-    AnyElement, App, ClipboardItem, Window,
+    AnyElement, ClipboardItem, Context, Window,
 };
 
 use crate::rich_document;
@@ -17,7 +19,7 @@ pub(super) fn render(
     text: &str,
     copy_code: &'static str,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<crate::Client>,
 ) -> Vec<AnyElement> {
     reply_parts(text)
         .into_iter()
@@ -31,9 +33,19 @@ pub(super) fn render(
             match content {
                 ReplyPart::Markdown(text) if text.trim().is_empty() => None,
                 ReplyPart::Markdown(text) => {
+                    let client = cx.weak_entity();
                     let view = TextView::markdown(key, text.to_owned())
                         .w_full()
                         .min_w_0()
+                        .on_link_click(move |url, event, window, cx| {
+                            // Match TextView's default activation rules. It handles selection
+                            // and gesture recognition before dispatching a link click.
+                            if event.standard_click() || event.is_middle_click() {
+                                let _ = client.update(cx, |client, cx| {
+                                    client.open_chat_link(url, window, cx);
+                                });
+                            }
+                        })
                         .code_block_actions(move |block, _, _| {
                             let code = block.code();
                             touch_button("copy-code")
@@ -46,9 +58,6 @@ pub(super) fn render(
                                     ));
                                 })
                         });
-                    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-                    let view = view.when_some(cx.try_global::<crate::shot::SidebarResizeLinks>().cloned(),
-                        |view, links| view.on_link_click(move |url, _, _, _| links.record(url)));
                     Some(view.into_any_element())
                 }
                 ReplyPart::Raw(text) => Some(

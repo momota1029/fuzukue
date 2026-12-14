@@ -952,42 +952,10 @@ async fn open_file(address: SocketAddr, file: &Attachment) -> Result<tempfile::T
     receive_file(address, file, |chunk| Ok(output.write_all(chunk)?)).await?;
     output.flush()?;
     drop(output);
-    smol::unblock(move || open_local(path))
+    smol::unblock(move || crate::external::open(path.as_os_str()))
         .await
         .context("Opening attachment")?;
     Ok(dir)
-}
-
-#[cfg(not(windows))]
-fn open_local(path: PathBuf) -> Result<()> {
-    Ok(open::that_detached(path)?)
-}
-
-#[cfg(windows)]
-fn open_local(path: PathBuf) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        core::PCWSTR,
-        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    };
-
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // The argument points to a NUL-terminated path for the duration of the call.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    ensure!(
-        result.0 as isize > 32,
-        "Windows could not open the attachment"
-    );
-    Ok(())
 }
 
 #[cfg(test)]

@@ -14,6 +14,10 @@
 
 `FUZUKUE_SHOT_DEV_UPDATE=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、ZnO 専用の更新通知、下書きがある状態での保留、切り戻しの表示を `dev-update-available.png`、`dev-update-deferred.png`、`dev-update-rollback.png` に保存します。通知を閉じた後の再接続で再表示しないことも確かめます。テスト用メタデータを使用し、ダウンロード・交換は行いません。
 
+`FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、通常のチャット返信に Markdown リンクを表示します。絶対パスの `DELIVERY.md`、日本語と空白を含む PNG の `file:` URL、ワークスペース相対パスをクリックまたはタップし、右ペインのプレビューを `chat-link-delivery.png`、`chat-link-image.png`、`chat-link-relative.png` に保存します。存在しないファイルの案内は `chat-link-unavailable.png` で確認できます。
+
+HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査します。実際のブラウザーは起動しません。右クリックとドラッグ選択で開かないことを検査し、選択中の画面を `chat-link-selection.png` に撮影します。未対応のリンクとブラウザー起動失敗の案内は `chat-link-unsupported.png` と `chat-link-browser-error.png` で確認できます。Windows 実機では既定ブラウザーの起動、タッチの長押し、複数環境の選択、別端末からの認証接続で同じホストのファイルが表示されることを確認します。
+
 `FUZUKUE_SHOT_FILES=1 bash scripts/shot.sh --fuzukue-client <出力先>` は、
 「ファイル」メニューから Files タブを開き、フィクスチャの「観測 Notes」
 フォルダーにある UTF-8 テキストをプレビューします。メインペインを

@@ -393,7 +393,7 @@ fn bounds(window: &Window, id: &str) -> Result<Bounds<Pixels>> {
         .with_context(|| format!("Missing {id}"))
 }
 
-fn mouse_drag(
+pub(super) fn mouse_drag(
     window: &mut Window,
     cx: &mut App,
     start: Point<Pixels>,

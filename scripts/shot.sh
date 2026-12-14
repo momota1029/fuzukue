@@ -450,6 +450,19 @@ elif [[ $mode == fuzukue-client ]]; then
         fixture_documents=$run/document
         cp -- "$root/.gitignore" "$root/AGENTS.md" "$root/CLAUDE.md" "$fixture_documents/"
         printf '# Field notes\n' > "$fixture_documents/notes/chapter2/field-notes.md"
+        if [[ ${FUZUKUE_SHOT_CHAT_LINKS:-} == 1 ]]; then
+            printf '# Delivery\n\nRead from the fixture server.\n' > "$fixture_documents/DELIVERY.md"
+            cp -- "$root/crates/fuzukue/assets/app-icon/linux/window-icon.png" "$fixture_documents/図 1.png"
+            # Exercise the real desktop launcher without a browser, WSL interop or fallbacks.
+            mkdir "$run/browser"
+            ln -s "$(command -v import)" "$run/browser/import"
+            cat >"$run/browser/xdg-open" <<'BROWSER'
+#!/bin/sh
+printf '%s\n' "$@" >> "$FUZUKUE_SHOT_BROWSER_LOG"
+[ "$1" != 'https://example.invalid/failure' ]
+BROWSER
+            chmod +x "$run/browser/xdg-open"
+        fi
     fi
     if [[ -n $fixture_documents && ${FUZUKUE_SHOT_FILES:-} == 1 ]]; then
         export FUZUKUE_SHOT_FILES_DIR="観測 Notes"
@@ -523,7 +536,11 @@ fi
     export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
     if [[ $mode == fuzukue-client ]]; then
         capture+=(sh -c 'python3 "$1" || exit 1; shift; exec "$@"' shot-display
-            "$root/tests/shots/x11-client-decorations.py" "$client")
+            "$root/tests/shots/x11-client-decorations.py")
+        if [[ -d $run/browser ]]; then
+            capture+=(env PATH="$run/browser" FUZUKUE_SHOT_BROWSER_LOG="$run/browser.log")
+        fi
+        capture+=("$client")
     else
         capture+=(sh -c 'xdpyinfo >/dev/null || exit 1; exec "$@"' shot-display "$client")
     fi

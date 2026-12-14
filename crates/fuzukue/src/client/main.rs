@@ -32,6 +32,7 @@ mod document_commands;
 mod document_content;
 mod document_paths;
 mod document_rename;
+mod external;
 mod files_tab;
 mod font_preferences;
 mod fonts;
@@ -184,6 +185,7 @@ struct Client {
     work_items_page: usize,
     work_overview: gpui_kit::ListState,
     chat_role_models: Option<Entity<chat_settings::RoleModels>>,
+    chat_link_task: Option<Task<()>>,
     chat_image_limit: Option<u64>,
     chat_image_limit_task: Option<Task<()>>,
     fetching: bool,
@@ -273,6 +275,7 @@ impl Client {
             work_items_page: 0,
             work_overview: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, gpui_kit::px(32.)),
             chat_role_models: None,
+            chat_link_task: None,
             chat_image_limit: None,
             chat_image_limit_task: None,
             fetching: false,
@@ -358,6 +361,7 @@ impl Client {
     }
 
     fn clear_conversation(&mut self) {
+        self.chat_link_task = None;
         self.reset_history_pages();
         self.watch = None;
         self.work_watch = None;
@@ -405,6 +409,7 @@ impl Client {
         }
         self.reset_history_pages();
         self.selected_opening = Some(opening.clone());
+        self.chat_link_task = None;
         self.selected = Some(id.clone());
         self.transcript = None;
         self.stream_error = None;

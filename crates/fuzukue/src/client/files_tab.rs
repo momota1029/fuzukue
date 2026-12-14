@@ -97,6 +97,29 @@ impl FilesPanes {
 }
 
 impl Client {
+    pub(super) fn preview_chat_file(
+        &mut self,
+        file: DocumentFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // PDF has its own viewer. The Files pane previews text and images in place.
+        if matches!(file.media(), Media::Pdf) {
+            self.open_document_id(file.id, window, cx);
+            return;
+        }
+        self.open_files(Pane::Right, window, cx);
+        if let Some(tab) = self.files_panes.right() {
+            let name = file.locator.relative_path.rsplit('/').next().unwrap_or_default();
+            let preview = PreviewFile {
+                name: format!("{name} · {}", file.locator.toryo_id),
+                file: Some(file),
+                size: None,
+            };
+            tab.update(cx, |tab, cx| tab.open_preview(preview, cx));
+        }
+    }
+
     pub(super) fn open_files(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_request.is_some() {
             return;
