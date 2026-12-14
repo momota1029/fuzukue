@@ -96,6 +96,11 @@ impl ToryoCore {
             if rt.shutting_down {
                 return Err(Error::Unavailable);
             }
+            // open_directory also accepts plain folders. Never let Git discover
+            // a parent checkout that was not selected for this push.
+            if ws.identity.plain_directory {
+                return Err(Error::InvalidRoot);
+            }
             // Claim before crossing the external boundary. An interrupted push cannot
             // be replayed, because Git may have accepted it before we lost the reply.
             let mut state = rt.state.clone();
@@ -245,23 +250,113 @@ mod tests {
         assert!(!is_local_tip(&commit, None));
     }
 
-    #[test]
-    fn approved_push_rejects_an_unreachable_commit_and_replays_after_restart() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("repo");
-        std::fs::create_dir(&root).unwrap();
-        checked(git::command(&root).args(["init", "-b", "main"])).unwrap();
-        checked(git::command(&root).args([
+    fn init_repo(root: &Path) {
+        std::fs::create_dir(root).unwrap();
+        checked(git::command(root).args(["init", "--template=", "-b", "main"])).unwrap();
+        commit(root, "Initial");
+    }
+
+    fn commit(root: &Path, message: &str) {
+        checked(git::command(root).args([
             "-c",
             "user.name=Fixture",
             "-c",
             "user.email=fixture@example.test",
             "commit",
+            "--no-gpg-sign",
             "--allow-empty",
             "-m",
-            "Initial",
+            message,
         ]))
         .unwrap();
+    }
+
+    #[test]
+    fn approved_push_requires_the_selected_directory_to_be_the_git_root() {
+        struct FixtureRunner;
+        impl Runner for FixtureRunner {
+            fn name(&self) -> &'static str {
+                "push-test"
+            }
+            fn isolation(&self) -> IsolationCapabilities {
+                IsolationCapabilities {
+                    filesystem_isolation: true,
+                    read_only_enforcement: true,
+                    credential_isolation: true,
+                    network_isolation: true,
+                    process_tree_isolation: true,
+                    ..Default::default()
+                }
+            }
+            fn run(&self, _: RunContext<'_>) -> RunOutcome {
+                panic!("Push does not run a worker")
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkout");
+        let remote = temp.path().join("remote.git");
+        init_repo(&root);
+        let before = tip(&root, "refs/heads/main").unwrap();
+        checked(
+            git::command(temp.path())
+                .args(["clone", "--bare", "--local", "--template="])
+                .arg(&root)
+                .arg(&remote),
+        )
+        .unwrap();
+        checked(
+            git::command(&root)
+                .args(["remote", "add", "origin"])
+                .arg(&remote),
+        )
+        .unwrap();
+        commit(&root, "Local change");
+        let core = ToryoCore::with_components(
+            temp.path().join("management"),
+            Arc::new(CopyBackend),
+            Arc::new(FixtureRunner),
+            Retention::default(),
+        )
+        .unwrap();
+        let actor = ActorId::from("developer");
+        let mut command = PushCommand {
+            request_id: "approved".into(),
+            workspace: WorkspaceId(String::new()),
+            remote: "origin".into(),
+            branch: "main".into(),
+            commit: tip(&root, "refs/heads/main").unwrap(),
+            force: false,
+            require_local_tip: false,
+        };
+        assert_eq!(
+            core.approved_push(&actor, command.clone()),
+            Err(Error::NotFound)
+        );
+        let subdir = root.join("subdir");
+        std::fs::create_dir(&subdir).unwrap();
+        command.workspace = core
+            .open_directory(&actor, &subdir, false, None)
+            .unwrap()
+            .id;
+        assert_eq!(
+            core.approved_push(&actor, command.clone()),
+            Err(Error::InvalidRoot)
+        );
+        command.workspace = core.open_directory(&actor, &root, false, None).unwrap().id;
+        let receipt = core.approved_push(&actor, command.clone()).unwrap();
+        assert_eq!(receipt.status, "pushed");
+        assert_eq!(receipt.before, Some(before));
+        assert_eq!(receipt.after.as_ref(), Some(&command.commit));
+        assert_eq!(tip(&remote, "refs/heads/main").unwrap(), command.commit);
+        assert_eq!(core.approved_push(&actor, command).unwrap(), receipt);
+    }
+
+    #[test]
+    fn approved_push_rejects_an_unreachable_commit_and_replays_after_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        init_repo(&root);
         let management = temp.path().join("management");
         let core = ToryoCore::open(&management).unwrap();
         let actor = ActorId::from("owner");

@@ -57,7 +57,7 @@ server → client の EventBody は [同定義](../crates/fuzukue-server-protoco
 |---|---|
 | desk agent → server MCP | todo_list/add/edit/set_state/set_spec/remove（todo id、text、state、spec）、delegate（task、workspace 等）、list_jobs、job_status(job_id)、message_worker(job_id,text)、answer_worker(prompt_id,text)、cancel_job(job_id)。[jobs/tools.rs](../crates/fuzukue-server/src/jobs/tools.rs#L46) |
 | desk agent → server MCP | memory_save/list/read/update/delete/condense/restore（scope、id、本文・更新内容・復元先）。[desk/memory.rs](../crates/fuzukue-server/src/desk/memory.rs#L196) |
-| agent → git-watch MCP | watch_status、watch_configure(name,thread,repo,remote,branch,interval_seconds 等)、watch_pause(name,paused)、watch_delete(name)、push(repo,remote,branch 等)。[mcp.rs](../crates/fuzukue-git-watch/src/mcp.rs#L190)。git-watch → server は ExternalEvent(thread_id,idempotency_key,text)、応答 ExternalEventAccepted |
+| agent → git-watch MCP | watch_status、watch_configure(name,thread,repo,remote,branch,interval_seconds 等)、watch_pause(name,paused)、watch_delete(name)、push(workspace,working_directory,remote,branch,commit)。[mcp.rs](../crates/fuzukue-git-watch/src/mcp.rs#L183)。git-watch → server は ExternalEvent(thread_id,idempotency_key,text)、応答 ExternalEventAccepted |
 | worker → toryo build MCP | run_tests（設定済みテスト実行）。[build_mcp.rs](../crates/toryo-core/src/build_mcp.rs#L102)。引数は空 object、応答は BuildReport |
 
 経路外には client のローカル draft と旧来のローカル文書、toryo の workspace/成果物と永続状態の直接ファイル操作、git-watch の Git・ローカル DB 読取と定期 polling がある（[watch.rs](../crates/fuzukue-git-watch/src/watch.rs)、[main.rs](../crates/fuzukue-git-watch/src/main.rs#L68)）。server の文書監視も polling に依存する。既存の revision 比較、draft 保護、prompt、worker status はあるが、外部変更と保存競合の統一通知、worker の人間向け節目、意味上の終了結果、通知、更新状態、切断をまたぐ全経路の再生は未統一。現状の progress やプロセス終了を完全な報告とみなさない。worker に節目報告 MCP は現在設定されていない。
@@ -100,7 +100,7 @@ toryo は `integration.queued / integration.started / integration.conflict / int
 
 初回を含め最大3回の統合候補を試す。各再作業の `job.milestone` と `job.outcome`、`integration.rework_started`（parent job、attempt、原因、入力 artifact）、`integration.resolution`、統合結果を順に記録する。上限、必要な証拠の欠落、報告なし、または解決が project の protected paths に触れる場合は自動反映を止め、`needs_user` と試行履歴・理由・差分/ログ参照を表示する。protected paths は候補の差分で検査し、解決 agent の出力も同様に検査する。人間への通知は通常の競合では progress、上記停止時は notice とする。
 
-push はユーザーの approval card/decision 後に server が toryo へ送る `push(request_id, repo, remote, branch, commit, force=false)` command とする。agent 自身の `git push` と main 昇格から分離し、既存 git-watch push MCP もこの command に収束させる。同じ `request_id` は一度だけ実行する。指定 commit が branch 上にない場合、non-fast-forward は拒否し、force は別途承認された要求だけ許可する。`PushOutcome` は `pushed / rejected / failed`、remote ref、要求 commit と remote 前後の commit IDs、理由を持ち、server が永続化して client に中継する。
+push は権限と必要な承認を確認した server が toryo へ送る `push(request_id, workspace, remote, branch, commit, force=false, require_local_tip)` command とする。ここでの `workspace` は Toryo が発行した workspace ID である。agent 自身の `git push` と main 昇格から分離し、既存 git-watch push MCP もこの command に収束させる。同じ `request_id` は一度だけ実行する。指定 commit が branch 上にない場合、non-fast-forward、force は拒否する。`PushOutcome` は `pushed / rejected / failed`、remote ref、要求 commit と remote 前後の commit IDs、理由を持ち、server が永続化して client に中継する。
 
 ## 実装順と検証案
 
@@ -123,7 +123,9 @@ push はユーザーの approval card/decision 後に server が toryo へ送る
 
 マージ競合で取り込みが止まると、fuzukue-server は同じワークスペースに競合解消ジョブを一度だけ登録する。サーバーの `config.toml` で対象の Toryo route に `auto_resolve_conflicts = false` を指定すると無効にできる。競合解消ジョブがテストを通過して取り込まれると、Toryo は元のジョブも取り込み済みにする。
 
-front desk の `push` はターン開始時の権限が「すべて許可」なら直接実行し、それ以外の書き込み可能なモードでは workspace、remote 名、branch 名、完全な commit ID を承認カードに紐づける。ユーザー起点のターンに限り、結果はどちらも記録する。Git Watch の `push` は別の承認経路を使う。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
+front desk の `push` は `workspace` で開発環境を選ぶ。省略時は既定の環境を使う。`working_directory` にはその環境上の Git 作業ツリーのルートを絶対パスで指定する。server は Toryo の `open_directory` で作業ツリーの workspace ID を取得する。環境に `project_workspace` が設定されている場合は `working_directory` を省略でき、その ID を使う。Git Watch の `push` は環境名を必須とし、同じ処理に転送する。
+
+ユーザー起点のターンでは、開始時の権限が「すべて許可」なら直接実行する。それ以外の書き込み可能なモードでは、解決した workspace ID、remote 名、branch 名、完全な commit ID を承認に紐づける。作業完了通知のターンでは「すべて許可」で指定コミットがローカルブランチの先端に一致する場合に限り実行する。いずれも結果を記録する。統合結果の `conflict` と `tests_failed` はログと bundle を保持する。再作業の自動起動はステップ4で扱う。
 
 
 ## 会話モデルの選択
