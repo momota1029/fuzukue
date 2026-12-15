@@ -92,6 +92,8 @@ impl Connection {
             negotiation::CREATE_FILE_PROTOCOL,
             negotiation::TAB_WORK_EVENTS,
             negotiation::DESK_REPLY_PREVIEW,
+            negotiation::CHAT_FOLLOWUPS,
+            negotiation::DESK_ACTIVITY,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,
         ]).with_writing();
@@ -153,6 +155,11 @@ impl Connection {
     }
 
     fn append_request(&mut self, buffer: &mut Vec<u8>, request: &Request) -> Result<()> {
+        if matches!(request, Request::ChangeFollowup { .. })
+            && self.supports(negotiation::CHAT_FOLLOWUPS) != Some(true)
+        {
+            anyhow::bail!("Server update required to queue follow-ups");
+        }
         if matches!(request, Request::CreateFile { .. })
             && self.supports(negotiation::CREATE_FILE_PROTOCOL) != Some(true)
         {
@@ -272,6 +279,27 @@ mod tests {
             connection.append_request(&mut buffer, accepted).unwrap();
             assert_eq!(buffer, format!("{}\n", serde_json::to_string(accepted).unwrap()).as_bytes());
         }
+    }
+
+    #[test]
+    fn followup_commands_require_explicit_peer_support() {
+        let offer = Hello::local(&[negotiation::CHAT_FOLLOWUPS]);
+        let mut connection = Connection {
+            stream: BufReader::new(Box::new(smol::io::Cursor::new(Vec::<u8>::new()))),
+            peer: offer.negotiate(&Hello::local(&[negotiation::DESK_ACTIVITY])),
+            enrolled: false,
+            timing: None,
+        };
+        let request = Request::ChangeFollowup {
+            thread_id: "chat".into(), turn_cursor: 1, id: "first".into(),
+            change: fuzukue_server_protocol::FollowupChange::Cancel { revision: 1 },
+        };
+        let mut buffer = Vec::new();
+        assert!(connection.append_request(&mut buffer, &request).is_err());
+        assert!(buffer.is_empty());
+        connection.peer = offer.negotiate(&offer);
+        connection.append_request(&mut buffer, &request).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&buffer).unwrap()["op"], "change_followup");
     }
 
     #[test]

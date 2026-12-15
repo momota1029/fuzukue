@@ -43,7 +43,7 @@ impl Client {
         match &tab.opening.target {
             EditorTabTarget::Conversation { thread_id } => self.drafts.get(thread_id)
                 .map(|draft| (
-                    !draft.input.read(cx).value().is_empty() || !draft.attachments.pending.is_empty(),
+                    draft.followup_edit.is_some() || !draft.input.read(cx).value().is_empty() || !draft.attachments.pending.is_empty(),
                     draft.post.is_some() || draft.action_pending || draft.picking_attachments,
                 ))
                 .unwrap_or_default(),

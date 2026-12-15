@@ -42,6 +42,35 @@ submission. `result_linked` identifies the result and the Toryo host and job.
 Historical `job_linked` events remain readable. See the production recovery
 contract in [Asynchronous delegation](../stack-async-delegation.md).
 
+### Production desk activity and pending messages
+
+The `desk_activity` capability adds a transient `activity` to `open_work.work.desk`
+while the desk runs a tool. Match the desk cursor to the active turn. Use the
+pending prompt and open jobs to show approvals separately. Activity disappears
+when the tool finishes and never becomes a conversation event.
+
+With `chat_followups`, the same desk object includes an ordered `followups`
+array. Each command connection must negotiate this capability too. For example,
+
+```json
+{"op":"change_followup","thread_id":"thread-1","turn_cursor":7,"id":"draft-a","change":{"action":"queue","text":"Use the second edition."}}
+{"op":"change_followup","thread_id":"thread-1","turn_cursor":7,"id":"draft-a","change":{"action":"edit","revision":1,"text":"Use the third edition."}}
+{"op":"change_followup","thread_id":"thread-1","turn_cursor":7,"id":"draft-a","change":{"action":"cancel","revision":2}}
+```
+
+Use a fresh ID for each message. The receipt echoes the active turn cursor.
+The queue accepts optional `attachment_ids` within the combined message limit.
+Edits preserve position and attachments. A changed revision or a finished turn
+rejects the operation. Clients retain unconfirmed drafts and never automatically
+resubmit them. Answer an open question with `answer` and decide approvals with
+`approve` as before.
+
+The active turn cannot read the queue. On completion, failure or cancellation,
+the server appends the terminal event and admits one user message containing
+the remaining entries in order, separated by blank lines, in a single transaction.
+Only this delivery enters the transcript. A pending receipt makes no claim
+about what the model has read or applied.
+
 ## Fixture
 
 Run `bash scripts/worker-cargo.sh run -p fuzukue-server -- /path/to/fixture-state.json`.

@@ -213,7 +213,7 @@ impl Client {
             || self.tabs.iter().any(|tab| self.tab_has_draft(tab, cx))
             || self.drafts.values().any(|draft| {
                 draft.post.is_some() || draft.action_pending || draft.picking_attachments
-                    || !draft.attachments.pending.is_empty() || !draft.input.read(cx).value().is_empty()
+                    || draft.followup_edit.is_some() || !draft.attachments.pending.is_empty() || !draft.input.read(cx).value().is_empty()
                     || super::composing(&draft.input, window, cx)
             })
             || self.document_commands.values().any(|command| command.sending

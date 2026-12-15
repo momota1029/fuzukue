@@ -2,6 +2,7 @@ mod arrows;
 mod chat_diagrams;
 mod chat_links;
 mod compaction;
+mod followups;
 mod document_rename;
 mod editor;
 mod files;
@@ -93,6 +94,8 @@ pub(super) fn run(
                     runner.verify_dev_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_FOLLOWUPS").is_some() {
+                    runner.verify_followups(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CONTEXT").is_some() {
                     runner.verify_compaction(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_RECONNECT").is_some() {

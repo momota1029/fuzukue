@@ -349,6 +349,28 @@ pub struct RunningWorkUnavailable {
     pub reason: String,
 }
 
+/// A draft owned by the running turn. Only the combined delivery enters history.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatFollowup {
+    pub id: String,
+    pub revision: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum FollowupChange {
+    Queue {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_ids: Vec<String>,
+    },
+    Edit { revision: u64, text: String },
+    Cancel { revision: u64 },
+}
+
 /// One JSON object per line, over a local TCP connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -518,6 +540,13 @@ pub enum Request {
     FetchClientUpdate { platform: signed_update::Platform, sequence: u64 },
     ApplyManagedUpdate { sequence: u64 },
     ManagedUpdateStatus,
+    /// Only after chat_followups negotiation. Reject changes after this turn ends.
+    ChangeFollowup {
+        thread_id: String,
+        turn_cursor: u64,
+        id: String,
+        change: FollowupChange,
+    },
     PostMessage {
         thread_id: String,
         client_request_id: String,

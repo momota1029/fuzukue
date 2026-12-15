@@ -334,6 +334,7 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, reque
     tokio::pin!(deadline);
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut tracking = super::activity::Tracking::new(server, turn);
     let mut seen_tools = HashSet::new();
     let mut latest_tokens = None;
     let mut session = None;
@@ -382,7 +383,9 @@ async fn follow(server: &Server, turn: &Turn, process: &mut ClaudeProcess, reque
                     _ => {}
                 }
             }
+            (Some("user"), _) => tracking.claude(&frame),
             (Some("assistant"), _) => {
+                tracking.claude(&frame);
                 if frame["parent_tool_use_id"].is_null() {
                     let message = &frame["message"];
                     let actual = message["model"].as_str();

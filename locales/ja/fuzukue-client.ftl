@@ -295,6 +295,9 @@ fuzukue-client-activity-command = コマンド実行中
 fuzukue-client-activity-edit = ファイルを編集中
 fuzukue-client-activity-edit-file = { $target } を編集中
 fuzukue-client-activity-search = 検索中
+fuzukue-client-activity-workspace-search = 作業先を検索中
+fuzukue-client-activity-workspace-read = ファイルを読み取り中
+fuzukue-client-activity-worker-status = 作業役に進捗を確認中
 fuzukue-client-activity-tool = { $target } を実行中
 
 fuzukue-client-work-queued = 順番待ち
@@ -429,3 +432,11 @@ dev-head-checkout-error = ビルドを開始できません。HNO3 で未コミ�
 dev-head-services-error = サーバーまたは Toryo のビルドに失敗しました。WSL のビルド環境と変更内容を確認してください。
 dev-head-client-error = Windows 版のビルドに失敗しました。MSVC、SDK と変更内容を確認してください。
 dev-head-verify-error = ビルドの照合に失敗しました。HEAD と更新機能の対応状況を確認してください。
+
+fuzukue-client-desk-approval = あなたの承認待ち
+fuzukue-client-worker-approval = 承認待ち
+fuzukue-client-followup-queue = 次に送る
+fuzukue-client-followup-pending = 送信待ち · 今の応答が終わったら順番にまとめて送信
+fuzukue-client-followup-cancel = 取り消す
+fuzukue-client-followup-editing = 送信待ちのメッセージを編集
+fuzukue-client-followup-changed = 送信済みか、別の端末で変更されたため、編集を保存できません。

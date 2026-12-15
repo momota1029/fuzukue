@@ -256,11 +256,20 @@ impl Store {
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let desk = conn.prepare_cached(
-            "SELECT cursor, started_at_ms FROM turns WHERE thread_id = ?1 AND finished = 0"
-        )?.query_row(
-            [thread],
-            |row| Ok(serde_json::json!({"cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?})),
-        ).optional()?;
+            "SELECT cursor, started_at_ms, json_extract(work, '$.chat_followups.items')
+             FROM turns WHERE thread_id = ?1 AND finished = 0"
+        )?.query_row([thread], |row| {
+            let mut desk = serde_json::json!({
+                "cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?,
+                "followups": []
+            });
+            if let Some(items) = row.get::<_, Option<String>>(2)? {
+                desk["followups"] = serde_json::from_str(&items).map_err(|err| {
+                    rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(err))
+                })?;
+            }
+            Ok(desk)
+        }).optional()?;
         let todo_counts = conn.prepare_cached(
             &format!("SELECT count(*) FILTER (WHERE todo.state = 'doing' OR {ACTIVE_JOB}), count(*)
                       FROM thread_todos todo WHERE todo.thread_id = ?1 AND todo.state != 'done'")
