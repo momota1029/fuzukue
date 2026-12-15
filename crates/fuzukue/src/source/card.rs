@@ -170,35 +170,26 @@ impl Workbench {
 
         let request = self.source.id();
         let text = editor.input.read(cx).text().to_string();
-        let revision_edit = self.protocol >= EDITOR_PROTOCOL;
-        let message = if revision_edit {
-            let base = editor.conflict.as_ref().unwrap_or(&editor.base);
-            let base_hash = format!("{:x}", Sha256::digest(base));
-            ClientMsg::SaveSource {
-                request,
-                edit: SourceEdit {
-                    path: editor.path.clone(),
-                    base_hash,
-                    range: None,
-                    text,
-                },
-            }
-        } else {
-            ClientMsg::SaveFile {
+        if self.protocol < EDITOR_PROTOCOL {
+            editor.error = Some(tr!("editor-versioned-save-required").into());
+            cx.notify();
+            return;
+        }
+        let base = editor.conflict.as_ref().unwrap_or(&editor.base);
+        let message = ClientMsg::SaveSource {
+            request,
+            edit: SourceEdit {
                 path: editor.path.clone(),
+                base_hash: format!("{:x}", Sha256::digest(base)),
+                range: None,
                 text,
-            }
+            },
         };
-
         if self.out.send(message).is_ok() {
-            editor.pending = revision_edit.then_some(request);
+            editor.pending = Some(request);
             editor.error = None;
             editor.confirming = false;
-            if revision_edit {
-                editor
-                    .input
-                    .update(cx, |input, cx| input.set_readonly(true, cx));
-            }
+            editor.input.update(cx, |input, cx| input.set_readonly(true, cx));
         } else {
             editor.error = Some(tr!("paper-cannot-send-to-server").into());
         }
@@ -332,6 +323,15 @@ impl Workbench {
         })
     }
 
+    fn card_copy_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("card-editor-copy").ghost().xsmall().label(tr!("editor-keep-copy"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(editor) = &this.editing {
+                    this.keep_draft_copy(&editor.path, editor.input.read(cx).text().to_string(), cx);
+                }
+            }))
+    }
+
     pub(crate) fn render_card_file_editor(
         &self,
         editor: &CardFileEditor,
@@ -371,7 +371,7 @@ impl Workbench {
                         tr!("editor-save")
                     })
                     .tooltip(editing::save_shortcut(cx))
-                    .disabled(!dirty || pending || editor.conflict.is_some())
+                    .disabled(self.protocol < EDITOR_PROTOCOL || !dirty || pending || editor.conflict.is_some())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.save_card_file(false, window, cx)),
                     ),
@@ -462,6 +462,11 @@ impl Workbench {
                     .text_color(theme.danger)
                     .child(error.clone())
             }))
+            .when(self.protocol < EDITOR_PROTOCOL && editor.conflict.is_none(), |pane| {
+                pane.child(h_flex().flex_wrap().gap_1().px_2().text_xs()
+                    .child(tr!("editor-versioned-save-required"))
+                    .child(self.card_copy_button(cx)))
+            })
             .children(editor.conflict.as_ref().map(|_| {
                 editing::conflict_banner(
                     [
@@ -498,6 +503,7 @@ impl Workbench {
                                     }
                                 }
                             })),
+                        self.card_copy_button(cx),
                         Button::new("card-editor-overwrite")
                             .ghost()
                             .xsmall()

@@ -96,6 +96,7 @@ fn external_save_before_check_can_be_rebased_without_overwriting_human_text() ->
         result,
         DocumentWriteOutcome::RevisionChanged {
             current_revision: latest.revision.clone(),
+            latest: Some(latest.text.clone()),
         }
     );
     assert_eq!(latest.text, HUMAN);
@@ -148,7 +149,8 @@ fn external_save_before_check_can_be_rebased_without_overwriting_human_text() ->
     assert_eq!(
         stale,
         DocumentWriteOutcome::RevisionChanged {
-            current_revision: written.revision
+            current_revision: written.revision,
+            latest: Some(written.text.clone()),
         }
     );
     assert_eq!(fs::read_to_string(&path)?, written.text);

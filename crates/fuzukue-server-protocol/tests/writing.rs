@@ -122,3 +122,26 @@ fn writing_requires_v3_and_negotiates_each_feature_independently() {
         WritingCapabilities::default()
     );
 }
+
+#[test]
+fn conflict_bytes_require_both_peers_and_legacy_receipts_round_trip() {
+    use fuzukue_server_protocol::{DocumentSnapshot, DocumentWriteOutcome};
+
+    let current = Hello::local(&[]).with_writing();
+    let old = Hello::local(&[DOCUMENT_EVENTS]);
+    let snapshot = DocumentSnapshot::new("external".into());
+    let legacy = json!({"status":"revision_changed", "current_revision":snapshot.revision});
+    let decoded: DocumentWriteOutcome = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+    let conflict = DocumentWriteOutcome::RevisionChanged {
+        current_revision: snapshot.revision,
+        latest: Some(snapshot.text),
+    };
+    for ack in [current.negotiate(&old), old.negotiate(&current)] {
+        let outcome = conflict.clone().for_peer(ack.unwrap().writing());
+        assert_eq!(serde_json::to_value(outcome).unwrap(), legacy);
+    }
+    let both = current.negotiate(&current).unwrap();
+    assert_eq!(conflict.clone().for_peer(both.writing()), conflict);
+    assert_eq!(serde_json::to_value(conflict).unwrap()["latest"], "external");
+}

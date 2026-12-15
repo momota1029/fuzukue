@@ -51,6 +51,12 @@ editor-keep-editing = Keep editing
 editor-reload = Reload
 editor-view-diff = View diff
 editor-hide-diff = Hide diff
+editor-keep-copy = Save a local copy
+editor-copy-saved = Draft copy saved to { $path }
+editor-copy-failed = Could not save the copy. { $error }
+editor-versioned-save-required = This server cannot check for newer changes. Save a local copy of your draft.
+editor-reload-discard = Discard draft and reload
+editor-same-content = Your draft matches the file on disk.
 editor-overwrite = Overwrite
 
 source-card-view = Cards

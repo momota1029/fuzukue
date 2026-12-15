@@ -983,7 +983,12 @@ impl Server {
                 }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
-                    send(&mut output, self.document_request(request).await).await?;
+                    let response = match self.document_request(request).await {
+                        Response::DocumentWrite { document_id, operation_id, outcome } =>
+                            Response::DocumentWrite { document_id, operation_id, outcome: outcome.for_peer(writing) },
+                        response => response,
+                    };
+                    send(&mut output, response).await?;
                 }
                 Ok(request @ (Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
                     | Request::SearchCitations { .. } | Request::CheckCitations { .. })) => {
@@ -1992,7 +1997,8 @@ impl FixtureEditorTabs {
                         &files.actor, &files.workspace, &path, expected_revision, text.clone(),
                     ) {
                         Ok(outcome) => Response::DocumentWrite {
-                            document_id: document_id.clone(), operation_id: operation_id.clone(), outcome,
+                            document_id: document_id.clone(), operation_id: operation_id.clone(),
+                            outcome: outcome.for_peer(Default::default()),
                         },
                         Err(_) => unavailable(),
                     },

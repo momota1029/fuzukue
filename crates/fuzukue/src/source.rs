@@ -1086,6 +1086,17 @@ impl Workbench {
         cx.notify();
     }
 
+    pub(super) fn keep_draft_copy(&self, name: &str, draft: String, cx: &mut Context<Self>) {
+        let copy = crate::draft_copy::keep(name, draft, crate::i18n::current(), cx);
+        cx.spawn(async move |this, cx| {
+            let message = copy.await;
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(message.into());
+                cx.notify();
+            });
+        }).detach();
+    }
+
     pub(super) fn save_source(&mut self, overwrite: bool, cx: &mut Context<Self>) {
         if self.protocol < EDITOR_PROTOCOL {
             return;
@@ -1248,13 +1259,9 @@ impl Workbench {
         let Some(tab) = self.source.tab_mut(id) else { return };
         let Some(doc) = tab.document.as_mut() else { return };
         if doc.pending.is_some() || doc.base != snapshot { return; }
-        if let Some(conflict) = &mut doc.conflict {
-            if conflict.latest != latest {
-                conflict.latest = latest;
-                conflict.diff = None;
-                cx.notify();
-            }
-        } else if doc.base != latest {
+        // An explicit overwrite must target the version offered for comparison.
+        // The server will return a fresh conflict if the file changes again.
+        if doc.conflict.is_none() && doc.base != latest {
             let dirty = editing::is_dirty(doc.visible_base(), doc.editor.read(cx).text());
             if dirty {
                 doc.dirty = true;
@@ -1340,6 +1347,8 @@ impl Workbench {
         doc.lsp.sync(doc.base.clone(), false);
         doc.message = None;
         doc.editor.update(cx, |editor, cx| editor.focus(window, cx));
+        let path = tab.path.clone();
+        self.refresh_watched_source(&path, window, cx);
         cx.notify();
     }
 
@@ -1713,6 +1722,14 @@ impl Workbench {
                                 Some(editing::conflict_diff(&conflict.latest, &conflict.draft))
                             };
                             cx.notify();
+                        }
+                    })),
+                Button::new("source-copy").ghost().xsmall().label(tr!("editor-keep-copy"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(tab) = this.source.active_tab().filter(|tab| tab.id == id) {
+                            if let Some(conflict) = tab.document.as_ref().and_then(|doc| doc.conflict.as_ref()) {
+                                this.keep_draft_copy(&tab.path, conflict.draft.clone(), cx);
+                            }
                         }
                     })),
                 Button::new("source-overwrite").ghost().xsmall().label(tr!("editor-overwrite"))

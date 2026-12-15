@@ -48,6 +48,12 @@ editor-keep-editing = 編集を続ける
 editor-reload = 再読み込み
 editor-view-diff = 差分を見る
 editor-hide-diff = 差分を閉じる
+editor-keep-copy = 手元にコピーを保存
+editor-copy-saved = 下書きのコピーを { $path } に保存しました。
+editor-copy-failed = コピーを保存できませんでした。{ $error }
+editor-versioned-save-required = このサーバーでは変更の競合を確認できません。下書きは手元にコピーを保存できます。
+editor-reload-discard = 下書きを破棄して再読み込み
+editor-same-content = 下書きとディスク上の内容は同じです。
 editor-overwrite = 上書き
 
 source-card-view = カード表示

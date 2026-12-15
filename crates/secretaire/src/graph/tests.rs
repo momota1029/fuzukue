@@ -264,18 +264,20 @@ fn card_parts_exact_replace_and_scoped_checks() {
     assert!(all["text"].as_str().unwrap().contains("手元のノート"));
     assert_eq!(call(&graph, Tool::CardRead, json!({"card":"linked","part":"proof"}))["present"], false);
 
+    let hash = |part: &str| call(&graph, Tool::CardRead, json!({"card":"target","part":part}))["base_hash"].clone();
+    let proof = hash("proof");
     let path = project.path().join("cards/sample/proof.tex");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     let before = fs::metadata(&path).unwrap();
     for (old, expected) in [("aa", "複数箇所"), ("missing", "見つからない"), ("", "空")] {
-        let args = json!({"card":"target", "part":"proof", "old":old, "new":""});
+        let args = json!({"card":"target", "part":"proof", "base_hash":proof, "old":old, "new":""});
         let err = Tool::CardEdit.call(&graph, args, project.path()).unwrap_err();
         assert!(err.to_string().contains(expected), "{err}");
         assert_eq!(fs::metadata(&path).unwrap().ino(), before.ino());
         assert_eq!(fs::read_to_string(&path).unwrap(), "aaa\nUse the bound.\n");
     }
     let reply = call(&graph, Tool::CardEdit, json!({
-        "card":"target", "part":"proof", "old":"Use the bound.", "new":"Apply the bound."
+        "card":"target", "part":"proof", "base_hash":proof, "old":"Use the bound.", "new":"Apply the bound."
     }));
     assert_eq!(reply["diff"], "@@ 2 @@\n-Use the bound.\n+Apply the bound.");
     assert_eq!(reply["checks"]["cards_checked"], 2);
@@ -286,11 +288,15 @@ fn card_parts_exact_replace_and_scoped_checks() {
     assert_eq!(fs::read_to_string(path).unwrap(), "aaa\nApply the bound.\n");
     assert_eq!(fs::read_to_string(project.path().join("cards/sample/card.md")).unwrap(), front);
 
+    // The old phrase is still unique, but another file in the combined read changed.
+    let stale = json!({"card":"target","part":"all","old":"手元","new":"stale","base_hash":all["base_hash"]});
+    assert!(Tool::CardEdit.call(&graph, stale, project.path()).unwrap_err().to_string().contains("conflict"));
+    assert_eq!(fs::read_to_string(project.path().join("cards/sample/card.md")).unwrap(), front);
     let reply = call(&graph, Tool::CardEdit, json!({
-        "card":"target", "part":"statement", "old":"thm:old", "new":"thm:new"
+        "card":"target", "part":"statement", "base_hash":hash("statement"), "old":"thm:old", "new":"thm:new"
     }));
     assert_eq!(reply["checks"]["references"], json!([{"card":".#linked","rel":"ref","target":"thm:old"}]));
-    call(&graph, Tool::CardEdit, json!({"card":"target","part":"notes","old":"手元","new":"作業中"}));
+    call(&graph, Tool::CardEdit, json!({"card":"target","part":"notes","base_hash":hash("notes"),"old":"手元","new":"作業中"}));
     assert_eq!(fs::read_to_string(project.path().join("cards/sample/card.md")).unwrap(),
         front.replace("手元", "作業中"));
 }
@@ -364,8 +370,8 @@ fn large_book_tool_bytes() {
         ("Fix dangling ref", "c1-2", "statement", r"\ref{missing}", r"\ref{c1:1}", "1-2"),
     ] {
         let card = format!("book#{card}");
-        let (_, read) = measure(Tool::CardRead, json!({"card":card,"part":part,"lines":range}));
-        let (_, edit) = measure(Tool::CardEdit, json!({"card":card,"part":part,"old":old,"new":new}));
+        let (snapshot, read) = measure(Tool::CardRead, json!({"card":card,"part":part,"lines":range}));
+        let (_, edit) = measure(Tool::CardEdit, json!({"card":card,"part":part,"base_hash":snapshot["base_hash"],"old":old,"new":new}));
         let reads = overview_bytes + chapter_bytes + read;
         let raw_write = raw - old.len() + new.len();
         let ratio = (raw + raw_write) as f64 / (reads + edit) as f64;
@@ -383,7 +389,7 @@ fn large_book_tool_bytes() {
             let (reply, bytes) = measure(Tool::CardRead, json!({"card":card,"part":"statement"}));
             reads += bytes;
             if reply["text"].as_str().unwrap().contains(OLD) {
-                let (_, bytes) = measure(Tool::CardEdit, json!({"card":card,"part":"statement","old":OLD,"new":NEW}));
+                let (_, bytes) = measure(Tool::CardEdit, json!({"card":card,"part":"statement","base_hash":reply["base_hash"],"old":OLD,"new":NEW}));
                 edits += bytes;
                 changed += 1;
             }

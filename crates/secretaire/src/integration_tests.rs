@@ -2214,8 +2214,8 @@ async fn mcp_lists_tool_schemas_and_respects_write_confirmation() -> Result<()> 
         ("graph_search", &[("query", "string"), ("kinds", "array"), ("decks", "array"), ("limit", "integer")], &["query"]),
         ("graph_issues", &[("deck", "string")], &[]),
         ("card_read", &[("card", "string"), ("part", "string"), ("lines", "string")], &["card"]),
-        ("card_edit", &[("card", "string"), ("part", "string"), ("old", "string"), ("new", "string")],
-            &["card", "part", "old", "new"]),
+        ("card_edit", &[("card", "string"), ("part", "string"), ("old", "string"), ("new", "string"), ("base_hash", "string")],
+            &["card", "part", "old", "new", "base_hash"]),
         ("definition", &[("name", "string"), ("kind", "string")], &["name"]),
         ("references", &[("name", "string"), ("id", "string"), ("limit", "integer")], &[]),
         ("symbols", &[("query", "string"), ("kind", "string"), ("deck", "string")], &["query"]),
@@ -5319,8 +5319,16 @@ appendix: [second]
 
     let text = current.replace("verified", "drafted").replace("First.", "Updated statement.")
         .replace("Original proof.", "Updated proof.").replace("Keep this note.", "Unrelated edit.");
-    handle(&app, ClientMsg::SaveFile { path: path.into(), text }).await?;
+    let error = handle(&app, ClientMsg::SaveFile { path: path.into(), text: text.clone() }).await.unwrap_err();
+    assert!(error.to_string().contains("base revision"));
+    assert_eq!(fs::read_to_string(root.join(path))?, current);
     let expected = current.replace("First.", "Updated statement.").replace("Original proof.", "Updated proof.");
+    let draft = fuzukue_cards::merge_card_edit(current, &text)?;
+    let outcome = crate::source_editor::save(root, &app.state_dir, fuzukue_proto::SourceEdit {
+        path: path.into(), base_hash: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(current)),
+        text: draft, range: None,
+    }, Some(app.clone())).await?;
+    assert!(matches!(outcome, fuzukue_proto::SourceSaveOutcome::Saved { .. }));
     assert_eq!(fs::read_to_string(root.join(path))?, expected);
     fs::write(deck.join("deck.toml"), "title = 'Primary deck'\n")?;
     let cfg = fuzukue_cards::DeckConfig::read(&deck)?;
@@ -10367,6 +10375,10 @@ printf '%s\n' '{"type":"result","is_error":false}'
             while let Some(frame) = rx.next().await {
                 let envelope: Envelope = serde_json::from_str(frame?.to_text()?)?;
                 match envelope.event {
+                    ServerEvent::SourceSaveResult { request: 1, outcome } if want == u64::MAX => {
+                        assert!(matches!(outcome, fuzukue_proto::SourceSaveOutcome::Saved { .. }));
+                        return Ok(HistoryOutcome::Done);
+                    }
                     ServerEvent::HistoryResult { id, outcome } => {
                         assert_eq!(id, want);
                         return Ok(outcome);
@@ -10384,7 +10396,11 @@ printf '%s\n' '{"type":"result","is_error":false}'
         send(ClientMsg::Hello {
             protocol: CHANGE_HISTORY_PROTOCOL, locale: None, resume_from: None, workspace: None, platform: None, build_id: None, thread_history: false, selection_scoped_transcripts: false, epoch: None, markdown_components: Vec::new(), cached_sessions: Vec::new(),
         }).await?;
-        send(ClientMsg::SaveFile { path: "note.txt".into(), text: "after\n".into() }).await?;
+        send(ClientMsg::SaveSource { request: 1, edit: fuzukue_proto::SourceEdit {
+            path: "note.txt".into(), text: "after\n".into(), range: None,
+            base_hash: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest("before\n")),
+        }}).await?;
+        receive(u64::MAX).await?;
         send(ClientMsg::History { id: 1, request: HistoryRequest::List { scope: HistoryScope::Global } }).await?;
         let HistoryOutcome::Records { records } = receive(1).await? else { anyhow::bail!("expected records") };
         assert_eq!(records.len(), 1);
@@ -11207,7 +11223,7 @@ command = ["git", "reset", "--hard", "HEAD"]
     let wrote = call("fs_write", json!({"path": path, "content": "first"})).await?;
     assert_eq!(wrote["changed"], true);
     assert!(wrote["audit_id"].is_null());
-    call("fs_edit", json!({"path": path, "old": "first", "new": "second"})).await?;
+    call("fs_edit", json!({"path": path, "old": "first", "new": "second", "base_hash": wrote["sha256"]})).await?;
     call("fs_read", json!({"path": path})).await?;
     assert_eq!(fs::read_to_string(&path)?, "second");
     let ran = call("exec", json!({"command":"pwd -P", "cwd": outside.path()})).await?;

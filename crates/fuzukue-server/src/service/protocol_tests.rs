@@ -240,7 +240,7 @@ async fn writing_queries_require_negotiation_before_document_resolution() -> Res
     let (input, output) = tokio::io::split(transport);
     let mut client = BufReader::new(client);
     let exercise = async {
-        let offer = Hello::local(&[negotiation::SYNCTEX_NAVIGATION, negotiation::CITATIONS]);
+        let offer = Hello::local(&[]).with_writing();
         let ack = hello(&mut client, offer).await?;
         assert_eq!(ack["enabled_capabilities"], json!(Hello::local(&[]).with_writing().capabilities));
         for frame in [

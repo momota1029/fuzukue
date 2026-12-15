@@ -5022,19 +5022,11 @@ async fn handle_prompt_admitted(
             // 答えは状態のスナップショットとして配る（タイムラインには残さない）。
             app.hub.publish_snapshot(ServerEvent::Located { pdf, file: r.file, line: r.line, card: r.card });
         }
-        ClientMsg::SaveFile { path, text } => {
-            let _guard = app.file_save.lock().await;
-            let project = app.project_dir.canonicalize()?;
-            let full = safe_join(&project, &path)?;
-            let noting = app.clone();
-            let closed = full.clone();
-            tokio::task::spawn_blocking(move || {
-                cards::save_file(&noting, &project, &full, text)
-            }).await??;
-            // 作業台の編集画面は保存で閉じる。
-            app.human_file_closed(&closed);
-            app.hub.publish_snapshot(ServerEvent::Saved { path });
-        }
+        // Old clients can still connect and read. SaveFile carries no read revision,
+        // so there is no safe way to infer the base of a legacy draft.
+        ClientMsg::SaveFile { .. } => anyhow::bail!(
+            "This save has no base revision. Keep your draft and use a client with versioned saves."
+        ),
         ClientMsg::Handoff { .. } => anyhow::bail!("Handoff actions require protocol 41"),
         ClientMsg::IssueThreads { .. } => anyhow::bail!("GitHub thread actions require protocol 38"),
         ClientMsg::GitHubReport { .. } => anyhow::bail!("GitHub report actions require a desktop connection"),

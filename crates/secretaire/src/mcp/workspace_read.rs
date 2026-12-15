@@ -115,8 +115,8 @@ impl Tool {
                 ));
                 (
                     harness_text!(
-                        "Read PNG, JPEG, GIF, and WebP images as image content. For text, use instead of head, tail, sed -n, or cat. Pass path alone for a numbered preview of the first 400 UTF-8 lines, end_line=20 for the first 20, start_line=40 and end_line=60 for an inclusive range, or tail_lines=20 for the last 20. Returns total_lines when the file fits the 16 MiB scan limit, which is required for end-relative reads.",
-                        "PNG、JPEG、GIF、WebP は画像として返す。テキストの読み取りでは head、tail、sed -n、cat の代わりに使う。path だけで先頭から最大 400 行の UTF-8 テキストを行番号付きで読み、end_line=20 で先頭 20 行、start_line=40 と end_line=60 で両端を含む範囲、tail_lines=20 で末尾 20 行を読む。16 MiB の走査上限内で全体を読めた場合は total_lines を返す。末尾からの指定には全体の読み取りが必要。"
+                        "Read PNG, JPEG, GIF, and WebP images as image content. For text, use instead of head, tail, sed -n, or cat. Pass path alone for a numbered preview of the first 400 UTF-8 lines, end_line=20 for the first 20, start_line=40 and end_line=60 for an inclusive range, or tail_lines=20 for the last 20. Returns the full file sha256 and total_lines when the file fits the 16 MiB scan limit, which is required for end-relative reads.",
+                        "PNG、JPEG、GIF、WebP は画像として返す。テキストの読み取りでは head、tail、sed -n、cat の代わりに使う。path だけで先頭から最大 400 行の UTF-8 テキストを行番号付きで読み、end_line=20 で先頭 20 行、start_line=40 と end_line=60 で両端を含む範囲、tail_lines=20 で末尾 20 行を読む。16 MiB の走査上限内で全体を読めた場合はファイル全体の sha256 と total_lines を返す。末尾からの指定には全体の読み取りが必要。"
                     ),
                     json!({"path": {"type": "string", "description": scoped_path},
                         "start_line": start_line, "end_line": end_line, "tail_lines": tail_lines,
@@ -337,7 +337,8 @@ fn read_file(file: impl Read, args: ReadArgs) -> Result<Value> {
         }
     }
     Ok(json!({"path": args.path, "text": content, "truncated": truncated,
-        "next_start_line": next, "total_lines": total_lines}))
+        "next_start_line": next, "total_lines": total_lines,
+        "sha256": (!scan_capped).then(|| super::workspace_write::digest(&bytes))}))
 }
 
 #[derive(Deserialize)]

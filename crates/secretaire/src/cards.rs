@@ -460,7 +460,7 @@ fn source_parts(text: &str, frontmatter: bool) -> Result<(&str, &str)> {
     Ok((&text[..text.len() - body.len()], body))
 }
 
-fn source_version(path: &Path, text: &str) -> String {
+pub(crate) fn source_version(path: &Path, text: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(path.as_os_str().as_encoded_bytes());
     hash.update([0]);
@@ -640,8 +640,7 @@ fn save_card_edit(
                 rejected = Some(conflict(&latest)?);
                 anyhow::bail!("card source changed before replacement");
             }
-            tmp.persist(&path)?;
-            Ok(())
+            publish_revision(tmp, &path, &current)
         };
         let result = match human {
             Some(app) => app.history.write("human".into(), &path, replace),
@@ -680,39 +679,36 @@ fn replace_body(current: &str, frontmatter: bool, body: &str) -> Result<String> 
     Ok(format!("{front}{separator}{body}"))
 }
 
-pub fn save_file(app: &Workspace, project: &Path, path: &Path, draft: String) -> anyhow::Result<()> {
-    let _write = CARD_WRITE_LOCK.lock().unwrap();
-    let info = std::fs::metadata(path)?;
-    anyhow::ensure!(info.is_file(), "{} はファイルではない", path.display());
-    let harness = is_harness_card(project, path)?;
-    let folder_card = is_card_source(project, path);
-    let draft_body = fuzukue_cards::split_frontmatter(&draft).map_or(draft.as_str(), |(_, body)| body);
-    if draft_body.trim().is_empty() {
-        let inline_card = path.extension().is_some_and(|ext| ext == "md")
-            && std::fs::read_to_string(path).is_ok_and(|current| {
-                fuzukue_cards::parse_card(project, path, &current).is_ok()
-            });
-        anyhow::ensure!(!(harness || folder_card || inline_card), "Load the card source and use a versioned save to clear it.");
-    }
-    let text = if harness {
-        let current = std::fs::read_to_string(path)?;
-        if fuzukue_cards::split_frontmatter(&current).is_some() {
-            fuzukue_cards::merge_card_edit(&current, &draft)?
-        } else {
-            draft
+/// Exchange instead of unlinking the live file. An external editor can still
+/// publish between the last comparison and the syscall. Never discard that file.
+pub(crate) fn exchange_checked(
+    directory: impl std::os::fd::AsFd,
+    staged: &Path,
+    path: &Path,
+    base: &str,
+) -> Result<bool> {
+    use rustix::fs::{openat, renameat_with, Mode, OFlags, RenameFlags};
+    use std::io::Read;
+
+    renameat_with(&directory, staged, &directory, path, RenameFlags::EXCHANGE)?;
+    // After exchange, any failure to verify the displaced file requires recovery.
+    let matches = || -> Result<bool> {
+        let fd = openat(&directory, staged, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK, Mode::empty())?;
+        let file = std::fs::File::from(fd);
+        if !file.metadata()?.is_file() {
+            return Ok(false);
         }
-    } else {
-        draft
+        let mut bytes = Vec::new();
+        file.take(base.len() as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes == base.as_bytes())
     };
-    let tmp = replacement_file(path, info.permissions(), &text)?;
-    let baseline = app.before_human_file_save(path, &text);
-    app.history.write("human".into(), path, || tmp.persist(path))?;
-    if let Some(baseline) = baseline {
-        baseline.record();
-    }
-    drop(_write);
-    if harness || folder_card {
-        crate::extensions::card_saved(app, path);
+    Ok(matches().unwrap_or(false))
+}
+
+pub(crate) fn publish_revision(mut tmp: tempfile::NamedTempFile, path: &Path, base: &str) -> Result<()> {
+    if !exchange_checked(rustix::fs::CWD, tmp.path(), path, base)? {
+        tmp.disable_cleanup(true);
+        anyhow::bail!("Concurrent save during replacement. Compare the saved file with the version preserved at {}", tmp.path().display());
     }
     Ok(())
 }
@@ -730,6 +726,7 @@ pub(crate) fn replacement_file(path: &Path, permissions: std::fs::Permissions, t
     let mut tmp = tempfile::Builder::new().prefix(".fuzukue-write-").tempfile_in(parent)?;
     tmp.as_file().set_permissions(permissions)?;
     tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
     Ok(tmp)
 }
 

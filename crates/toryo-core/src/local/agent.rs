@@ -502,7 +502,7 @@ mod writing_tests {
         let home = tempfile::tempdir()?;
         let session = CommandSession::new(crate::ToryoCore::open(home.path())?, "fixture".into());
         let build = PdfRevision::from_build(b"pdf", b"sync");
-        let both = WritingCapabilities { synctex_navigation: true, citations: true };
+        let both = WritingCapabilities { synctex_navigation: true, citations: true, ..Default::default() };
         for frame in [
             json!({"op":"locate_pdf","workspace":"w","relative_path":"a.pdf",
                 "page":0,"x":0.5,"y":0.25,"pdf_revision":build}),

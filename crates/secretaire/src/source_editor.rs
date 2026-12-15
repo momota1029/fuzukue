@@ -253,24 +253,33 @@ fn write_revision(
         .then(|| cards::replacement_file(path, info.permissions(), &text))
         .transpose()?;
     let baseline = tmp.as_ref().and_then(|_| human_history?.before_human_file_save(path, &text));
-    ensure!(resolve_edit(project, requested, human)? == path, crate::l10n::cli_text("layout-edit-path-changed"));
-    let latest = read_text(path)?;
-    if latest != base {
-        return Ok(SourceSaveOutcome::Conflict { latest });
-    }
     let changed = tmp.is_some();
-    if let Some(tmp) = tmp {
-        match human_history {
-            Some(app) => {
-                // The source-save queue owns this revision. The file watcher still refreshes card views.
-                if let Ok(metadata) = tmp.as_file().metadata() {
-                    app.builds.tex.record_saved_source(path, metadata);
-                }
-                app.history.write("human".into(), path, || tmp.persist(path))?
+    let mut rejected = None;
+    // The history snapshot may wait for Git or other saves. Compare inside
+    // the operation so rejected drafts are never recorded as human edits.
+    let replace = || -> Result<()> {
+        ensure!(resolve_edit(project, requested, human)? == path, crate::l10n::cli_text("layout-edit-path-changed"));
+        let latest = read_text(path)?;
+        if latest != base {
+            rejected = Some(SourceSaveOutcome::Conflict { latest });
+            bail!("Source changed before replacement");
+        }
+        if let Some(tmp) = tmp {
+            if let (Some(app), Ok(metadata)) = (human_history, tmp.as_file().metadata()) {
+                app.builds.tex.record_saved_source(path, metadata);
             }
-            None => tmp.persist(path)?,
-        };
+            cards::publish_revision(tmp, path, base)?;
+        }
+        Ok(())
+    };
+    let result = match human_history.filter(|_| changed) {
+        Some(app) => app.history.write("human".into(), path, replace),
+        None => replace(),
+    };
+    if let Some(conflict) = rejected {
+        return Ok(conflict);
     }
+    result?;
     if let Some(baseline) = baseline {
         baseline.record();
     }
@@ -376,6 +385,21 @@ mod tests {
         for path in ["labo/private", "alias"] {
             assert_eq!(resolve_under(&project, path).unwrap(), project.join("labo/private"));
         }
+    }
+
+    #[test]
+    fn concurrent_replacement_at_exchange_keeps_the_displaced_manuscript() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("paper.md");
+        std::fs::write(&path, "base")?;
+        let staged = cards::replacement_file(&path, path.metadata()?.permissions(), "draft")?;
+        let recovery = staged.path().to_owned();
+        std::fs::write(&path, "external")?;
+        let error = cards::publish_revision(staged, &path, "base").unwrap_err();
+        assert!(error.to_string().contains(recovery.to_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(recovery)?, "external");
+        assert_eq!(std::fs::read_to_string(path)?, "draft");
+        Ok(())
     }
 
     #[tokio::test]

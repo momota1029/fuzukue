@@ -65,7 +65,7 @@ impl Tool {
             "作業ツリー相対パス、またはジョブ専用一時領域内の絶対パス。足りない親ディレクトリは作成する。シンボリックリンクと親への遡及は禁止。"
         )});
         let text = json!({"type":"string","maxLength": ARGUMENT_LIMIT});
-        let (description, properties, required): (_, _, &[&str]) = match self {
+        let (description, mut properties, required): (_, _, &[&str]) = match self {
             Self::Write => (
                 harness_text!(
                     "Create or overwrite one UTF-8 file with up to 256 KiB of content, or add it to the end with append=true (resulting file up to 4 MiB; a repeated append adds the text again). Returns its diff and SHA-256. The current approval mode governs writes outside the job's scope.",
@@ -91,6 +91,13 @@ impl Tool {
                 &["path", "patch"],
             ),
         };
+        properties["base_hash"] = json!({
+            "type": "string", "pattern": "^[0-9a-f]{64}$",
+            "description": harness_text!(
+                "Required for existing manuscripts (Markdown, TeX, BibTeX, Typst and plain text). Use sha256 from fs_read or the last successful write. On conflict, read again and reconcile your edit.",
+                "既存の原稿（Markdown、TeX、BibTeX、Typst、プレーンテキスト）では必須。fs_read または直前の書き込み結果の sha256 を指定する。競合時は読み直して変更を統合する。"
+            )
+        });
         json!({"name": self.name(), "description": description, "inputSchema": {
             "type": "object", "properties": properties, "required": required, "additionalProperties": false
         }})
@@ -125,12 +132,12 @@ impl Tool {
         cancel: Arc<Cancellation>, host_access: bool, args: &Value,
     ) -> Result<Value> {
         cancel.check()?;
-        let (path, operation) = match self {
+        let (path, operation, base_hash) = match self {
             Self::Write => {
                 let args: WriteArgs = super::parse_args(args)?;
                 check_argument(&args.content)?;
                 let operation = if args.append { Operation::Append } else { Operation::Write };
-                (args.path, operation(args.content))
+                (args.path, operation(args.content), args.base_hash)
             }
             Self::Edit => {
                 let args: EditArgs = super::parse_args(args)?;
@@ -142,16 +149,17 @@ impl Tool {
                         old: args.old,
                         new: args.new,
                     },
+                    args.base_hash,
                 )
             }
             Self::ApplyPatch => {
                 let args: PatchArgs = super::parse_args(args)?;
-                (args.path, Operation::Patch(args.patch))
+                (args.path, Operation::Patch(args.patch), args.base_hash)
             }
         };
         let staged = {
             let scope = scope.clone();
-            tokio::task::spawn_blocking(move || scope.prepare(path, operation, host_access)).await??
+            tokio::task::spawn_blocking(move || scope.prepare(path, operation, host_access, base_hash.as_deref())).await??
         };
         let outside_scope = staged.changed() && !scope.in_scope(&staged.path);
         let needs_approval = !host_access && outside_scope;
@@ -220,6 +228,7 @@ async fn approve_scoped_write(
 #[serde(deny_unknown_fields)]
 struct WriteArgs {
     path: PathBuf,
+    base_hash: Option<String>,
     content: String,
     #[serde(default)]
     append: bool,
@@ -229,6 +238,7 @@ struct WriteArgs {
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     path: PathBuf,
+    base_hash: Option<String>,
     old: String,
     new: String,
 }
@@ -237,6 +247,7 @@ struct EditArgs {
 #[serde(deny_unknown_fields)]
 struct PatchArgs {
     path: PathBuf,
+    base_hash: Option<String>,
     patch: String,
 }
 
@@ -410,10 +421,18 @@ impl Scope {
         ))
     }
 
-    fn prepare(&self, path: PathBuf, operation: Operation, host_access: bool) -> Result<Staged> {
+    fn prepare(&self, path: PathBuf, operation: Operation, host_access: bool, base_hash: Option<&str>) -> Result<Staged> {
         self.closed.check()?;
         let (directory, missing, name) = self.locate(&path, host_access)?;
         let before = if missing.is_empty() { read(&directory, &name)? } else { None };
+        // Check the caller's read, not just the snapshot taken for approval.
+        // Creation without a hash is safe because commit publishes without clobbering.
+        if let Some(expected) = base_hash {
+            ensure!(before.as_ref().is_some_and(|file| digest(file.text.as_bytes()) == expected),
+                "Edit conflict: file changed or was deleted. Use fs_read and reconcile the draft.");
+        } else if before.is_some() && manuscript(&path) {
+            bail!("Existing manuscripts require base_hash. Use sha256 from fs_read and reconcile the draft.");
+        }
         let after = match operation {
             Operation::Write(content) => content,
             Operation::Append(content) => {
@@ -455,6 +474,7 @@ impl Scope {
         host_access: bool,
     ) -> Result<Value> {
         let _lock = self.commit_guard(cancel)?;
+        let _write = crate::cards::CARD_WRITE_LOCK.lock().unwrap();
         let content_hash = digest(staged.after.as_bytes());
         let changed = staged.changed();
         let (mut directory, missing, name) = self.locate(&staged.path, host_access)?;
@@ -655,6 +675,7 @@ pub(super) fn replace(
         flags,
         Mode::RUSR | Mode::WUSR,
     )?);
+    let mut preserve = false;
     let result = (|| {
         file.write_all(content.as_bytes())?;
         if let Some(before) = before {
@@ -662,22 +683,32 @@ pub(super) fn replace(
         }
         file.sync_all()?;
         check_cancelled()?;
-        if before.is_some() {
+        if let Some(before) = before {
             ensure!(
-                read(parent, name)?.as_ref() == before,
+                read(parent, name)?.as_ref() == Some(before),
                 "The destination changed during the write"
             );
-            unix::renameat(parent, temporary.as_str(), parent, name)?;
+            preserve = !crate::cards::exchange_checked(parent, Path::new(&temporary), name, &before.text)?;
+            ensure!(!preserve, "Concurrent save during replacement of {name:?}. Compare the saved file with the version preserved beside it as {temporary}");
         } else {
             unix::linkat(parent, temporary.as_str(), parent, name, AtFlags::empty())?;
         }
         Ok(())
     })();
-    let _ = unix::unlinkat(parent, temporary.as_str(), AtFlags::empty());
+    if !preserve {
+        let _ = unix::unlinkat(parent, temporary.as_str(), AtFlags::empty());
+    }
     result
 }
 
-fn digest(bytes: &[u8]) -> String {
+fn manuscript(path: &Path) -> bool {
+    crate::tex_editor::is_source(path) || path.extension().is_some_and(|ext| {
+        ["md", "markdown", "mdx", "txt", "typ", "ltx", "latex", "rst", "qmd"]
+            .iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+    })
+}
+
+pub(super) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -979,6 +1010,36 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn manuscript_writes_check_the_read_revision_before_staging_and_at_commit() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().canonicalize()?.join("project");
+        let state = fixture.path().join("state");
+        fs::create_dir(&root)?;
+        fs::create_dir(&state)?;
+        let writes = Arc::new(WriteSet::new(&root, Some(vec!["**".into()]), "", || None)?);
+        let scope = Scope::new(root.clone(), writes, &state, "delegate:manuscript")?;
+        let file = root.join("paper.TeX");
+        let base = digest(b"base\n");
+        let prepare = |op, hash| scope.prepare("paper.TeX".into(), op, false, hash);
+        fs::write(&file, "base\n")?;
+        let staged = prepare(Operation::Write("draft".into()), Some(&base))?;
+        fs::write(&file, "base\nexternal\n")?;
+        assert!(scope.commit(Tool::Write, staged, &Cancellation::default(), false, false).is_err());
+        for op in [
+            Operation::Write("draft".into()), Operation::Append("draft".into()),
+            Operation::Edit { old: "base".into(), new: "draft".into() },
+            Operation::Patch("--- a/paper.TeX\n+++ b/paper.TeX\n@@ -1 +1 @@\n-base\n+draft\n".into()),
+        ] {
+            assert!(prepare(op, Some(&base)).err().unwrap().to_string().contains("conflict"));
+        }
+        assert!(prepare(Operation::Write("blind".into()), None).is_err());
+        assert_eq!(fs::read_to_string(&file)?, "base\nexternal\n");
+        fs::remove_file(&file)?;
+        assert!(prepare(Operation::Write("deleted".into()), Some(&base)).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn personal_rules_and_linked_writing_memos_are_protected_inside_touches() -> Result<()> {
         let fixture = tempfile::tempdir()?;
         let root = fixture.path().canonicalize()?;
@@ -1007,7 +1068,7 @@ mod tests {
         fs::create_dir(&state)?;
         let writes = Arc::new(WriteSet::new(&root, Some(vec!["**".into()]), "", || None)?);
         let scope = Scope::new(root, writes, &state, "delegate:memory-test")?;
-        assert!(scope.prepare(".fuzukue/memory/index.jsonl".into(), Operation::Write("bad".into()), false).is_err());
+        assert!(scope.prepare(".fuzukue/memory/index.jsonl".into(), Operation::Write("bad".into()), false, None).is_err());
         Ok(())
     }
 
@@ -1049,14 +1110,14 @@ mod tests {
         ] {
             assert!(
                 scope
-                    .prepare(path.into(), Operation::Write("new".into()), false)
+                    .prepare(path.into(), Operation::Write("new".into()), false, None)
                     .is_err(),
                 "{path}"
             );
         }
-        let in_scope = scope.prepare("src/new".into(), Operation::Write("new".into()), false)?;
+        let in_scope = scope.prepare("src/new".into(), Operation::Write("new".into()), false, None)?;
         assert!(scope.writes.contains(&in_scope.path));
-        let out = scope.prepare("other".into(), Operation::Write("new".into()), false)?;
+        let out = scope.prepare("other".into(), Operation::Write("new".into()), false, None)?;
         assert!(!scope.writes.contains(&out.path));
         assert_eq!(
             fs::read_to_string(fixture.path().join("outside"))?,

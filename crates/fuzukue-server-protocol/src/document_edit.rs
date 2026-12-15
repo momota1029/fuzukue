@@ -134,10 +134,25 @@ pub enum DocumentWriteOutcome {
     },
     RevisionChanged {
         current_revision: String,
+        /// Only sent to peers that negotiated document_conflict_snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latest: Option<String>,
     },
     RecoveryNeeded {
         notice: DocumentRecoveryNotice,
     },
+}
+
+impl DocumentWriteOutcome {
+    /// Each hop negotiates independently. A missing snapshot never weakens the check.
+    pub fn for_peer(mut self, writing: crate::negotiation::WritingCapabilities) -> Self {
+        if !writing.conflict_snapshot {
+            if let Self::RevisionChanged { latest, .. } = &mut self {
+                *latest = None;
+            }
+        }
+        self
+    }
 }
 
 #[cfg(test)]

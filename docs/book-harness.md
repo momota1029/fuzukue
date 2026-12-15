@@ -24,7 +24,7 @@ scripts/run.sh ~/my-book
    `depth: 2` でカードと一行要約を得る。続きがあれば `next_offset` を `offset` に渡す。
 2. `card_read` で部位を指定する。例えば `{"card":"thm-sample","part":"proof","lines":"2-5"}`。
    行番号は部位内の 1 始まりで両端を含む。参照元・参照先は `graph_neighbors` でも探せる。
-3. `card_edit` に `card`、`part`、`old`、`new` を渡す。完全一致が一箇所のときだけ
+3. `card_edit` に `card`、`part`、`old`、`new` と同じ部位の `card_read` が返した `base_hash` を渡す。競合した場合は読み直して変更を統合する。完全一致が一箇所のときだけ
    置き換え、短い差分と、変更したカードおよび隣接カードの文体・参照の検査結果を返す。
 
 ## PDF を確かめる

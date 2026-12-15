@@ -14,6 +14,12 @@
 
 手動保存もチャット編集の採用も同じ `WriteDocument` を使う。登録済みの `document_id`、確認済みの本文、期待 revision、操作 ID を受け取り、`ReadDocument` と同じ locator から文書の Toryo を選び、所有者認証付きで送る。手動保存は読み取った文書の revision を、チャット編集の採用は確認したプレビューの `current_revision` を使う。Toryo は登録済み Git ルート内の既存ファイルを解決し、同じ Toryo 内の保存を直列化する。対象と同じファイルシステムに置換用ファイルを書き出し、本文を再読込して最終照合する。revision が違えばファイルを変更せず `revision_changed` と現在の revision を返す。クライアントは再読込し、必要ならプレビューを作り直せる。
 
+クライアントと server、server と Toryo の接続ごとに `document_conflict_snapshot` を交渉する。双方が対応している場合は `revision_changed` に照合時の本文 `latest` も付く。従来の応答では `ReadDocument` で比較用の本文を読み直す。どちらの場合も、比較しただけでは下書きの基点は変わらない。TeX の子ファイルは個別の revision で保存し、途中で競合が起きた場合、すでに成功したファイルの保存は取り消さない。
+
+競合時には差分を表示できる。「手元にコピーを保存」はクライアントのダウンロードフォルダー（存在しない場合はホーム）に重複しない名前で下書きを保存し、保存先を表示する。原稿と下書きはそのまま残る。「下書きを破棄して再読み込み」は表示中の競合ファイルだけを読み直す。
+
+Workbench の `SaveSource` と `SaveCard` は既存の `base_hash` を使う。読み取り時の版を指定できない旧 `SaveFile` は書き込まずエラーを返す。作業役と窓口の `fs_write`、`fs_edit`、`fs_apply_patch` には、既存の原稿を編集する際に `fs_read` が返したファイル全体の `sha256` を `base_hash` として渡す。承認待ちの間に変更された場合も保存しない。カードの編集には同じ部位の `card_read` が返した `base_hash` を使う。最終照合と交換の間に外部の変更があった場合、secretaire は同じディレクトリの `.fuzukue-write-*` に退避し、復旧先をエラーに含める。
+
 Linux は `renameat2(RENAME_EXCHANGE)` で、macOS は `renamex_np(RENAME_SWAP)` で置換用ファイルと現在のファイルを交換する。Windows は `ReplaceFileW` のバックアップ先に置換されたファイルを残す。置換直後にそのファイルの本文を最終照合で使った期待 revision と比べる。一致すれば通常は削除する。異なるか確認できなければ、本文を変換せず `.fuzukue-recovery-*/original/<元のファイル名>` を元のファイルと同じディレクトリの下に残す。交換に非対応のファイルシステムでは保存をエラーにし、バックアップなしの置換には進まない。
 
 macOS は新規作成・置換の公開前に `F_FULLFSYNC` を使い、未対応のファイルシステムでは `fsync` を使う。交換後にディレクトリの同期を確認できなかった場合は、元のファイルを残し、`recovery_needed` と復旧先を返す。再保存の前に、現在の文書と復旧先の両方を開いて比較する。

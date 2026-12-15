@@ -347,6 +347,19 @@ async fn check_integer_argument(
 }
 
 #[tokio::test]
+async fn read_excerpt_hashes_the_full_manuscript_including_line_endings() -> Result<()> {
+    let f = Fixture::new()?;
+    let original = "本文\r\nsecond\r\n";
+    for (scope, root) in [(f.front_desk()?, &f.project), (f.worker()?, &f.worktree)] {
+        fs::write(root.join("paper.md"), original)?;
+        let result = Tool::Read.call(scope, &json!({"path":"paper.md", "end_line":1})).await?;
+        assert_eq!(result["sha256"], crate::mcp::workspace_write::digest(original.as_bytes()));
+        assert!(!result["text"].as_str().unwrap().contains("second"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn read_clamps_line_numbers_and_byte_budget() -> Result<()> {
     let f = Fixture::new()?;
     let scope = f.worker()?;
