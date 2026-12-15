@@ -7,8 +7,11 @@ The released `secretaire` binary embeds the card templates, method scaffolds and
 | `secretaire research-harness method [--root DIR]` | `init`, `check`, `status`, `anchor`, `set-status`, `run`, `html`, `reader`, `list`, `show`, `search`, `new`, `closure`, `impact`, `graph`, `fingerprints` |
 | `secretaire research-harness writing [--root DIR]` | `init DIR`, `check`, `build`, `render`, `read`, `anchor`, `load`, `html`, `exemplar`, `status`, `graph`, `impact`, `terms`, `new`, `inspect`, `preview-edit`, `save-edit`, `save-comments` |
 | `secretaire research-harness comment-layer PAGE` | `--lang TAG`, `--out FILE` |
+| `fuzukue-cards --root WORKSPACE book` | `structure`, `excerpt`, `course-structure`, `sync` |
 
 These commands run without Python. Method `run` executes the command recorded in the run card. Method `html` uses Pandoc for MathML and displays the TeX source when Pandoc is unavailable. Writing `build` runs an external PDF builder when one is configured and PDFs are enabled. The method and writing references describe the arguments and file formats. [Method reference](../skills/method-harness/references/harness.md), [writing reference](../skills/writing-harness/references/cards.md)
+
+The standalone Book CLI exports ordered structure, course outlines and excerpts with card coordinates and manuscript hash status. Its JSON excerpts and YAML outlines require only the native binary. [Book reference](book-harness.md#構成抜粋講義ノートのための-cli)
 
 ## Native Writing editor
 
@@ -65,7 +68,7 @@ and fixture creation.
 
 Rendering and PDF checks use the following local tools. Commands look for executable files on PATH and then in both Homebrew binary directories (`/opt/homebrew/bin`, `/usr/local/bin`) and MacTeX's `/Library/TeX/texbin`. The current architecture's Homebrew directory is tried first among the defaults. `HOMEBREW_PREFIX` supports a custom installation. These fallback paths also reach PDF builder subprocesses. A required tool that is missing produces a diagnostic that names the package to install.
 
-- `pandoc` renders book excerpts and MathML. Install it with `brew install pandoc`. [Homebrew formula](https://formulae.brew.sh/formula/pandoc)
+- `pandoc` renders MathML for previews that use it. Install it with `brew install pandoc`. [Homebrew formula](https://formulae.brew.sh/formula/pandoc)
 - `pdftoppm` renders original PDF regions, and `pdftotext` extracts locations and text. Install them with `brew install poppler`. [Homebrew formula](https://formulae.brew.sh/formula/poppler)
 - Install MacTeX for `latexmk`, `lualatex`, `pdflatex` and `xelatex` if your PDF build calls them. The [writing build reference](../skills/writing-harness/references/outputs-and-editor.md) describes how to choose a builder. [MacTeX](https://tug.org/mactex/)
 
