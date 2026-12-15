@@ -505,6 +505,7 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
     let first = server.store.create("first")?;
     let second = server.store.create("second")?;
     server.store.set_conversation(&first.id, &crate::store::Conversation {
+        fast: false,
         id: "old-session".into(),
         runtime: crate::desk::Desk::runtime(server.settings.desk.adapter).into(),
         model_provider: None,
@@ -562,6 +563,9 @@ async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()
 
     let legacy_front = server.resolve_role_model(&first, ModelRole::Front)?;
     let changed_front = ConversationModelSelection {
+        auto_fast: false,
+        fast: false,
+        automatic: false,
         backend: Some(fuzukue_server_protocol::ConversationBackend::Claude),
         model: "fixture-sonnet".into(),
         effort: Some("high".into()),

@@ -52,6 +52,7 @@ pub(crate) fn valid_model_id(id: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conversation {
+    pub fast: bool,
     pub id: String,
     pub runtime: String,
     pub model_provider: Option<String>,
@@ -291,7 +292,6 @@ impl Store {
             todos::migrate_derived_state(&tx)?;
         }
         memory::init(&tx)?;
-        model_roles::init(&tx)?;
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS permission_change_cursors ON events(thread_id, cursor)
              WHERE json_extract(body, '$.type') = 'permission_mode_changed';
@@ -366,6 +366,7 @@ impl Store {
             jobs::migrate_integration_status(&tx)?;
             jobs::migrate_conflict_resolution(&tx)?;
         }
+        model_roles::init(&tx)?;
         if version < 24 {
             github::migrate(&tx)?;
         }
@@ -475,22 +476,37 @@ impl Store {
     }
 
     pub(crate) fn conversation_selection(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
-        self.read(|conn| Ok(conn.query_row(
-            "SELECT backend, model, effort FROM conversation_models WHERE thread_id = ?1",
+        self.read(|conn| Self::read_conversation_selection(conn, thread))
+    }
+
+    fn read_conversation_selection(conn: &Connection, thread: &str) -> Result<Option<ConversationModelSelection>> {
+        Ok(conn.query_row(
+            "SELECT backend, model, effort,
+                EXISTS(SELECT 1 FROM automatic_roles WHERE scope = ?1 AND role = 'front'),
+                EXISTS(SELECT 1 FROM fast_roles WHERE scope = ?1 AND role = 'front'),
+                EXISTS(SELECT 1 FROM auto_fast_roles WHERE scope = ?1 AND role = 'front')
+             FROM conversation_models WHERE thread_id = ?1",
             [thread],
             |row| Ok(ConversationModelSelection {
+                auto_fast: row.get(5)?,
+                fast: row.get(4)?,
+                automatic: row.get(3)?,
                 backend: model_backend(row.get::<_, Option<String>>(0)?.as_deref()),
                 model: row.get(1)?,
                 effort: row.get(2)?,
             }),
-        ).optional()?))
+        ).optional()?)
     }
 
     pub(crate) fn last_conversation_model(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
         self.read(|conn| Ok(conn.query_row(
-            "SELECT runtime, model, effort FROM desk_conversations WHERE thread_id = ?1 AND model IS NOT NULL",
+            "SELECT runtime, model, effort, EXISTS(SELECT 1 FROM fast_desk_sessions WHERE thread_id = ?1)
+             FROM desk_conversations WHERE thread_id = ?1 AND model IS NOT NULL",
             [thread],
             |row| Ok(ConversationModelSelection {
+                auto_fast: false,
+                fast: row.get(3)?,
+                automatic: false,
                 backend: model_backend(Some(&row.get::<_, String>(0)?)),
                 model: row.get(1)?,
                 effort: row.get(2)?,
@@ -515,6 +531,9 @@ impl Store {
 
     pub(crate) fn set_conversation_model(&self, thread: &str, model: Option<&str>) -> Result<()> {
         let selection = model.map(|model| ConversationModelSelection {
+            auto_fast: false,
+            fast: false,
+            automatic: false,
             backend: None,
             model: model.to_owned(),
             effort: None,
@@ -542,14 +561,8 @@ impl Store {
             });
             anyhow::ensure!(values.is_none_or(|(model, _, effort)| valid_model_id(model)
                 && effort.is_none_or(valid_model_id)), "Invalid model or effort");
-            let before: Option<(String, Option<String>, Option<String>)> = tx.query_row(
-                "SELECT model, backend, effort FROM conversation_models WHERE thread_id = ?1",
-                [thread],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).optional()?;
-            if before.as_ref().map(|(model, backend, effort)| {
-                (model.as_str(), backend.as_deref(), effort.as_deref())
-            }) == values {
+            let before = Self::read_conversation_selection(tx, thread)?;
+            if before.as_ref() == selection {
                 return Ok(());
             }
             if legacy {
@@ -560,6 +573,7 @@ impl Store {
                     ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model,
                     backend = excluded.backend, effort = excluded.effort",
                     params![thread, model, backend, effort])?;
+                model_roles::opt_in(tx, thread, fuzukue_server_protocol::ModelRole::Front, selection)?;
             } else {
                 tx.execute("DELETE FROM conversation_models WHERE thread_id = ?1", [thread])?;
             }
@@ -592,11 +606,13 @@ impl Store {
     fn read_conversation(conn: &Connection, thread_id: &str) -> Result<Option<Conversation>> {
         Ok(conn
             .query_row(
-                "SELECT conversation_id, runtime, model_provider, model, effort
+                "SELECT conversation_id, runtime, model_provider, model, effort,
+                        EXISTS(SELECT 1 FROM fast_desk_sessions WHERE thread_id = ?1)
                  FROM desk_conversations WHERE thread_id = ?1 AND resumable = 1",
                 [thread_id],
                 |row| {
                     Ok(Conversation {
+                        fast: row.get(5)?,
                         id: row.get(0)?,
                         runtime: row.get(1)?,
                         model_provider: row.get(2)?,
@@ -644,6 +660,9 @@ impl Store {
                     conversation.effort
                 ],
             )?;
+            if conversation.fast {
+                tx.execute("INSERT INTO fast_desk_sessions(thread_id) VALUES (?1)", [thread_id])?;
+            }
             Ok(())
         })
     }
@@ -1734,6 +1753,7 @@ mod tests {
     fn desk_conversation_settings_survive_reopen_and_replacement() -> Result<()> {
         fn conversation(id: &str) -> Conversation {
             Conversation {
+                fast: false,
                 id: id.into(),
                 runtime: "codex".into(),
                 model_provider: Some("openai".into()),
@@ -1955,6 +1975,7 @@ mod tests {
         assert_eq!(
             db.conversation(&id)?,
             Some(Conversation {
+                fast: false,
                 id: "resumable".into(),
                 runtime: "codex".into(),
                 model_provider: None,
@@ -2190,7 +2211,7 @@ mod dogfood_model_tests {
         let store = Store::open(&path)?;
         let first = store.create("First")?.id;
         let second = store.create("Second")?.id;
-        let runtime = Conversation { id: "session-a".into(), runtime: "codex".into(),
+        let runtime = Conversation { fast: false, id: "session-a".into(), runtime: "codex".into(),
             model_provider: None, model: Some("default".into()), effort: None };
         store.set_conversation(&first, &runtime)?;
         store.set_conversation(&second, &runtime)?;

@@ -160,18 +160,22 @@ async fn handle(
                 }})).into_response();
             }
             let result = if name == "consult" {
-                match (turn.as_ref(), args["question"].as_str()) {
-                    (Some(turn), Some(question)) if !question.trim().is_empty() && question.len() <= 65536 =>
-                        server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
+                match (turn.as_ref(), model_arguments::<Consultation>(args)) {
+                    (Some(turn), Ok((query, fast))) if !query.question.trim().is_empty() && query.question.len() <= 65536 =>
+                        server.desk.consult(&server, turn, &query.question, fast).await.map(|text| json!({"advice":text})),
+                    (_, Err(error)) => Err(error),
                     _ => Err(anyhow::anyhow!("Supply a question of 1 to 65536 bytes during an active turn")),
                 }
             } else if name == "running_work_status" {
                 match turn.as_ref().filter(|turn| turn.source() == "user") {
-                    Some(_) => match serde_json::from_value::<fuzukue_server_protocol::RunningWorkQuery>(args) {
-                        Ok(query) if query.language.is_some() => server.running_work_status(Some(&thread), query).await
-                            .and_then(|report| Ok(serde_json::to_value(report)?)),
+                    Some(turn) => match model_arguments::<fuzukue_server_protocol::RunningWorkQuery>(args) {
+                        Ok((query, fast)) if query.language.is_some() => server
+                            .running_work_status_with_hint(Some(&thread), query, crate::model_roles::ModelRequest {
+                                user: &turn.text, suggested_fast: fast, ..Default::default()
+                            })
+                            .await.and_then(|report| Ok(serde_json::to_value(report)?)),
                         Ok(_) => Err(anyhow::anyhow!("Supply the conversation language")),
-                        Err(error) => Err(error.into()),
+                        Err(error) => Err(error),
                     },
                     None => Err(anyhow::anyhow!("Running-work status requires a user turn")),
                 }
@@ -199,6 +203,19 @@ async fn handle(
         _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown MCP operation"}})).into_response(),
     };
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consultation {
+    question: String,
+}
+
+// Fast is an MCP hint only. Keep the signed RunningWorkQuery wire format unchanged.
+fn model_arguments<T: serde::de::DeserializeOwned>(mut args: Value) -> Result<(T, Option<bool>)> {
+    let fast = args.as_object_mut().and_then(|fields| fields.remove("fast"))
+        .map(serde_json::from_value).transpose()?;
+    Ok((serde_json::from_value(args)?, fast))
 }
 
 #[derive(Deserialize)]
@@ -470,6 +487,34 @@ pub(super) fn claude_servers(server: &Server, turn: &Turn) -> Result<ClaudeServe
 #[cfg(test)]
 mod memo_tests {
     use super::*;
+
+    #[test]
+    fn optional_fast_hints_stay_in_the_mcp_tools() -> Result<()> {
+        use fuzukue_server_protocol::RunningWorkQuery;
+
+        let definitions = tools();
+        for (name, required) in [("consult", "question"), ("running_work_status", "language")] {
+            let tool = definitions.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["properties"]["fast"]["type"], "boolean");
+            assert_eq!(schema["required"], json!([required]));
+        }
+        for fast in [true, false] {
+            let (consult, hint) = model_arguments::<Consultation>(json!({"question":"Check", "fast":fast}))?;
+            assert_eq!((consult.question.as_str(), hint), ("Check", Some(fast)));
+            let args = json!({"language":"ja", "job_id":"job-1", "fast":fast});
+            assert!(serde_json::from_value::<RunningWorkQuery>(args.clone()).is_err());
+            let (query, hint) = model_arguments::<RunningWorkQuery>(args)?;
+            assert_eq!(hint, Some(fast));
+            assert_eq!(serde_json::to_value(query)?, json!({"language":"ja","job_id":"job-1"}));
+        }
+        assert_eq!(model_arguments::<RunningWorkQuery>(json!({"language":"ja"}))?.1, None);
+        assert_eq!(model_arguments::<Consultation>(json!({"question":"Check"}))?.1, None);
+        assert!(model_arguments::<RunningWorkQuery>(json!({"language":"ja", "fast":"yes"})).is_err());
+        assert!(model_arguments::<RunningWorkQuery>(json!({"language":"ja", "extra":true})).is_err());
+        assert!(model_arguments::<Consultation>(json!({"question":"Check", "fast":1})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn response_agent_reads_the_same_saved_memo_after_restart() -> Result<()> {

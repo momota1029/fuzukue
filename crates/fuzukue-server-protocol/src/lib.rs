@@ -764,6 +764,15 @@ impl ConversationBackend {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelSelection {
+    /// Allow Fast decisions per request. Requires automatic Codex selection and fast=false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_fast: bool,
+    /// Force Fast for this role, independent of model and reasoning effort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
+    /// When automatic, model and effort are retained only for switching back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     // A model saved by an older client uses the configured desk backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<ConversationBackend>,
@@ -773,7 +782,37 @@ pub struct ConversationModelSelection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoModelDecision {
+    pub selection: ConversationModelSelection,
+    pub reason: AutoModelReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_reason: Option<AutoFastReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFastReason {
+    Urgent,
+    Standard,
+    Economy,
+    Delegated,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoModelReason {
+    Delegated,
+    Quick,
+    Complex,
+    Standard,
+    Fallback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelOption {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_fast: bool,
     pub backend: ConversationBackend,
     pub model: String,
     pub label: String,
@@ -1049,8 +1088,13 @@ pub enum Response {
     ConversationAlert,
     ChatDefaults { settings: ChatDefaults },
     RoleModelSettings {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_auto_fast: bool,
         defaults: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
         overrides: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
+        /// Absent on servers that do not support automatic selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_auto: Option<std::collections::BTreeMap<ModelRole, AutoModelDecision>>,
         catalog: Option<Vec<ConversationModelOption>>,
     },
     RoleModelCatalog {

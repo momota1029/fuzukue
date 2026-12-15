@@ -89,7 +89,7 @@ pub(super) async fn run(
     );
     let reply = server
         .desk
-        .isolated_reply(server, turn, &input, instructions)
+        .isolated_reply(server, turn, &input, instructions, None)
         .await;
     if server.store.cancel_requested(turn)? {
         return finish_desk(server, turn, "cancelled", Vec::new());

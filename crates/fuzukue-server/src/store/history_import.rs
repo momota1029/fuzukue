@@ -83,8 +83,10 @@ fn source_schema(
     let actual = columns(src).context("source schema")?;
     // The additive per-desk state is absent from older snapshots and is
     // never imported. Still validate its columns when present.
-    if !actual.iter().any(|(table, _)| table == "desk_compactions") {
-        expected.retain(|(table, _)| table != "desk_compactions");
+    for optional in ["desk_compactions", "automatic_roles", "last_auto_models", "fast_roles", "auto_fast_roles", "fast_desk_sessions"] {
+        if !actual.iter().any(|(table, _)| table == optional) {
+            expected.retain(|(table, _)| table != optional);
+        }
     }
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {

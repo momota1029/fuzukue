@@ -108,6 +108,15 @@ impl Server {
         thread: Option<&str>,
         query: RunningWorkQuery,
     ) -> Result<RunningWorkReport> {
+        self.running_work_status_with_hint(thread, query, Default::default()).await
+    }
+
+    pub(crate) async fn running_work_status_with_hint(
+        &self,
+        thread: Option<&str>,
+        query: RunningWorkQuery,
+        request: crate::model_roles::ModelRequest<'_>,
+    ) -> Result<RunningWorkReport> {
         let language = query
             .language
             .as_deref()
@@ -126,10 +135,8 @@ impl Server {
             "Invalid job ID"
         );
 
-        let choice = match thread {
-            Some(thread) => self.resolve_role_model(thread, ModelRole::Light),
-            None => self.default_role_model(ModelRole::Light),
-        };
+        // Resolve only for a real summary, then keep the selection across batches.
+        let choice = tokio::sync::OnceCell::new();
         let aliases: BTreeMap<_, _> = self
             .store
             .running_work_aliases()?
@@ -216,7 +223,9 @@ impl Server {
                             Ok(serde_json::from_value(page)?)
                         },
                         move |input| async move {
-                            let choice = choice.as_ref().map_err(|error| anyhow::anyhow!(error.to_string()))?;
+                            let choice = choice.get_or_init(|| self.select_model(
+                                thread, ModelRole::Light, "Summarize running work", request,
+                            )).await.as_ref().map_err(|error| anyhow::anyhow!(error.to_string()))?;
                             self.desk.isolated_summary(
                                 self, choice, input, MODEL_INSTRUCTIONS,
                                 std::time::Duration::from_secs(300),

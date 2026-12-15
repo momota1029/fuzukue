@@ -91,7 +91,8 @@ def profile(address, installed):
             end = perf_counter()
             if not installed:
                 assert {row["model"] for row in catalog} == {
-                    "fixture-front", "fixture-consult", "fixture-sonnet", "fixture-haiku",
+                    "fixture-front", "fixture-consult", "fixture-light", "fixture-heavy",
+                    "fixture-sonnet", "fixture-haiku",
                 }
             print(f"model_settings run={run} stream={int(streaming)} count={len(catalog)} "
                   f"current_ms={1000*(current-start):.3f} first_ms={1000*(first-start):.3f} "

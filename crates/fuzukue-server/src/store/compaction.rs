@@ -152,7 +152,7 @@ mod tests {
     fn session(id: &str) -> Conversation {
         Conversation {
             id: id.to_owned(), runtime: "codex".into(), model: Some("fixture".into()),
-            model_provider: None, effort: None,
+            model_provider: None, effort: None, fast: false,
         }
     }
 

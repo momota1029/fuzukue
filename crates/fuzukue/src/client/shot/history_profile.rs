@@ -286,12 +286,12 @@ impl Runner {
                 if count > 0 && first.is_none() {
                     first = Some(start.elapsed());
                     if run == "cold" {
-                        ensure!(count == 2 && discovering, "First provider blocked on the other CLI");
+                        ensure!(count == 4 && discovering, "First provider blocked on the other CLI");
                         self.capture(cx, "model-settings-partial.png")?;
                     }
                 }
                 if !discovering {
-                    ensure!(count == 4, "Incomplete model list");
+                    ensure!(count == 6, "Incomplete model list");
                     break;
                 }
                 ensure!(start.elapsed().as_secs() < 12, "Model discovery timed out");
@@ -300,7 +300,7 @@ impl Runner {
             eprintln!("model_settings run={run} current_ms={} first_ms={} all_ms={}",
                 current.as_millis(), first.unwrap().as_millis(), start.elapsed().as_millis());
             self.click(cx, "chat-model-front-model")?;
-            self.wait_visible(cx, "chat-model-front-model-option-4").await?;
+            self.wait_visible(cx, "chat-model-front-model-option-6").await?;
             if run == "cold" {
                 self.capture(cx, "model-settings-ready.png")?;
             }

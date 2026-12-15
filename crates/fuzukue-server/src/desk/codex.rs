@@ -18,7 +18,7 @@ use toryo_core::{CodexApproval, CodexTransport};
 
 pub const RUNTIME: &str = "codex";
 
-pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
+pub(super) async fn models(home: &Path) -> Result<super::ModelList> {
     let mut rpc = CodexTransport::start_resident(&executable(), home).map_err(anyhow::Error::msg)?;
     rpc.initialize_as("fuzukue-server").await.map_err(anyhow::Error::msg)?;
     let account = rpc.call("account/read", json!({"refreshToken":false}), None)
@@ -26,7 +26,7 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
     if !account["account"].is_object() {
         return Ok(Vec::new());
     }
-    let mut models: Vec<ConversationModelOption> = Vec::new();
+    let mut models: super::ModelList = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
         let page = rpc.call("model/list", json!({"cursor":cursor, "includeHidden":false}), None)
@@ -34,17 +34,21 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
         for row in page["data"].as_array().context("Codex omitted the model catalog")? {
             let Some(model) = row["model"].as_str().or_else(|| row["id"].as_str())
                 .filter(|model| crate::store::valid_model_id(model)) else { continue };
-            if models.iter().any(|option| option.model == model) {
+            if models.iter().any(|entry| entry.option.model == model) {
                 continue;
             }
-            models.push(ConversationModelOption {
+            models.push(super::Candidate::from_cli(ConversationModelOption {
                 backend: ConversationBackend::Codex,
                 model: model.to_owned(),
                 label: row["displayName"].as_str().unwrap_or(model).to_owned(),
+                supports_fast: row["serviceTiers"].as_array()
+                    .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+                    || row["additionalSpeedTiers"].as_array()
+                        .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority")),
                 efforts: row["supportedReasoningEfforts"].as_array().into_iter().flatten()
                     .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                     .collect(),
-            });
+            }, row));
         }
         let next = page["nextCursor"].as_str().map(str::to_owned);
         if next.is_none() || next == cursor {
@@ -158,6 +162,7 @@ pub struct ThreadSettings<'a> {
     pub developer: &'a str,
     pub model: &'a str,
     pub effort: Option<&'a str>,
+    pub fast: bool,
     pub ephemeral: bool,
     pub summary_only: bool,
     pub mode: PermissionMode,
@@ -294,8 +299,9 @@ impl Connection {
         }
         let approval_policy = approval_policy(settings.mode);
         let (sandbox, sandbox_type) = sandbox(settings.mode);
+        let service_tier = if settings.fast { "priority" } else { "default" };
         let mut params = json!({
-            "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
+            "model":model, "serviceTier":service_tier, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
             "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":sandbox,
             "developerInstructions":settings.developer,
             "config":{
@@ -316,6 +322,7 @@ impl Connection {
         }
         let expected_approval = params["approvalPolicy"].clone();
         let (opened, resumed) = if let Some(saved) = saved {
+            ensure!(saved.fast == settings.fast, "Codex service tier changed");
             let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
             if let Some((_, mode)) = idle {
                 if mode == settings.mode {
@@ -353,6 +360,12 @@ impl Connection {
                     && (!resumed || saved.is_some_and(|saved| saved.id == id)),
                 "Codex did not confirm the desk conversation settings"
             );
+            // Older CLIs can omit the tier entirely. Only accept that for
+            // ordinary service, and reject any explicitly conflicting tier.
+            ensure!(
+                opened["serviceTier"] == service_tier || (!settings.fast && opened["serviceTier"].is_null()),
+                "Codex did not acknowledge the requested service tier {service_tier}"
+            );
             self.verify_mcp(id, &mcp, settings.summary_only).await
         }
         .await;
@@ -369,6 +382,7 @@ impl Connection {
                 model: Some(model.to_owned()),
                 // Preserve the requested setting so an omitted effort can resume with the CLI default.
                 effort: effort.map(str::to_owned),
+                fast: settings.fast,
             },
             resumed,
         })
@@ -424,14 +438,16 @@ impl Connection {
         if self.idle.lock().expect("idle threads").is_empty() {
             return Ok(());
         }
-        store.release_closed_desk_threads(RUNTIME, |id| {
-            let mut idle = self.idle.lock().expect("idle threads");
-            if idle.contains_key(&id)
-                && self.commands.try_send(Command::Disconnect(id.clone())).is_ok()
-            {
-                idle.remove(&id);
-            }
-        })
+        store.release_closed_desk_threads(RUNTIME, |id| self.release_idle(&id))
+    }
+
+    // Once an automatic switch replaces the saved session, it cannot be
+    // resumed. Leave the idle timeout in charge if the command queue is full.
+    pub(super) fn release_idle(&self, id: &str) {
+        let mut idle = self.idle.lock().expect("idle threads");
+        if idle.contains_key(id) && self.commands.try_send(Command::Disconnect(id.to_owned())).is_ok() {
+            idle.remove(id);
+        }
     }
 
     pub async fn disconnect(&self, id: String) {
@@ -494,7 +510,7 @@ impl Connection {
         }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let result = follow(&mut events, thread, turn, &|| Ok(false), None, remaining, &mut Default::default()).await;
+        let result = follow(&mut events, thread, turn, conversation.fast, &|| Ok(false), None, remaining, &mut Default::default()).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }
@@ -543,7 +559,7 @@ impl Connection {
         let turn = field(&started["turn"], "id")?;
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
         let mut usage = ContextUsage::default();
-        let result = follow(&mut events, thread, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
+        let result = follow(&mut events, thread, turn, conversation.fast, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
         if let Ok(output) = result {
             // Failed and interrupted are terminal. Never turn them into empty
             // successful replies (which would send a follow-up), or interrupt twice.
@@ -572,7 +588,7 @@ impl Connection {
                 return Err(error);
             }
         }
-        follow(&mut events, thread, turn, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
+        follow(&mut events, thread, turn, false, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
             .await
             .context("Codex did not finish its interrupted desk turn")?;
         if cancelled()? {
@@ -767,6 +783,7 @@ async fn follow(
     events: &mut mpsc::UnboundedReceiver<Value>,
     thread: &str,
     turn: &str,
+    fast: bool,
     cancelled: &impl Fn() -> Result<bool>,
     approval: Option<&McpApproval<'_>>,
     budget: Duration,
@@ -793,6 +810,11 @@ async fn follow(
             continue;
         }
         match frame["method"].as_str() {
+            Some("model/rerouted") if fast && (params["turnId"].is_null() || params["turnId"] == turn) => {
+                // The original model's Fast acknowledgement no longer applies.
+                // The caller interrupts this turn and discards the connection.
+                bail!("Codex rerouted the Fast request to a different model")
+            }
             Some("error" | "item/completed") if params["turnId"] == turn
                 && (missing_helper(&params["error"]) || missing_helper(&params["item"]["error"])) =>
             {
@@ -926,7 +948,7 @@ async fn dispatch(
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "error" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    if native || matches!(method, "error" | "model/rerouted" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
                                 // A desk may be persisting deltas or waiting on an approval.
@@ -1003,9 +1025,24 @@ async fn only_a_successful_matching_thread_and_turn_can_supply_the_reply() -> Re
             "threadId":"desk", "turn":{"id":"current","status":status}
         }}))?;
         drop(tx);
-        let reply = follow(&mut events, "desk", "current", &|| Ok(false), None,
+        let reply = follow(&mut events, "desk", "current", false, &|| Ok(false), None,
             RPC_TIMEOUT, &mut ContextUsage::default()).await?;
         assert_eq!(reply.as_deref(), (status == "completed").then_some("new"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fast_never_accepts_a_rerouted_model_for_the_current_turn() -> Result<()> {
+    for (fast, id, rejected) in [(true, "t1", true), (true, "t0", false), (false, "t1", false)] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        tx.send(json!({"method":"model/rerouted","params":{"threadId":"desk","turnId":id,"toModel":"other"}}))?;
+        tx.send(json!({"method":"turn/completed","params":{"threadId":"desk","turn":{"id":"t1","status":"completed"}}}))?;
+        drop(tx);
+        let reply = follow(&mut events, "desk", "t1", fast, &|| Ok(false), None,
+            RPC_TIMEOUT, &mut ContextUsage::default()).await;
+        assert_eq!(reply.is_err(), rejected);
     }
     Ok(())
 }
@@ -1046,7 +1083,7 @@ mod tab_cleanup_tests {
         for (thread, native_id) in [(&thread, "native-closed"), (&other, "native-open")] {
             store.set_conversation(thread, &Conversation {
                 id: native_id.into(), runtime: RUNTIME.into(),
-                model: None, model_provider: None, effort: None,
+                model: None, model_provider: None, effort: None, fast: false,
             })?;
             connection.keep(native_id.into(), PermissionMode::Confirm);
         }
