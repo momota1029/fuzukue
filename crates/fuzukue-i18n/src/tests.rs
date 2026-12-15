@@ -382,6 +382,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "client/shot/editor.rs" // Japanese document fixture and edits.
                 | "client/shot/chat_diagrams.rs" // Japanese chat and inline diagram fixture.
                 | "client/shot/compaction.rs" // Japanese conversation, TODO and draft fixture.
+                | "client/shot/followups.rs" // Japanese desk follow-up and activity fixture.
                 | "client/rich_document/shot.rs" // Japanese document fixture expectations.
                 | "shot/navigation_shortcuts_test.rs" // IME preedit test fixture.
                 | "shot/file_browser_test.rs" // Japanese fixture names for the folder-tree layout test.
