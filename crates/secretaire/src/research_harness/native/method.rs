@@ -392,7 +392,7 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "status" => Spec::new("[--route NAME]", 0, 0, &["--route"], &[]),
         "anchor" => Spec::new("ID [--all] [--to ID...]", 1, 1, &[], &["--all"]).variadic("--to"),
         "set-status" => Spec::new("ID STATUS", 2, 2, &[], &[]),
-        "run" => Spec::new("ID", 1, 1, &[], &[]),
+        "run" => Spec::new("ID [--preview | --approved-plan SHA256]", 1, 1, &["--approved-plan"], &["--preview"]),
         "reader" => Spec::new("--route NAME [--out DIR] [--figure-root DIR]...", 0, 0, &["--route", "--out"], &[])
             .requiring("--route").repeatable("--figure-root"),
         "html" => Spec::new("--route NAME [--name NAME] [--out FILE]", 0, 0, &["--route", "--name", "--out"], &[])

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use fuzukue_reading::external::external_command_for;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::check::message;
@@ -28,8 +29,113 @@ struct Record<'a> {
     files: BTreeMap<&'a str, Option<String>>,
 }
 
+#[derive(Serialize)]
+struct Preview {
+    id: String,
+    argv: Vec<String>,
+    cwd: String,
+    token: String,
+}
+
+fn safe_child(base: &Path, relative: &str) -> Result<PathBuf> {
+    use std::path::Component;
+    let path = Path::new(relative);
+    ensure!(!path.is_absolute() && path.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)), "Unsafe Method path");
+    let mut child = base.to_owned();
+    for part in path.components() {
+        if let Component::Normal(name) = part {
+            child.push(name);
+            ensure!(!child.symlink_metadata()?.file_type().is_symlink(), "Method path contains a symlink");
+        }
+    }
+    ensure!(child.canonicalize()?.starts_with(base), "Method path escapes its root");
+    Ok(child)
+}
+
+fn digest_file(path: &Path, digest: &mut Sha256) -> Result<()> {
+    ensure!(path.is_file() && path.canonicalize()? == path && !path.symlink_metadata()?.file_type().is_symlink(), "Unsafe Method input: {}", path.display());
+    effective_access(path, libc::R_OK)?;
+    digest.update(path.to_string_lossy().as_bytes());
+    digest.update(fs::read(path)?);
+    Ok(())
+}
+
+fn effective_access(path: &Path, mode: i32) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    ensure!(unsafe { libc::faccessat(libc::AT_FDCWD, c_path.as_ptr(), mode, libc::AT_EACCESS) } == 0,
+        "Method effective permission is unavailable or denied: {}", path.to_string_lossy());
+    Ok(())
+}
+
+fn preview(root: &Root, id: &str) -> Result<Preview> {
+    ensure!(root.errors.is_empty(), "Method card index is ambiguous or invalid");
+    ensure!(super::ID.is_match(id), "Invalid run ID");
+    let card = root.card(id).filter(|card| card.kind() == "run")
+        .with_context(|| message("not_run", &[id]))?;
+    ensure!(!root.path.join("harness.toml").symlink_metadata()?.file_type().is_symlink(), "Method config is a symlink");
+    let source = root.card(card.get("src").as_str().context("Missing Method source")?).context("Missing Method source card")?;
+    let code_root = source.get("code_root").as_str().context("Missing Method code root")?;
+    let directory = safe_child(&root.path, code_root)?.canonicalize()?;
+    ensure!(directory.starts_with(&root.path) && directory.is_dir(), "Unsafe Method code root");
+    ensure!(card.path.canonicalize()? == card.path, "Method card path contains a symlink");
+    let cwd = card.get("cwd").as_str().unwrap_or(".");
+    let working = safe_child(&directory, cwd)?.canonicalize()?;
+    ensure!(working.is_dir(), "Method working directory is unavailable");
+    effective_access(&working, libc::R_OK | libc::X_OK)?;
+    let invocation = card.get("command");
+    let argv = match invocation {
+        Yaml::String(command) => shlex::split(command),
+        Yaml::Sequence(args) => args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let mut argv = argv.filter(|argv| !argv.is_empty()).context("Invalid Method command")?
+        .into_iter().map(|arg| arg.replace("{python}", "python3")).collect::<Vec<_>>();
+    let command = external_command_for(&argv[0], Some(&working), true)?;
+    let executable = PathBuf::from(command.get_program()).canonicalize()?;
+    ensure!(executable.is_file(), "Method executable is unavailable");
+    effective_access(&executable, libc::X_OK)?;
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(executable.metadata()?.permissions().mode() & 0o111 != 0, "Method executable lacks execute permission");
+    }
+    argv[0] = executable.to_string_lossy().into_owned();
+    let records = root.path.join("runs");
+    if records.exists() {
+        ensure!(records.is_dir() && !records.symlink_metadata()?.file_type().is_symlink(), "Unsafe Method records directory");
+        effective_access(&records, libc::W_OK | libc::X_OK)?;
+    } else {
+        effective_access(&root.path, libc::W_OK | libc::X_OK)?;
+    }
+    let record = records.join(format!("{id}.json"));
+    if record.exists() {
+        ensure!(!record.symlink_metadata()?.file_type().is_symlink() && record.is_file(), "Unsafe Method record target");
+    }
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(id, &argv, &working, cwd, card.get("command")))?);
+    for path in [&root.path.join("harness.toml"), &card.path, &source.path, &executable] {
+        digest_file(path, &mut digest)?;
+    }
+    for path in card.refs("files") {
+        let input = safe_child(&directory, path)?;
+        digest_file(&input, &mut digest)?;
+    }
+    Ok(Preview { id: id.into(), argv, cwd: working.to_string_lossy().into_owned(), token: format!("{:x}", digest.finalize()) })
+}
+
 pub(super) fn run(root: &Root, args: &Args<'_>) -> Result<i32> {
     let id = args.pos[0];
+    ensure!(!(args.flags.contains("--preview") && args.get("--approved-plan").is_some()), "Choose preview or approval");
+    if args.flags.contains("--preview") {
+        println!("{}", serde_json::to_string(&preview(root, id)?)?);
+        return Ok(0);
+    }
+    let approved = if let Some(token) = args.get("--approved-plan") {
+        ensure!(token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()), "Invalid Method approval token");
+        let plan = preview(root, id)?;
+        ensure!(plan.token == token, "Method inputs changed after confirmation");
+        Some(plan)
+    } else { None };
     let card = root.card(id).filter(|card| card.kind() == "run")
         .with_context(|| message("not_run", &[id]))?;
     let directory = root.code_root(card.get("src").as_str()).with_context(|| message("run_missing_source", &[]))?;
@@ -40,10 +146,12 @@ pub(super) fn run(root: &Root, args: &Args<'_>) -> Result<i32> {
         Yaml::Sequence(args) => args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>(),
         _ => None,
     };
-    let argv = argv.filter(|argv| !argv.is_empty()).with_context(|| message("run_command", &[]))?
+    let mut argv = argv.filter(|argv| !argv.is_empty()).with_context(|| message("run_command", &[]))?
         .into_iter().map(|arg| arg.replace("{python}", "python3")).collect::<Vec<_>>();
     let cwd = card.get("cwd").as_str().unwrap_or(".");
-    let working = directory.join(cwd).components().collect::<PathBuf>();
+    let working = approved.as_ref().map(|plan| PathBuf::from(&plan.cwd))
+        .unwrap_or_else(|| directory.join(cwd).components().collect::<PathBuf>());
+    if let Some(plan) = &approved { argv[0] = plan.argv[0].clone(); }
     println!("{}", message("run_start", &[&shell_display(&argv)]));
     println!("{}", message("run_directory", &[&working.to_string_lossy()]));
     std::io::stdout().flush()?;
@@ -146,5 +254,62 @@ fn decoded(bytes: &[u8], normalize_newlines: bool) -> String {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         text.into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(command: &str) -> (tempfile::TempDir, Root) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("pool/toy")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("code")).unwrap();
+        fs::write(root.join("harness.toml"), "language = 'en'\n").unwrap();
+        fs::write(root.join("src/source.md"), "---\nid: source\nkind: source\ncode_root: code\n---\n").unwrap();
+        fs::write(root.join("code/input.txt"), "original\n").unwrap();
+        fs::write(root.join("pool/toy/check.md"), format!("---\nid: check\nkind: run\nsrc: source\ncommand: ['{}']\nfiles: [input.txt]\n---\n", command)).unwrap();
+        let loaded = Root::load(root).unwrap();
+        (temp, loaded)
+    }
+
+    #[test]
+    fn preview_denies_missing_executable_and_unsafe_working_directory() {
+        let (_temp, root) = fixture("/missing/synthetic-executable");
+        assert!(preview(&root, "check").is_err());
+        let mock = tempfile::tempdir().unwrap();
+        let executable = mock.path().join("mock.sh");
+        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+        let (_temp, root) = fixture(&executable.to_string_lossy());
+        assert!(preview(&root, "check").is_err());
+        let (_temp, root) = fixture("/bin/true");
+        let card = root.card("check").unwrap();
+        fs::write(&card.path, "---\nid: check\nkind: run\nsrc: source\ncommand: ['/bin/true']\ncwd: ../outside\n---\n").unwrap();
+        assert!(preview(&Root::load(&root.path).unwrap(), "check").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn approved_run_rejects_changed_input_before_mock_executes() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("mock.sh");
+        let marker = temp.path().join("called");
+        fs::write(&script, format!("#!/bin/sh\nprintf called >> '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let (_fixture, root) = fixture(&script.to_string_lossy());
+        let plan = preview(&root, "check").unwrap();
+        fs::write(root.path.join("code/input.txt"), "changed\n").unwrap();
+        assert_ne!(preview(&Root::load(&root.path).unwrap(), "check").unwrap().token, plan.token);
+        let mut args = Args::default();
+        args.pos.push("check");
+        args.values.insert("--approved-plan", plan.token.as_str());
+        assert!(run(&root, &args).is_err());
+        assert!(!marker.exists());
+        fs::write(root.path.join("code/input.txt"), "original\n").unwrap();
+        assert_eq!(run(&root, &args).unwrap(), 0);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "called");
     }
 }
