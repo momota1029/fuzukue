@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 
 use super::{
-    document_browser::document_roots_with_legacy,
+    document_browser::{document_roots_with_legacy, FolderAction},
     document_content::DocumentFile,
     document_paths::DocumentPaths,
     memo::MemoEditor,
@@ -153,7 +153,8 @@ impl Client {
                                 return true;
                             }
                             "o" => {
-                                this.pick_document(window, cx);
+                                this.close_main_menu(cx);
+                                this.pick_folder(FolderAction::OpenFile, this.main_menu_anchor.get(), window, cx);
                                 return true;
                             }
                             _ => {}

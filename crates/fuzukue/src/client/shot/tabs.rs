@@ -187,9 +187,9 @@ impl Runner {
         self.click(cx, "keep-editing")?;
 
         self.browse_toryo(cx).await?;
-        self.wait_document_button(cx, "document-entry:drug-a.md").await?;
-        ensure!(!self.editor_element(cx, "document-entry:alias.md")?, "A symbolic link appeared in the listing");
-        self.click(cx, "document-entry:drug-a.md")?;
+        self.wait_document_button(cx, "folder-row-1-drug-a.md").await?;
+        ensure!(!self.editor_element(cx, "folder-row-1-alias.md")?, "A symbolic link appeared in the listing");
+        self.click(cx, "folder-row-1-drug-a.md")?;
         self.wait(cx, "Toryo entry focuses the existing tab", |view| {
             view.active_tab == Some(0) && view.tabs.len() == 3
         })
@@ -377,11 +377,11 @@ impl Runner {
         );
 
         self.browse_toryo(cx).await?;
-        self.wait_document_button(cx, "document-entry:notes").await?;
-        self.click(cx, "document-entry:notes")?;
-        self.wait_document_button(cx, "document-entry:notes/project-notes.md").await?;
+        self.wait_document_button(cx, "folder-row-1-notes").await?;
+        self.click(cx, "folder-row-1-notes")?;
+        self.wait_document_button(cx, "folder-row-2-notes/project-notes.md").await?;
         self.capture(cx, "toryo-document-picker.png")?;
-        self.click(cx, "document-entry:notes/project-notes.md")?;
+        self.click(cx, "folder-row-2-notes/project-notes.md")?;
         self.wait(cx, "new file picker document", |view| {
             view.tabs.len() == 4 && view.active_tab == Some(3) && view.tabs[3].viewer.is_some()
         })
@@ -389,13 +389,14 @@ impl Runner {
         self.capture(cx, "stage1-file-picker-opened.png")?;
 
         self.browse_toryo(cx).await?;
-        self.wait_document_button(cx, "document-entry:notes").await?;
-        self.click(cx, "document-folder-up")?;
-        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
+        self.wait_document_button(cx, "folder-row-1-notes").await?;
+        self.key(cx, "left")?;
+        self.assert_visible(cx, "folder-picker-1", false)?;
+        self.assert_visible(cx, "folder-root-0", true)?;
         self.key(cx, "escape")?;
         ensure!(
             self.update(cx, |view, window, cx| {
-                !window.has_active_dialog(cx) && view.tabs.len() == 4
+                view.folder_picker.is_none() && !window.has_active_dialog(cx) && view.tabs.len() == 4
             })?,
             "Canceling the file picker changed the tab list"
         );
@@ -1275,12 +1276,12 @@ impl Runner {
     pub(super) async fn pick_file(&self, cx: &mut AsyncApp, path: &str) -> Result<()> {
         self.browse_toryo(cx).await?;
         let mut relative = String::new();
-        for component in path.split('/') {
+        for (depth, component) in path.split('/').enumerate() {
             if !relative.is_empty() {
                 relative.push('/');
             }
             relative.push_str(component);
-            let id = format!("document-entry:{relative}");
+            let id = format!("folder-row-{}-{relative}", depth + 1);
             self.wait_document_button(cx, &id).await?;
             self.click(cx, &id)?;
         }
@@ -1298,8 +1299,8 @@ impl Runner {
     async fn browse_toryo(&self, cx: &mut AsyncApp) -> Result<()> {
         self.search(cx, "").await?;
         self.click(cx, "open-document")?;
-        self.wait_document_button(cx, "document-toryo:fixture-toryo").await?;
-        self.click(cx, "document-toryo:fixture-toryo")
+        self.wait_document_button(cx, "folder-root-0").await?;
+        self.click(cx, "folder-root-0")
     }
 
     pub(super) async fn wait_document_button(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {

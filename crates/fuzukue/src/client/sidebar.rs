@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use super::{
-    composing, memo,
+    composing, document_browser::FolderAction, memo,
     tabs::{tab_command, Tab, SIDEBAR_WIDTH},
     unexpected, wire, Client,
 };
@@ -481,6 +481,8 @@ impl Client {
         let muted = cx.theme().muted_foreground;
         let name = self.locale.text("fuzukue-client-search");
         let results = self.search_results(cx);
+        let anchor = super::title_bar::FolderAnchor::default();
+        let record = anchor.clone();
         let status = if let Some(error) = &search.error {
             Some(error.as_str())
         } else if search.loading || self.fetching {
@@ -507,12 +509,13 @@ impl Client {
                                 .child(Input::new(&search.input).h(crate::sizes::CONTROL_HEIGHT).aria_label(name)),
                         )
                         .child(
-                            touch_button("open-document")
-                                .label(self.locale.text("fuzukue-client-open-file"))
-                                .disabled(!self.tabs_available())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pick_document(window, cx)
-                                })),
+                            div().flex_none().on_prepaint(move |bounds, _, _| record.set(bounds))
+                                .child(touch_button("open-document")
+                                    .label(self.locale.text("fuzukue-client-open-file"))
+                                    .disabled(!self.tabs_available())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pick_folder(FolderAction::OpenFile, anchor.get(), window, cx)
+                                    }))),
                         ),
                 )
                 .children(

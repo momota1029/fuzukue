@@ -563,7 +563,7 @@ pub(super) fn ordered_entries(mut entries: Vec<FileEntry>) -> Vec<FileEntry> {
 }
 
 // Match the v1 browser's case-insensitive comparison of runs of decimal digits.
-fn name_order(a: &str, b: &str) -> Ordering {
+pub(super) fn name_order(a: &str, b: &str) -> Ordering {
     let (a_lower, b_lower) = (a.to_lowercase(), b.to_lowercase());
     let (mut left, mut right) = (a_lower.as_str(), b_lower.as_str());
     while let (Some(x), Some(y)) = (left.chars().next(), right.chars().next()) {

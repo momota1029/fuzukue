@@ -29,6 +29,7 @@ impl Runner {
         self.assert_visible(cx, "folder-picker-0", false)?;
         self.wait(cx, "saved folder overview", |client| client.files_panes.main_active).await?;
         self.wait_visible(cx, "files-main-row-existing.md").await?;
+        self.verify_open_file(cx).await?;
         self.click(cx, "sidebar-folder-menu")?;
         self.wait_visible(cx, "new-workspace-file").await?;
         self.capture(cx, "dev-folder-sidebar.png")?;
@@ -115,6 +116,90 @@ impl Runner {
         })).await?;
         ensure!(std::fs::read(notes.parent().unwrap().join("image.png"))?.is_empty());
         self.capture(cx, "dev-folder-uneditable.png")?;
+        Ok(())
+    }
+
+    async fn verify_open_file(&self, cx: &mut AsyncApp) -> Result<()> {
+        // Fit the registered roots and three directory listings side by side.
+        let previous = self.update(cx, |_, window, _| {
+            let previous = window.viewport_size();
+            window.resize(gpui_kit::size(px(1320.), px(800.)));
+            previous
+        })?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-file")?;
+        self.click(cx, "open-file")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.assert_visible(cx, "folder-picker-1", false)?;
+        self.capture(cx, "dev-file-roots.png")?;
+        // The saved Notes folder sorts after the fixture-toryo project.
+        self.hover(cx, "folder-root-1")?;
+        self.wait_visible(cx, "folder-row-1-Notes/Archive").await?;
+        self.assert_visible(cx, "folder-here-1", false)?;
+        self.hover(cx, "folder-row-1-Notes/Archive")?;
+        let drafts = "folder-row-2-Notes/Archive/Drafts";
+        self.wait_visible(cx, drafts).await?;
+        for hidden in [".lake", "target", "node_modules", "output"] {
+            self.assert_visible(cx, &format!("folder-row-2-Notes/Archive/{hidden}"), false)?;
+        }
+        cx.update_window(self.handle, |_, window, _| {
+            let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
+            ensure!(bounds("folder-picker-0")?.right() == bounds("folder-picker-1")?.left());
+            ensure!(bounds("folder-picker-1")?.right() == bounds("folder-picker-2")?.left());
+            ensure!(bounds("folder-picker-2")?.top() == bounds("folder-row-1-Notes/Archive")?.top());
+            let existing = bounds("folder-row-2-Notes/Archive/existing.md")?;
+            ensure!(bounds(drafts)?.bottom() == existing.top());
+            ensure!(existing.bottom() == bounds("folder-row-2-Notes/Archive/summary.md")?.top());
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "dev-file-open.png")?;
+        self.hover(cx, drafts)?;
+        let file = "folder-row-3-Notes/Archive/Drafts/main.tex";
+        self.wait_visible(cx, file).await?;
+        self.assert_visible(cx, "folder-picker-3-more", true)?;
+        self.capture(cx, "dev-file-deep.png")?;
+        self.click(cx, file)?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        self.wait(cx, "nested TeX tab", |client| !client.tab_busy && client.active_tab
+            .and_then(|index| client.tabs.get(index))
+            .is_some_and(|tab| tab.viewer.is_some() && tab.document.as_ref()
+                .is_some_and(|doc| doc.locator.relative_path == "Notes/Archive/Drafts/main.tex"))).await?;
+        self.wait_visible(cx, "document-tex-preview").await?;
+        self.capture(cx, "dev-file-opened.png")?;
+        self.update(cx, |_, window, _| window.resize(previous))?;
+
+        self.search(cx, "").await?;
+        let focus = self.update(cx, |_, window, cx| window.focused(cx))?.context("Missing search focus")?;
+        self.key(cx, "ctrl-o")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.key(cx, "up")?;
+        self.key(cx, "right")?;
+        self.wait_visible(cx, "folder-row-1-Notes/Archive").await?;
+        self.key(cx, "right")?;
+        self.wait_visible(cx, drafts).await?;
+        self.key(cx, "right")?;
+        self.wait_visible(cx, file).await?;
+        let last = "folder-row-3-Notes/Archive/Drafts/note63.md";
+        self.assert_visible(cx, last, false)?;
+        self.key(cx, "up")?;
+        self.wait_visible(cx, last).await?;
+        self.assert_visible(cx, file, false)?;
+        self.assert_visible(cx, "folder-picker-3-up", true)?;
+        self.key(cx, "right")?;
+        self.assert_visible(cx, "folder-picker-3", true)?;
+        self.assert_visible(cx, "folder-picker-4", false)?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        ensure!(self.update(cx, |_, window, _| focus.is_focused(window))?, "Escape lost search focus");
+        self.click(cx, "open-document")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.tap(cx, "folder-root-1")?;
+        self.wait_visible(cx, "folder-row-1-Notes/existing.md").await?;
+        self.key(cx, "up")?;
+        self.key(cx, "enter")?;
+        self.wait(cx, "saved folder file opened from search", |client| !client.sidebar_search.visible
+            && client.active_tab.and_then(|index| client.tabs.get(index)).and_then(|tab| tab.document.as_ref())
+                .is_some_and(|doc| doc.locator.relative_path == "Notes/existing.md")).await?;
         Ok(())
     }
 

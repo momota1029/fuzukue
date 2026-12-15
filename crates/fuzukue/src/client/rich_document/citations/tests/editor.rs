@@ -26,7 +26,7 @@ We compare practice sessions of equal length across two conditions.
 See the earlier review \cite{missing2020}";
 
 impl Runner {
-    async fn verify_citations(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+    async fn verify_citations(&self, _dir: &Path, cx: &mut AsyncApp) -> Result<()> {
         self.focus_editor_window(cx).await?;
         self.wait_document_button(cx, "toggle-document-source")
             .await?;
@@ -67,8 +67,7 @@ impl Runner {
         self.key(cx, "ctrl-shift-k")?;
         self.wait_document_button(cx, "citation-result-0").await?;
         self.key(cx, "escape")?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, dir, "paper-editor.tex").await?;
+        self.open_editor_file(cx, "paper-editor.tex").await?;
         self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
         self.wait_document_button(cx, "insert-citation").await?;
         let view = self

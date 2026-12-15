@@ -40,6 +40,7 @@ menu-new-file = 新しいファイル…
 workspace-browse = ファイルとフォルダー
 file-create-here = ここに作成…
 file-create-no-roots = 先に「フォルダーを開く…」で作成先を選んでください。
+file-open-no-roots = 先に「フォルダーを開く…」でフォルダーを追加してください。
 file-create-update = サーバーの更新が必要
 file-create-invalid = / や \、ドライブ名を含まないファイル名を入力してください。「.」と「..」は使えません。
 file-create-exists = 同じ名前がすでに使われています。別の名前を入力してください。

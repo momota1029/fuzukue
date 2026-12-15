@@ -6,13 +6,14 @@ use crate::{
 use fuzukue_server_protocol::ReferenceFolder;
 use gpui_kit::{
     component::{scroll::ScrollableElement as _, Icon, Sizable as _},
-    point, size, Bounds, FocusHandle, KeyDownEvent, Pixels, Role, Task,
+    point, size, uniform_list, Bounds, FocusHandle, KeyDownEvent, Pixels, Role, Task, UniformListScrollHandle,
 };
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderAction {
     Open,
+    OpenFile,
     Create,
 }
 
@@ -128,14 +129,27 @@ async fn roots(address: SocketAddr, action: FolderAction) -> Result<Vec<Destinat
     }
 }
 
-async fn subfolders(address: SocketAddr, folder: &mut Destination) -> Result<Vec<Destination>> {
-    let host = &folder.root.toryo_id;
-    let mut entries = if folder.root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
-        list_environment_files(address, host, &folder.path).await?
-    } else {
-        list_folder(address, host, &folder.path).await?
-    };
-    entries.retain(|entry| entry.is_directory);
+#[derive(Clone)]
+enum Row {
+    Folder(Destination, Option<String>),
+    File(FileEntry),
+    OpenHere(Destination),
+    CreateHere(Destination),
+    Status { message: String, error: bool },
+}
+
+impl Row {
+    fn enabled(&self) -> bool {
+        match self {
+            Self::Folder(..) => true,
+            Self::File(file) => file.document_id.is_some(),
+            Self::OpenHere(folder) | Self::CreateHere(folder) => folder.can_select(),
+            Self::Status { .. } => false,
+        }
+    }
+}
+
+fn directory_rows(mut folder: Destination, mut entries: Vec<FileEntry>, action: FolderAction) -> Vec<Row> {
     if !folder.can_select() {
         // An empty environment path lists the host's home. An empty saved
         // path would instead identify the project. Only save an absolute path.
@@ -143,24 +157,70 @@ async fn subfolders(address: SocketAddr, folder: &mut Destination) -> Result<Vec
             folder.path = home;
         }
     }
-    entries.retain(|entry| !entry.name.starts_with('.') && !matches!(entry.name.as_str(), "target" | "node_modules"));
-    Ok(tree::ordered_entries(entries).into_iter().map(|entry| folder.child(entry)).collect())
+    entries.retain(|entry| {
+        if entry.is_directory {
+            !entry.name.starts_with('.') && !matches!(entry.name.as_str(), "target" | "node_modules" | "output")
+        } else {
+            action == FolderAction::OpenFile
+        }
+    });
+    let mut rows = Vec::with_capacity(entries.len() + 1);
+    match action {
+        FolderAction::Open => rows.push(Row::OpenHere(folder.clone())),
+        FolderAction::Create => rows.push(Row::CreateHere(folder.clone())),
+        FolderAction::OpenFile => {}
+    }
+    rows.extend(tree::ordered_entries(entries).into_iter().map(|entry| {
+        if entry.is_directory {
+            Row::Folder(folder.child(entry), None)
+        } else {
+            Row::File(entry)
+        }
+    }));
+    rows
+}
+
+async fn list_rows(
+    address: SocketAddr, folder: Option<Destination>, action: FolderAction, locale: Locale,
+) -> Result<Vec<Row>> {
+    if let Some(folder) = folder {
+        let host = &folder.root.toryo_id;
+        let entries = if folder.root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+            list_environment_files(address, host, &folder.path).await?
+        } else {
+            list_folder(address, host, &folder.path).await?
+        };
+        return Ok(directory_rows(folder, entries, action));
+    }
+    let mut roots = roots(address, action).await?;
+    if action == FolderAction::OpenFile {
+        roots.sort_by(|a, b| tree::name_order(a.name(), b.name()));
+    }
+    Ok(roots.iter().map(|root| Row::Folder(root.clone(), root.hint(&roots, locale))).collect())
 }
 
 struct Column {
     parent_row: usize,
-    folder: Option<Destination>,
-    entries: Vec<Destination>,
-    loading: bool,
-    error: Option<String>,
+    rows: Vec<Row>,
     scroll: FlyoutScroll,
+    list_scroll: UniformListScrollHandle,
     // Dropping a column cancels its pending request when the pointer switches branches.
     _request: Task<()>,
 }
 
 impl Column {
-    fn enabled(&self) -> bool {
-        !self.loading && self.error.is_none() && self.folder.as_ref().is_some_and(Destination::can_select)
+    fn reveal(&self, row: usize) {
+        // The edge buttons cover part of the list. Keep keyboard selection clear of them.
+        let handle = &self.scroll.handle;
+        let height = handle.bounds().size.height;
+        let max = handle.max_offset().y;
+        let (top, bottom) = self.scroll.edge_insets(height, height + max);
+        let y = ROW_HEIGHT * row as f32;
+        let offset = handle.offset().y;
+        if y + offset < top || y + offset + ROW_HEIGHT > height - bottom {
+            let centered = (height - ROW_HEIGHT) / 2. - y;
+            handle.set_offset(point(px(0.), centered.clamp(-max, px(0.))));
+        }
     }
 }
 
@@ -196,43 +256,57 @@ impl Client {
 }
 
 impl FolderPicker {
-    fn push(&mut self, mut folder: Option<Destination>, parent_row: usize, cx: &mut Context<Self>) {
+    fn push(&mut self, folder: Option<Destination>, parent_row: usize, cx: &mut Context<Self>) {
         let depth = self.columns.len();
-        let (address, action) = (self.address, self.action);
-        let target = folder.clone();
+        let (address, action, locale) = (self.address, self.action, self.locale);
+        // Directory listings can contain thousands of documents. Decode and sort off the UI thread.
+        let listing = cx.background_spawn(list_rows(address, folder, action, locale));
         let request = cx.spawn(async move |view, cx| {
-            let result = if let Some(folder) = &mut folder {
-                subfolders(address, folder).await
-            } else {
-                roots(address, action).await
-            };
+            let result = listing.await;
             let _ = view.update(cx, |this, cx| {
                 let column = &mut this.columns[depth];
-                column.loading = false;
-                column.folder = folder;
-                match result {
-                    Ok(entries) => column.entries = entries,
-                    Err(error) => column.error = Some(error.to_string()),
+                column.rows = match result {
+                    Ok(rows) => rows,
+                    Err(error) => vec![Row::Status { message: error.to_string(), error: true }],
+                };
+                if column.rows.is_empty() || matches!(&column.rows[..], [Row::OpenHere(folder)] if !folder.can_select()) {
+                    let key = if depth > 0 {
+                        "fuzukue-client-folder-empty"
+                    } else {
+                        match action {
+                            FolderAction::Open => "fuzukue-client-no-toryos",
+                            FolderAction::OpenFile => "file-open-no-roots",
+                            FolderAction::Create => "file-create-no-roots",
+                        }
+                    };
+                    column.rows.push(Row::Status { message: locale.text(key).into(), error: false });
+                }
+                if this.keyboard.is_some() {
+                    this.keyboard = column.rows.iter().position(Row::enabled);
                 }
                 cx.notify();
             });
         });
+        let list_scroll = UniformListScrollHandle::new();
+        // The cascade, edge buttons and virtual list must share one scroll offset.
+        let mut scroll = FlyoutScroll::default();
+        scroll.handle = list_scroll.0.borrow().base_handle.clone();
         self.columns.push(Column {
-            parent_row, folder: target, entries: Vec::new(), loading: true, error: None,
-            scroll: FlyoutScroll::default(), _request: request,
+            parent_row, scroll, list_scroll, _request: request,
+            rows: vec![Row::Status { message: locale.text("fuzukue-client-folder-loading").into(), error: false }],
         });
         cx.notify();
     }
 
     fn expand(&mut self, depth: usize, row: usize, cx: &mut Context<Self>) {
-        if self.columns.get(depth + 1).is_some_and(|column| column.parent_row == row && column.error.is_none()) {
+        if self.columns.get(depth + 1).is_some_and(|column| {
+            column.parent_row == row && !matches!(&column.rows[..], [Row::Status { error: true, .. }])
+        }) {
             return;
         }
-        let prefix = usize::from(depth > 0);
-        let next = row.checked_sub(prefix).and_then(|index| self.columns[depth].entries.get(index)).cloned();
         self.columns.truncate(depth + 1);
-        if let Some(folder) = next {
-            self.push(Some(folder), row, cx);
+        if let Some(Row::Folder(folder, _)) = self.columns[depth].rows.get(row) {
+            self.push(Some(folder.clone()), row, cx);
         }
         cx.notify();
     }
@@ -249,12 +323,12 @@ impl FolderPicker {
             if child.parent_row != row {
                 self.hover.delay(depth, row, cx, move |this, cx| this.expand(depth, row, cx));
             }
-        } else if depth == 0 || row > 0 {
+        } else if matches!(self.columns[depth].rows.get(row), Some(Row::Folder(..))) {
             self.expand(depth, row, cx);
         }
     }
 
-    fn close(&mut self, selection: Option<Destination>, window: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, selection: Option<Row>, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.cancel();
         if let Some(previous) = self.previous_focus.take() {
             previous.focus(window, cx);
@@ -262,14 +336,14 @@ impl FolderPicker {
         let _ = self.owner.update(cx, |client, cx| {
             client.folder_picker = None;
             cx.notify();
-            if let Some(folder) = selection {
-                match self.action {
-                    FolderAction::Create => client.name_file(folder, window, cx),
-                    FolderAction::Open => {
-                        let reference = ReferenceFolder { toryo_id: folder.root.toryo_id.clone(), path: folder.path };
-                        client.save_reference_folder(reference, Some(folder.root), window, cx);
-                    }
+            match selection {
+                Some(Row::CreateHere(folder)) => client.name_file(folder, window, cx),
+                Some(Row::OpenHere(folder)) => {
+                    let reference = ReferenceFolder { toryo_id: folder.root.toryo_id.clone(), path: folder.path };
+                    client.save_reference_folder(reference, Some(folder.root), window, cx);
                 }
+                Some(Row::File(FileEntry { document_id: Some(id), .. })) => client.open_document(id, window, cx),
+                _ => {}
             }
         });
     }
@@ -283,14 +357,13 @@ impl FolderPicker {
 
     fn activate(&mut self, depth: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.cancel();
-        if depth > 0 && row == 0 {
-            let column = &self.columns[depth];
-            if column.enabled() {
-                self.close(column.folder.clone(), window, cx);
+        match self.columns[depth].rows.get(row) {
+            Some(Row::Folder(..)) => {
+                self.expand(depth, row, cx);
+                self.keyboard = window.last_input_was_keyboard().then_some(0);
             }
-        } else {
-            self.expand(depth, row, cx);
-            self.keyboard = window.last_input_was_keyboard().then_some(0);
+            Some(item) if item.enabled() => self.close(Some(item.clone()), window, cx),
+            _ => {}
         }
     }
 
@@ -298,27 +371,89 @@ impl FolderPicker {
         self.hover.cancel();
         let depth = self.columns.len() - 1;
         let column = &self.columns[depth];
-        let count = column.entries.len() + usize::from(depth > 0);
         match event.keystroke.key.as_str() {
             "escape" => self.close(None, window, cx),
             "left" if depth > 0 => self.back(depth, cx),
             key @ ("up" | "down" | "tab") => {
                 let backwards = key == "up" || key == "tab" && event.keystroke.modifiers.shift;
-                self.keyboard = next_row(self.keyboard, count, backwards, |index| depth == 0 || index > 0 || column.enabled());
+                self.keyboard = next_row(self.keyboard, column.rows.len(), backwards, |index| column.rows[index].enabled());
                 if let Some(row) = self.keyboard {
-                    column.scroll.handle.scroll_to_item(row);
+                    column.reveal(row);
                 }
                 cx.notify();
             }
             key @ ("right" | "enter" | "space") => {
                 let row = self.keyboard.unwrap_or(0);
-                if row < count && !(key == "right" && depth > 0 && row == 0) {
+                if key != "right" || matches!(column.rows.get(row), Some(Row::Folder(..))) {
                     self.activate(depth, row, window, cx);
                 }
             }
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn render_row(&self, depth: usize, index: usize, width: Pixels, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme();
+        let Some(item) = self.columns[depth].rows.get(index) else {
+            return touch_button(("folder-back", depth)).ghost().w_full().h(ROW_HEIGHT)
+                .icon(icon(include_bytes!("../../../assets/icons/arrow-left.svg"), cx))
+                .accessibility_label(self.locale.text("file-browser-back"))
+                .on_click(cx.listener(move |this, _, _, cx| this.back(depth, cx)))
+                .into_any_element();
+        };
+        let child = self.columns.get(depth + 1);
+        let expanded = child.is_some_and(|next| next.parent_row == index);
+        let selected = expanded || child.is_none() && self.keyboard == Some(index);
+        let enabled = item.enabled();
+        let row = |id: String| {
+            h_flex().id(id).role(Role::MenuItem).h(ROW_HEIGHT).w_full().flex_none()
+                .px_2().gap_2().text_sm()
+                .when(selected, |item| item.bg(theme.muted))
+                .when(!enabled, |item| item.text_color(theme.muted_foreground))
+                .when(enabled, |item| item.cursor_pointer().hover(|style| style.bg(theme.accent)))
+                .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    this.hover_row(depth, index, *hovered, window, cx);
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.activate(depth, index, window, cx);
+                }))
+        };
+        let here = |key, glyph| {
+            let label = self.locale.text(key);
+            row(format!("folder-here-{depth}"))
+                .aria_label(label)
+                .border_b_1().border_color(theme.border)
+                .child(icon(glyph, cx))
+                .child(div().min_w_0().truncate().child(label))
+                .into_any_element()
+        };
+        match item {
+            Row::OpenHere(_) => here("workspace-open-this-folder", include_bytes!("../../../assets/icons/folder.svg")),
+            Row::CreateHere(_) => here("file-create-here", include_bytes!("../../../assets/icons/plus.svg")),
+            Row::Folder(folder, hint) => {
+                let id = if depth == 0 { format!("folder-root-{index}") } else { format!("folder-row-{depth}-{}", folder.path) };
+                row(id)
+                    .aria_label(folder.display_path())
+                    .aria_expanded(expanded)
+                    .child(icon(include_bytes!("../../../assets/icons/folder.svg"), cx))
+                    .child(div().flex_1().min_w_0().truncate().child(folder.name().to_owned()))
+                    .children(hint.clone().map(|hint| div().max_w(width * 0.5).truncate().text_xs()
+                        .text_color(theme.muted_foreground).child(hint)))
+                    .child(icon(include_bytes!("../../../assets/icons/chevron-right.svg"), cx))
+                    .into_any_element()
+            }
+            Row::File(file) => row(format!("folder-row-{depth}-{}", file.relative_path))
+                .aria_label(file.relative_path.clone())
+                .child(icon(include_bytes!("../../../assets/icons/file-text.svg"), cx))
+                .child(div().flex_1().min_w_0().truncate().child(file.name.clone()))
+                .into_any_element(),
+            Row::Status { message, error } => h_flex().h(ROW_HEIGHT).w_full().px_2().text_xs()
+                .text_color(if *error { theme.danger } else { theme.muted_foreground })
+                .child(div().min_w_0().truncate().child(message.clone()))
+                .into_any_element(),
+        }
     }
 }
 
@@ -341,77 +476,20 @@ impl gpui_kit::Render for FolderPicker {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down));
         for (depth, column) in self.columns.iter().enumerate() {
-            let prefix = usize::from(depth > 0);
-            let status = if column.loading {
-                Some(self.locale.text("fuzukue-client-folder-loading").to_owned())
-            } else if let Some(error) = &column.error {
-                Some(error.clone())
-            } else if column.entries.is_empty() && depth == 0 {
-                Some(self.locale.text(match self.action {
-                    FolderAction::Open => "fuzukue-client-no-toryos",
-                    FolderAction::Create => "file-create-no-roots",
-                }).to_owned())
-            } else if column.entries.is_empty() && !column.enabled() {
-                Some(self.locale.text("fuzukue-client-folder-empty").to_owned())
-            } else {
-                None
-            };
-            let rows = prefix + column.entries.len() + usize::from(status.is_some());
+            let rows = column.rows.len();
             let Some(Placement { bounds, content_height, back }) = layout.push(column.parent_row, rows, &column.scroll, true) else { break };
             let height = bounds.size.height;
             let id = format!("folder-picker-{depth}");
-            let child = self.columns.get(depth + 1);
-            let row = |index: usize, id: String, enabled: bool| {
-                let selected = child.map_or(self.keyboard == Some(index), |next| next.parent_row == index);
-                h_flex().id(id).role(Role::MenuItem).h(ROW_HEIGHT).w_full().flex_none()
-                    .px_2().gap_2().text_sm()
-                    .when(selected, |item| item.bg(theme.muted))
-                    .when(!enabled, |item| item.text_color(theme.muted_foreground))
-                    .when(enabled, |item| item.cursor_pointer().hover(|style| style.bg(theme.accent)))
-                    .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        this.hover_row(depth, index, *hovered, window, cx);
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.activate(depth, index, window, cx);
-                    }))
-            };
-            let list = v_flex().id(("folder-picker-list", depth)).size_full().min_h_0()
-                .overflow_y_scroll().track_scroll(&column.scroll.handle)
-                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                .when(content_height > height, |list| list.pr_4())
-                .when(depth > 0, |list| {
-                    let (key, glyph) = match self.action {
-                        FolderAction::Open => ("workspace-open-this-folder", include_bytes!("../../../assets/icons/folder.svg").as_slice()),
-                        FolderAction::Create => ("file-create-here", include_bytes!("../../../assets/icons/plus.svg").as_slice()),
-                    };
-                    let label = self.locale.text(key);
-                    list.child(row(0, format!("folder-here-{depth}"), column.enabled())
-                        .aria_label(label)
-                        .border_b_1().border_color(theme.border)
-                        .child(icon(glyph, cx))
-                        .child(div().min_w_0().truncate().child(label)))
-                })
-                .children(status.map(|message| h_flex().h(ROW_HEIGHT).flex_none().px_2().text_xs()
-                    .text_color(if column.error.is_some() { theme.danger } else { theme.muted_foreground })
-                    .child(div().min_w_0().truncate().child(message))))
-                .children(column.entries.iter().enumerate().map(|(index, entry)| {
-                    let id = if depth == 0 { format!("folder-root-{index}") } else { format!("folder-row-{depth}-{}", entry.path) };
-                    let name = entry.name().to_owned();
-                    let hint = if depth == 0 { entry.hint(&column.entries, self.locale) } else { None };
-                    row(index + prefix, id, true)
-                        .aria_label(entry.display_path())
-                        .aria_expanded(child.is_some_and(|next| next.parent_row == index + prefix))
-                        .child(icon(include_bytes!("../../../assets/icons/folder.svg"), cx))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
-                        .children(hint.map(|hint| div().max_w(bounds.size.width * 0.5).truncate().text_xs()
-                            .text_color(theme.muted_foreground).child(hint)))
-                        .child(icon(include_bytes!("../../../assets/icons/chevron-right.svg"), cx))
-                }))
-                .when(back, |list| list.child(touch_button(("folder-back", depth)).ghost().w_full()
-                    .icon(icon(include_bytes!("../../../assets/icons/arrow-left.svg"), cx))
-                    .accessibility_label(self.locale.text("file-browser-back"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.back(depth, cx)))));
+            let view = cx.weak_entity();
+            let list = uniform_list(("folder-picker-list", depth), rows + usize::from(back), move |range, _, cx| {
+                view.update(cx, |this, cx| {
+                    range.map(|index| this.render_row(depth, index, bounds.size.width, cx)).collect()
+                }).unwrap_or_default()
+            })
+            .track_scroll(&column.list_scroll)
+            .size_full().min_h_0()
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .when(content_height > height, |list| list.pr_4());
             let panel = v_flex().id(id.clone()).role(Role::Menu).relative().occlude()
                 .w(bounds.size.width).rounded_sm().shadow_lg()
                 .border_1().border_color(theme.border).bg(theme.background)
@@ -439,6 +517,64 @@ mod tests {
 
     fn folder(host: &str, path: &str) -> ReferenceFolder {
         ReferenceFolder { toryo_id: host.into(), path: path.into() }
+    }
+
+    fn entry(name: &str, is_directory: bool) -> FileEntry {
+        FileEntry {
+            name: name.into(), relative_path: format!("/lab/{name}"), is_directory,
+            document_id: (!is_directory).then(|| format!("doc-{name}")), size: None, modified: None,
+        }
+    }
+
+    #[test]
+    fn open_file_sorts_folders_before_files_and_only_filters_directories() {
+        let root = destinations(Vec::new(), vec![folder("host", "/lab")]).remove(0);
+        let mut entries = vec![
+            entry("a10.tex", false), entry("research", true), entry("a2.tex", false),
+            entry("papers", true), entry(".gitignore", false), entry("output", false),
+        ];
+        for name in [".git", ".fuzukue", ".kyogo", ".lake", ".temp", ".other", "node_modules", "target", "output"] {
+            entries.push(entry(name, true));
+        }
+        let rows = directory_rows(root, entries, FolderAction::OpenFile);
+        let names = rows.iter().map(|row| match row {
+            Row::Folder(folder, _) => folder.name(),
+            Row::File(file) => file.name.as_str(),
+            _ => panic!("Unexpected action in a file listing"),
+        }).collect::<Vec<_>>();
+        assert_eq!(names, ["papers", "research", ".gitignore", "a2.tex", "a10.tex", "output"]);
+        assert!(matches!(&rows[0], Row::Folder(folder, _) if folder.path == "/lab/papers"
+            && folder.root.root_id == ENVIRONMENT_DOCUMENT_ROOT));
+    }
+
+    #[test]
+    fn files_keep_server_ids_and_size_limits_are_left_to_the_editor() {
+        let root = Destination::new(project("host", "project"), None);
+        let mut pending = entry("pending.md", false);
+        pending.document_id = None;
+        let mut binary = entry("video.bin", false);
+        binary.size = Some(u64::MAX);
+        binary.document_id = Some("opaque-id".into());
+        let rows = directory_rows(root, vec![binary, pending], FolderAction::OpenFile);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[0].enabled());
+        assert!(rows[1].enabled());
+        assert!(matches!(&rows[1], Row::File(file) if file.document_id.as_deref() == Some("opaque-id")));
+        assert_eq!(next_row(None, rows.len(), false, |index| rows[index].enabled()), Some(1));
+    }
+
+    #[test]
+    fn large_directories_keep_every_file_reachable_without_changing_folder_actions() {
+        let root = Destination::new(project("host", "project"), None);
+        let files = (0..4096).rev().map(|i| entry(&format!("note{i}.md"), false)).collect();
+        let rows = directory_rows(root.clone(), files, FolderAction::OpenFile);
+        assert_eq!(rows.len(), 4096);
+        assert!(matches!(rows.last(), Some(Row::File(file)) if file.name == "note4095.md"));
+        let entries = vec![entry("notes", true), entry("notes.md", false)];
+        assert!(matches!(&directory_rows(root.clone(), entries.clone(), FolderAction::Open)[..],
+            [Row::OpenHere(_), Row::Folder(..)]));
+        assert!(matches!(&directory_rows(root, entries, FolderAction::Create)[..],
+            [Row::CreateHere(_), Row::Folder(..)]));
     }
 
     #[test]

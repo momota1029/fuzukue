@@ -450,15 +450,10 @@ impl Runner {
         self.capture(cx, "search-shortcut.png")?;
         self.key(cx, "ctrl-k")?;
         self.key(cx, "ctrl-o")?;
-        ensure!(self.update(cx, |_, window, cx| {
-            use gpui_kit::component::WindowExt as _;
-            window.has_active_dialog(cx)
-        })?);
+        self.wait_visible(cx, "folder-root-0").await?;
         self.capture(cx, "open-file-shortcut.png")?;
-        self.update(cx, |_, window, cx| {
-            use gpui_kit::component::WindowExt as _;
-            window.close_dialog(cx);
-        })?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
         self.click(cx, "title-add")?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -540,7 +535,9 @@ impl Runner {
         self.click(cx, "save-server-connection")?;
         let saved = std::fs::read_to_string(connection_file)?;
         ensure!(saved.contains("Fixture server") && saved.contains(&address.to_string()));
-        self.key(cx, "ctrl-o")?;
+        self.click(cx, "title-main-menu")?;
+        self.click(cx, "menu-file")?;
+        self.click(cx, "open-path")?;
         self.wait_visible(cx, "document-toryo:fixture-toryo").await?;
         self.click(cx, "document-toryo:fixture-toryo")?;
         let directory = std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?;

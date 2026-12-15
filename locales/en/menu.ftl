@@ -40,6 +40,7 @@ menu-new-file = New file…
 workspace-browse = Browse files and folders
 file-create-here = Create here…
 file-create-no-roots = Open a folder first to choose where to create the file.
+file-open-no-roots = Use “Open folder…” to add a folder first.
 file-create-update = Server update required
 file-create-invalid = Enter a file name without / or \ or a drive prefix. The names . and .. are reserved.
 file-create-exists = That name is already in use. Choose another name.

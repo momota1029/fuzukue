@@ -103,12 +103,12 @@ async fn list_entries(address: SocketAddr, toryo: &str, folder: &str, request: R
 }
 
 impl Client {
-    pub(super) fn pick_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_document_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         DocumentBrowser::open_picker(
             self.address,
             self.locale,
-            "fuzukue-client-open-file",
+            "fuzukue-client-open-path",
             window,
             cx,
             Some(view.clone()),

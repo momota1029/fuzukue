@@ -92,7 +92,7 @@ impl Runner {
         self.click(cx, "toggle-document-reference")?;
         let pdf = dir.join("reference.pdf");
         self.click(cx, "pick-document-reference")?;
-        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
+        self.pick_editor_reference(cx, &dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "stage2-rendered-with-pdf.png")?;
 
@@ -165,8 +165,7 @@ impl Runner {
         })
         .await?;
 
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "methods.md").await?;
+        self.open_editor_file(cx, "methods.md").await?;
         self.wait(cx, "second document", |view| view.active_tab == Some(1))
             .await?;
         self.wait_editor(cx, "second document content", |viewer, _| {
@@ -200,7 +199,7 @@ impl Runner {
 
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
-        self.pick_editor_file(cx, &dir, "reference.md").await?;
+        self.pick_editor_reference(cx, &dir, "reference.md").await?;
         self.wait_editor(cx, "Markdown reference", |viewer, cx| {
             viewer.shot_document_reference_ready(cx)
         })
@@ -325,12 +324,11 @@ impl Runner {
         ensure!(fs::read_to_string(introduction)?.ends_with("Recovery draft."));
 
         self.click(cx, "pick-document-reference")?;
-        self.pick_editor_file(cx, &dir, "reference.png").await?;
+        self.pick_editor_reference(cx, &dir, "reference.png").await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-reference.png")?;
 
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "average.rs").await?;
+        self.open_editor_file(cx, "average.rs").await?;
         self.wait(cx, "source-only document", |view| view.active_tab == Some(2))
             .await?;
         self.wait_document_button(cx, "document-source-editor").await?;
@@ -346,14 +344,12 @@ impl Runner {
 
         self.verify_paper_editor(&dir, cx).await?;
 
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "reference.png").await?;
+        self.open_editor_file(cx, "reference.png").await?;
         self.wait(cx, "image tab", |view| view.active_tab == Some(4))
             .await?;
         self.wait_document_button(cx, "document-image").await?;
         self.capture(cx, "document-image-tab.png")?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "reference.pdf").await?;
+        self.open_editor_file(cx, "reference.pdf").await?;
         self.wait(cx, "PDF tab", |view| view.active_tab == Some(5))
             .await?;
         self.wait_editor(cx, "PDF tab rendered", |viewer, cx| {
@@ -367,8 +363,7 @@ impl Runner {
         let long = "# 調査記録\n\n".to_owned() + &"資料を読み、草稿と照らし合わせる。\n".repeat(4000);
         let path = dir.join("long.md");
         fs::write(&path, &long)?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, &dir, "long.md").await?;
+        self.open_editor_file(cx, "long.md").await?;
         self.wait_editor(cx, "read-only manuscript", |viewer, cx| {
             viewer.shot_view_text_matches(&long, cx) && !viewer.is_editable_text()
                 && viewer.command_context(cx).is_none()
@@ -397,8 +392,7 @@ impl Runner {
             window.resize(gpui_kit::size(px(1180.), px(1040.)));
             old
         })?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, dir, "slides.tex").await?;
+        self.open_editor_file(cx, "slides.tex").await?;
         self.wait(cx, "slides", |v| v.active_tab == Some(6)).await?;
         self.wait_document_button(cx, "beamer-free").await?;
         let viewer = self
@@ -588,8 +582,7 @@ impl Runner {
         self.close_sidebar_tab(cx, 6).await?;
         self.wait(cx, "closed slides", |v| !v.tab_busy && v.tabs.len() == 6)
             .await?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, dir, "slides.tex").await?;
+        self.open_editor_file(cx, "slides.tex").await?;
         self.wait_editor(cx, "saved slides", |v, cx| v.shot_working_source(cx) == saved)
             .await?;
         self.wait_tex_fragment(cx, "Pinned").await?;
@@ -605,8 +598,7 @@ impl Runner {
             window.resize(gpui_kit::size(gpui_kit::px(1140.), gpui_kit::px(880.)));
             previous
         })?;
-        self.key(cx, "ctrl-o")?;
-        self.pick_editor_file(cx, dir, "paper-editor.tex").await?;
+        self.open_editor_file(cx, "paper-editor.tex").await?;
         self.wait(cx, "TeX document", |view| view.active_tab == Some(3))
             .await?;
         self.wait_document_button(cx, "toggle-document-source").await?;
@@ -619,7 +611,7 @@ impl Runner {
         self.wait_tex_fragment(cx, r"\(\len{u+v}\)").await?;
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
-        self.pick_editor_file(cx, dir, "reference.pdf").await?;
+        self.pick_editor_reference(cx, dir, "reference.pdf").await?;
         self.wait_for_pdf(cx).await?;
         self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
         self.capture(cx, "paper-editor-preview.png")?;
@@ -1042,7 +1034,16 @@ impl Runner {
         self.click(cx, "document-toryo:fixture-toryo")
     }
 
-    async fn pick_editor_file(&self, cx: &mut AsyncApp, dir: &Path, name: &str) -> Result<()> {
+    async fn open_editor_file(&self, cx: &mut AsyncApp, name: &str) -> Result<()> {
+        self.key(cx, "ctrl-o")?;
+        self.wait_document_button(cx, "folder-root-0").await?;
+        self.click(cx, "folder-root-0")?;
+        let id = format!("folder-row-1-{name}");
+        self.wait_document_button(cx, &id).await?;
+        self.click(cx, &id)
+    }
+
+    async fn pick_editor_reference(&self, cx: &mut AsyncApp, dir: &Path, name: &str) -> Result<()> {
         self.select_fixture_toryo(cx).await?;
         // Wait for a row near the top before scrolling to the requested entry.
         let introduction = format!("document-entry:{}", dir.join("introduction.md").display());

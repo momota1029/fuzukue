@@ -25,7 +25,7 @@ use super::{
     unexpected, wire, Client, RightArea,
 };
 
-type FolderAnchor = Rc<Cell<Bounds<Pixels>>>;
+pub(super) type FolderAnchor = Rc<Cell<Bounds<Pixels>>>;
 
 // The initiating menu closes before the picker is drawn. Keep its visible
 // trigger as the anchor, below the title bar or beside the sidebar row.
@@ -120,7 +120,7 @@ impl MenuGroup {
 impl Client {
     pub(super) fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
-        let anchor = FolderAnchor::default();
+        let anchor = self.main_menu_anchor.clone();
         let content = h_flex()
             .id("client-title-bar")
             .h_full()
@@ -257,6 +257,8 @@ impl Client {
             MenuGroup::Developer => return self.developer_menu(cx),
             MenuGroup::File => {
                 let mut items = self.file_actions(None, anchor, cx);
+                items.push(item("open-path", "fuzukue-client-open-path")
+                    .on_click(self.menu_action(None, cx, Client::pick_document_path)));
                 items.push(item("open-files-main", "fuzukue-client-files-open-main")
                     .on_click(self.menu_action(None, cx, |this, window, cx| {
                         this.open_files(super::files_tab::Pane::Main, window, cx);
@@ -370,20 +372,21 @@ impl Client {
                 .label(locale.text("fuzukue-client-new-memo"))
                 .disabled(!self.tabs_available())
                 .on_click(self.menu_action(popup, cx, |this, window, cx| { this.create_memo(window, cx); })),
-            touch_button("open-file")
-                .ghost()
-                .label(locale.text("fuzukue-client-open-file"))
-                .on_click(self.menu_action(popup, cx, |this, window, cx| { this.pick_document(window, cx); })),
         ];
         actions.extend(self.folder_actions(popup, anchor, cx));
         actions
     }
 
-    pub(super) fn folder_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> [Button; 2] {
+    pub(super) fn folder_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> [Button; 3] {
         let supported = self.tab_session.as_ref().is_some_and(|session| session.can_create_file(self.address));
         let label = self.locale.text("menu-new-file");
         let open_anchor = anchor.clone();
+        let file_anchor = anchor.clone();
         [
+            touch_button("open-file").ghost().label(self.locale.text("fuzukue-client-open-file"))
+                .on_click(self.menu_action(popup, cx, move |this, window, cx| {
+                    this.pick_folder(FolderAction::OpenFile, file_anchor.get(), window, cx);
+                })),
             touch_button("open-folder").ghost().label(self.locale.text("menu-open-folder"))
                 .on_click(self.menu_action(popup, cx, move |this, window, cx| {
                     this.pick_folder(FolderAction::Open, open_anchor.get(), window, cx);

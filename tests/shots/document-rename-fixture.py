@@ -34,14 +34,33 @@ def stop(process):
         process.wait()
 
 
-class Bridge(socketserver.StreamRequestHandler):
+class FixtureConnection(socketserver.StreamRequestHandler):
+    def first_request(self, upstream, replies):
+        # Both protocols negotiate before sending the request we need to inspect.
+        request = self.rfile.readline()
+        if request and json.loads(request)["op"] == "hello":
+            upstream.sendall(request)
+            self.wfile.write(replies.readline())
+            request = self.rfile.readline()
+        return request
+
+
+class Bridge(FixtureConnection):
     def handle(self):
         with socket.socket(socket.AF_UNIX) as upstream:
             upstream.connect(self.server.upstream)
             with upstream.makefile("rwb") as stream:
                 self.wfile.write(stream.readline())
-                request = self.rfile.readline()
-                command = json.loads(request).get("command", {})
+                request = self.first_request(upstream, stream)
+                if not request:
+                    return
+                value = json.loads(request)
+                # The reference picker must use the same project document ID
+                # as --document, not a second ID for an absolute host path.
+                if value.get("call", {}).get("op") == "environment_info":
+                    self.wfile.write(frame({"type": "error", "value": "Unsupported"}))
+                    return
+                command = value.get("command", {})
                 destination = command.get("destination")
                 if destination == "unavailable.md":
                     self.wfile.write(frame({"type": "error", "value": "DocumentRenameUnavailable"}))
@@ -61,15 +80,15 @@ class Bridge(socketserver.StreamRequestHandler):
                 self.wfile.write(stream.readline())
 
 
-class ClientConnection(socketserver.StreamRequestHandler):
+class ClientConnection(FixtureConnection):
     def handle(self):
-        request = self.rfile.readline()
-        if not request:
-            return
-        value = json.loads(request)
-        assert value["op"] != "watch_thread", "Fixture does not open threads"
         with socket.create_connection(self.server.upstream) as upstream:
             with upstream.makefile("rb") as replies:
+                request = self.first_request(upstream, replies)
+                if not request:
+                    return
+                value = json.loads(request)
+                assert value["op"] != "watch_thread", "Fixture does not open threads"
                 upstream.sendall(request)
                 if value.get("destination") != "renamed.md":
                     self.relay(upstream, replies)
@@ -109,7 +128,14 @@ def run(target, run_dir):
     root.mkdir()
     folder_actions = os.environ.get("FUZUKUE_SHOT_FOLDER_ACTIONS") == "1"
     if folder_actions:
-        (root / "Notes" / "Archive" / "Drafts").mkdir(parents=True)
+        drafts = root / "Notes" / "Archive" / "Drafts"
+        drafts.mkdir(parents=True)
+        for index in range(64):
+            (drafts / f"note{index}.md").write_text(f"# Observation {index}\n")
+        for hidden in (".lake", "target", "node_modules", "output"):
+            (drafts.parent / hidden).mkdir()
+        (drafts / "main.tex").write_text(r"\documentclass{article}\begin{document}Observations\end{document}")
+        (drafts.parent / "summary.md").write_text("# Summary\n")
         (root / "Notes" / "Archive" / "existing.md").write_text("untouched")
         (root / "Notes" / "existing.md").write_text("untouched")
     (root / "source.md").write_text("# Rename fixture\n\nThis text stays intact.\n")
