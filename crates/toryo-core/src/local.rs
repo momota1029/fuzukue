@@ -183,6 +183,7 @@ pub enum Response {
     CitationMatches(Vec<fuzukue_server_protocol::CitationMatch>),
     CitationDiagnostics(fuzukue_server_protocol::CitationDiagnostics),
     CitationLocations(fuzukue_server_protocol::CitationLocations),
+    CitationLiterature(fuzukue_server_protocol::CitationLiterature),
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
     SourceInspection(SourceInspection),
     DocumentPreflight(crate::DocumentPreflight),

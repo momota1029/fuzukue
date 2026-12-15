@@ -19,6 +19,15 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
         root.join("book.bib"),
         "@book{known, title={Ocean}}\n@misc{unused}",
     )?;
+    for dir in ["pool/claims", "pool/records", "src"] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    fs::write(root.join("pool/claims/water.md"),
+        "---\nid: water\nkind: claim\nsupports: [r]\n---\n## Statement\nOcean sample.\n")?;
+    fs::write(root.join("pool/records/data.yaml"),
+        "- {id: r, src: book, src_release: '1', loc: Table 2}\n")?;
+    fs::write(root.join("src/book.md"), "---\nid: book\nkind: source\nbibkey: known\nrelease: '2'\n---\n")?;
+    fs::write(root.join("pool/reviews.yaml"), "water: {result: pass, date: 2026-05-01}\n")?;
     let core = ToryoCore::with_components(
         home.path().join("toryo"),
         Arc::new(CopyBackend),
@@ -79,7 +88,7 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
         let mut io = BufReader::new(tls::authenticate(zno, &device.settings, &seed).await?);
         for request in [
             Request::Hello {
-                offer: Hello::local(&[negotiation::CITATIONS, negotiation::CITATION_LOCATIONS]),
+                offer: Hello::local(&[negotiation::CITATIONS, negotiation::CITATION_LOCATIONS, negotiation::CITATION_LITERATURE]),
             },
             Request::SearchCitations {
                 document: document.clone(),
@@ -90,6 +99,12 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
                 document: document.clone(),
                 key: "known".into(),
                 bib_file: Some("book.bib".into()),
+                offset: 0,
+            },
+            Request::ListCitationLiterature {
+                document: document.clone(),
+                key: "known".into(),
+                bib_file: "book.bib".into(),
                 offset: 0,
             },
             Request::CheckCitations {
@@ -103,7 +118,7 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
             io.read_line(&mut line).await?;
             match (request, serde_json::from_str::<Response>(&line)?) {
                 (Request::Hello { .. }, Response::HelloAck { ack }) => {
-                    assert!(ack.writing().citations)
+                    assert!(ack.writing().citations && ack.writing().citation_literature)
                 }
                 (Request::SearchCitations { .. }, Response::CitationMatches { matches }) => {
                     assert_eq!(matches.len(), 1);
@@ -115,6 +130,19 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
                     assert_eq!(list.definitions, ["book.bib"]);
                     assert_eq!(list.locations[0].file, "chapter.tex");
                     assert_eq!(list.locations[0].column, 8);
+                }
+                (Request::ListCitationLiterature { .. }, Response::CitationLiterature(page)) => {
+                    use fuzukue_server_protocol::citations::LiteratureItem;
+                    assert!(page.issues.is_empty());
+                    let [LiteratureItem::Claim { id, record_release, source_release, review: Some(review), .. }] = &page.items[..] else {
+                        anyhow::bail!("expected one claim with historical review")
+                    };
+                    assert_eq!(id, "water");
+                    assert_eq!(record_release.as_deref(), Some("1"));
+                    assert_eq!(source_release.as_deref(), Some("2"));
+                    assert_eq!(review.reviewer, None);
+                    assert_eq!(review.result.as_deref(), Some("pass"));
+                    assert!(!root.join(".kyogo").exists());
                 }
                 (Request::CheckCitations { .. }, Response::CitationDiagnostics(result)) => {
                     assert_eq!(result.undefined[0].key, "unknown");

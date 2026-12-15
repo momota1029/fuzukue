@@ -16,6 +16,8 @@ use std::{
     sync::LazyLock,
 };
 
+mod literature;
+
 impl ToryoCore {
     fn citation_root(
         &self,
@@ -23,8 +25,15 @@ impl ToryoCore {
         workspace: &WorkspaceId,
         relative_path: &str,
     ) -> Result<Manuscript, Error> {
-        let file = self.resolve_document_path(actor, workspace, relative_path)?;
-        Manuscript::load(&file)
+        if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            return Manuscript::load(&self.resolve_document_path(
+                actor,
+                workspace,
+                relative_path,
+            )?);
+        }
+        let project = self.document_root(actor, workspace)?;
+        Manuscript::load_project(&project, relative_path)
     }
 
     pub fn search_citations(
@@ -93,7 +102,20 @@ struct References {
 }
 
 impl Manuscript {
+    fn load_project(project: &Path, relative: &str) -> Result<Self, Error> {
+        let file = document_path(project, relative)?;
+        let shared = project
+            .join(".kyogo")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir());
+        Self::load_with_bibliography(&file, shared.then_some(project))
+    }
+
     fn load(file: &Path) -> Result<Self, Error> {
+        Self::load_with_bibliography(file, None)
+    }
+
+    fn load_with_bibliography(file: &Path, shared: Option<&Path>) -> Result<Self, Error> {
         let root = file.parent().ok_or(Error::InvalidInput)?.to_owned();
         let name = file
             .file_name()
@@ -132,7 +154,15 @@ impl Manuscript {
                     }
                     "bibliography" | "addbibresource" => {
                         if let Some(path) = resolve(&paper.root, &file, value, "bib")? {
-                            declared.insert(path);
+                            declared.insert((false, path));
+                        } else if let Some(project) =
+                            shared.filter(|p| *p != paper.root && !value.contains('/'))
+                        {
+                            // Nested kyogo manuscripts may declare a shared project bibliography.
+                            // Try only a literal basename after the local search has failed.
+                            if let Some(path) = resolve(project, "", value, "bib")? {
+                                declared.insert((true, path));
+                            }
                         }
                     }
                     _ => {
@@ -161,8 +191,21 @@ impl Manuscript {
             drop(position);
             paper.sources.insert(file, snapshot);
         }
-        for file in declared {
-            let bib = bibliography(&paper.root, &file, &mut paper.budget)?;
+        for (is_shared, file) in declared {
+            let base = if is_shared {
+                shared.ok_or(Error::InvalidRoot)?
+            } else {
+                &paper.root
+            };
+            let bib = bibliography(base, &file, &mut paper.budget)?;
+            // This label is never fed back to the filesystem.
+            let depth = paper
+                .root
+                .strip_prefix(base)
+                .map_err(|_| Error::OutsideWorkspace)?
+                .components()
+                .count();
+            let file = format!("{}{file}", "../".repeat(depth));
             for (key, _) in &bib.entries {
                 paper
                     .index

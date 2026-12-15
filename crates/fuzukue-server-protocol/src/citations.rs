@@ -97,3 +97,71 @@ pub struct CitationDiagnostics {
     /// One diagnostic per unreferenced definition.
     pub unused: Vec<UnusedCitation>,
 }
+
+/// One page of the read-only projection for a unique, cited definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationLiterature {
+    pub revision: String,
+    pub items: Vec<LiteratureItem>,
+    pub issues: Vec<LiteratureIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiteratureItem {
+    /// One evidence edge. A match never establishes edition identity.
+    Claim {
+        id: String,
+        statement: String,
+        role: EvidenceRole,
+        record: String,
+        source: String,
+        matched_by: LiteratureMatch,
+        location: Option<String>,
+        record_release: Option<String>,
+        source_release: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cited_release: Option<String>,
+        review: Option<ReviewProvenance>,
+    },
+    /// A TeX member contains this citation. No support relation is implied.
+    Correspondence { group: String, members: Vec<String> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceRole {
+    Supports,
+    Against,
+    Null,
+    Context,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiteratureMatch {
+    Bibkey,
+    Doi,
+    Arxiv,
+}
+
+/// An old review is historical metadata only. No live review status is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewProvenance {
+    pub reviewer: Option<String>,
+    pub date: Option<String>,
+    pub result: Option<String>,
+    pub report: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LiteratureIssue {
+    UnsupportedStore,
+    InvalidStore,
+    ConcurrentHeads,
+    InvalidPool { path: String },
+    LimitExceeded,
+}

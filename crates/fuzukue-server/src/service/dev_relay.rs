@@ -309,6 +309,7 @@ mod tests {
                 json!({"op":"search_citations","document":"root","query":"key","limit":4}),
                 json!({"op":"check_citations","document":"root"}),
                 json!({"op":"list_citation_locations","document":"root","key":"a","offset":0}),
+                json!({"op":"list_citation_literature","document":"root","key":"a","bib_file":"book.bib","offset":0}),
                 json!({"op":"list_threads"}),
                 json!({"op":"create_file", "toryo_id":"fixture", "dir":"..", "name":"outside.txt"}),
                 json!({"op":"create_thread","title":"From remote"}),

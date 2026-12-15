@@ -46,6 +46,10 @@ fn writing_requests_and_replies_round_trip() {
             CITATION_LOCATIONS,
             json!({"op":"list_citation_locations","document":"root","key":"a","bib_file":"refs.bib","offset":0}),
         ),
+        (
+            CITATION_LITERATURE,
+            json!({"op":"list_citation_literature","document":"root","key":"a","bib_file":"refs.bib","offset":0}),
+        ),
         (CITATIONS, json!({"op":"check_citations","document":"root"})),
     ] {
         let request: Request = serde_json::from_value(frame.clone()).unwrap();
@@ -61,6 +65,12 @@ fn writing_requests_and_replies_round_trip() {
         json!({"type":"source_pdf_location","page":2,"x":0.0,"y":1.0,"stale":true}),
         json!({"type":"citation_matches","matches":[{"key":"a","title":"題","authors":["A","B"],
             "year":"2026a","bib_file":"refs.bib","span":{"start":0,"end":44}}]}),
+        json!({"type":"citation_literature","revision":"rev","items":[
+            {"kind":"claim","id":"cl","statement":"Text","role":"null","record":"r","source":"s",
+            "matched_by":"bibkey","location":null,"record_release":"1","source_release":"2",
+            "review":{"reviewer":null,"date":"2026-05-01","result":"pass","report":"123456789abc"}},
+            {"kind":"correspondence","group":"pair","members":["paper/p1","translation/p2"]}],
+            "issues":[{"kind":"invalid_pool","path":"pool/claims/b.md"}],"next_offset":2}),
         json!({"type":"citation_locations","root":"main.tex","definitions":["refs.bib"],
             "locations":[{"file":"part.tex","line":3,"column":4,"preview":"example","listed":false,
             "revision":"rev","range":{"start":8,"end":9}}]}),
@@ -96,9 +106,10 @@ fn writing_requires_v3_and_negotiates_each_feature_independently() {
         SYNCTEX_NAVIGATION,
         CITATIONS,
         CITATION_LOCATIONS,
+        CITATION_LITERATURE,
         FILE_STREAM,
     ]);
-    for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS] {
+    for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, CITATION_LITERATURE] {
         let peer = Hello::local(&[capability]);
         let ack = both.negotiate(&peer).unwrap();
         assert!(peer.accepts(&ack));
@@ -107,7 +118,7 @@ fn writing_requires_v3_and_negotiates_each_feature_independently() {
     }
     let previous = Hello::local(&[CITATIONS]);
     let old = both.negotiate(&previous).unwrap().writing();
-    assert!(old.citations && !old.citation_locations);
+    assert!(old.citations && !old.citation_locations && !old.citation_literature);
     let ack = both.negotiate(&both).unwrap();
     assert!(ack.writing().synctex_navigation && ack.writing().citations);
     let v2 = Hello {

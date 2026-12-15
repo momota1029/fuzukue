@@ -3,7 +3,7 @@
 use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
-    Hello, HelloAck, CITATION_LOCATIONS, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
+    Hello, HelloAck, CITATION_LITERATURE, CITATION_LOCATIONS, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
     DIRECTORY_MODE, JOB_ORCHESTRATION, INTEGRATION_QUEUE, INTEGRATION_PREFLIGHT, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
 };
 use serde::Deserialize;
@@ -312,6 +312,7 @@ impl Toryo {
             Some("read_file_stream" | "watch_file_revision") => Some(FILE_STREAM),
             Some("locate_pdf" | "locate_source_in_pdf") => Some(SYNCTEX_NAVIGATION),
             Some("search_citations" | "check_citations") => Some(CITATIONS),
+            Some("list_citation_literature") => Some(CITATION_LITERATURE),
             Some("list_citation_locations") => Some(CITATION_LOCATIONS),
             _ => None,
         };

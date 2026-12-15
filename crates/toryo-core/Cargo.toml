@@ -18,12 +18,14 @@ required-features = ["developer-release"]
 anyhow = "1"
 base64 = "0.22"
 fuzukue-server-protocol = { path = "../fuzukue-server-protocol" }
+kyogo = { git = "https://github.com/momota1029/kyogo", rev = "8d96325565e1fd79c6c0387c2da313604300f36f" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 rand = "0.8"
 regex = "1"
 ring = "0.17"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+serde_yaml = "0.9"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"

@@ -15,7 +15,7 @@ mod document_merge;
 pub mod citations;
 pub mod synctex_navigation;
 pub use citations::{
-    CitationDiagnostics, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
+    CitationDiagnostics, CitationLiterature, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
     UndefinedCitation, UnusedCitation,
 };
 pub use synctex_navigation::{
@@ -672,6 +672,14 @@ pub enum Request {
         #[serde(default)]
         offset: usize,
     },
+    /// Read existing kyogo groups and literature evidence for one cited entry.
+    ListCitationLiterature {
+        document: DocumentId,
+        key: String,
+        bib_file: String,
+        #[serde(default)]
+        offset: usize,
+    },
     GetDocumentEditProposal {
         document_id: DocumentId,
         client_request_id: String,
@@ -1178,6 +1186,7 @@ pub enum Response {
     /// Result of CheckCitations.
     CitationDiagnostics(CitationDiagnostics),
     CitationLocations(CitationLocations),
+    CitationLiterature(CitationLiterature),
     DocumentEditPreview {
         document_id: DocumentId,
         preview: DocumentEditPreview,

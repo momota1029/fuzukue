@@ -775,6 +775,7 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
         json!({"op":"search_citations","document":note,"query":"key","limit":2}),
         json!({"op":"check_citations","document":note}),
         json!({"op":"list_citation_locations","document":note,"key":"a","offset":0}),
+        json!({"op":"list_citation_literature","document":note,"key":"a","bib_file":"book.bib","offset":0}),
     ] {
         let request: Request = serde_json::from_value(frame)?;
         let capability = request.writing_capability().unwrap();

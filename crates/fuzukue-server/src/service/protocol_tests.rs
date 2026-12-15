@@ -249,6 +249,7 @@ async fn writing_queries_require_negotiation_before_document_resolution() -> Res
             json!({"op":"search_citations","document":"root","query":"foo","limit":8}),
             json!({"op":"check_citations","document":"root"}),
             json!({"op":"list_citation_locations","document":"root","key":"a","offset":0}),
+            json!({"op":"list_citation_literature","document":"root","key":"a","bib_file":"book.bib","offset":0}),
         ] {
             let query: Request = serde_json::from_value(frame.clone())?;
             let capability = query.writing_capability().unwrap();

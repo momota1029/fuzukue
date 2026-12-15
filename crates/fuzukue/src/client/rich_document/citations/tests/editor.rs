@@ -1,5 +1,37 @@
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/citation-kyogo.rs"
+));
+
 fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
     fs::write(introduction, CITATION_SOURCE)?;
+    install_citation_store(dir)?;
+    for folder in ["src", "pool/records", "pool/claims"] {
+        fs::create_dir_all(dir.join(folder))?;
+    }
+    fs::write(
+        dir.join("src/spacing-review.md"),
+        "---\nid: spacing-review\nkind: source\nbibkey: cepeda2006\nrelease: '2'\n---\n",
+    )?;
+    fs::write(
+        dir.join("pool/records/reading.yaml"),
+        "- {id: interval, src: spacing-review, src_release: '1', loc: Table 2}\n",
+    )?;
+    let statement = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
+        "復習に適した間隔は、テストまでの期間によって変わる。"
+    } else {
+        "The best spacing between reviews depends on the time until the test."
+    };
+    fs::write(
+        dir.join("pool/claims/recall.md"),
+        format!(
+            "---\nid: recall\nkind: claim\nsupports: [interval]\n---\n## Statement\n{statement}\n"
+        ),
+    )?;
+    fs::write(
+        dir.join("pool/reviews.yaml"),
+        "recall: {date: 2026-05-01, result: pass, report: 92fc6a7d168b}\n",
+    )?;
     fs::write(
         dir.join("analysis.tex"),
         r"\documentclass{article}
@@ -188,6 +220,14 @@ impl Runner {
         self.click(cx, "citation-count-0")?;
         self.wait_document_button(cx, "citation-site-3").await?;
         self.capture(cx, "citation-locations.png")?;
+        self.click(cx, "citation-open-literature")?;
+        if let Err(error) = self.wait_document_button(cx, "citation-literature-1").await {
+            self.capture(cx, "citation-literature-error.png")?;
+            return Err(error);
+        }
+        self.capture(cx, "citation-literature.png")?;
+        self.click(cx, "citation-return-sites")?;
+        self.wait_document_button(cx, "citation-site-1").await?;
         self.click(cx, "citation-site-1")?;
         self.wait_editor(cx, "selected key in included chapter", |v, cx| {
             v.shot_location_matches("chapter.tex · 4:", "cepeda2006", cx)

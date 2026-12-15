@@ -111,6 +111,11 @@ impl Server {
                     AgentCall::CheckCitations { workspace, relative_path }
                 })
                 .await.map(Response::CitationDiagnostics).unwrap_or_else(|error| error),
+            Request::ListCitationLiterature { document, key, bib_file, offset } => self
+                .writing_query(&document, "citation_literature", |workspace, relative_path| {
+                    AgentCall::ListCitationLiterature { workspace, relative_path, key, bib_file, offset }
+                })
+                .await.map(Response::CitationLiterature).unwrap_or_else(|error| error),
             Request::ListCitationLocations { document, key, bib_file, offset } => self
                 .writing_query(&document, "citation_locations", |workspace, relative_path| {
                     AgentCall::ListCitationLocations { workspace, relative_path, key, bib_file, offset }
