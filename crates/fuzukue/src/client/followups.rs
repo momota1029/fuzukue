@@ -45,7 +45,7 @@ impl Client {
         if self.followup_cursor() != Some(cursor) {
             return;
         }
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 4));
+        let input = cx.new(|cx| chat_input::new(4, window, cx));
         input.update(cx, |input, cx| input.set_value(entry.text.clone(), window, cx));
         input.read(cx).focus_handle(cx).focus(window, cx);
         cx.observe(&input, |_, _, cx| cx.notify()).detach();

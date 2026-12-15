@@ -5703,7 +5703,7 @@ mod tests {
                 let state = editor.read(cx);
                 let layout = state.last_layout.clone().unwrap();
                 let mut bounds = state.input_bounds;
-                TextElement::new(editor.clone()).layout_selections(&layout, &mut bounds, window, cx)
+                TextElement::new(editor.clone()).layout_selections(&layout, &mut bounds, &[], window, cx)
             };
             let focused_paths = selection_paths(window, cx).len();
             assert!(focused_paths > 0);

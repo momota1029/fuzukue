@@ -66,6 +66,8 @@ pub(crate) fn init(cx: &mut App) {
 pub(super) enum TextViewFormat {
     /// Markdown view
     Markdown,
+    /// Literal text in a single selectable paragraph.
+    Plain,
     /// HTML view
     Html,
 }
@@ -86,6 +88,9 @@ pub enum SelectionFormat {
     /// reconstructed as Markdown from the parsed nodes (e.g. selecting inside
     /// a `**bold**` run yields `**bold**`).
     Source,
+    /// Self-contained Markdown, even for a single code fragment or table cell.
+    /// Preserve message boundaries and literal whitespace on the clipboard.
+    Markdown,
     /// The rendered text while the selection stays within one style, the
     /// source as soon as it takes in several.
     ///
@@ -211,7 +216,7 @@ impl TextViewState {
     }
 
     /// Create a new TextViewState.
-    fn new(
+    pub(super) fn new(
         format: TextViewFormat,
         text: &str,
         markdown_extensions: Arc<MarkdownExtensions>,
@@ -550,7 +555,7 @@ impl TextViewState {
                 SelectionFormat::PlainWithSourceSelectAll => SelectionFormat::Plain,
                 format => format,
             },
-            TextViewFormat::Html => SelectionFormat::Plain,
+            TextViewFormat::Plain | TextViewFormat::Html => SelectionFormat::Plain,
         }
     }
 
@@ -567,6 +572,17 @@ impl TextViewState {
     /// even after it scrolls out of view; see
     /// [`ParsedDocument::selected_text`](crate::text::document::ParsedDocument).
     pub(super) fn selected_text_in(&self, blocks: Option<RangeInclusive<usize>>) -> String {
+        if self.format == TextViewFormat::Plain {
+            return if self.select_all {
+                self.source().to_string()
+            } else if let [node::BlockNode::Paragraph(paragraph)] =
+                self.parsed_content.document.blocks.as_slice()
+            {
+                paragraph.selected_text()
+            } else {
+                String::new()
+            };
+        }
         let format = self.effective_format();
         let escape_dollars = self.markdown_extensions.escape_selection_dollars;
 
@@ -606,6 +622,9 @@ impl TextViewState {
     ) -> crate::text_selection::SelectionCopy {
         use crate::text_selection::SelectionCopy;
 
+        if self.format == TextViewFormat::Plain || self.effective_format() == SelectionFormat::Markdown {
+            return SelectionCopy::Message(self.selected_text_in(blocks));
+        }
         if self.select_all
             && self.selection_format == SelectionFormat::PlainWithSourceSelectAll
             && self.format == TextViewFormat::Markdown
@@ -1589,6 +1608,10 @@ fn parse_content(
 
     let new_document = match format {
         TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
+        TextViewFormat::Plain => Ok(ParsedDocument {
+            source: source.clone().into(),
+            blocks: Arc::new(vec![node::BlockNode::Paragraph(node::Paragraph::new(source))]),
+        }),
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 

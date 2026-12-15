@@ -1107,7 +1107,7 @@ impl Runner {
 
     // Xvfb has no window manager. GPUI only paints selection paths for
     // an active window, even when the input itself already has focus.
-    async fn focus_editor_window(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn focus_editor_window(&self, cx: &mut AsyncApp) -> Result<()> {
         use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
         let xid = cx.update_window(self.handle, |_, window, _| -> Result<_> {
             Ok(match window.window_handle()?.as_raw() {

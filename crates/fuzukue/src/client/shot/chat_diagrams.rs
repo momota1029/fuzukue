@@ -33,8 +33,11 @@ impl Runner {
                 ),
             ],
         )?;
-        self.assert_visible(cx, "reply-1-1-raw", true)?;
-        self.assert_visible(cx, "reply-1-1-diagram", false)?;
+        let offset = "**入力後、集計と検証は並行して進む。**\n\n".len();
+        let raw = format!("reply-1-{offset}-raw");
+        let diagram = format!("reply-1-{offset}-diagram");
+        self.wait_visible(cx, &raw).await?;
+        self.assert_visible(cx, &diagram, false)?;
         self.capture(cx, "chat-diagram-streaming-ja.png")?;
 
         self.chat_diagram_events(
@@ -55,8 +58,8 @@ impl Runner {
                 },
             ],
         )?;
-        self.assert_visible(cx, "reply-1-1-raw", false)?;
-        self.assert_visible(cx, "reply-1-1-diagram", true)?;
+        self.wait_visible(cx, &diagram).await?;
+        self.assert_visible(cx, &raw, false)?;
         self.capture(cx, "chat-diagram-ja.png")
     }
 

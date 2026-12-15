@@ -1790,9 +1790,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(
             move |s, sel| {
                 if mirrored {
-                    s.next_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), true)
                 } else {
-                    s.previous_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), false)
                 }
             },
             cx,
@@ -1804,9 +1804,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.select_all_cursors_to(
             move |s, sel| {
                 if mirrored {
-                    s.previous_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), false)
                 } else {
-                    s.next_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), true)
                 }
             },
             cx,

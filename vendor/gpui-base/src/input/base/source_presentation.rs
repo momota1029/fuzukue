@@ -54,6 +54,9 @@ pub struct SourceSpanEditor {
 #[derive(Clone)]
 pub struct SourceSpan {
     pub range: Range<usize>,
+    /// Reveal this marker while the caret, selection or preedit is inside
+    /// this construct. None keeps the individual marker or formula behavior.
+    pub reveal: Option<Range<usize>>,
     pub size: Size<Pixels>,
     pub display: bool,
     pub inline: bool,
@@ -332,6 +335,12 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn source_span_is_open(&self, presentation: &SourcePresentation, span: &SourceSpan) -> bool {
         let marked = self.ime_marked_range.map(|range| range.start..range.end);
+        if let Some(group) = &span.reveal {
+            // At either outer edge typing would insert outside the construct.
+            let inside = |range: Range<usize>| range.start < group.end && group.start < range.end;
+            return marked.is_some_and(inside)
+                || self.selections.iter().any(|selection| inside(selection.start..selection.end));
+        }
         let carets = self
             .selections
             .iter()
@@ -346,6 +355,30 @@ impl<M: InputModeKind> InputBaseState<M> {
             presentation.motion_revision == self.document_revision
                 && presentation.jump_from_open.contains(&span.range),
         )
+    }
+
+    /// Only horizontal arrows use this boundary. Deletion and IME replacement
+    /// still address the original graphemes in the input buffer.
+    pub(super) fn horizontal_step(&self, offset: usize, forward: bool) -> usize {
+        let next = if forward {
+            self.next_boundary(offset)
+        } else {
+            self.previous_boundary(offset)
+        };
+        let Some(projection) = self.source_projection() else {
+            return next;
+        };
+        let spans = &projection.spans;
+        let index = spans.partition_point(|span| span.range.end <= next);
+        if let Some(span) = spans.get(index)
+            && span.reveal.is_some()
+            && span.range.start < next
+            && let Some(presentation) = &self.source_presentation
+            && !self.source_span_is_open(presentation, span)
+        {
+            return if forward { span.range.end } else { span.range.start };
+        }
+        next
     }
 
     /// Source delimiters replaced by the current presentation, in byte order.
