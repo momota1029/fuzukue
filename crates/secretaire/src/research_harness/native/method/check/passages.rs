@@ -134,7 +134,7 @@ fn valid_location(location: &Yaml) -> bool {
     }
 }
 
-fn reading_code_parts<'a>(passage: &'a Yaml, links: &'a [Yaml]) -> Result<HashSet<&'a str>> {
+pub(in crate::research_harness::native::method) fn reading_code_parts<'a>(passage: &'a Yaml, links: &'a [Yaml]) -> Result<HashSet<&'a str>> {
     let mut keyed = HashMap::new();
     for link in links {
         let key = link["key"].as_str().filter(|key| ID.is_match(key))

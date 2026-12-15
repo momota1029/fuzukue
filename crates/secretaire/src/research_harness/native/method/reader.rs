@@ -1,4 +1,5 @@
 mod paths;
+mod route_only;
 mod translation;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -24,6 +25,8 @@ use translation::{https, items, Section};
 
 type Artifacts = BTreeMap<String, Vec<u8>>;
 
+pub(super) const ROUTE_CSP: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">";
+
 pub(super) fn command(path: &Path, args: &Args<'_>) -> Result<i32> {
     let path = path.canonicalize()?;
     paths::local(&path, &path, "harness.toml")?;
@@ -35,14 +38,35 @@ pub(super) fn command(path: &Path, args: &Args<'_>) -> Result<i32> {
         .get("--route")
         .context("READER-ROUTE: --route required")?;
     ensure!(
-        !route.is_empty() && !route.contains(['/', '\\', ':']) && !matches!(route, "." | ".."),
+        valid_route_name(route),
         "READER-ROUTE: invalid route name {route}"
     );
-    let out = paths::out_path(&root.path, route, args.get("--out"))?;
-    let artifacts = build(&root, route)?;
-    paths::publish(&out, &artifacts)?;
+    let config: toml::Table = toml::from_str(&read(&root.path.join("harness.toml"))?)?;
+    let options = config
+        .get("reader")
+        .map(|value| {
+            value
+                .as_table()
+                .context("READER-CONFIG: [reader] must be a table")
+        })
+        .transpose()?;
+    let edition = if options.is_some_and(|options| options.contains_key("translation")) {
+        paths::Edition::Full
+    } else {
+        paths::Edition::RouteOnly
+    };
+    let out = paths::out_path(&root.path, route, args.get("--out"), edition)?;
+    let artifacts = match edition {
+        paths::Edition::Full => build(&root, route, &config)?,
+        paths::Edition::RouteOnly => route_only::build(&root, route, &config)?,
+    };
+    paths::publish(&out, &artifacts, edition)?;
     println!("-> {}", out.join("index.html").display());
     Ok(0)
+}
+
+fn valid_route_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\', ':']) && !matches!(name, "." | "..")
 }
 
 struct Passage<'a> {
@@ -70,14 +94,14 @@ struct Renderer<'a> {
     warnings: BTreeSet<String>,
     figures: HashMap<&'a str, (String, u32, u32)>,
     artifacts: Artifacts,
+    route_only: bool,
 }
 
-fn build(root: &Root, route: &str) -> Result<Artifacts> {
+fn build(root: &Root, route: &str, config: &toml::Table) -> Result<Artifacts> {
     let selected = root
         .routes
         .get(route)
         .with_context(|| format!("READER-ROUTE: route が無い: {route}"))?;
-    let config: toml::Table = toml::from_str(&read(&root.path.join("harness.toml"))?)?;
     let options = config
         .get("reader")
         .context("READER-CONFIG: [reader] が必要")?;
@@ -89,7 +113,7 @@ fn build(root: &Root, route: &str) -> Result<Artifacts> {
         .get("translation")
         .and_then(toml::Value::as_str)
         .context("READER-CONFIG: translation が必要")?;
-    paths::preflight(root, &config)?;
+    paths::preflight(root, config)?;
     let mut warnings = BTreeSet::new();
     for issue in check::diagnostics(root, Some(route))? {
         let message = format!("{} {}: {}", issue.code, issue.id, issue.message);
@@ -204,7 +228,7 @@ fn build(root: &Root, route: &str) -> Result<Artifacts> {
         section.sort_by_key(|passage| passage.position);
     }
 
-    let claims = ClaimReadings::load(root, &config)?;
+    let claims = ClaimReadings::load(root, config)?;
     let mut labels = HashMap::new();
     let mut chapters = HashMap::new();
     let mut appendix = 0;
@@ -266,9 +290,9 @@ fn build(root: &Root, route: &str) -> Result<Artifacts> {
 
     let mut renderer = Renderer {
         root,
-        config: &config,
+        config,
         preview: Preview::offline(root, route, &ids),
-        books: Books::new(root, &config),
+        books: Books::new(root, config),
         claims,
         labels,
         writing_facts: HashMap::new(),
@@ -276,6 +300,7 @@ fn build(root: &Root, route: &str) -> Result<Artifacts> {
         warnings,
         figures: HashMap::new(),
         artifacts: BTreeMap::new(),
+        route_only: false,
     };
     let title = selected["title"].as_str().unwrap_or(route);
     let mut main = String::new();
@@ -332,7 +357,7 @@ fn build(root: &Root, route: &str) -> Result<Artifacts> {
                 }
                 let inline = link["display"].as_str().map_or_else(
                     || {
-                        check::passages::reader_option(&config, "inline_figures")
+                        check::passages::reader_option(config, "inline_figures")
                             || link["inline_image"].as_bool() == Some(true)
                     },
                     |display| display == "inline",
@@ -769,11 +794,27 @@ impl<'a> Renderer<'a> {
 
     fn reading(&mut self, passage: &Passage<'a>, steps: &[&Step<'_>]) -> Result<String> {
         let mut html = self.prose(string(passage.data, "note"));
+        let route_only = self.route_only;
         let mut render = |link: Option<&'a Yaml>, code_part: bool, text: &str| -> Result<String> {
             let Some(link) = link else {
                 return Ok(self.prose(text));
             };
             let id = string(link, "card");
+            if route_only {
+                let kind = match string(link, "role") {
+                    "code" => "step",
+                    "run" => "run",
+                    "figure" => "figure",
+                    "source" => "source",
+                    "claim" => "claim",
+                    "math" | "book" => "",
+                    role => bail!("invalid passage role {role}"),
+                };
+                ensure!(
+                    kind.is_empty() || self.root.card(id).is_some_and(|card| card.kind() == kind),
+                    "missing {kind} card"
+                );
+            }
             let introduction = self.prose(string(link, "text"));
             let body = match string(link, "role") {
                 "code" => {
@@ -892,21 +933,41 @@ impl<'a> Renderer<'a> {
             };
             Ok(format!("{introduction}{body}"))
         };
+        let mut append = |link, code_part, text| -> Result<()> {
+            match render(link, code_part, text) {
+                Ok(fragment) => html.push_str(&fragment),
+                Err(error) if route_only => {
+                    let id = link.map(|row| string(row, "card")).unwrap_or_default();
+                    let message = format!("READER-LINK {id}: {error:#}");
+                    eprintln!("{message}");
+                    if let Some(row) = link {
+                        write!(html, "<p>{}</p>", escape(string(row, "text")))?;
+                    }
+                    write!(
+                        html,
+                        "<p class=\"reader-diagnostics\">{}</p>",
+                        escape(&message)
+                    )?;
+                }
+                Err(error) => return Err(error),
+            }
+            Ok(())
+        };
         if let Some(reading) = passage.data["reading"].as_sequence() {
             for item in reading {
                 if let Some(text) = item["text"].as_str() {
-                    html.push_str(&render(None, false, text)?);
+                    append(None, false, text)?;
                 } else {
                     let key = string(item, "ref");
                     let link = items(passage.data)
                         .find(|link| link["key"].as_str() == Some(key))
                         .context("reading key")?;
-                    html.push_str(&render(Some(link), item["part"] == "code", "")?);
+                    append(Some(link), item["part"] == "code", "")?;
                 }
             }
         } else {
             for link in items(passage.data) {
-                html.push_str(&render(Some(link), false, "")?);
+                append(Some(link), false, "")?;
             }
         }
         Ok(html)
@@ -927,12 +988,12 @@ impl<'a> Renderer<'a> {
             let main = main_claim(claim);
             let prefix = if main { "proof-" } else { "" };
             let label = self.labels[&anchor].clone();
-            let lead = if main {
+            let lead = if main && !self.route_only {
                 self.claim_link(passage.id, claim, false)
             } else {
                 self.prose(string(claim, "point"))
             };
-            let statement = if main {
+            let statement = if main && !self.route_only {
                 String::new()
             } else {
                 self.prose(string(claim, "statement"))
@@ -1029,6 +1090,13 @@ impl<'a> Renderer<'a> {
         let code =
             check::code_lines(self.root, card)?.map_err(|message| anyhow::anyhow!("{message}"))?;
         let first = link["line"].as_i64().context("READER-CODE: first line")?;
+        ensure!(
+            !self.route_only
+                || link
+                    .get("through")
+                    .is_none_or(|value| value.as_i64().is_some()),
+            "READER-CODE: invalid last line for {id}"
+        );
         let last = link["through"].as_i64().unwrap_or(first);
         ensure!(
             code.first <= first && first <= last && last <= code.last,
@@ -1088,8 +1156,16 @@ impl<'a> Renderer<'a> {
                 )?;
             }
         }
-        let mut output = format!("<article class=\"method-step\" id=\"{anchor}\"><h4>{}　{}</h4><p><a href=\"#{id}\">通読</a> · <a href=\"#A-{id}\">付録 A</a></p>",
-            step.number, link_title(self.root, step.link));
+        let nav = if self.route_only {
+            format!("<p><a href=\"#passage-{id}\">対応箇所</a></p>")
+        } else {
+            format!("<p><a href=\"#{id}\">通読</a> · <a href=\"#A-{id}\">付録 A</a></p>")
+        };
+        let mut output = format!(
+            "<article class=\"method-step\" id=\"{anchor}\"><h4>{}　{}</h4>{nav}",
+            step.number,
+            link_title(self.root, step.link)
+        );
         write!(output, concat!(
             "<section data-step-part=\"sketch\"><h5>証明の筋</h5><ul>{}</ul></section>",
             "<section data-step-part=\"claim\" id=\"{}\"><h5>コードの主張</h5>{}{}</section>",
@@ -1132,9 +1208,16 @@ impl<'a> Renderer<'a> {
         let id = string(link, "card");
         let card = self.root.card(id).context("figure card")?;
         let title = link_title(self.root, link);
-        let anchor = link["anchor"]
-            .as_str()
-            .map_or_else(|| format!("{}-{id}", passage.id), str::to_owned);
+        let anchor = if self.route_only {
+            let index = items(passage.data)
+                .position(|item| std::ptr::eq(item, link))
+                .context("READER-FIGURE: missing passage link")?;
+            format!("passage-{}--figure-{index}", passage.id)
+        } else {
+            link["anchor"]
+                .as_str()
+                .map_or_else(|| format!("{}-{id}", passage.id), str::to_owned)
+        };
         let source = card_link(id, "図の出典と参照箇所");
         if !self.figures.contains_key(id) {
             let Some(file) = card.get("image").as_str() else {
@@ -1162,7 +1245,12 @@ impl<'a> Renderer<'a> {
                 image::ImageFormat::WebP => "webp",
                 _ => bail!("READER-FIGURE {id}: unsupported image encoding"),
             };
-            let asset = format!("assets/translation/{id}.{ext}");
+            let edition = if self.route_only {
+                paths::Edition::RouteOnly
+            } else {
+                paths::Edition::Full
+            };
+            let asset = format!("{}/{id}.{ext}", edition.asset_dir());
             self.artifacts.insert(asset.clone(), bytes);
             self.figures.insert(id, (asset, width, height));
         }

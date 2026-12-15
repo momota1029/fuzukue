@@ -125,8 +125,35 @@ pub(super) fn preflight(root: &Root, config: &toml::Table) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn out_path(root: &Path, route: &str, explicit: Option<&str>) -> Result<PathBuf> {
-    if let Some(explicit) = explicit {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edition {
+    Full,
+    RouteOnly,
+}
+
+impl Edition {
+    fn manifest(self) -> &'static str {
+        match self {
+            Self::Full => ".method-reader.json",
+            Self::RouteOnly => ".method-route-reader.json",
+        }
+    }
+
+    pub(super) fn asset_dir(self) -> &'static str {
+        match self {
+            Self::Full => "assets/translation",
+            Self::RouteOnly => "assets/route",
+        }
+    }
+}
+
+pub(super) fn out_path(
+    root: &Path,
+    route: &str,
+    explicit: Option<&str>,
+    edition: Edition,
+) -> Result<PathBuf> {
+    let destination = if let Some(explicit) = explicit {
         ensure!(!explicit.is_empty(), "READER-OUT: empty destination");
         let absolute = std::env::current_dir()?.canonicalize()?.join(explicit);
         let mut destination = PathBuf::new();
@@ -138,15 +165,42 @@ pub(super) fn out_path(root: &Path, route: &str, explicit: Option<&str>) -> Resu
             destination.push(part);
             checked(&destination)?;
         }
-        Ok(destination)
+        destination
     } else {
-        local(root, root, &format!("out/{route}-reader"))
+        let suffix = match edition {
+            Edition::Full => "reader",
+            Edition::RouteOnly => "route-only",
+        };
+        local(root, root, &format!("out/{route}-{suffix}"))?
+    };
+    if edition == Edition::RouteOnly {
+        let output_root = root.join("out");
+        ensure!(
+            destination.starts_with(&output_root) && destination != output_root,
+            "READER-OUT: route-only destination must be under the harness out directory"
+        );
+        for ancestor in destination
+            .ancestors()
+            .skip(1)
+            .take_while(|path| path.starts_with(&output_root))
+        {
+            for kind in [Edition::Full, Edition::RouteOnly] {
+                ensure!(
+                    fs::symlink_metadata(ancestor.join(kind.manifest()))
+                        .is_err_and(|error| error.kind() == ErrorKind::NotFound),
+                    "READER-OUT: destination is inside a managed edition"
+                );
+            }
+        }
     }
+    Ok(destination)
 }
 
-const MANIFEST: &str = ".method-reader.json";
-
-pub(super) fn publish(out: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Result<()> {
+pub(super) fn publish(
+    out: &Path,
+    artifacts: &BTreeMap<String, Vec<u8>>,
+    edition: Edition,
+) -> Result<()> {
     let parent = out
         .parent()
         .context("READER-OUT: missing parent directory")?;
@@ -166,7 +220,7 @@ pub(super) fn publish(out: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Resu
     checked(out)?;
     let exists = out.exists();
     if exists {
-        verify_previous(out)?;
+        verify_previous(out, edition)?;
     }
     let stage = tempfile::Builder::new()
         .prefix(".method-reader-")
@@ -178,7 +232,10 @@ pub(super) fn publish(out: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Resu
         fs::write(file, bytes)?;
         manifest.insert(name, hash(bytes));
     }
-    fs::write(stage.path().join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    fs::write(
+        stage.path().join(edition.manifest()),
+        serde_json::to_vec(&manifest)?,
+    )?;
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     {
         use rustix::fs::{renameat_with, RenameFlags};
@@ -208,13 +265,17 @@ pub(super) fn publish(out: &Path, artifacts: &BTreeMap<String, Vec<u8>>) -> Resu
     Ok(())
 }
 
-fn verify_previous(out: &Path) -> Result<()> {
+fn verify_previous(out: &Path, edition: Edition) -> Result<()> {
     let mut entries =
         fs::read_dir(out).with_context(|| format!("READER-OUT: {}", out.display()))?;
     if entries.next().transpose()?.is_none() {
+        ensure!(
+            edition == Edition::Full,
+            "READER-OUT: use a fresh directory for an unmanaged edition"
+        );
         return Ok(());
     }
-    let file = local(out, out, MANIFEST)?;
+    let file = local(out, out, edition.manifest())?;
     let manifest: BTreeMap<String, String> = serde_json::from_str(
         &read(&file).context("READER-OUT: use a fresh directory for an unmanaged edition")?,
     )?;
@@ -224,7 +285,7 @@ fn verify_previous(out: &Path) -> Result<()> {
         let name = super::super::super::portable_path(entry.path().strip_prefix(out)?);
         if entry.file_type().is_dir() {
             ensure!(
-                ["assets", "assets/translation"].contains(&name.as_str()),
+                ["assets", edition.asset_dir()].contains(&name.as_str()),
                 "READER-OUT: unmanaged directory {name}"
             );
             continue;
@@ -233,10 +294,12 @@ fn verify_previous(out: &Path) -> Result<()> {
             entry.file_type().is_file(),
             "READER-OUT: unsafe entry {name}"
         );
-        if name != MANIFEST {
-            let managed = matches!(name.as_str(), "index.html" | "code.html" | "faithful.html")
+        if name != edition.manifest() {
+            let managed = matches!(name.as_str(), "index.html" | "code.html")
+                || (edition == Edition::Full && name == "faithful.html")
                 || name
-                    .strip_prefix("assets/translation/")
+                    .strip_prefix(edition.asset_dir())
+                    .and_then(|name| name.strip_prefix('/'))
                     .is_some_and(|name| !name.contains('/'));
             ensure!(
                 managed

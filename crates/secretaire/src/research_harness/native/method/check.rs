@@ -362,7 +362,7 @@ pub(super) fn record_state(root: &Root, id: &str) -> Result<Option<&'static str>
     Ok(Some(if record["exit"] == 0 { "stale" } else { "failed" }))
 }
 
-fn mentions(card: &Card) -> impl Iterator<Item = &str> {
+pub(super) fn mentions(card: &Card) -> impl Iterator<Item = &str> {
     static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([a-z][a-z0-9-]*)\]\]").unwrap());
     card.sections.iter().flat_map(|(_, text)| MENTION.captures_iter(text))
         .map(|mention| mention.get(1).unwrap().as_str())
@@ -387,7 +387,7 @@ fn cycles<'a>(
     stack.pop();
 }
 
-fn check_route(root: &Root, name: &str, issues: &mut Vec<Issue>) {
+pub(super) fn check_route(root: &Root, name: &str, issues: &mut Vec<Issue>) {
     use Level::{Err, Info, Warn};
     let mut add = |level, code, id, detail| issues.push(Issue::new(level, code, id, detail));
     let Some(route) = root.routes.get(name) else {

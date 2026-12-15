@@ -13,7 +13,8 @@ These commands run without Python. Method `run` executes the command recorded in
 ## Native method reader
 
 `secretaire research-harness method --root DIR reader --route NAME [--out DIR]`
-builds `index.html`, `faithful.html`, `code.html` and raster assets in paper order.
+builds a full edition when `[reader].translation` is declared. The edition contains
+`index.html`, `faithful.html`, `code.html` and raster assets in paper order.
 The default directory is `out/NAME-reader` under the method root. The command checks
 passages, claim and walkthrough fingerprints, and saved run records. It reads local data
 and starts zero subprocesses. It stages the edition before publishing it and checks the
@@ -27,7 +28,22 @@ the harness, with workspace-scoped paths also available for source files, code a
 Use a fresh output directory when switching from the legacy reader. Replacement of an
 existing edition uses atomic directory exchange on Linux and macOS.
 
-Run the synthetic tests with `cargo test -p secretaire --test method_reader method_reader -- --nocapture`.
+When `[reader].translation` is absent, the command automatically builds a route-only
+edition in `out/NAME-route-only`. It follows included routes in their listed order
+before each including route, visits a shared include once, and keeps the order of
+sections and card occurrences as declared. The edition shows the selected routes'
+maps and findings, linked cards, recorded source positions, available proofs, code
+ranges and saved run freshness. Missing links and invalid passage order produce
+diagnostics. Invalid route structure, parse errors and unsafe paths stop publication.
+Paper order and translation coverage require a declared translation manifest.
+An invalid declared manifest stays on the full-edition error path.
+
+Route-only `--out` destinations must be under the harness's `out/` directory.
+Each edition has its own management manifest. Regeneration protects existing full
+editions, unmanaged directories and modified files. Reader builds render from local
+files and inspect saved run records without executing the recorded commands.
+
+Run the synthetic tests with `cargo test --locked --offline -p secretaire --test method_reader -- --nocapture`.
 The timing line measures a CLI invocation with an empty PATH and excludes compilation
 and fixture creation.
 

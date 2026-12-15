@@ -12,10 +12,14 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn empty() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
-        let fixture = Self { _temp: temp, root };
+        Self { _temp: temp, root }
+    }
+
+    fn new() -> Self {
+        let fixture = Self::empty();
         fixture.write(
             "harness.toml",
             r#"
@@ -280,6 +284,10 @@ later-section:
     fn page(&self, name: &str) -> String {
         self.read(&format!("out/paper-reader/{name}.html"))
     }
+
+    fn route_page(&self, name: &str) -> String {
+        self.read(&format!("out/paper-route-only/{name}.html"))
+    }
 }
 
 fn assert_success(result: Output) {
@@ -458,5 +466,417 @@ fn method_reader_replaces_a_complete_managed_edition() {
     assert_ne!(fixture.page("index"), previous);
     for page in ["index", "faithful", "code"] {
         assert!(fixture.page(page).contains("改訂版"));
+    }
+}
+
+fn legacy_route() -> Fixture {
+    let fixture = Fixture::empty();
+    fixture.write("harness.toml", "title = 'Synthetic legacy project'\n");
+    fixture.write(
+        "route/paper/route.yaml",
+        r#"
+title: Synthetic legacy route
+order: strict
+sections:
+- title: First declared section
+  items: [intro, {card: result, show: full}]
+"#,
+    );
+    fixture.write(
+        "route/paper/card/intro.md",
+        r#"---
+id: intro
+kind: entrance
+title: Legacy entrance
+---
+## 説明
+Read [[result]].
+"#,
+    );
+    fixture.write(
+        "pool/toy/result.md",
+        r#"---
+id: result
+kind: claim
+title: Legacy result
+origin: reader
+gist: A recorded result.
+---
+## 主張
+The synthetic total is two.
+## 証明
+Add one and one.
+"#,
+    );
+    fixture.write(
+        "route/paper/map/source-map.md",
+        r#"---
+id: source-map
+kind: map
+title: Legacy map
+---
+## 対応
+Map text & provenance.
+"#,
+    );
+    fixture.write(
+        "route/paper/finding/open-point.md",
+        r#"---
+id: open-point
+kind: finding
+title: Legacy finding
+target: result
+references: [result]
+---
+## 所見
+An unresolved observation.
+"#,
+    );
+    fixture
+}
+
+#[test]
+fn method_reader_legacy_route_minimal() {
+    let fixture = legacy_route();
+    let input = fixture.read("pool/toy/result.md");
+    assert_success(fixture.reader());
+    let index = fixture.route_page("index");
+    for text in [
+        "Route-only reader",
+        "First declared section",
+        "Legacy entrance",
+        "The synthetic total is two.",
+        "Add one and one.",
+        "Map text &amp; provenance.",
+        "An unresolved observation.",
+        "route/paper/finding/open-point.md",
+        "origin: reader",
+        "code.html#c-result",
+    ] {
+        assert!(index.contains(text), "missing {text}");
+    }
+    assert!(!index.contains("忠実訳"));
+    assert!(!fixture
+        .root
+        .join("out/paper-route-only/faithful.html")
+        .exists());
+    assert!(!fixture.root.join("out/paper-reader").exists());
+    assert_eq!(fixture.read("pool/toy/result.md"), input);
+    assert!(!fixture.root.join(".cache").exists());
+}
+
+#[test]
+fn method_reader_legacy_route_passages_and_saved_evidence() {
+    let fixture = Fixture::new();
+    let config = fixture
+        .read("harness.toml")
+        .replace("translation = \"translation.yaml\"\n", "")
+        .replace("appendices = true\n", "");
+    fixture.write("harness.toml", &config);
+    fixture.write("first.html", "<script>mustNeverBeRead()</script>");
+    let binding = fixture
+        .read("pool/toy/step-toy.md")
+        .replace("id: step-toy", "id: step-binding");
+    fixture.write("pool/toy/step-binding.md", &binding);
+    let proof = fixture.read("writer/cards/prop/prop-local.md").replace(
+        "title: 補足命題",
+        "title: 補足命題\nreader_code: [{card: step-binding, line: 1}]",
+    );
+    fixture.write(
+        "writer/cards/prop/prop-local.md",
+        &format!("{proof}\n## In code\nBinding detail.\n"),
+    );
+    let map = fixture.read("route/paper/map/map-toy.md");
+    let (front, body) = fuzukue_cards::split_frontmatter(&map).unwrap();
+    let mut meta = fuzukue_cards::legacy_harness_yaml(front).unwrap();
+    let passage = meta["passages"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|passage| passage["id"] == "equation")
+        .unwrap();
+    let reading = passage["reading"].as_sequence_mut().unwrap();
+    let proof_index = reading
+        .iter()
+        .position(|item| item["ref"] == "writing-proof")
+        .unwrap();
+    reading.insert(
+        proof_index + 1,
+        serde_yaml::from_str("{ref: writing-proof, part: code}").unwrap(),
+    );
+    fixture.write(
+        "route/paper/map/map-toy.md",
+        &format!("---\n{}---\n{body}", serde_yaml::to_string(&meta).unwrap()),
+    );
+    fixture.write("route/other/route.yaml", "sections: []\n");
+    fixture.write("route/other/map/not-selected.md",
+        "---\nid: not-selected\nkind: map\ntitle: Unselected map\n---\n## 対応\nUnselected map content.\n");
+    let before = fixture.read("runs/run-toy.json");
+    let start = Instant::now();
+    assert_success(fixture.reader());
+    let elapsed = start.elapsed();
+    let index = fixture.route_page("index");
+    let code = fixture.route_page("code");
+    eprintln!(
+        "route-only reader, empty PATH: {:.2} ms, {} HTML bytes",
+        elapsed.as_secs_f64() * 1000.0,
+        index.len() + code.len()
+    );
+    for text in [
+        "Route-only reader",
+        "id=\"passage-procedure\"",
+        "sample.pdf#page=1",
+        "code.html#c-step-toy-L2",
+        "code.html#c-step-binding-L1",
+        "x + 1",
+        "補足の証明。",
+        "本の証明。",
+        "順序を保つ。",
+        "data-run-state=\"ok\"",
+        "data-realization-kind=\"numerical\"",
+    ] {
+        assert!(index.contains(text), "missing {text}");
+    }
+    for text in [
+        "mustNeverBeRead",
+        "Unselected map",
+        "忠実訳",
+        "faithful.html",
+    ] {
+        assert!(
+            !index.contains(text) && !code.contains(text),
+            "found {text}"
+        );
+    }
+    assert!(
+        index.find("passage-later-section").unwrap() < index.find("passage-procedure").unwrap()
+    );
+    assert!(code.contains("保存済みの出力") && code.contains("保存記録は現行"));
+    assert!(code.contains("id=\"c-step-binding-L1\""));
+    assert!(fixture
+        .root
+        .join("out/paper-route-only/assets/route/fig-toy.png")
+        .is_file());
+    assert_eq!(fixture.read("runs/run-toy.json"), before);
+
+    fixture.write("implementation/update.txt", "let x = 1;\n  x + 2\n");
+    let out = fixture.root.join("out/stale");
+    let result = fixture.method(&["reader", "--route", "paper", "--out", out.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("STALE"));
+    assert_success(result);
+    assert!(fixture
+        .read("out/stale/index.html")
+        .contains("data-run-state=\"stale\""));
+    fs::remove_file(fixture.root.join("runs/run-toy.json")).unwrap();
+    let out = fixture.root.join("out/missing");
+    assert_success(fixture.method(&["reader", "--route", "paper", "--out", out.to_str().unwrap()]));
+    assert!(fixture
+        .read("out/missing/index.html")
+        .contains("data-run-state=\"missing\""));
+}
+
+#[test]
+fn method_reader_legacy_route_declared_order_and_missing_links() {
+    let fixture = legacy_route();
+    fixture.write(
+        "route/paper/route.yaml",
+        r#"
+includes: [z-first, a-second]
+order: free
+sections:
+- title: Selected section
+  items: [result, gone, result]
+"#,
+    );
+    fixture.write(
+        "route/z-first/route.yaml",
+        "includes: [shared]\nsections:\n- title: Z section\n  items: [intro]\n",
+    );
+    fixture.write(
+        "route/a-second/route.yaml",
+        "includes: [shared]\nsections:\n- title: A section\n  items: []\n",
+    );
+    fixture.write(
+        "route/shared/route.yaml",
+        "sections:\n- title: Shared section\n  items: []\n",
+    );
+    fixture.write(
+        "route/paper/map/source-map.md",
+        r#"---
+id: source-map
+kind: map
+title: Ambiguous reading
+passages:
+- id: unclear
+  at: {section: '1', paragraph: 2}
+  summary: Unclear passage
+  links:
+  - {role: claim, card: result, key: known, text: 'Do not guess where this goes.'}
+  reading: [{ref: absent}]
+---
+## 対応
+Map note.
+"#,
+    );
+    let result = fixture.reader();
+    let diagnostics = String::from_utf8_lossy(&result.stderr);
+    assert!(diagnostics.contains("READER-LINK gone") && diagnostics.contains("PASSAGE-ORDER"));
+    assert_success(result);
+    let index = fixture.route_page("index");
+    let order = [
+        "Shared section",
+        "Z section",
+        "A section",
+        "Selected section",
+    ]
+    .map(|title| index.find(title).unwrap());
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(index.matches("Shared section").count(), 1);
+    assert_eq!(index.matches("The synthetic total is two.").count(), 2);
+    assert!(!index.contains("Do not guess where this goes."));
+    fixture.write(
+        "route/shared/route.yaml",
+        "includes: [paper]\nsections: []\n",
+    );
+    assert_failure(fixture.reader(), "inclusion cycle");
+    fixture.write(
+        "route/shared/route.yaml",
+        "includes: [missing-route]\nsections: []\n",
+    );
+    assert_failure(fixture.reader(), "missing route missing-route");
+    fixture.write("route/shared/route.yaml", "sections: {items: [result]}\n");
+    assert_failure(fixture.reader(), "READER-ORDER");
+    assert_eq!(fixture.route_page("index"), index);
+
+    fixture.write("route/shared/route.yaml", "sections: []\n");
+    let map = fixture
+        .read("route/paper/map/source-map.md")
+        .replace("card: result", "card: missing-claim")
+        .replace("ref: absent", "ref: known");
+    fixture.write("route/paper/map/source-map.md", &map);
+    let out = fixture.root.join("out/missing-link");
+    let result = fixture.method(&["reader", "--route", "paper", "--out", out.to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("READER-LINK missing-claim"));
+    assert_success(result);
+    let index = fixture.read("out/missing-link/index.html");
+    assert!(index.contains("missing claim card"));
+    assert!(!index.contains("code.html#c-missing-claim"));
+}
+
+#[test]
+fn method_reader_legacy_route_escapes_and_refuses_invalid_inputs() {
+    let fixture = legacy_route();
+    fixture.write(
+        "route/paper/finding/open-point.md",
+        r#"---
+id: open-point
+kind: finding
+title: '"><img src="//bad.invalid/pixel">'
+---
+## 内容
+<script>alert(1)</script>
+"#,
+    );
+    assert_success(fixture.reader());
+    let index = fixture.route_page("index");
+    assert!(index.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!index.contains("<img src=\"//bad.invalid/pixel\""));
+    assert!(index.contains("Content-Security-Policy"));
+    assert!(fixture
+        .route_page("code")
+        .contains("Content-Security-Policy"));
+    fixture.write(
+        "src/bad-source.md",
+        "---\nid: bad-source\nkind: source\nfile: ../escape.pdf\n---\n",
+    );
+    assert_failure(fixture.reader(), "READER-PATH");
+    fixture.write("src/bad-source.md", "---\nid: [\n---\n");
+    assert_failure(fixture.reader(), "PARSE bad-source");
+    assert_failure(
+        fixture.method(&["reader", "--route", "../paper"]),
+        "invalid route name",
+    );
+    assert_eq!(fixture.route_page("index"), index);
+}
+
+#[cfg(unix)]
+#[test]
+fn method_reader_legacy_route_rejects_symlinks() {
+    use std::os::unix::fs::symlink;
+    let fixture = legacy_route();
+    let outside = Fixture::empty();
+    outside.write("input.pdf", "%PDF-1.4\n%%EOF");
+    symlink(
+        outside.root.join("input.pdf"),
+        fixture.root.join("input.pdf"),
+    )
+    .unwrap();
+    fixture.write(
+        "src/sample.md",
+        "---\nid: sample\nkind: source\nfile: input.pdf\n---\n## 書誌\nSynthetic source.\n",
+    );
+    assert_failure(fixture.reader(), "symlink");
+    fs::remove_file(fixture.root.join("input.pdf")).unwrap();
+    symlink(&outside.root, fixture.root.join("out")).unwrap();
+    assert_failure(fixture.reader(), "symlink");
+    assert_eq!(fs::read_dir(&outside.root).unwrap().count(), 1);
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn method_reader_legacy_route_managed_output_and_full_edition_protection() {
+    let fixture = Fixture::new();
+    assert_success(fixture.reader());
+    let full = fixture.page("index");
+    let config = fixture.read("harness.toml");
+    fixture.write(
+        "harness.toml",
+        &config.replace("translation = \"translation.yaml\"\n", ""),
+    );
+    assert_success(fixture.reader());
+    assert_eq!(fixture.page("index"), full);
+    let explicit = |destination: &str| {
+        let out = fixture.root.join(destination);
+        fixture.method(&["reader", "--route", "paper", "--out", out.to_str().unwrap()])
+    };
+    assert_failure(explicit("out/paper-reader"), "unmanaged edition");
+    assert_failure(
+        explicit("out/paper-reader/nested"),
+        "inside a managed edition",
+    );
+    assert_failure(explicit("pool"), "under the harness out directory");
+    fixture.write("out/unmanaged/index.html", "Unmanaged work");
+    assert_failure(explicit("out/unmanaged"), "unmanaged edition");
+    assert_eq!(fixture.read("out/unmanaged/index.html"), "Unmanaged work");
+    fs::create_dir(fixture.root.join("out/empty")).unwrap();
+    assert_failure(explicit("out/empty"), "unmanaged edition");
+    let before = fixture.route_page("index");
+    fixture.write(
+        "route/paper/route.yaml",
+        "title: Revised route\nincludes: [core]\nsections: []\n",
+    );
+    assert_success(fixture.reader());
+    assert_ne!(fixture.route_page("index"), before);
+    fixture.write("out/paper-route-only/index.html", "User edit");
+    assert_failure(fixture.reader(), "edited file");
+    fixture.write("harness.toml", &config);
+    assert_failure(explicit("out/paper-route-only"), "unmanaged edition");
+    assert_eq!(fixture.route_page("index"), "User edit");
+    assert_eq!(fixture.page("index"), full);
+}
+
+#[test]
+fn method_reader_declared_translation_never_falls_back() {
+    let fixture = Fixture::new();
+    let config = fixture.read("harness.toml");
+    let assignment = "translation = \"translation.yaml\"";
+    for (replacement, diagnostic) in [
+        ("translation = false", "READER-CONFIG"),
+        ("translation = \"\"", "READER-PATH"),
+        ("translation = \"missing.yaml\"", "missing.yaml"),
+    ] {
+        fixture.write("harness.toml", &config.replace(assignment, replacement));
+        assert_failure(fixture.reader(), diagnostic);
+        assert!(!fixture.root.join("out/paper-route-only").exists());
     }
 }

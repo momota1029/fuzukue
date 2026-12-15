@@ -2,9 +2,8 @@
 
 The method harness keeps a paper as cards for claims, code steps, figures, runs and the
 connections in each reading route. It uses the ideas of `book-harness` (a shared pool, routes,
-fingerprints, STALE). The native reader assembles a paper-order translation and the appendices for
-proofs, implementation correspondence, checks and sources. The translation and its outline stay
-in the project.
+fingerprints, STALE). The native reader opens the declared route and its evidence, or assembles
+a paper-order edition with appendices when the project declares a translation manifest.
 
 Use `secretaire research-harness method --root DIR` for these commands. Run
 `secretaire research-harness method --help` for the command list.
@@ -42,6 +41,15 @@ cards and source maps), `runs/` (run records), `harness.toml`.
 The reader uses local inputs and saved run records. The separate `run` command
 executes the selected run card. Inspect its source, working directory and inputs
 before invoking it. Keep generated pages with the local research materials.
+
+## Read an existing route
+
+With `[reader].translation` absent, `m reader --route R` writes the route-only edition
+under `out/R-route-only`. Read `index.html` in the declared section and item order.
+Included routes appear in their listed order before the route that includes them.
+`code.html` contains the linked cards and evidence. Maps and findings carry their
+card paths, recorded source locations and available proof and code details. Saved run
+states describe record freshness. Translation and paper coverage require the full edition below.
 
 ## Build the source-ordered reader
 
