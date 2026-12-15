@@ -71,6 +71,7 @@ pub enum NodeKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadingLevel {
+    Chapter,
     Section,
     Subsection,
     Subsubsection,

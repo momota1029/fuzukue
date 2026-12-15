@@ -13,5 +13,12 @@ Fuzukue maps those edits to the original files. The core also recognizes double
 vertical delimiters in math macros.
 The desktop clients also use `sudare-math` for math embedded elsewhere.
 
+The manuscript projection in `sudare-gpui` counts headings, display equations,
+alignment rows and literal theorem declarations before resolving references.
+It keeps generated text separate from the editable source. The host supplies
+`with_chapter_numbering` before displaying a book or report because it masks
+the document class. Include this projection, layout and editing support and
+the chapter heading in `sudare-core` when syncing with upstream.
+
 Once compatible releases provide the needed APIs, update the dependencies in
 `crates/fuzukue/Cargo.toml` and regenerate `crates/fuzukue/Cargo.lock`.

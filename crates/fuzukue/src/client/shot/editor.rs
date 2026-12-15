@@ -606,9 +606,12 @@ impl Runner {
             !self.editor_element(cx, "document-source-editor")?,
             "TeX opened in source mode"
         );
-        let before = format!("\\[\n{PAPER_FORMULA}\n\\]");
+        let before = format!("\\begin{{equation}}\n{PAPER_FORMULA}\n\\label{{eq:lengths}}\\end{{equation}}");
         self.wait_tex_fragment(cx, &before).await?;
         self.wait_tex_fragment(cx, r"\(\len{u+v}\)").await?;
+        self.wait_tex_fragment(cx, r"\eqref{eq:lengths}").await?;
+        self.wait_tex_fragment(cx, r"\ref{sec:example}").await?;
+        self.capture(cx, "paper-editor-numbering.png")?;
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
         self.pick_editor_reference(cx, dir, "reference.pdf").await?;

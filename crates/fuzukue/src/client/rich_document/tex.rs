@@ -97,12 +97,27 @@ impl Manuscript {
     // SudaRe treats a document class or package as an opaque tail, and a
     // document environment as a single node. Mask just the wrappers in the
     // preview, keeping macro definitions and every UTF-8 byte offset intact.
-    fn prepare_preview(&mut self) -> SourceRange {
+    fn prepare_preview(&mut self) -> (SourceRange, bool) {
         let Some((begin, end)) = scan::document(&self.text) else {
-            return SourceRange::new(0, self.text.len());
+            return (SourceRange::new(0, self.text.len()), false);
         };
         let start = scan::whitespace(&self.text, begin.end).min(end.start);
         let directives = sudare_math::core::preamble_directives(&self.text[..begin.start]);
+        // Read the class before masking the file-loading directives.
+        let chapters = directives.iter().any(|span| {
+            let Some(args) = self.text[span.start..span.end].strip_prefix(r"\documentclass") else {
+                return false;
+            };
+            let (_, at) = scan::argument(args, 0, '[', ']').unwrap_or(("", 0));
+            scan::argument(args, at, '{', '}').is_some_and(|(class, _)| {
+                matches!(
+                    class.trim(),
+                    "book" | "report" | "jbook" | "jreport" | "jsbook" | "jsreport"
+                        | "ltjsbook" | "ltjsreport" | "bxjsbook" | "bxjsreport"
+                        | "amsbook" | "scrbook" | "scrreprt" | "memoir"
+                )
+            })
+        });
         let mut bytes = std::mem::take(&mut self.text).into_bytes();
         let finish = end.start;
         for span in directives.into_iter().map(|d| d.start..d.end).chain([begin, end]) {
@@ -115,9 +130,9 @@ impl Manuscript {
         self.text = String::from_utf8(bytes).expect("complete TeX command ranges");
         if let Some(display) = self.with_title(start..finish) {
             *self = display;
-            return SourceRange::new(start, self.text.len());
+            return (SourceRange::new(start, self.text.len()), chapters);
         }
-        SourceRange::new(start, finish)
+        (SourceRange::new(start, finish), chapters)
     }
 
     // Expand a literal opening \maketitle, with hits going to the
@@ -509,10 +524,11 @@ impl Viewer {
                     })
                     .into(),
             });
-        let range = manuscript.prepare_preview();
+        let (range, chapters) = manuscript.prepare_preview();
         let Manuscript { text, segments } = manuscript;
         if self.tex_preview.as_ref().is_some_and(|p| {
             p.loading == loading
+                && p.view.read(cx).chapter_numbering() == chapters
                 && p.view.read(cx).beamer() == beamer.as_ref()
                 && p.view.read(cx).source() == text
                 && p.map.segments == segments
@@ -539,6 +555,7 @@ impl Viewer {
             } else {
                 SudaRe::preview(text, range, SudaReOptions::default(), cx)
             }
+            .with_chapter_numbering(chapters)
             .with_beamer(beamer)
         });
         if editable {
@@ -743,6 +760,24 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn book_class_survives_masking_without_moving_source_bytes() {
+        for (class, expected) in [("book", true), ("jsbook", true), ("article", false)] {
+            let source = format!(
+                "% \\documentclass{{book}}\n\\documentclass[11pt]{{{class}}}\n\
+                 \\newtheorem{{thm}}{{定理}}[section]\n\\begin{{document}}\n\
+                 \\chapter{{序論}}\\label{{intro}}\\ref{{intro}}\\end{{document}}"
+            );
+            let mut manuscript = Manuscript::default();
+            manuscript.append(&source, 0..source.len(), None);
+            let (visible, chapters) = manuscript.prepare_preview();
+            assert_eq!(chapters, expected);
+            assert_eq!(visible.start, source.find(r"\chapter").unwrap());
+            assert_eq!(visible.slice(&manuscript.text), visible.slice(&source));
+            assert!(manuscript.text.contains(r"\newtheorem{thm}{定理}[section]"));
+        }
+    }
 
     #[test]
     fn beamer_requires_literal_class_and_opt_in_positioning() {

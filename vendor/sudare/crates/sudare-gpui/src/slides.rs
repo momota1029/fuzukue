@@ -482,9 +482,11 @@ impl SudaRe {
                 for part in raw[start..].iter().take_while(|p| p.span.start < span.end) {
                     let s = Span::new(span.start.max(part.span.start), span.end.min(part.span.end));
                     let kind = match &part.kind {
-                        PartKind::Math { spans, body } if s == part.span => PartKind::Math {
+                        PartKind::Math { spans, body, .. } if s == part.span => PartKind::Math {
                             spans: *spans,
                             body: body.clone(),
+                            number: None,
+                            align: None,
                         },
                         _ if Some(s) == self.open_formula => PartKind::Text(TextStyle::Source),
                         _ if u.title == Some(span) => {

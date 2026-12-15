@@ -1,6 +1,6 @@
 //! An embeddable, source-backed LaTeX editor for GPUI.
 
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 mod slides;
 pub use slides::Beamer;
@@ -72,6 +72,8 @@ struct Press {
 
 /// A GPUI view that owns its source and reports each effective replacement as a [SourceEdit].
 pub struct SudaRe {
+    chapters: bool,
+    manuscript_parts: OnceCell<Vec<projection::Part>>,
     beamer: Option<Beamer>,
     deck: Option<Rc<slides::Deck>>,
     slide_snapshot: Option<sudare_core::Snapshot>,
@@ -104,6 +106,8 @@ impl SudaRe {
             cx.set_global(RegisteredFonts);
         }
         Self {
+            chapters: false,
+            manuscript_parts: OnceCell::new(),
             beamer: None,
             deck: None,
             slide_snapshot: None,
@@ -182,6 +186,46 @@ impl SudaRe {
         self.open_formula
     }
 
+    /// Use book/report counters when the host has masked the document class.
+    pub fn with_chapter_numbering(mut self, enabled: bool) -> Self {
+        self.chapters = enabled;
+        self.manuscript_parts.take();
+        self
+    }
+
+    pub fn chapter_numbering(&self) -> bool {
+        self.chapters
+    }
+
+    fn manuscript_parts(&self) -> &[projection::Part] {
+        self.manuscript_parts.get_or_init(|| {
+            let mut parts = projection::manuscript(
+                self.buffer.snapshot(), self.chapters, self.options.math_preview,
+            );
+            projection::clip(&mut parts, self.source(), self.visible());
+            parts
+        })
+    }
+
+    // Projected text and closed formulas are indivisible. Arrow keys, deletion
+    // and platform selections must never index the source by the painted length.
+    fn atomic_span(&self, at: usize) -> Option<SourceRange> {
+        if self.visible_range.is_none() || self.beamer.is_some() || self.mode != ViewMode::Mixed {
+            return None;
+        }
+        let parts = self.manuscript_parts();
+        let part = parts.get(parts.partition_point(|p| p.span.end <= at))?;
+        if part.span.start > at || self.open_formula == Some(part.span) {
+            return None;
+        }
+        match part.kind {
+            projection::PartKind::Generated(_) => Some(part.span),
+            projection::PartKind::Math { .. }
+                if self.painted_layout().is_none_or(|l| l.has_formula(part.span)) => Some(part.span),
+            _ => None,
+        }
+    }
+
     pub fn is_composing(&self) -> bool {
         self.composition.is_some()
     }
@@ -254,6 +298,7 @@ impl SudaRe {
     pub fn replace_document(&mut self, source: String, cx: &mut Context<Self>) {
         self.composition = None;
         self.buffer.replace_document(source);
+        self.manuscript_parts.take();
         self.selection = collapsed(SourcePoint::new(0, Affinity::Before));
         self.geometry = None;
         self.press = None;
@@ -286,6 +331,7 @@ impl SudaRe {
     }
 
     fn changed(&mut self, event: SourceEdit, cx: &mut Context<Self>) {
+        self.manuscript_parts.take();
         let delta = event.replacement.len() as isize - (event.range.end - event.range.start) as isize;
         if let Some(range) = &mut self.visible_range {
             range.end = range.end.saturating_add_signed(delta);
@@ -296,13 +342,18 @@ impl SudaRe {
                 return None;
             }
             let end = span.end.saturating_add_signed(delta);
-            self.projection_snapshot()
-                .nodes()
-                .iter()
-                .find(|node| {
-                    node.span.start == span.start && node.span.end == end && node.math_spans().is_some()
-                })
-                .map(|node| node.span)
+            let updated = SourceRange::new(span.start, end);
+            // A partially typed command can temporarily prevent rendering a
+            // delimited formula. Its original syntax node still owns the edit.
+            if self.projection_snapshot().nodes().iter().any(|node| {
+                node.span == updated && node.math_spans().is_some()
+            }) {
+                return Some(updated);
+            }
+            // Rows and formulas inside a theorem are owned by the projection.
+            (self.beamer.is_none() && self.manuscript_parts().iter().any(|part| {
+                part.span == updated && matches!(part.kind, projection::PartKind::Math { .. })
+            })).then_some(updated)
         });
         self.press = None;
         self.invalidate_layout();
@@ -397,7 +448,9 @@ impl SudaRe {
             // interior of a closed formula. Never type into invisible TeX.
             let at = selection.head.byte;
             let nodes = self.projection_snapshot().nodes();
-            if let Some(node) = nodes.get(nodes.partition_point(|node| node.span.end <= at))
+            if let Some(span) = self.atomic_span(at) && span.start < at {
+                selection = collapsed(clamp(SourcePoint::new(span.end, Affinity::After)));
+            } else if let Some(node) = nodes.get(nodes.partition_point(|node| node.span.end <= at))
                 && node.span.start < at
                 && Some(node.span) != self.open_formula
                 && node.math_has_supported_syntax()
@@ -491,6 +544,14 @@ impl SudaRe {
             }
         }
         if self.visible_range.is_some() {
+            let at = if forward { from.byte } else { from.byte.saturating_sub(1) };
+            if let Some(span) = self.atomic_span(at) {
+                return if forward {
+                    SourcePoint::new(span.end, Affinity::After)
+                } else {
+                    SourcePoint::new(span.start, Affinity::Before)
+                };
+            }
             if let Some(node) = self.projection_snapshot().nodes().iter().find(|node| {
                 (if forward { node.span.start } else { node.span.end }) == from.byte
                     && node.math_has_supported_syntax()
@@ -883,7 +944,22 @@ impl SudaRe {
 
     fn display_parts(&self) -> Vec<projection::Part> {
         let mixed = self.mode == ViewMode::Mixed;
-        let mut parts = if let Some(range) = self.visible_range {
+        let mut parts = if mixed && self.visible_range.is_some() && self.beamer.is_none() {
+            let mut parts = self.manuscript_parts().to_vec();
+            for part in &mut parts {
+                let composing = self.composition.as_ref().is_some_and(|mark| {
+                    let range = mark.source_range;
+                    range.start < part.span.end && part.span.start < range.end
+                });
+                if self.open_formula == Some(part.span)
+                    || composing && !matches!(part.kind, projection::PartKind::Text(_))
+                {
+                    part.text = part.span.slice(self.source()).unwrap().to_owned();
+                    part.kind = projection::PartKind::Text(projection::TextStyle::Source);
+                }
+            }
+            parts
+        } else if let Some(range) = self.visible_range {
             let mut parts = projection::project(
                 self.projection_snapshot(),
                 mixed,
