@@ -321,6 +321,15 @@ esac
         self.wait(lambda: not (self.root / "supervising").exists())
         self.assertEqual(len(self.rows("stopped")), 2)
 
+    def test_nonresident_open_does_not_register_for_login_or_restart(self):
+        self.command("--open")
+        client = self.opened(1)
+        self.assertFalse((self.home / "Library/LaunchAgents").exists())
+        self.assertFalse((self.root / "resident-server").exists())
+        self.close(client)
+        self.wait(lambda: len(self.rows("stopped")) == 2)
+        self.assertEqual(len(self.rows("open")), 1)
+
     def test_failed_reconnect_preserves_resident_session(self):
         self.command("--resident", "on")
         self.start()

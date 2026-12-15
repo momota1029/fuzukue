@@ -48,14 +48,18 @@ def linux_entry(launcher):
 
 def mac_bundle(launcher):
     app = Path.home() / "Applications" / (NAME + ".app")
-    info = plistlib.dumps({
+    metadata = {
         "CFBundleIdentifier": "com.fuzukue.developer",
         "CFBundleName": NAME,
         "CFBundleDisplayName": NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "fuzukue-dev",
         "CFBundleVersion": "1",
-    })
+    }
+    previous_info = plistlib.dumps(metadata)
+    # Only this short-lived opener is an agent. The separate client owns the
+    # GUI. Otherwise loginwindow can reap the supervisor when the opener exits.
+    info = plistlib.dumps(dict(metadata, CFBundleVersion="2", LSUIElement=True))
     # LaunchServices may send subsequent opens to the existing bundle
     # process. This entry must exit even when the supervisor stays resident.
     command = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
@@ -67,19 +71,22 @@ def mac_bundle(launcher):
     if app.is_symlink():
         occupied(app)
     if app.exists():
-        for relative, expected in ((plist, (info,)), (executable, (script, legacy))):
+        for relative, expected in ((plist, (info, previous_info)), (executable, (script, legacy))):
             path = app / relative
             if (not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative
                     or path.read_bytes() not in expected):
                 occupied(app)
         if not os.access(app / executable, os.X_OK):
             occupied(app)
-        if (app / executable).read_bytes() == legacy:
+        for relative, data, mode in ((executable, script, 0o700), (plist, info, 0o600)):
+            if (app / relative).read_bytes() == data:
+                continue
             with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
-                staged = Path(tmp) / executable.name
-                staged.write_bytes(script)
-                staged.chmod(0o700)
-                staged.replace(app / executable)
+                staged = Path(tmp) / relative.name
+                staged.write_bytes(data)
+                staged.chmod(mode)
+                staged.replace(app / relative)
+            os.utime(app, None)  # Let LaunchServices refresh cached bundle metadata.
     else:
         with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
             staged = Path(tmp) / app.name

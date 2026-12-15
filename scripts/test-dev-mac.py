@@ -45,15 +45,29 @@ class MacDev(unittest.TestCase):
         bundle = desktop["mac_bundle"]
         app = bundle(launcher)
         entry = app / "Contents/MacOS/fuzukue-dev"
+        plist = app / "Contents/Info.plist"
+        current = plist.read_bytes()
+        previous = plistlib.loads(current)
+        self.assertIs(previous.pop("LSUIElement"), True)
+        previous["CFBundleVersion"] = "1"
+        plist.write_bytes(plistlib.dumps(previous))
+        self.assertEqual(bundle(launcher), app)
+        self.assertEqual(plist.read_bytes(), current)
         old = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
         entry.write_text(old + "\n")
         self.assertEqual(bundle(launcher), app)
         self.assertEqual(entry.read_text(), old + " --open\n")
         self.assertTrue(os.access(entry, os.X_OK))
+        plist.write_bytes(b"unrelated")
+        with self.assertRaises(RuntimeError):
+            bundle(launcher)
+        self.assertEqual(plist.read_bytes(), b"unrelated")
+        plist.write_bytes(plistlib.dumps(previous))
         entry.write_text("other")
         with self.assertRaises(RuntimeError):
             bundle(launcher)
         self.assertEqual(entry.read_text(), "other")
+        self.assertEqual(plist.read_bytes(), plistlib.dumps(previous))
 
     def resident(self):
         root = Path.home() / ".fuzukue-dev"

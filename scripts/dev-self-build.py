@@ -1047,14 +1047,20 @@ class Developer:
         opening = not mac.background
         while True:
             client = mac.gui
-            if any(stop.exists() or proc.poll() is not None for proc, stop in workers):
-                return None
+            for proc, stop in workers:
+                code = proc.poll()
+                if code is not None or stop.exists():
+                    reason = f"exited ({code})" if code is not None else "drain requested"
+                    print(f"Mac Dev: {stop.stem} {reason}", flush=True)
+                    return None
             if mac.stopping():
                 # --stop cancels queued transitions but leaves a connected
                 # client time to save drafts and quit normally.
                 if not mac.exiting and client and client.poll() is None:
                     time.sleep(.25)
                     continue
+                print("Mac Dev: supervisor received SIGTERM" if mac.exiting else "Mac Dev: stop requested",
+                      flush=True)
                 return None
             with mac.gate():
                 if mac.open.exists():
