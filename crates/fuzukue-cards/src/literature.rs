@@ -2,6 +2,7 @@
 
 mod format;
 mod input;
+pub mod index;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -151,13 +152,17 @@ pub struct Harness {
     pub fingerprints: BTreeMap<String, String>,
     pub statuses: BTreeMap<String, ClaimStatus>,
     pub diagnostics: Vec<DependencyDiagnostic>,
+    dependencies: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Harness {
     /// Read direct canonical inputs under a relative root. Malformed inputs
     /// fail loading. Unresolved links appear in the returned diagnostics.
     pub fn load(root: &Path) -> Result<Self> {
-        let mut input = Input::new(root)?;
+        Self::load_input(&mut Input::new(root)?, &BTreeMap::new())
+    }
+
+    fn load_input(input: &mut Input<'_>, approved: &BTreeMap<String, String>) -> Result<Self> {
         let config: toml::Value = toml::from_str(&input.read(Path::new("harness.toml"))?)
             .context("harness.toml: invalid TOML")?;
         let schema = config
@@ -168,8 +173,8 @@ impl Harness {
             .context("harness.toml: invalid schema")?
             .unwrap_or_default();
         let mut seen = BTreeMap::new();
-        let sources = read_cards(&mut input, "src", &mut seen)?;
-        let claims = read_cards(&mut input, "pool/claims", &mut seen)?;
+        let sources = read_cards(input, "src", &mut seen)?;
+        let claims = read_cards(input, "pool/claims", &mut seen)?;
         let mut records = BTreeMap::new();
         let mut searches = BTreeMap::new();
         let mut search_id_files = BTreeMap::new();
@@ -177,11 +182,11 @@ impl Harness {
         let mut fingerprints = BTreeMap::new();
         let mut diagnostics = Vec::new();
 
-        for path in input.list(Path::new("pool/records"), "yaml")? {
+        for path in input.list_extensions(Path::new("pool/records"), &["yaml", "yml"])? {
             let ParsedYaml {
                 value: Value::Sequence(rows),
                 container_bytes,
-            } = read_yaml(&mut input, &path)?
+            } = read_yaml(input, &path)?
             else {
                 bail!("{}: expected a list of records", path.display());
             };
@@ -219,18 +224,18 @@ impl Harness {
                 .release_container(container_bytes.saturating_sub(row_bytes));
         }
 
-        for path in input.list(Path::new("search"), "yaml")? {
+        for path in input.list_extensions(Path::new("search"), &["yaml", "yml"])? {
             let id = stem(&path)?;
             register(&mut seen, &id, &path)?;
-            let fields = mapping(read_yaml(&mut input, &path)?.value)
+            let fields = mapping(read_yaml(input, &path)?.value)
                 .with_context(|| format!("{}: expected a search mapping", path.display()))?;
-            let hash = search_hash(&mut input, &fields, &mut search_id_files, &mut ids_hashes)
+            let hash = search_hash(input, &fields, &mut search_id_files, &mut ids_hashes)
                 .with_context(|| format!("{}: cannot fingerprint search {id:?}", path.display()))?;
             fingerprints.insert(id.clone(), hash);
             searches.insert(id, Metadata { path, fields });
         }
 
-        let reviews = read_reviews(&mut input)?;
+        let reviews = read_reviews(input)?;
         for id in reviews.keys().filter(|id| !claims.contains_key(*id)) {
             diagnostics.push(diagnostic(
                 Path::new("pool/reviews.yaml"),
@@ -253,7 +258,7 @@ impl Harness {
                     },
                 )?;
             fingerprints.insert(id.clone(), hash);
-            dependencies.insert(id.as_str(), inline);
+            dependencies.insert(id.clone(), inline.into_iter().map(str::to_owned).collect::<BTreeSet<_>>());
         }
 
         let mut statuses = BTreeMap::new();
@@ -271,10 +276,10 @@ impl Harness {
                     .iter()
                     .chain(
                         dependencies
-                            .remove(id.as_str())
+                            .get(id)
                             .into_iter()
                             .flatten()
-                            .map(|id| ("section", id)),
+                            .map(|id| ("section", id.as_str())),
                     )
                     .chain(search_ids.iter().map(|id| ("searches", id.as_str())))
                     .chain(ext_ids.iter().map(|id| ("ext", id.as_str())))
@@ -284,7 +289,9 @@ impl Harness {
                         "ext" => true,
                         _ => records.contains_key(target),
                     };
-                    if let Some(hash) = fingerprints.get(target).filter(|_| expected_kind) {
+                    if let Some(hash) = fingerprints.get(target).filter(|_| expected_kind)
+                        .or_else(|| (field == "ext").then(|| approved.get(target)).flatten())
+                    {
                         basis.insert(target.into(), hash.clone());
                     } else {
                         let code = if target.contains(':') || seen.contains_key(target) {
@@ -325,6 +332,7 @@ impl Harness {
             fingerprints,
             statuses,
             diagnostics,
+            dependencies,
         })
     }
 
@@ -365,6 +373,9 @@ fn read_cards(
     let mut cards = BTreeMap::new();
     for path in input.list(Path::new(folder), "md")? {
         let text = input.read(&path)?;
+        if input.snapshot.is_some() && folder == "pool/claims" {
+            ensure!(text.len() <= index::DETAIL_LIMIT, "{}: claim card exceeds the detail limit", path.display());
+        }
         let card = (|| -> Result<_> {
             let (front, body) =
                 split_frontmatter(&text).context("missing or incomplete YAML front matter")?;

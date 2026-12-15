@@ -1054,6 +1054,7 @@ dependencies = [
  "globset",
  "num-bigint",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "serde_yaml",
