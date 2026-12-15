@@ -1073,7 +1073,7 @@ impl Server {
                 }
                 Ok(request @ (Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
                     | Request::SearchCitations { .. } | Request::CheckCitations { .. }
-                    | Request::ListCitationLocations { .. })) => {
+                    | Request::ListCitationLocations { .. } | Request::ListCitationLiterature { .. })) => {
                     let capability = request.writing_capability().expect("writing request");
                     let response = if writing.supports(capability) {
                         let mut response = self.document_request(request).await;
@@ -1556,7 +1556,7 @@ impl Server {
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
-            | Request::ListCitationLocations { .. }
+            | Request::ListCitationLocations { .. } | Request::ListCitationLiterature { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
@@ -2132,6 +2132,11 @@ impl FixtureEditorTabs {
             Request::CheckCitations { document } => match self.document_file(document)? {
                 Some((files, path)) => files.core.check_citations(&files.actor, &files.workspace, &path)
                     .map_or_else(|_| unavailable(), Response::CitationDiagnostics),
+                None => missing_document(),
+            },
+            Request::ListCitationLiterature { document, key, bib_file, offset } => match self.document_file(document)? {
+                Some((files, path)) => files.core.citation_literature(&files.actor, &files.workspace, &path, key, bib_file, *offset)
+                    .map_or_else(|_| unavailable(), Response::CitationLiterature),
                 None => missing_document(),
             },
             Request::ListCitationLocations { document, key, bib_file, offset } => match self.document_file(document)? {

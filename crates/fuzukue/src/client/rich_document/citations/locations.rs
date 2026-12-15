@@ -1,6 +1,8 @@
 use super::*;
 use crate::document_content::DocumentFile;
-use fuzukue_server_protocol::{CitationLocation, CitationLocations};
+use fuzukue_server_protocol::{CitationLiterature, CitationLocation, CitationLocations};
+
+mod literature;
 
 struct Locations {
     owner: WeakEntity<Viewer>,
@@ -10,6 +12,8 @@ struct Locations {
     key: String,
     bib_file: Option<String>,
     result: Option<CitationLocations>,
+    can_read_literature: bool,
+    literature: Option<CitationLiterature>,
     pending: Option<Task<()>>,
     error: Option<&'static str>,
 }
@@ -64,17 +68,26 @@ impl Viewer {
                 key,
                 bib_file,
                 result: None,
+                can_read_literature: remote.writing.citation_literature
+                    && remote.file.locator.root_id
+                        != fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT,
+                literature: None,
                 pending: None,
                 error: None,
             };
             list.fetch(cx);
             list
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let title = if list.read(cx).literature.is_some() {
+                locale.text("citations-literature")
+            } else {
+                locale.text("citations-show")
+            };
             dialog
                 .close_button(false)
                 .title(crate::sizes::dialog_title(
-                    locale.text("citations-show"),
+                    title,
                     locale.text("fuzukue-client-close"),
                 ))
                 .w(px(660.))
@@ -206,13 +219,44 @@ impl Render for Locations {
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().muted;
         let locale = self.locale;
-        let mut body = v_flex().id("citation-locations").min_w_0().gap_2().child(
+        let mut header = h_flex().min_w_0().gap_2().child(
             div()
+                .flex_1()
                 .font_semibold()
                 .text_color(cx.theme().link)
                 .truncate()
                 .child(self.key.clone()),
         );
+        if self.literature.is_some() {
+            header = header.child(
+                touch_button("citation-return-sites")
+                    .ghost()
+                    .label(locale.text("citations-return-sites"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending = None;
+                        this.literature = None;
+                        this.error = None;
+                        cx.notify();
+                    })),
+            );
+        } else if self.can_read_literature
+            && self.result.as_ref().is_some_and(|r| {
+                r.definitions.len() == 1 && r.locations.first().is_some_and(|site| !site.listed)
+            })
+        {
+            header = header.child(
+                touch_button("citation-open-literature")
+                    .ghost()
+                    .label(locale.text("citations-literature"))
+                    .disabled(self.pending.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.fetch_literature(cx))),
+            );
+        }
+        let mut body = v_flex()
+            .id("citation-locations")
+            .min_w_0()
+            .gap_2()
+            .child(header);
         if let Some(result) = &self.result {
             let definitions = match result.definitions.as_slice() {
                 [] => locale.text("citations-undefined").to_owned(),
@@ -231,73 +275,78 @@ impl Render for Locations {
                     .child(format!("{} · {}", result.root, definitions)),
             );
             let height = (window.viewport_size().height - px(260.)).clamp(px(120.), px(430.));
-            let mut rows = v_flex()
-                .id("citation-sites")
-                .min_w_0()
-                .max_h(height)
-                .overflow_y_scroll();
-            if result.locations.is_empty() || result.locations[0].listed {
-                rows = rows.child(
-                    div()
-                        .py_2()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(locale.text("citations-none")),
-                );
-            }
-            let mut previous = None;
-            for (index, site) in result.locations.iter().enumerate() {
-                let group = (site.listed, &site.file);
-                if previous != Some(group) {
-                    let label = if site.listed {
-                        format!("{} · {}", locale.text("citations-listed"), site.file)
-                    } else {
-                        site.file.clone()
-                    };
+            if let Some(page) = &self.literature {
+                body = body.child(self.literature_rows(page, height, cx));
+            } else {
+                let mut rows = v_flex()
+                    .id("citation-sites")
+                    .min_w_0()
+                    .max_h(height)
+                    .overflow_y_scroll();
+                if result.locations.is_empty() || result.locations[0].listed {
                     rows = rows.child(
                         div()
-                            .flex_none()
-                            .pt_3()
-                            .pb_1()
+                            .py_2()
                             .text_sm()
-                            .font_semibold()
-                            .truncate()
-                            .child(label),
+                            .text_color(muted)
+                            .child(locale.text("citations-none")),
                     );
-                    previous = Some(group);
                 }
-                rows = rows.child(
-                    h_flex()
-                        .id(format!("citation-site-{index}"))
-                        .flex_none()
-                        .min_h(crate::sizes::CONTROL_HEIGHT)
-                        .px_2()
-                        .gap_2()
-                        .rounded_md()
-                        .text_sm()
-                        .cursor_pointer()
-                        .hover(move |row| row.bg(hover))
-                        .child(
+                let mut previous = None;
+                for (index, site) in result.locations.iter().enumerate() {
+                    let group = (site.listed, &site.file);
+                    if previous != Some(group) {
+                        let label = if site.listed {
+                            format!("{} · {}", locale.text("citations-listed"), site.file)
+                        } else {
+                            site.file.clone()
+                        };
+                        rows = rows.child(
                             div()
                                 .flex_none()
-                                .min_w(px(62.))
-                                .text_color(cx.theme().link)
-                                .child(format!("{}:{}", site.line, site.column)),
-                        )
-                        .child(div().flex_1().min_w_0().child(site.preview.clone()))
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.jump(index, window, cx)),
-                        ),
-                );
-            }
-            body = body.child(rows);
-            if result.next_offset.is_some() && self.pending.is_none() {
-                body = body.child(
-                    touch_button("citation-more")
-                        .ghost()
-                        .label(locale.text("citations-more"))
-                        .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
-                );
+                                .pt_3()
+                                .pb_1()
+                                .text_sm()
+                                .font_semibold()
+                                .truncate()
+                                .child(label),
+                        );
+                        previous = Some(group);
+                    }
+                    rows =
+                        rows.child(
+                            h_flex()
+                                .id(format!("citation-site-{index}"))
+                                .flex_none()
+                                .min_h(crate::sizes::CONTROL_HEIGHT)
+                                .px_2()
+                                .gap_2()
+                                .rounded_md()
+                                .text_sm()
+                                .cursor_pointer()
+                                .hover(move |row| row.bg(hover))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .min_w(px(62.))
+                                        .text_color(cx.theme().link)
+                                        .child(format!("{}:{}", site.line, site.column)),
+                                )
+                                .child(div().flex_1().min_w_0().child(site.preview.clone()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.jump(index, window, cx)
+                                })),
+                        );
+                }
+                body = body.child(rows);
+                if result.next_offset.is_some() && self.pending.is_none() {
+                    body = body.child(
+                        touch_button("citation-more")
+                            .ghost()
+                            .label(locale.text("citations-more"))
+                            .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
+                    );
+                }
             }
         }
         let status = self.error.or_else(|| {

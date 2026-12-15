@@ -17,6 +17,7 @@ pub const CONFLICT_RESOLUTION: &str = "conflict_resolution";
 pub const SYNCTEX_NAVIGATION: &str = "synctex_navigation";
 pub const CITATIONS: &str = "citations";
 pub const CITATION_LOCATIONS: &str = "citation_locations";
+pub const CITATION_LITERATURE: &str = "citation_literature";
 /// Include the exact bytes that failed the write precondition in a conflict receipt.
 pub const DOCUMENT_CONFLICT_SNAPSHOT: &str = "document_conflict_snapshot";
 pub const DOCUMENT_EVENTS: &str = "document_events";
@@ -73,6 +74,7 @@ pub struct WritingCapabilities {
     pub synctex_navigation: bool,
     pub citations: bool,
     pub citation_locations: bool,
+    pub citation_literature: bool,
     pub conflict_snapshot: bool,
 }
 
@@ -81,6 +83,7 @@ impl WritingCapabilities {
         synctex_navigation: crate::synctex_navigation::IMPLEMENTED,
         citations: crate::citations::IMPLEMENTED,
         citation_locations: true,
+        citation_literature: true,
         conflict_snapshot: true,
     };
 
@@ -89,6 +92,7 @@ impl WritingCapabilities {
             SYNCTEX_NAVIGATION => self.synctex_navigation,
             CITATIONS => self.citations,
             CITATION_LOCATIONS => self.citation_locations,
+            CITATION_LITERATURE => self.citation_literature,
             DOCUMENT_CONFLICT_SNAPSHOT => self.conflict_snapshot,
             _ => false,
         }
@@ -101,6 +105,7 @@ impl crate::Request {
             Self::LocatePdf { .. } | Self::LocateSourceInPdf { .. } => Some(SYNCTEX_NAVIGATION),
             Self::SearchCitations { .. } | Self::CheckCitations { .. } => Some(CITATIONS),
             Self::ListCitationLocations { .. } => Some(CITATION_LOCATIONS),
+            Self::ListCitationLiterature { .. } => Some(CITATION_LITERATURE),
             _ => None,
         }
     }
@@ -127,7 +132,7 @@ impl Hello {
 
     /// Offer each implemented writing feature on a document connection.
     pub fn with_writing(mut self) -> Self {
-        for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, DOCUMENT_CONFLICT_SNAPSHOT] {
+        for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, CITATION_LITERATURE, DOCUMENT_CONFLICT_SNAPSHOT] {
             if WritingCapabilities::IMPLEMENTED.supports(capability)
                 && !self
                     .capabilities
@@ -157,7 +162,7 @@ impl Hello {
                 .iter()
                 .filter(|cap| {
                     version > LEGACY
-                        && (version >= 3 || !matches!(cap.as_str(), SYNCTEX_NAVIGATION | CITATIONS | CITATION_LOCATIONS | DOCUMENT_CONFLICT_SNAPSHOT))
+                        && (version >= 3 || !matches!(cap.as_str(), SYNCTEX_NAVIGATION | CITATIONS | CITATION_LOCATIONS | CITATION_LITERATURE | DOCUMENT_CONFLICT_SNAPSHOT))
                         && peer.capabilities.contains(cap)
                 })
                 .cloned()
@@ -176,6 +181,7 @@ impl HelloAck {
             synctex_navigation: self.supports(SYNCTEX_NAVIGATION),
             citations: self.supports(CITATIONS),
             citation_locations: self.supports(CITATION_LOCATIONS),
+            citation_literature: self.supports(CITATION_LITERATURE),
             conflict_snapshot: self.supports(DOCUMENT_CONFLICT_SNAPSHOT),
         }
     }

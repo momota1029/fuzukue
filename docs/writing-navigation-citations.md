@@ -8,7 +8,7 @@ The authenticated agent call replaces `document` with the stored locator's
 `workspace` and `relative_path`. A query never selects a host or supplies a
 filesystem root.
 
-The default offers include all three capabilities. The editor uses the document
+The default offers include all four capabilities. The editor uses the document
 watch connection's negotiated capabilities to show commands and checks again
 on the sending connection. The server returns `unsupported_capability` before
 document resolution for an unnegotiated request. A host missing the capability
@@ -27,6 +27,7 @@ A trailing `?` means the field may be omitted.
 | `citations` | `search_citations {document, query, limit}` | `citation_matches {matches: [{key, title, authors, year, bib_file, span, usage?}]}` |
 | `citations` | `check_citations {document}` | `citation_diagnostics {undefined: [{key, file, range, line?, column?}], unused: [{key, bib_file, range, line?}]}` |
 | `citation_locations` | `list_citation_locations {document, key, bib_file?, offset}` | `citation_locations {root, definitions, locations: [{file, revision, line, column, range, preview, listed}], next_offset?}` |
+| `citation_literature` | `list_citation_literature {document, key, bib_file, offset}` | `citation_literature {revision, items, issues, next_offset?}` |
 
 For both navigation directions, `document` identifies the displayed PDF.
 Ctrl-click (Command-click on macOS) prepares a reverse lookup. **Show in PDF**
@@ -78,6 +79,71 @@ entries. Start at offset zero and use `next_offset` for subsequent pages.
 The host returns up to 128 locations in file and byte order, with listings
 last. The range covers the key or the wildcard star.
 
+## Kyogo claims and groups
+
+In **Show citing locations**, choose **Kyogo claims and groups**. The button
+requires a registered workspace, a single declared definition and at least
+one in-text citation. **Back to citing locations** restores the list. Opening
+the picker, typing and saving do not trigger a literature scan. The client
+allows up to 50 seconds for a literature reply while the host verifies the
+store. The existing 64 KiB limit per saved manuscript input still applies.
+
+Toryo rechecks the project and reconstructs the saved citation index on each
+request. In a registered project with a `.kyogo/` directory, a literal
+bibliography basename such as `\bibliography{index}` can also refer to
+`index.bib` at the project root if the manuscript and included file directories
+have no match. The displayed relative name can then be `../../index.bib`.
+The supplied `bib_file` is only compared with the resulting definition.
+Neither a client path nor a path stored inside a kyogo object selects a file
+to open.
+
+The two kinds of result have different meanings.
+
+* **Claim** shows a source candidate and one evidence record used by a claim.
+  The reader starts at the registered project root. It reads UTF-8
+  `pool/claims/<id>.md` with YAML front matter between `---` lines, matching
+  `id`, `kind: claim` and a single `## Statement` or `## 文` section.
+  The lists `supports`, `against`, `null` (bare or quoted) and `context`
+  name records by ID. `pool/records/*.yaml` contains sequences of records
+  with `id`, `src`, optional `loc` and `src_release`. The corresponding
+  `src/<src>.md` card has matching `id`, `kind: source` and bibliographic
+  fields. Gap cards, notes, generated indexes and search ledgers are outside
+  this reader. It does not run harness scripts.
+* **Correspondence** shows the group and its artifact/unit pairs. Toryo uses
+  the pinned kyogo Rust reader (`8d96325`) to verify content addresses,
+  references and published history. This experimental profile covers k1–k3,
+  logical schema 1, TeX and Lean sides, and tojihimo v3 imports. A TeX
+  member must contain the indexed key in the same project-relative file.
+  For a confirmation at the current head, the file hash and snapshot span
+  must match. Otherwise the imported map fragment must occur verbatim and
+  uniquely in the saved text and cover the key. Pending patches, retired
+  groups and unpublished objects establish no link. This identifies a citing
+  unit without inferring support or agreement between a manuscript and a claim.
+
+The legacy match uses the exact case-sensitive `bibkey`, a normalized DOI
+or the base arXiv ID (`archivePrefix = arXiv` and `eprint` in BibTeX,
+`arxiv` on the source card). Each match remains a candidate for a person to
+identify. The source, evidence record and cited entry retain separate edition
+labels (source `release` or `edition`, record `src_release`, BibTeX `edition` or `version`).
+An arXiv identifier retains its version suffix for display when the corresponding
+edition label is absent.
+An optional `pool/reviews.yaml` mapping keyed by claim ID contributes only
+historical reviewer, date, result and report ID. A missing reviewer is shown
+as unknown. An old `pass` never confirms a group or carries over to another
+edition. This view makes no Git changes, creates no index or kyogo objects
+and sends no data to models. Git retention and model sharing are independent
+decisions for future write and review operations.
+
+Start at offset zero. Follow `next_offset` only while the reply revision
+matches. The digest covers the selected bibliography entry, ordered rows
+and issues. A page has at most 24 rows and 28 KiB of encoded row data.
+The verified store budget is 10,000 objects and 128 MiB. The legacy reader
+limits each file to 2 MiB and all files to 32 MiB. Each input can yield up
+to 20,000 rows and 8 MiB of results. Missing inputs produce no rows.
+Unsupported generations, invalid objects, conflicting heads, input limits
+and malformed pool files appear in `issues`. A failure in one input leaves
+the other available. No branch is chosen automatically.
+
 ## Build identity
 
 `FileChunk.revision` stays the PDF content hash. A navigable PDF additionally
@@ -97,10 +163,11 @@ arrived.
 ## Verification
 
 The Linux citation fixture exercises relay queries, automatic diagnostics,
-keyboard and toolbar insertion, undo, citation counts, and navigation from
-both the editor and the picker. Run it from
+keyboard and toolbar insertion, undo, citation counts, the read-only
+literature view and navigation from both the editor and the picker. Run it from
 the repository root with an output directory for the screenshots.
 
 ```sh
-bash crates/fuzukue/src/client/rich_document/citations/tests/run.sh /tmp/citation-shots
+FUZUKUE_HARNESS_LANG=ja bash crates/fuzukue/src/client/rich_document/citations/tests/run.sh /tmp/citation-shots/ja
+FUZUKUE_SHOT_CITATIONS=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-editor /tmp/citation-shots/en
 ```

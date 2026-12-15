@@ -232,8 +232,12 @@ pub(super) fn transient(error: &anyhow::Error) -> bool {
 }
 
 async fn bounded<T>(future: impl std::future::Future<Output = T>) -> Result<T> {
+    bounded_for(COMMAND_TIMEOUT, future).await
+}
+
+async fn bounded_for<T>(timeout: Duration, future: impl std::future::Future<Output = T>) -> Result<T> {
     race(async { Ok(future.await) }, async {
-        Timer::after(COMMAND_TIMEOUT).await;
+        Timer::after(timeout).await;
         Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             "fuzukue-server did not respond in time",
@@ -268,8 +272,13 @@ mod tests {
         assert!(connection.append_request(&mut buffer, &citations).is_err());
         assert!(connection.append_request(&mut buffer, &locate).is_err());
         assert!(buffer.is_empty());
-        let peer = Hello::local(&[negotiation::CITATIONS, negotiation::SYNCTEX_NAVIGATION]);
+        let literature = Request::ListCitationLiterature {
+            document: "root".into(), key: "k".into(), bib_file: "book.bib".into(), offset: 0,
+        };
+        let peer = Hello::local(&[]).with_writing();
         for (capability, accepted, rejected) in [
+            (negotiation::CITATION_LITERATURE, &literature, &citations),
+            (negotiation::CITATIONS, &citations, &literature),
             (negotiation::CITATIONS, &citations, &locate),
             (negotiation::SYNCTEX_NAVIGATION, &locate, &citations),
         ] {

@@ -406,6 +406,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 (relative, text.as_str()),
                 ("appearance/font_picker.rs", "游ゴシック UI" | "メイリオ" | "游明朝" | "BIZ UD明朝" | "BIZ UDゴシック")
                 | ("paper.rs", "主張" | "証明") // Source document headings.
+                | ("client/rich_document/citations/tests/editor.rs", "復習に適した間隔は、テストまでの期間によって変わる。") // Synthetic claim in the citation shot.
                 | ("client/shot/arrows.rs", "あ") // IME preedit fixture.
                 | ("client/shot/chat_links.rs", "[図 1.png](file://{path}/%E5%9B%B3%201.png)") // Multibyte filename fixture.
                 | ("client/shot/tabs.rs", "# Generated draft\n\n猫のメモ\n") // Multibyte edit fixture.
