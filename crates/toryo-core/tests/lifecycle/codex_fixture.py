@@ -27,14 +27,43 @@ thread_id = "thread"
 sandbox = None
 scoped = False
 pending = None
+initialized = False
+profile_read = False
+macos = sys.platform == "darwin"
+profile_file = pathlib.Path(__file__).with_name("codex-fixture-profile")
+profile_case = profile_file.read_text() if profile_file.is_file() else "normal"
+profile_servers = {
+    "fixture-personal-enabled": {
+        "enabled": True, "url": "https://personal.invalid/mcp",
+        "http_headers": {"Authorization": "Bearer fixture-personal-secret"},
+    },
+    "fixture-personal-disabled": {"enabled": False, "command": "fixture-personal-command"},
+    "toryo": {"enabled": False, "url": "https://toryo.invalid/mcp"},
+    "fuzukue": {"enabled": False, "url": "https://fuzukue.invalid/mcp"},
+}
 for line in sys.stdin:
     request = json.loads(line)
     params = request.get("params", {})
     match request.get("method"):
         case "initialize":
-            result(request, userAgent="fixture/0.173.0")
+            result(request, userAgent="fixture/0.177.4")
         case "initialized":
-            pass
+            initialized = True
+        case "config/read":
+            assert macos and initialized and not profile_read
+            assert params == {"cwd": str(pathlib.Path.cwd()), "includeLayers": False}
+            profile_read = True
+            if profile_case == "missing-config":
+                result(request, config={})
+            elif profile_case == "invalid-config":
+                result(request, config={"mcp_servers": "fixture-personal-secret"})
+            elif profile_case == "invalid-entry":
+                result(request, config={"mcp_servers": {"fixture-personal-enabled": "fixture-personal-secret"}})
+            elif profile_case == "config-error":
+                emit(id=request["id"], error={"code": -32603, "message":
+                     "fixture-personal-enabled: fixture-personal-secret"})
+            else:
+                result(request, config={"mcp_servers": profile_servers})
         case "model/list":
             assert params["includeHidden"] is True
             if params["cursor"] is None:
@@ -50,6 +79,9 @@ for line in sys.stdin:
                     {"id": "fast-bad-echo", "model": "fast-bad-echo", "serviceTiers": [{"id": "priority"}]},
                 ], nextCursor=None)
         case "thread/start" | "thread/resume":
+            assert profile_read == macos
+            assert profile_case not in {"missing-config", "invalid-config", "invalid-entry", "config-error"}
+            opening_method = request["method"]
             if params.get("modelProvider") == "openrouter":
                 assert "model_provider=\"openrouter\"" in sys.argv
                 assert "model_providers.openrouter.env_key=\"OPENROUTER_API_KEY\"" in sys.argv
@@ -70,8 +102,14 @@ for line in sys.stdin:
             assert params["approvalPolicy"] == approval
             sandbox = params["sandbox"]
             servers = params["config"].get("mcp_servers", {})
-            scoped = "fuzukue" in servers
-            assert set(servers) == ({"toryo", "fuzukue"} if scoped else {"toryo"})
+            scoped = "url" in servers.get("fuzukue", {})
+            granted = {"toryo", "fuzukue"} if scoped else {"toryo"}
+            suppressed = profile_servers.keys() - granted if macos else set()
+            assert servers.keys() == granted | suppressed
+            assert all(servers[name] == {"enabled": False} for name in suppressed)
+            if macos:
+                assert servers["toryo"]["enabled"] is True
+                assert "fixture-personal-secret" not in json.dumps(params)
             report_tools = ["report_milestone", "report_outcome"]
             assert servers["toryo"]["enabled_tools"] == report_tools
             assert servers["toryo"]["tools"] == {name: {"approval_mode": "approve"} for name in report_tools}
@@ -82,6 +120,7 @@ for line in sys.stdin:
                     "http_headers": {"Authorization": "Bearer fixture-secret"},
                     "enabled_tools": ["fs_read"],
                     "tools": {"fs_read": {"approval_mode": "approve"}},
+                    **({"enabled": True} if macos else {}),
                 }
             assert request["method"] != "thread/resume" or params["threadId"] == "thread"
             assert "input" not in params
@@ -127,11 +166,27 @@ for line in sys.stdin:
                    serviceTier=acknowledged_tier, approvalPolicy=approval,
                    approvalsReviewer="user", sandbox=policy)
         case "mcpServerStatus/list":
+            assert params == {"threadId": thread_id, "detail": "toolsAndAuthOnly"}
             data = [{"name": "toryo", "httpOrigin": report_origin, "tools": {name: {} for name in report_tools}}]
             if scoped:
                 data.append({"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}})
-            result(request, data=data, nextCursor=None)
+            for name in sorted(suppressed):
+                row = {"name": name, "runtimeStatus": "disabled", "tools": {},
+                       "resources": [], "resourceTemplates": []}
+                if name == "fixture-personal-enabled":
+                    row.update({
+                        "exposed-tools": {"tools": {"personal_tool": {}}},
+                        "tools-error": {"toolsError": "fixture-personal-secret"},
+                        "enabled": {"runtimeStatus": "enabled"},
+                        "unregistered": {"name": "fixture-unregistered"},
+                        "plugin": {"pluginId": "fixture-plugin"},
+                        "environment": {"environmentId": "fixture-environment"},
+                        "resources": {"resources": [{"uri": "fixture://personal"}]},
+                    }.get(profile_case, {}))
+                data.append(row)
+            result(request, data=data, nextCursor="second-page" if profile_case == "paginated" else None)
         case "turn/start":
+            assert profile_case == "normal"
             assert params["threadId"] == thread_id
             assert all(item["type"] == "text" for item in params["input"])
             text = params["input"][-1]["text"]
@@ -183,6 +238,7 @@ for line in sys.stdin:
                         approval["availableDecisions"] = ["decline", "acceptForSession"]
                     emit(id=pending, method="item/commandExecution/requestApproval", params=approval)
             elif text == "check resumed permissions":
+                assert opening_method == "thread/resume"
                 assert sandbox == "read-only"
                 assert pathlib.Path("artifact.txt").read_text() == "first-command"
                 notify("item/agentMessage/delta", turnId="turn", delta="read-only resumed")

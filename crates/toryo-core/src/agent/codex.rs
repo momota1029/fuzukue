@@ -172,7 +172,9 @@ impl CodexAdapter {
                 }
                 Err(Failure::Changed(reason)) => (JobEnd::ConditionsChanged, Some(reason)),
                 Err(Failure::Turn(reason)) => (JobEnd::Exit(1), Some(reason)),
-                Err(Failure::Startup(reason)) => (JobEnd::StartFailed, Some(reason)),
+                Err(Failure::Startup(reason) | Failure::McpIsolation(reason)) => {
+                    (JobEnd::StartFailed, Some(reason))
+                }
                 Err(Failure::UnconfirmedStop(reason)) => (JobEnd::Unknown, Some(reason)),
                 Err(Failure::ExtraMcpServers(_)) => (
                     JobEnd::StartFailed,
@@ -358,6 +360,7 @@ async fn native_model(
 #[cfg(any(unix, windows))]
 enum Failure {
     Startup(String),
+    McpIsolation(String),
     Turn(String),
     Changed(String),
     Stopped,
@@ -374,6 +377,94 @@ fn record_conversation_recovery(
 ) -> Result<(), Failure> {
     run.record_conversation_recovery(command.id, source, fallback_reason)
     .map_err(|error| Failure::Changed(error.to_string()))
+}
+
+#[cfg(any(unix, windows))]
+fn profile_mcp_overrides(
+    profile: &Value,
+    granted: impl Fn(&str) -> bool,
+) -> Option<serde_json::Map<String, Value>> {
+    let registrations = profile["config"]["mcp_servers"].as_object()?;
+    if registrations
+        .iter()
+        .any(|(name, config)| name.is_empty() || !config.is_object())
+    {
+        return None;
+    }
+    Some(
+        registrations
+            .keys()
+            .filter(|name| !granted(name))
+            .map(|name| (name.clone(), json!({"enabled":false})))
+            .collect(),
+    )
+}
+
+#[cfg(any(unix, windows))]
+fn is_suppressed_mcp(server: &Value, disabled_mcp: &serde_json::Map<String, Value>) -> bool {
+    server["runtimeStatus"] == "disabled"
+        && server["name"].as_str().is_some_and(|name| disabled_mcp.contains_key(name))
+        && server["pluginId"].is_null()
+        && server["environmentId"].is_null()
+        && server["tools"].as_object().is_some_and(|tools| tools.is_empty())
+        && server["toolsError"].is_null()
+        && (!cfg!(target_os = "macos")
+            || ["resources", "resourceTemplates"].into_iter().all(|key| {
+                server.get(key).is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
+            }))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mcp_tests {
+    use super::*;
+
+    #[test]
+    fn macos_mcp_overrides_use_only_ungranted_names() {
+        let profile = json!({"config": {"mcp_servers": {
+            "personal": {"enabled":true, "bearer_token_env_var":"FIXTURE_TOKEN"},
+            "already-disabled": {"enabled":false},
+            "toryo": {"enabled":false},
+            "fuzukue": {"enabled":false}
+        }}});
+        let mut expected = json!({"personal":{"enabled":false}, "already-disabled":{"enabled":false}});
+        let scoped = profile_mcp_overrides(&profile, |name| matches!(name, "toryo" | "fuzukue"));
+        assert_eq!(scoped.map(Value::Object), Some(expected.clone()));
+        expected["fuzukue"] = json!({"enabled":false});
+        let ordinary = profile_mcp_overrides(&profile, |name| name == "toryo");
+        assert_eq!(ordinary.map(Value::Object), Some(expected));
+
+        let empty = json!({"config":{"mcp_servers":{}}});
+        assert_eq!(profile_mcp_overrides(&empty, |_| false).map(Value::Object), Some(json!({})));
+        for invalid in [
+            json!({"config":{}}),
+            json!({"config":{"mcp_servers":[]}}),
+            json!({"config":{"mcp_servers":{"personal":null}}}),
+        ] {
+            assert!(profile_mcp_overrides(&invalid, |_| false).is_none());
+        }
+    }
+
+    #[test]
+    fn macos_mcp_ignores_only_confirmed_empty_suppressions() {
+        let disabled_mcp = serde_json::Map::from_iter([("personal".into(), json!({"enabled":false}))]);
+        let row = json!({"name":"personal", "runtimeStatus":"disabled", "tools":{}});
+        assert!(is_suppressed_mcp(&row, &disabled_mcp));
+        for (field, value) in [
+            ("name", json!("unregistered")),
+            ("runtimeStatus", json!("enabled")),
+            ("tools", json!({"personal_tool":{}})),
+            ("tools", Value::Null),
+            ("toolsError", json!("could not list tools")),
+            ("pluginId", json!("plugin")),
+            ("environmentId", json!("environment")),
+            ("resources", json!([{"uri":"fixture://personal"}])),
+            ("resourceTemplates", json!([{"uriTemplate":"fixture://{name}"}])),
+        ] {
+            let mut invalid = row.clone();
+            invalid[field] = value;
+            assert!(!is_suppressed_mcp(&invalid, &disabled_mcp), "{field}");
+        }
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -410,8 +501,38 @@ async fn execute_turn(
     if let Some((connection, tools)) = &scoped {
         mcp.push(("fuzukue", connection, tools, &request.mcp_auto_approve));
     }
+    let startup_error = |error| {
+        if run.stop.reason().is_some() {
+            Failure::Stopped
+        } else {
+            Failure::Startup(error)
+        }
+    };
+    rpc.initialize().await.map_err(startup_error)?;
+    let cwd = cwd
+        .to_str()
+        .ok_or_else(|| startup_error("Codex requires a Unicode working directory".into()))?;
+    let disabled_mcp = if cfg!(target_os = "macos") {
+        // An empty override merges with the profile. Read registration names
+        // before opening a thread and discard the returned configuration.
+        let overrides = rpc
+            .call("config/read", json!({"cwd":cwd, "includeLayers":false}), Some(run.stop))
+            .await
+            .ok()
+            .and_then(|profile| profile_mcp_overrides(&profile, |name| {
+                mcp.iter().any(|(granted, ..)| *granted == name)
+            }));
+        overrides.ok_or_else(|| {
+            if run.stop.reason().is_some() {
+                Failure::Stopped
+            } else {
+                Failure::McpIsolation("Codex did not provide a valid MCP registration map".into())
+            }
+        })?
+    } else {
+        disabled_mcp.clone()
+    };
     let plan = async {
-        rpc.initialize().await?;
         let (request, expected) = run.settings();
         let model = if run.provider() == ModelProvider::Openrouter {
             expected.to_owned()
@@ -421,9 +542,6 @@ async fn execute_turn(
         if model != expected {
             return Err(format!("Codex catalog remapped {expected} to {model}"));
         }
-        let cwd = cwd
-            .to_str()
-            .ok_or("Codex requires a Unicode working directory")?;
         let grant = command.grant.permissions;
         let sandbox = match grant.mode {
             Mode::ReadOnly => "read-only",
@@ -451,6 +569,9 @@ async fn execute_turn(
                 "enabled_tools": tools,
                 "tools": approved
             });
+            if cfg!(target_os = "macos") {
+                params["config"]["mcp_servers"][server_name]["enabled"] = json!(true);
+            }
         }
         if let Some(test) = test {
             params["config"]["mcp_servers"]["toryo"]["tool_timeout_sec"] =
@@ -498,13 +619,7 @@ async fn execute_turn(
             .to_owned();
         Ok::<_, String>((id, model))
     };
-    let (thread_id, model) = plan.await.map_err(|error| {
-        if run.stop.reason().is_some() {
-            Failure::Stopped
-        } else {
-            Failure::Startup(error)
-        }
-    })?;
+    let (thread_id, model) = plan.await.map_err(startup_error)?;
     let verify_mcp = async {
         let servers = rpc
             .call(
@@ -514,20 +629,22 @@ async fn execute_turn(
                 }),
                 Some(run.stop),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if cfg!(target_os = "macos") {
+                    "Codex could not read the job's MCP status".into()
+                } else {
+                    error
+                }
+            })?;
         let listed = servers["data"].as_array().ok_or("Codex returned invalid MCP status")?;
         if !servers["nextCursor"].is_null() {
             return Err("Codex MCP server list was incomplete".into());
         }
         // Codex reports disabled registrations as well as live servers.
-        let listed: Vec<_> = listed.iter().filter(|server| {
-            !(server["runtimeStatus"] == "disabled"
-                && server["name"].as_str().is_some_and(|name| disabled_mcp.contains_key(name))
-                && server["pluginId"].is_null()
-                && server["environmentId"].is_null()
-                && server["tools"].as_object().is_some_and(|tools| tools.is_empty())
-                && server["toolsError"].is_null())
-        }).collect();
+        let listed: Vec<_> = listed.iter()
+            .filter(|server| !is_suppressed_mcp(server, &disabled_mcp))
+            .collect();
         // An empty map merges with the profile in native Codex. Retry once on
         // Windows with explicit per-thread disables, before delivering any input.
         if cfg!(windows) && disabled_mcp.is_empty() {
@@ -566,12 +683,9 @@ async fn execute_turn(
         }
         Ok(None)
     };
-    let disabled = verify_mcp.await.map_err(|error| {
-        if run.stop.reason().is_some() {
-            Failure::Stopped
-        } else {
-            Failure::Startup(error)
-        }
+    let disabled = verify_mcp.await.map_err(|error| match startup_error(error) {
+        Failure::Startup(error) if cfg!(target_os = "macos") => Failure::McpIsolation(error),
+        failure => failure,
     })?;
     if let Some(disabled) = disabled {
         return Err(Failure::ExtraMcpServers(disabled));

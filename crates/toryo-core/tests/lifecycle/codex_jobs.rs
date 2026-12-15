@@ -506,6 +506,49 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
     core.shutdown().unwrap();
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn codex_macos_mcp_fails_closed_before_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "must not reach Codex".into();
+    input.permissions = grant(Mode::ReadOnly);
+    let session = CommandSession::new(core.clone(), owner());
+    let profile = temp.path().join("codex-fixture-profile");
+    let invalid_config = "Codex did not provide a valid MCP registration map";
+    let extra_server = "unexpected server count (2)";
+    for (case, expected) in [
+        ("missing-config", invalid_config),
+        ("invalid-config", invalid_config),
+        ("invalid-entry", invalid_config),
+        ("config-error", invalid_config),
+        ("exposed-tools", extra_server),
+        ("tools-error", extra_server),
+        ("enabled", extra_server),
+        ("unregistered", extra_server),
+        ("plugin", extra_server),
+        ("environment", extra_server),
+        ("resources", extra_server),
+        ("paginated", "Codex MCP server list was incomplete"),
+    ] {
+        fs::write(&profile, case).unwrap();
+        let job = session.submit_agent(case.into(), input.clone()).await.unwrap().accepted.id;
+        let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+        assert_eq!(result.job.end, JobEnd::StartFailed, "{case}: {result:?}");
+        assert_eq!(result.commands.len(), 1, "{case}");
+        let reason = result.commands[0].reason.as_deref().unwrap();
+        assert!(reason.contains(expected), "{case}: {reason}");
+        let persisted = serde_json::to_string(&result).unwrap();
+        assert!(!persisted.contains("fixture-personal"), "{case}");
+        let status = session.agent_status(job).await.unwrap();
+        assert!(matches!(
+            status.inputs.get(&result.commands[0].command),
+            Some(InputDelivery::Undelivered { .. })
+        ), "{case}: {:?}", status.inputs);
+    }
+    core.shutdown().unwrap();
+}
+
 #[tokio::test]
 async fn codex_scoped_job_pins_skill_and_replays_only_the_same_selection() {
     let temp = tempfile::tempdir().unwrap();
