@@ -59,11 +59,18 @@ pub(super) fn outdated(harness: &Harness) -> Result<Vec<String>> {
 }
 
 pub(super) fn check(
+    harness: &Harness, cards: &[WritingCard], errors: Vec<String>, structure: Option<&Structure>,
+) -> Result<Diagnostics> {
+    validate(harness, cards, errors, structure, false)
+}
+
+pub(super) fn validate(
     harness: &Harness, cards: &[WritingCard], mut errors: Vec<String>, structure: Option<&Structure>,
+    local_only: bool,
 ) -> Result<Diagnostics> {
     let lookup = cards.iter().map(|card| (card.id.as_str(), card)).collect::<BTreeMap<_, _>>();
     let mut warnings = Vec::new();
-    check_evidence(harness, cards, &mut errors, &mut warnings);
+    check_evidence(harness, cards, &mut errors, &mut warnings, local_only);
     for card in cards {
         let id = &card.id;
         if card.kind == "explanation" {
@@ -103,6 +110,10 @@ pub(super) fn check(
                         Some((path, target))
                     });
                 if let Some((path, name)) = external {
+                    if local_only {
+                        warnings.push(format!("{id}: external requirement {target} deferred to check"));
+                        continue;
+                    }
                     let directory = harness.root.join(path).join("cards");
                     if files(&directory, &format!("*/{name}.md"))?.is_empty() {
                         errors.push(format!("{id}: requires {target}, but {path}/cards has no card {name}"));
@@ -251,9 +262,7 @@ fn check_structure(
 }
 
 pub(super) fn evidence(harness: &Harness, namespace: &str) -> Result<BTreeMap<String, String>> {
-    let configuration = harness.cfg.get("evidence").and_then(|table| table.get(namespace))
-        .and_then(toml::Value::as_table).filter(|table| table.len() == 1)
-        .with_context(|| format!("set method_root or fingerprints in [evidence.{namespace}]"))?;
+    let configuration = evidence_source(harness, namespace)?;
     let fingerprints = if let Some(root) = configuration.get("method_root").and_then(toml::Value::as_str) {
         let root = resolve(&harness.root.join(root))?;
         ensure!(root.starts_with(&harness.workspace), "method_root must stay inside the workspace");
@@ -287,7 +296,10 @@ pub(super) fn evidence_fingerprint<'a>(
     }
 }
 
-fn check_evidence(harness: &Harness, cards: &[WritingCard], errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+fn check_evidence(
+    harness: &Harness, cards: &[WritingCard], errors: &mut Vec<String>, warnings: &mut Vec<String>,
+    local_only: bool,
+) {
     let mut cache = EvidenceCache::new();
     for card in cards {
         let id = &card.id;
@@ -304,6 +316,19 @@ fn check_evidence(harness: &Harness, cards: &[WritingCard], errors: &mut Vec<Str
                 errors.push(format!("{id}: evidence {} must be ns:id", super::yaml_display(reference)));
                 continue;
             };
+            if local_only {
+                match reference.split_once(':') {
+                    Some((namespace, name)) if !namespace.is_empty() && !name.is_empty() => {
+                        if evidence_source(harness, namespace).is_ok() {
+                            warnings.push(format!("{id}: evidence {reference} deferred to check"));
+                        } else {
+                            errors.push(format!("{id}: set method_root or fingerprints in [evidence.{namespace}]"));
+                        }
+                    }
+                    _ => errors.push(format!("{id}: evidence {reference} must be ns:id")),
+                }
+                continue;
+            }
             match evidence_fingerprint(harness, reference, &mut cache) {
                 Err(error) => errors.push(format!("{id}: {error}")),
                 Ok(None) => errors.push(format!("{id}: evidence {reference} not found")),
@@ -311,6 +336,15 @@ fn check_evidence(harness: &Harness, cards: &[WritingCard], errors: &mut Vec<Str
             }
         }
     }
+}
+
+fn evidence_source<'a>(harness: &'a Harness, namespace: &str) -> Result<&'a toml::Table> {
+    harness.cfg.get("evidence").and_then(|table| table.get(namespace))
+        .and_then(toml::Value::as_table).filter(|table| table.len() == 1)
+        .filter(|table| ["method_root", "fingerprints"].iter().any(|key| {
+            table.get(*key).and_then(toml::Value::as_str).is_some_and(|path| !path.is_empty())
+        }))
+        .with_context(|| format!("set method_root or fingerprints in [evidence.{namespace}]"))
 }
 
 fn check_anchor(id: &str, target: &str, field: &str, fingerprint: &str, card: &WritingCard, warnings: &mut Vec<String>) {

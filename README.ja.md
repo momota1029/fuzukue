@@ -87,7 +87,7 @@ Claude ワーカーではユーザー設定と Claude Code 固有のスキル読
 
 すべてのワークスペースで使う好みは、サーバー上の `~/.fuzukue/rules/` に Markdown で置きます。一つのワークスペースに限る好みは `<workspace>/.fuzukue/rules/` に置きます。登録したい好みだけを書きます。直下の `.md` をファイル名順で、ホーム、ワークスペースの順に読み込みます。食い違う好みはワークスペース側を優先します。同名のファイルがあっても共有ポリシーは適用され、承認・公開の判定も引き続き行われます。
 
-[paper-writing](skills/paper-writing/SKILL.md)、[paper-structure](skills/paper-structure/SKILL.md)、[writing-harness](skills/writing-harness/SKILL.md)、[method-harness](skills/method-harness/SKILL.md) を同梱しています。ラベル参照付きの原稿プレビュー、見本との文体比較、根拠の変更検出、証明・コードの出典・本のカードを論文順にたどる読解に使えます。リリースのバイナリからは `secretaire research-harness export-skills <新しいディレクトリ>` で取り出せます。プレビューと読解ツールには Python 3.11 以上と PyYAML、本のカードの表示には Pandoc が必要です。本のカードは fuzukue のカードグラフから読み込みます。
+[paper-writing](skills/paper-writing/SKILL.md)、[paper-structure](skills/paper-structure/SKILL.md)、[writing-harness](skills/writing-harness/SKILL.md)、[method-harness](skills/method-harness/SKILL.md) を同梱しています。ラベル参照付きの原稿プレビュー、見本との文体比較、根拠の変更検出、証明・コードの出典・本のカードを論文順にたどる読解に使えます。リリースのバイナリからは `secretaire research-harness export-skills <新しいディレクトリ>` で取り出せます。Writing では Rust コマンドでカードの版を取得し、下書きをプレビューして保存できます。レビューコメントも別ファイルに保存できます。同梱の旧 Python スクリプトには Python 3.11 以上と PyYAML、本のカードの表示には Pandoc が必要です。本のカードは fuzukue のカードグラフから読み込みます。詳細は[移植と依存関係](docs/research-harness-port.md)を参照してください。
 
 論文ごとの好みは専用のメモに書きます。同じワークスペースの `memos/<ID>/card.md` にあるメモの ID を使い、論文のデッキ設定に `writing_memo = "2026-11-28-writing-style"` のように指定します。論文を会話に添付し、添付された論文が一つで、依頼に別の論文への参照が見つからないときにメモの本文を使います。通常の委譲ジョブは依頼時に選んだ論文を使います。方針では作成時の論文を記録し、その論文だけが添付され、作業の対象にも合う間に限りメモを使います。作業役の進捗をまとめて受付に届けるときは、すべてのジョブで選ばれた論文が一致する場合に限りメモを使います。
 

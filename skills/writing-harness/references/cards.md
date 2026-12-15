@@ -228,9 +228,13 @@ graph
 impact ID...
 terms [FILE] [--assumed profile.json] [--json]
 new KIND ID [--title T] [--requires A,B] [--explains X,Y]
+inspect ID
+preview-edit ID --revision SHA256 < draft.md
+save-edit ID --revision SHA256 < draft.md
+save-comments NAME < comments.md
 ```
 
-See [preview builds](outputs-and-editor.md) for the `OUTDATED` warning.
+See the [editor and build reference](outputs-and-editor.md) for revisioned drafts, saved comments and the `OUTDATED` warning.
 
 `graph` writes `dependencies.yaml` with workspace-relative paths. Use fuzukue's card tools
 to check native deck dependencies. `render` writes `paper/cards.tex`. The preamble is
@@ -243,7 +247,7 @@ and `jsarticle`) with optional macros, or read from `preamble`.
 paper's numbers, proofs folded, references as links, adjustable type size and line
 length (remembered by the browser), light and dark themes. The author selects text,
 adds a comment and copies all comments, each with its card id and the quoted text,
-to paste back to the agent. Comments stay in the browser tab. `reader_font_px` and
+to paste back to the agent or pass to `save-comments NAME` as UTF-8 on stdin. Comments stay in the browser tab until exported. `reader_font_px` and
 `reader_width_em` in `harness.toml` set the defaults.
 
 The comment layer in `assets/comment-layer.js` works on any HTML page

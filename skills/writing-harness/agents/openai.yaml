@@ -1,4 +1,4 @@
 interface:
   display_name: "Writing Harness"
   short_description: "Manage manuscript cards with secretaire and preview the paper in reading order"
-  default_prompt: "Use $writing-harness and the native secretaire research-harness writing commands to maintain the cards. Use the preview checker for stale prose and forward references."
+  default_prompt: "Use $writing-harness to inspect cards, preview drafts, and save approved edits against their content revision. Use save-comments for separate review notes."

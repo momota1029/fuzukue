@@ -20,6 +20,7 @@ use crate::research_harness::ASSETS;
 mod anchor;
 mod build;
 mod check;
+mod editor;
 mod html;
 mod load;
 mod paper;
@@ -116,11 +117,17 @@ impl Harness {
     }
 
     fn cards(&self) -> Result<(Vec<WritingCard>, Vec<String>)> {
+        self.parse_cards(self.card_files()?, read)
+    }
+
+    fn parse_cards(
+        &self, paths: Vec<PathBuf>, mut source: impl FnMut(&Path) -> Result<String>,
+    ) -> Result<(Vec<WritingCard>, Vec<String>)> {
         let mut seen = HashSet::new();
         let mut cards = Vec::new();
         let mut errors = Vec::new();
-        for path in self.card_files()? {
-            let card = match read(&path).and_then(|text| WritingCard::parse(&path, &text)) {
+        for path in paths {
+            let card = match source(&path).and_then(|text| WritingCard::parse(&path, &text)) {
                 Ok(card) => card,
                 Err(error) => {
                     errors.push(error.to_string());
@@ -313,11 +320,14 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "terms" => Spec::new("[FILE] [--assumed PROFILE] [--json]", 0, 1, &["--assumed"], &["--json"]),
         "new" => Spec::new("KIND ID [--title TITLE] [--requires IDS] [--explains IDS]",
             2, 2, &["--title", "--requires", "--explains"], &[]),
-        _ => return None,
+        _ => return editor::spec(command),
     })
 }
 
 pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result<i32> {
+    if editor::spec(command).is_some() {
+        return editor::run(command, root, args);
+    }
     if command == "init" {
         init(Path::new(args.pos[0]))?;
         return Ok(0);
@@ -487,6 +497,14 @@ fn impact(cards: &[WritingCard], ids: &[&str]) -> Result<()> {
     for id in ids {
         ensure!(present.contains(id), "unknown card {id}");
     }
+    let (facts, explanations) = affected(cards, ids);
+    println!("facts to recheck: {}", facts.into_iter().collect::<Vec<_>>().join(", "));
+    let explanations = explanations.into_iter().collect::<Vec<_>>().join(", ");
+    println!("explanations to reread: {}", if explanations.is_empty() { "-" } else { &explanations });
+    Ok(())
+}
+
+fn affected<'a>(cards: &'a [WritingCard], ids: &[&'a str]) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
     let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
     for entry in cards {
         for id in entry.declared("requires") {
@@ -498,10 +516,7 @@ fn impact(cards: &[WritingCard], ids: &[&str]) -> Result<()> {
     let explanations = cards.iter().filter(|entry| entry.kind == "explanation"
         && entry.declared("explains").any(|id| facts.contains(id)))
         .map(|entry| entry.id.as_str()).collect::<BTreeSet<_>>();
-    println!("facts to recheck: {}", facts.into_iter().collect::<Vec<_>>().join(", "));
-    let explanations = explanations.into_iter().collect::<Vec<_>>().join(", ");
-    println!("explanations to reread: {}", if explanations.is_empty() { "-" } else { &explanations });
-    Ok(())
+    (facts, explanations)
 }
 
 fn kind_dir(kind: &str) -> Option<&'static str> {
