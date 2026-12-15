@@ -6,8 +6,8 @@ use regex::Regex;
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
-mod python_yaml;
-mod yaml;
+pub(crate) mod python_yaml;
+pub(crate) mod yaml;
 
 // Python's str.isspace adds these four separators to Unicode White_Space.
 const PYTHON_SPACE: &str = r"[\p{White_Space}\x1c-\x1f]";
@@ -172,7 +172,7 @@ pub fn with_source_fingerprint(before: &str, fingerprint: &str) -> Result<String
     let mut root = None;
     yaml::visit(front, |event, span| {
         if depth == 0 {
-            if let yaml::Event::Mapping { flow } = event {
+            if let yaml::Event::Mapping { flow, .. } = event {
                 root = Some((span.clone(), flow));
             }
         } else if depth == 1 && !matches!(event, yaml::Event::End) {
@@ -184,7 +184,7 @@ pub fn with_source_fingerprint(before: &str, fingerprint: &str) -> Result<String
             key = !key;
         }
         match event {
-            yaml::Event::Mapping { .. } | yaml::Event::Sequence => depth += 1,
+            yaml::Event::Mapping { .. } | yaml::Event::Sequence { .. } => depth += 1,
             yaml::Event::End => depth -= 1,
             _ => {}
         }
