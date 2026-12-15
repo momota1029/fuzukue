@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 mod markdown;
 mod translation;
 pub mod book_harness;
+pub mod slide_harness;
 pub mod latex_book;
 pub mod literature;
 pub mod course;
