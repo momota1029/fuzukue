@@ -22,6 +22,7 @@ mod git;
 mod git_result;
 mod interrupted;
 mod integration;
+mod promotion;
 mod push;
 pub use integration::{ConflictResolution, IntegrationConfig, IntegrationReport, IntegrationState, ResultBundle};
 pub use push::{PushCommand, PushOutcome};

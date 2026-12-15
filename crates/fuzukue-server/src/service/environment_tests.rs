@@ -510,14 +510,14 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
     let mut toryo = LocalServer::bind(core, ActorId("fixture".into()))?;
     fs::write(root.join("owner-key"), toryo.enable_agent_access()?)?;
     fs::write(root.join("config.toml"), format!(
-        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'developer'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nwritable = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'developer'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nauto_resolve_conflicts = false\nwritable = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
         toryo.socket_path().to_str().unwrap(),
     ))?;
     let mut server = fixture(root)?;
     server.settings = crate::settings::Settings::load_with_routes(root, None)?;
     let serving = tokio::spawn(toryo.serve());
     let test = json!({"argv":["check-candidate"],"timeout_ms":10000});
-    for scenario in ["configured", "no-default", "legacy"] {
+    for scenario in ["configured", "no-default", "legacy", "rebase"] {
         let project = root.join(scenario);
         fs::create_dir(&project)?;
         let git = |args: &[&str]| -> Result<String> {
@@ -538,9 +538,24 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
         let mut args = json!({"workspace":"developer", "working_directory":project,
             "instruction":"check environment fixture"});
         if scenario == "configured" {
+            // Clean main may stay checked out. A real local edit must still
+            // trigger early guidance and block the tested candidate.
+            fs::write(project.join("source.txt"), "staged edit")?;
+            git(&["add", "source.txt"])?;
+            fs::write(project.join("source.txt"), "original")?;
             args["test"] = test.clone();
         }
         let id = call(&server, &thread, "delegate", args, None)?["job_id"].clone();
+        let dependent = if scenario == "no-default" {
+            let child = call(&server, &thread, "delegate", json!({
+                "workspace":"developer", "working_directory":project,
+                "instruction":"check promoted fixture", "after":[id],
+            }), None)?;
+            assert_eq!(child["job"]["status"], "waiting_dependency");
+            Some(child["job_id"].clone())
+        } else {
+            None
+        };
         let status = || call(&server, &thread, "job_status", json!({"job_id":id}), None);
         let run = || async {
             let job = server.store.active_workers()?.pop().context("Expected worker")?;
@@ -588,17 +603,72 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
             }
             retry["test"] = test.clone();
         }
-        git(&["switch", "-qc", "local"])?;
+        if scenario == "rebase" {
+            fs::write(project.join("candidate.txt"), "main change")?;
+            git(&["add", "candidate.txt"])?;
+            git(&["commit", "-qm", "advance main"])?;
+        }
+        if scenario == "configured" {
+            assert_eq!(git(&["show", ":source.txt"])?, "staged edit");
+            assert_eq!(fs::read_to_string(project.join("source.txt"))?, "original");
+            git(&["restore", "--staged", "--", "source.txt"])?;
+            fs::write(project.join("candidate.txt"), "local file")?;
+            assert_eq!(call(&server, &thread, "retry_integration", retry.clone(), None)?["queued"], true);
+            run().await?;
+            let collision = status()?;
+            assert_eq!(collision["integration"]["status"], "stopped", "{collision}");
+            assert_eq!(collision["integration"]["conflicting_paths"], json!(["candidate.txt"]));
+            assert_eq!(git(&["rev-parse", "main"])?, initial);
+            assert_eq!(fs::read_to_string(project.join("candidate.txt"))?, "local file");
+            fs::remove_file(project.join("candidate.txt"))?;
+        } else {
+            git(&["switch", "-qc", "local"])?;
+        }
         assert_eq!(call(&server, &thread, "retry_integration", retry.clone(), None)?["queued"], true);
         assert_eq!(status()?["integration"]["status"], "pending");
         assert!(call(&server, &thread, "retry_integration", retry.clone(), None).is_err());
         run().await?;
+        if scenario == "rebase" {
+            let conflict = status()?;
+            assert_eq!(conflict["integration"]["status"], "needs_rebase", "{conflict}");
+            assert_eq!(conflict["integration"]["conflicting_paths"], json!(["candidate.txt"]));
+            assert_eq!(git(&["status", "--porcelain"])?, "");
+            assert_eq!(git(&["show", "main:candidate.txt"])?, "main change");
+            assert!(server.store.active_workers()?.is_empty());
+            let request = json!({"job_id":id, "rebase":true});
+            let resolution = call(&server, &thread, "retry_integration", request.clone(), None)?;
+            assert_eq!(call(&server, &thread, "retry_integration", request, None)?, resolution);
+            let job = server.store.active_workers()?.pop().context("Expected resolution job")?;
+            assert_eq!(resolution["resolution_job_id"], job.id);
+            tokio::time::timeout(Duration::from_secs(30),
+                run_worker(&server, &job, tokio::sync::watch::channel(false).1)).await??;
+            let resolved = call(&server, &thread, "job_status", json!({"job_id":job.id}), None)?;
+            assert_eq!(resolved["integration"]["status"], "integrated", "{resolved}");
+            assert_eq!(status()?["integration"]["status"], "integrated");
+            assert_eq!(git(&["show", "main:preserved.txt"])?, "main change");
+            assert_eq!(git(&["show", "main:candidate.txt"])?, "worker change");
+            continue;
+        }
         let promoted = status()?;
         assert_eq!(promoted["integration"]["status"], "integrated", "{promoted}");
+        if scenario == "configured" {
+            assert_eq!(git(&["branch", "--show-current"])?, "main");
+            assert_eq!(fs::read_to_string(project.join("candidate.txt"))?, "worker change");
+            assert_eq!(git(&["status", "--porcelain"])?, "");
+        }
         assert_eq!(promoted["integration"]["tests"], "passed");
         assert_eq!(git(&["show", "main:candidate.txt"])?, "worker change");
         git(&["merge-base", "--is-ancestor", result["commit"].as_str().unwrap(), "main"])?;
         assert_eq!(call(&server, &thread, "retry_integration", retry, None)?["status"], "already_integrated");
+        if let Some(child) = dependent {
+            assert!(!project.join("candidate.txt").exists());
+            let job = server.store.active_workers()?.pop().context("Expected dependent")?;
+            assert_eq!(job.id, child);
+            tokio::time::timeout(Duration::from_secs(30),
+                run_worker(&server, &job, tokio::sync::watch::channel(false).1)).await??;
+            let result = call(&server, &thread, "job_status", json!({"job_id":child}), None)?;
+            assert_eq!(result["status"], "completed", "{result}");
+        }
         assert!(server.store.active_workers()?.is_empty());
     }
     serving.abort();

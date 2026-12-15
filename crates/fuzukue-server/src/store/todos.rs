@@ -175,15 +175,7 @@ impl Store {
                 )
              )
              SELECT job.id, json_extract(job.spec, '$.instruction'),
-                    CASE WHEN job.outcome IS NOT NULL THEN job.outcome
-                         WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
-                         WHEN job.cancelled THEN 'cancelling'
-                         WHEN EXISTS (SELECT 1 FROM worker_prompts prompt
-                                      WHERE prompt.job_id = job.id AND NOT prompt.closed
-                                      AND prompt.kind = 'approval') THEN 'approval'
-                         WHEN json_extract(job.remote, '$.started') = 1
-                              OR json_extract(job.remote, '$.overview.queued') = 0 THEN 'running'
-                         ELSE 'queued' END,
+                    {job_state},
                     job.workspace,
                     (SELECT json_group_array(todo_id) FROM (
                         SELECT todo_id FROM todo_worker_jobs WHERE job_id = job.id
@@ -216,7 +208,7 @@ impl Store {
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
              WHERE json_extract(job.remote, '$.integration.status') IS NOT 'integrated'
                AND (job.outcome IS NULL OR json_extract(job.remote, '$.integration.status') IN ('pending', 'stopped'))
-             ORDER BY job.rowid",
+             ORDER BY job.rowid", job_state = super::jobs::JOB_STATE,
         ))?;
         let job_rows = jobs.query_map([thread], |r| {
             let todo_ids: Vec<i64> = serde_json::from_str(&r.get::<_, String>(4)?)

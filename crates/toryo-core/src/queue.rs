@@ -343,31 +343,13 @@ impl ToryoCore {
             item.message = "Workspace closed before promotion.".into();
         } else if target != trial.base {
             item.message = "Target moved. Run the queue again to rebuild on its new tip.".into();
-        } else if checked_out(root, reference)? {
-            item.message =
-                "Target is checked out. Release the branch and run the queue again.".into();
         } else {
-            checked(git::command(root).args([
-                "merge-base",
-                "--is-ancestor",
-                &target.0,
-                &trial.git.commit.0,
-            ]))?;
-            // Refuse promotion if another writer advanced the target since testing.
-            let update = git::command(root)
-                .args([
-                    "update-ref",
-                    "--no-deref",
-                    reference,
-                    &trial.git.commit.0,
-                    &target.0,
-                ])
-                .output()?;
-            if update.status.success() {
-                item.status = QueueStatus::Promoted;
-                item.message.clear();
-            } else {
-                item.message = "Target update failed. Inspect the target and retry.".into();
+            match promotion::promote(root, &[(reference, &target)], &trial.git.commit, None, false) {
+                Ok(()) => {
+                    item.status = QueueStatus::Promoted;
+                    item.message.clear();
+                }
+                Err(reason) => item.message = format!("{reason:#}"),
             }
         }
         self.record_queue(item)
@@ -384,20 +366,6 @@ pub(crate) fn tip(root: &Path, reference: &str) -> Result<CommitId, Error> {
         return Err(Error::InvalidInput);
     }
     oid(git::command(root).args(["rev-parse", "--verify", reference])).map(CommitId)
-}
-
-pub(crate) fn checked_out(root: &Path, reference: &str) -> Result<bool, Error> {
-    Ok(checkout_count(root, reference)? != 0)
-}
-
-pub(crate) fn checkout_count(root: &Path, reference: &str) -> Result<usize, Error> {
-    let trees = checked(git::read_command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
-    let branch = format!("branch {reference}");
-    Ok(trees
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|s| *s == branch.as_bytes())
-        .count())
 }
 
 /// Inspect the immutable tree, never the checkout. In particular a gitlink's

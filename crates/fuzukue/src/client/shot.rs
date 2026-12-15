@@ -718,14 +718,14 @@ impl Runner {
                          {"id":2,"text":"ログの確認","state":"doing"}],
                 "jobs":[{"id":"job-fixture","text":"ログを調べる","state":"running","workspace":"fixture","todo_ids":[2],
                          "started_at_ms":now - 720_000,"plan_progress":[1,3],"activity":{"kind":"edit","file":"jobs.rs"}},
-                        {"id":"job-draft","text":"設定画面の表示を直す","state":"draft","workspace":"fixture"},
+                        {"id":"job-after","text":"取り込み後に設定画面を確認する","state":"waiting_dependency","workspace":"fixture"},
                         {"id":"job-queued","text":"ジョブの成果を取り込む","state":"queued",
                          "resolves_job":"job-stopped","todo_ids":[2]},
                         {"id":"job-running","text":"レポートを作成する","state":"running","started_at_ms":now - 3_900_000},
                         {"id":"job-approval","text":"検証を実行する","state":"approval","approval_since_ms":now - 300_000},
-                        {"id":"job-completed","text":"参照先を確認する","state":"completed","open":false,"completed_duration_ms":720_000},
+                        {"id":"job-held","text":"参照先を確認する","state":"dependency_held"},
                         {"id":"job-stopped","text":"ジョブの成果を取り込む","state":"failed","open":false,
-                         "integration":{"status":"stopped","after":3,"reason":"マージ競合の解消が必要です。"}}]
+                         "integration":{"status":"needs_rebase","after":3,"conflicting_paths":["docs/README.md"]}}]
             }));
             cx.notify();
         })?;

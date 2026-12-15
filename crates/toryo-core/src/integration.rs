@@ -1,6 +1,6 @@
 //! Server-driven integration of immutable worker results into a local branch.
 use crate::git_result::{checked, oid};
-use crate::queue::{checked_out, materialize, tip};
+use crate::queue::{materialize, tip};
 use crate::store::{JobEntry, WorkspaceEntry, sync_directory};
 use crate::*;
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 const MAIN: &str = "refs/heads/main";
 
@@ -49,6 +48,8 @@ pub struct IntegrationReport {
     pub state: IntegrationState,
     pub bundle: Option<ResultBundle>,
     pub events: Vec<IntegrationEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -105,6 +106,9 @@ impl Integration {
     }
 
     fn finish(&mut self, state: IntegrationState, outcome: &str, summary: &str) {
+        if state != IntegrationState::Conflict {
+            self.report.conflicting_paths.clear();
+        }
         self.report.state = state;
         self.event("outcome", Some(outcome), summary);
     }
@@ -141,6 +145,30 @@ impl ToryoCore {
         promotion_issue(&ws.workspace.root, config)
     }
 
+    /// Pin a dependent job to the actual promotion tip. A workspace may have
+    /// a detached HEAD, or another branch checked out while main advances.
+    pub fn observe_promotion(&self, actor: &ActorId, parent: &JobId) -> Result<Version, Error> {
+        let (workspace, head) = {
+            let rt = self.inner.lock()?;
+            let entry = rt.state.job(actor, parent)?;
+            let ws = rt.state.workspace(actor, &entry.job.ws)?;
+            let receipt = rt.state.integrations.values()
+                .find(|item| item.job == *parent && item.report.state == IntegrationState::Promoted)
+                .ok_or(Error::NotFound)?;
+            git::verify(&ws.workspace.root, &ws.identity)?;
+            (entry.job.ws.clone(), tip(&ws.workspace.root, &integration_target(&receipt.config))?)
+        };
+        self.observe_commit(actor, &workspace, &head)
+    }
+
+    /// The desk only includes peers scheduled for automatic integration on
+    /// the same target. A slower event stream must not invert completion order.
+    pub fn ordered_integration(
+        &self, actor: &ActorId, job: &JobId, config: IntegrationConfig, after: u64, peers: &[JobId],
+    ) -> Result<IntegrationReport, Error> {
+        self.integration_receipt(actor, job, Some(config), after, peers)
+    }
+
     /// Enqueue once per job. Polling resumes the oldest pending item for the workspace.
     pub fn integration(
         &self,
@@ -149,7 +177,7 @@ impl ToryoCore {
         config: IntegrationConfig,
         after: u64,
     ) -> Result<IntegrationReport, Error> {
-        self.integration_receipt(actor, job, Some(config), after)
+        self.integration_receipt(actor, job, Some(config), after, &[])
     }
 
     /// Read and reconcile an existing receipt without starting another integration.
@@ -159,7 +187,7 @@ impl ToryoCore {
         job: &JobId,
         after: u64,
     ) -> Result<IntegrationReport, Error> {
-        self.integration_receipt(actor, job, None, after)
+        self.integration_receipt(actor, job, None, after, &[])
     }
 
     pub(crate) fn prepare_conflict_resolution(
@@ -260,6 +288,7 @@ impl ToryoCore {
         job: &JobId,
         config: Option<IntegrationConfig>,
         after: u64,
+        peers: &[JobId],
     ) -> Result<IntegrationReport, Error> {
         let enqueue = config.is_some();
         let (item, ws, entry) = {
@@ -288,6 +317,17 @@ impl ToryoCore {
                 {
                     return Err(Error::InvalidInput);
                 }
+                let order = entry.agent.as_ref().map_or(0, |agent| agent.completion_order);
+                if peers.iter().any(|peer| {
+                    let Ok(other) = rt.state.job(actor, peer) else { return false };
+                    other.job.ws == entry.job.ws
+                        && other.agent.as_ref().is_some_and(|agent| agent.completion_order < order)
+                        && other.result.as_ref().is_some_and(|r| r.end == JobEnd::Exit(0) && r.changed == Some(true))
+                        && other.worker_reports().outcome.is_some_and(|r| r.outcome == WorkerOutcomeKind::Succeeded)
+                        && !rt.state.integrations.values().any(|i| &i.job == peer)
+                }) {
+                    return Err(Error::Pending);
+                }
                 let mut state = rt.state.clone();
                 let id = state.allocate("promotion");
                 let mut item = Integration {
@@ -299,6 +339,7 @@ impl ToryoCore {
                         state: IntegrationState::Pending,
                         bundle: None,
                         events: Vec::new(),
+                        conflicting_paths: Vec::new(),
                     },
                     attempt: 0,
                     trial: None,
@@ -383,6 +424,7 @@ impl ToryoCore {
                     item.trial = None;
                 }
                 item.report.state = IntegrationState::Pending;
+                item.report.conflicting_paths.clear();
                 item.event("queued", None, "Result queued for another integration attempt.");
                 if item.report.bundle.is_none() {
                     item.finish(
@@ -462,28 +504,29 @@ impl ToryoCore {
         actor: &ActorId,
         workspace: &WorkspaceId,
     ) -> Result<(), Error> {
-        let key = (workspace.clone(), "main".into());
         let stop = StopToken::default();
         let mut rt = self.inner.lock()?;
-        let ws = rt.state.workspace(actor, workspace)?.clone();
-        if rt.shutting_down
-            || ws.workspace.state != WorkspaceState::Open
-            || rt.integrating.contains_key(&key)
+        let common = &rt.state.workspace(actor, workspace)?.identity.common;
+        // Worktrees share refs. Keep the existing workspace exclusion and
+        // include sibling registrations pointing at the same Git directory.
+        if rt.shutting_down || rt.integrating.keys().any(|(id, _)|
+            rt.state.workspaces.get(id).is_some_and(|ws| &ws.identity.common == common))
         {
             return Ok(());
         }
-        let Some(item) = rt
-            .state
-            .integrations
-            .values()
-            .find(|item| {
-                &item.workspace == workspace && item.report.state == IntegrationState::Pending
-            })
+        let Some(item) = rt.state.integrations.values()
+            .filter(|item| item.report.state == IntegrationState::Pending
+                && rt.state.workspaces.get(&item.workspace).is_some_and(|ws|
+                    ws.workspace.state == WorkspaceState::Open && &ws.identity.common == common))
+            .min_by_key(|item| rt.state.jobs.get(&item.job)
+                .and_then(|entry| entry.agent.as_ref()).map_or(0, |agent| agent.completion_order))
             .cloned()
         else {
             return Ok(());
         };
-        let entry = rt.state.job(actor, &item.job)?.clone();
+        let ws = rt.state.workspaces[&item.workspace].clone();
+        let entry = rt.state.job(&ws.owner, &item.job)?.clone();
+        let key = (item.workspace.clone(), "main".into());
         let core = self.clone();
         rt.integrating.insert(key.clone(), stop.clone());
         let worker_key = key.clone();
@@ -558,8 +601,9 @@ impl ToryoCore {
             }
         }
         if checkout.is_some() {
-            if let Some(reason) = checkout_issue(root, target)? {
-                return self.stop_for_checkout(item, reason);
+            if let Err(reason) = promotion::preflight(root, target, true) {
+                item.finish(IntegrationState::NeedsUser, "needs_user", &format!("{target}: {reason:#}"));
+                return self.save_integration(item);
             }
         }
         let bundle = item.report.bundle.as_ref().ok_or(Error::NotFound)?;
@@ -632,20 +676,20 @@ impl ToryoCore {
                     &trial_dir.join("staging.merge"),
                 )?
             } else {
-                Some(original)
+                Merge::Clean(original)
             };
             let candidate = match candidate {
-                Some(candidate) => merge(root, &base, &candidate, &message, &trial_dir.join("main.merge"))?,
-                None => None,
+                Merge::Clean(commit) => merge(root, &base, &commit, &message, &trial_dir.join("main.merge"))?,
+                conflict => conflict,
             };
-            let Some(candidate) = candidate else {
-                item.event("conflict", None, "Git reported a merge conflict.");
-                item.finish(
-                    IntegrationState::Conflict,
-                    "conflict",
-                    "Merge conflict requires resolution.",
-                );
-                return self.save_integration(item);
+            let candidate = match candidate {
+                Merge::Clean(commit) => commit,
+                Merge::Conflict(paths) => {
+                    item.report.conflicting_paths = paths;
+                    item.event("conflict", None, "Git reported a merge conflict.");
+                    item.finish(IntegrationState::Conflict, "conflict", "Merge conflict requires resolution.");
+                    return self.save_integration(item);
+                }
             };
             item.trial.as_mut().unwrap().candidate = candidate.clone();
 
@@ -737,77 +781,29 @@ impl ToryoCore {
         {
             return Ok(());
         }
-        if let Some(reference) = checkout.as_deref() {
-            if let Some(reason) = checkout_issue(root, reference)? {
-                drop(rt);
-                return self.stop_for_checkout(item, reason);
-            }
-            if tip(root, reference)? != trial.base {
-                return Err(Error::StaleVersion);
-            }
-            let merge = git::command(root).args([
-                "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", &trial.candidate.0,
-            ]).output()?;
-            if !merge.status.success() {
-                drop(rt);
-                item.finish(
-                    IntegrationState::NeedsUser,
-                    "needs_user",
-                    "Git could not fast-forward the workspace checkout to the tested candidate.",
-                );
-                return self.save_integration(item);
-            }
-            if tip(root, reference)? != trial.candidate {
-                return Err(Error::StaleVersion);
-            }
-            drop(rt);
-            return self.finish_promotion(ws, &directory, item);
-        }
-        let mut refs = vec![(MAIN, &trial.base)];
+        let mut refs = vec![(target, &trial.base)];
         if let (Some(reference), Some(old)) = (staging.as_deref(), &trial.staging_base) {
             refs.push((reference, old));
         }
-        for (reference, old) in &refs {
-            if checked_out(root, reference)? {
-                drop(rt);
-                item.finish(
-                    IntegrationState::NeedsUser,
-                    "needs_user",
-                    &format!("{reference} is checked out in a worktree. Release it before integrating."),
-                );
-                return self.save_integration(item);
-            }
-            checked(git::command(root).args([
-                "merge-base",
-                "--is-ancestor",
-                &old.0,
-                &trial.candidate.0,
-            ]))?;
-        }
-        let updated = promote(root, &refs, &trial.candidate, &item.marker(entry))?;
+        let result = promotion::promote(
+            root, &refs, &trial.candidate, Some(&item.marker(entry)), checkout.is_some(),
+        );
         drop(rt);
-        if updated {
-            drop(test_copy.take());
-            self.finish_promotion(ws, &directory, item)?;
-        } else {
+        if let Err(reason) = result {
             for (reference, old) in refs {
                 if tip(root, reference)? != *old {
                     // Drop the passing checkpoint for these heads and test the new candidate.
                     return Err(Error::StaleVersion);
                 }
             }
-            return Err(Error::Unavailable);
+            item.finish(IntegrationState::NeedsUser, "needs_user", &format!("{reason:#}"));
+            if let Some(collision) = reason.downcast_ref::<promotion::CheckoutCollision>() {
+                item.report.conflicting_paths.clone_from(&collision.paths);
+            }
+            return self.save_integration(item);
         }
-        Ok(())
-    }
-
-    fn stop_for_checkout(&self, item: &mut Integration, reason: &str) -> Result<(), Error> {
-        item.finish(
-            IntegrationState::NeedsUser,
-            "needs_user",
-            reason,
-        );
-        self.save_integration(item)
+        drop(test_copy.take());
+        self.finish_promotion(ws, &directory, item)
     }
 
     fn finish_promotion(
@@ -887,48 +883,8 @@ fn promotion_issue(root: &Path, config: &IntegrationConfig) -> Result<Option<Str
         if tip(root, reference).is_err() {
             return Ok(Some(format!("{reference} is missing or could not be verified.")));
         }
-        if config.checkout_branch.is_some() {
-            if let Some(reason) = checkout_issue(root, reference)? {
-                return Ok(Some(format!("{reference}: {reason}")));
-            }
-        } else if checked_out(root, reference)? {
-            // Ref-only promotion cannot update even a clean checked-out branch.
-            let reason = checkout_issue(root, reference)?;
-            let detail = if reason == Some(DIRTY_CHECKOUT) { DIRTY_CHECKOUT } else { "" };
-            return Ok(Some(format!(
-                "{reference} is checked out in a worktree. Ref-only promotion requires it to be released. {detail}"
-            ).trim_end().to_owned()));
-        }
-    }
-    Ok(None)
-}
-
-const DIRTY_CHECKOUT: &str = "The workspace checkout has uncommitted tracked changes.";
-
-fn checkout_issue(root: &Path, target: &str) -> Result<Option<&'static str>, Error> {
-    let head = git::command(root).args(["symbolic-ref", "--quiet", "HEAD"]).output()?;
-    if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim_end() != target {
-        return Ok(Some("The configured promotion branch is not checked out at the workspace root."));
-    }
-    // Git can be told to check out the same branch more than once. Moving
-    // its tip from this checkout would strand the other checkout's index.
-    if crate::queue::checkout_count(root, target)? > 1 {
-        return Ok(Some("The promotion branch is also checked out in another worktree."));
-    }
-    // Ignore untracked files, including inside submodules, while retaining
-    // staged and unstaged tracked changes as a reason to stop.
-    let status = checked(git::read_command(root).args([
-        "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked",
-    ]))?;
-    if !status.stdout.is_empty() {
-        return Ok(Some(DIRTY_CHECKOUT));
-    }
-    let directory = checked(git::read_command(root).args(["rev-parse", "--absolute-git-dir"]))?;
-    let directory = paths::git_path(directory.stdout.strip_suffix(b"\n").unwrap_or(&directory.stdout).to_vec())?;
-    for marker in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
-                   "rebase-apply", "rebase-merge", "sequencer", "index.lock"] {
-        if directory.join(marker).try_exists()? {
-            return Ok(Some("A Git operation or index lock is active in the workspace checkout."));
+        if let Err(reason) = promotion::preflight(root, reference, config.checkout_branch.is_some()) {
+            return Ok(Some(format!("{reference}: {reason:#}")));
         }
     }
     Ok(None)
@@ -1045,24 +1001,31 @@ fn result_contained(
     }
 }
 
+enum Merge {
+    Clean(CommitId),
+    Conflict(Vec<String>),
+}
+
 fn merge(
     root: &Path,
     base: &CommitId,
     candidate: &CommitId,
     message: &str,
     log: &Path,
-) -> Result<Option<CommitId>, Error> {
+) -> Result<Merge, Error> {
     if is_ancestor(root, base, candidate)? {
-        return Ok(Some(candidate.clone()));
+        return Ok(Merge::Clean(candidate.clone()));
     }
     if is_ancestor(root, candidate, base)? {
-        return Ok(Some(base.clone()));
+        return Ok(Merge::Clean(base.clone()));
     }
     let output = git::command(root)
         .args([
             "merge-tree",
             "--write-tree",
             "--messages",
+            "--name-only",
+            "-z",
             &base.0,
             &candidate.0,
         ])
@@ -1073,14 +1036,19 @@ fn merge(
     file.sync_all()?;
     if !output.status.success() {
         return if output.status.code() == Some(1) {
-            Ok(None)
+            // NUL-separated tree, paths, empty separator, diagnostic records.
+            // No checkout, index or branch has been changed by merge-tree.
+            let paths = output.stdout.split(|byte| *byte == 0).skip(1)
+                .take_while(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned()).collect();
+            Ok(Merge::Conflict(paths))
         } else {
             Err(Error::Unavailable)
         };
     }
     let bytes = output
         .stdout
-        .split(|byte| *byte == b'\n')
+        .split(|byte| *byte == 0)
         .next()
         .ok_or(Error::InvalidRoot)?;
     let tree = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRoot)?;
@@ -1097,7 +1065,7 @@ fn merge(
         "-m",
         message,
     ]))
-    .map(|commit| Some(CommitId(commit)))
+    .map(|commit| Merge::Clean(CommitId(commit)))
 }
 
 fn touches_protected(
@@ -1132,35 +1100,6 @@ fn touches_protected(
         }
     }
     Ok(false)
-}
-
-fn promote(
-    root: &Path,
-    refs: &[(&str, &CommitId)],
-    candidate: &CommitId,
-    marker: &str,
-) -> Result<bool, Error> {
-    // The marker is committed in the same transaction as the branch updates. It proves
-    // promotion during recovery even if a subsequent writer has advanced main again.
-    let mut child = git::command(root)
-        .args(["update-ref", "--no-deref", "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut input = child.stdin.take().ok_or(Error::Unavailable)?;
-    let written = (|| -> std::io::Result<()> {
-        writeln!(input, "start")?;
-        for (reference, old) in refs {
-            writeln!(input, "update {reference} {} {}", candidate.0, old.0)?;
-        }
-        writeln!(input, "create {marker} {}", candidate.0)?;
-        writeln!(input, "prepare\ncommit")
-    })();
-    drop(input);
-    let status = child.wait()?;
-    written?;
-    Ok(status.success())
 }
 
 fn cleanup(ws: &WorkspaceEntry, directory: &Path, item: &Integration) -> Result<(), Error> {
@@ -1204,14 +1143,14 @@ mod tests {
         checked(git::command(root).args(["commit", "-qm", "base"])).unwrap();
         fs::write(root.join("ignored"), "").unwrap();
         fs::write(root.join("untracked"), "").unwrap();
-        assert_eq!(checkout_issue(root, MAIN).unwrap(), None);
+        promotion::preflight(root, MAIN, true).unwrap();
         fs::write(root.join(".gitignore"), "").unwrap();
-        assert_eq!(checkout_issue(root, MAIN).unwrap(), Some("The workspace checkout has uncommitted tracked changes."));
+        assert!(promotion::preflight(root, MAIN, true).unwrap_err().to_string().contains("uncommitted tracked"));
         checked(git::command(root).args(["add", ".gitignore"])).unwrap();
-        assert_eq!(checkout_issue(root, MAIN).unwrap(), Some("The workspace checkout has uncommitted tracked changes."));
+        assert!(promotion::preflight(root, MAIN, true).unwrap_err().to_string().contains("uncommitted tracked"));
         assert_eq!(
-            checkout_issue(root, "refs/heads/other").unwrap(),
-            Some("The configured promotion branch is not checked out at the workspace root."),
+            promotion::preflight(root, "refs/heads/other", true).unwrap_err().to_string(),
+            "The configured promotion branch is not checked out at the workspace root.",
         );
     }
 
@@ -1228,7 +1167,7 @@ mod tests {
         let checkout = IntegrationConfig { checkout_branch: Some("main".into()), ..Default::default() };
         let staging = IntegrationConfig { branch: Some("staging".into()), ..Default::default() };
         assert!(promotion_issue(&root, &checkout).unwrap().is_none());
-        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/main"));
+        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/staging"));
         fs::write(root.join(".git/index.lock"), "").unwrap();
         assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("index lock"));
         fs::remove_file(root.join(".git/index.lock")).unwrap();
@@ -1236,14 +1175,18 @@ mod tests {
         assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("another worktree"));
         run(&["switch", "-qc", "local"]);
         assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("not checked out"));
-        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/main"));
+        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/staging"));
         run(&["worktree", "remove", "../duplicate"]);
         assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("missing"));
         run(&["branch", "staging"]);
         assert!(promotion_issue(&root, &staging).unwrap().is_none());
         run(&["worktree", "add", "-q", "../linked", "staging"]);
+        assert!(promotion_issue(&root, &staging).unwrap().is_none());
+        let linked = temp.path().join("linked");
+        fs::write(linked.join("tracked"), "staged").unwrap();
+        checked(git::command(&linked).args(["add", "tracked"])).unwrap();
         let reason = promotion_issue(&root, &staging).unwrap().unwrap();
-        assert!(reason.contains("refs/heads/staging") && reason.contains("checked out"));
+        assert!(reason.contains("refs/heads/staging") && reason.contains("uncommitted tracked"));
         assert_eq!(run(&["branch", "--show-current"]).stdout, b"local\n");
     }
 
@@ -1303,9 +1246,8 @@ mod tests {
         let head = child("Advance main");
         let message = "作業結果を保存する\n\nResult details\n\nToryo-Job: job-fixture";
         let result = child(message);
-        let merged = merge(root, &head, &result, message, &root.join("merge.log"))
-            .unwrap()
-            .unwrap();
+        let Merge::Clean(merged) = merge(root, &head, &result, message, &root.join("merge.log")).unwrap()
+            else { panic!("Unexpected conflict") };
         let output = checked(git::command(root).args(["show", "-s", "--format=%B", &merged.0])).unwrap();
         assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), message);
     }

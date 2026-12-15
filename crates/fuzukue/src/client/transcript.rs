@@ -359,6 +359,8 @@ impl Transcript {
                     ) => {
                         let label = self.locale().text(if event.outcome.as_deref() == Some("promoted") {
                             "fuzukue-client-integration-integrated"
+                        } else if event.outcome.as_deref() == Some("conflict") {
+                            "fuzukue-client-integration-rebase"
                         } else {
                             "fuzukue-client-integration-stopped"
                         });

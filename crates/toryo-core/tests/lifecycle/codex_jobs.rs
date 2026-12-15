@@ -1581,6 +1581,62 @@ async fn wait_for_integration(
 }
 
 #[tokio::test]
+async fn integration_follows_completion_order_and_preserves_conflicting_result_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "-M", "main"]);
+    super::git(&root, &["switch", "--detach"]);
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "report integration result".into();
+    let first = session.submit_agent("first".into(), input.clone()).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(first.clone())).await.unwrap().unwrap();
+    input.instruction = "report conflicting result".into();
+    let second = session.submit_agent("second".into(), input).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(second.clone())).await.unwrap().unwrap();
+    let config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        ..Default::default()
+    };
+    // The second worker's stream caught up before the first worker's stream.
+    assert_eq!(core.ordered_integration(&owner(), &second, config.clone(), 0, std::slice::from_ref(&first)),
+        Err(Error::Pending));
+    core.close_workspace(&owner(), &"close".into(), &ws).unwrap();
+    // Simulate old senders enqueuing both results out of order while offline.
+    for job in [&second, &first] {
+        assert_eq!(core.integration(&owner(), job, config.clone(), 0).unwrap().state, IntegrationState::Pending);
+    }
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&temp.path().join("management"));
+    open(&core, &ws, "reopen");
+    let build = builds.recv_timeout(WAIT).unwrap();
+    let waiting = core.integration_status(&owner(), &second, 0).unwrap();
+    assert_eq!(waiting.events.len(), 1);
+    assert_eq!(waiting.events[0].kind, "integration.queued");
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let complete = |report: &IntegrationReport| report.state != IntegrationState::Pending;
+    let promoted = wait_for_integration(&core, &first, &config, complete).await;
+    let conflict = wait_for_integration(&core, &second, &config, complete).await;
+    assert_eq!(promoted.state, IntegrationState::Promoted);
+    assert_eq!(conflict.state, IntegrationState::Conflict);
+    assert_eq!(conflict.conflicting_paths, ["candidate.txt"]);
+    assert_eq!(git_text(&root, &["show", "main:candidate.txt"]), "worker change");
+    let retained = conflict.bundle.unwrap().git;
+    assert_eq!(git_text(&root, &["rev-parse", &retained.reference]), retained.commit.0);
+    assert_eq!(git_text(&root, &["status", "--porcelain"]), "");
+    assert!(!root.join(".git/MERGE_HEAD").exists());
+    let snapshot = core.observe_promotion(&owner(), &first).unwrap();
+    assert_eq!(snapshot.base_commit.unwrap().0, git_text(&root, &["rev-parse", "main"]));
+    assert!(!root.join("candidate.txt").exists());
+    assert!(builds.try_recv().is_err());
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn integration_preflight_preserves_dirty_index_and_reports_original_edits_separately() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("workspace");
@@ -1616,6 +1672,177 @@ async fn integration_preflight_preserves_dirty_index_and_reports_original_edits_
     assert_eq!(git_text(&root, &["show", ":local.txt"]), "staged");
     assert_eq!(fs::read_to_string(root.join("local.txt")).unwrap(), "unstaged");
     core.shutdown().unwrap();
+}
+
+/// Run the normal desk flow, pausing the isolated test so that the owner's
+/// checkout can change after the advisory preflight.
+async fn checked_out_trial(
+    temp: &Path,
+    staging: Option<&str>,
+    prepare: impl FnOnce(&Path),
+    during_test: impl FnOnce(&Path),
+) -> IntegrationReport {
+    let root = temp.join("workspace");
+    let (core, mut input) = setup(temp, fixture(temp), Retention::default());
+    super::git(&root, &["branch", "-M", "main"]);
+    let ws = input.workspace.clone();
+    let session = CommandSession::new(core.clone(), owner());
+    input.instruction = "report integration result".into();
+    let job = session.submit_agent("checked-out".into(), input).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+    prepare(&root);
+    let config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        branch: staging.map(str::to_owned),
+        ..Default::default()
+    };
+    assert_eq!(core.integration_preflight(&owner(), &ws, &config).unwrap(), None);
+    core.close_workspace(&owner(), &"close".into(), &ws).unwrap();
+    core.integration(&owner(), &job, config.clone(), 0).unwrap();
+    core.shutdown().unwrap();
+    drop(session);
+    drop(core);
+
+    let (core, builds) = super::core(&temp.join("management"));
+    open(&core, &ws, "reopen");
+    let build = builds.recv_timeout(WAIT).unwrap();
+    during_test(&root);
+    let before = git_text(&root, &["rev-parse", "main"]);
+    build.finish.send(RunOutcome::Exit(0)).unwrap();
+    let report = wait_for_integration(&core, &job, &config, |r| r.state != IntegrationState::Pending).await;
+    if report.state == IntegrationState::NeedsUser {
+        assert_eq!(git_text(&root, &["rev-parse", "main"]), before);
+        let result = &report.bundle.as_ref().unwrap().git;
+        assert_eq!(git_text(&root, &["rev-parse", &result.reference]), result.commit.0);
+    }
+    assert!(!root.join(".git/index.lock").exists());
+    core.shutdown().unwrap();
+    report
+}
+
+#[tokio::test]
+async fn checked_out_main_advances_and_preserves_untracked_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let report = checked_out_trial(temp.path(), None, |_| {}, |root| {
+        fs::write(root.join("local.txt"), "keep").unwrap();
+    }).await;
+    assert_eq!(report.state, IntegrationState::Promoted, "{:?}", report.events.last());
+    assert_eq!(git_text(&root, &["branch", "--show-current"]), "main");
+    assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), report.bundle.unwrap().git.commit.0);
+    assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
+    assert_eq!(fs::read_to_string(root.join("local.txt")).unwrap(), "keep");
+    assert_eq!(git_text(&root, &["status", "--porcelain"]), "?? local.txt");
+}
+
+#[tokio::test]
+async fn checked_out_linked_main_receives_the_tested_merge_without_switching_the_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let linked = temp.path().join("owner checkout");
+    let report = checked_out_trial(temp.path(), None, |root| {
+        super::git(root, &["switch", "-qc", "local"]);
+        super::git(root, &["worktree", "add", "-q", "../owner checkout", "main"]);
+        fs::write(linked.join("source.txt"), "advance").unwrap();
+        super::git(&linked, &["commit", "-qam", "advance main"]);
+    }, |_| {}).await;
+    assert_eq!(report.state, IntegrationState::Promoted, "{:?}", report.events.last());
+    assert_eq!(git_text(&root, &["branch", "--show-current"]), "local");
+    assert!(!root.join("candidate.txt").exists());
+    assert_eq!(git_text(&linked, &["branch", "--show-current"]), "main");
+    assert_eq!(git_text(&linked, &["rev-parse", "HEAD^2"]), report.bundle.unwrap().git.commit.0);
+    assert_eq!(fs::read_to_string(linked.join("candidate.txt")).unwrap(), "worker change");
+    assert_eq!(fs::read_to_string(linked.join("source.txt")).unwrap(), "advance");
+    assert!(git_text(&linked, &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn checked_out_main_rechecks_tracked_edits_after_candidate_tests() {
+    for staged in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let report = checked_out_trial(temp.path(), None, |_| {}, |root| {
+            fs::write(root.join("source.txt"), "local edit").unwrap();
+            if staged {
+                super::git(root, &["add", "source.txt"]);
+            }
+        }).await;
+        assert_eq!(report.state, IntegrationState::NeedsUser);
+        assert!(report.events.last().unwrap().summary.contains("uncommitted tracked"));
+        assert_eq!(git_text(&root, &["show", ":source.txt"]), if staged { "local edit" } else { "original" });
+        assert_eq!(fs::read_to_string(root.join("source.txt")).unwrap(), "local edit");
+        assert!(!root.join("candidate.txt").exists());
+    }
+}
+
+#[tokio::test]
+async fn checked_out_main_reports_untracked_and_ignored_collision_paths() {
+    for ignored in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let report = checked_out_trial(temp.path(), None, |_| {}, |root| {
+            if ignored {
+                fs::write(root.join(".git/info/exclude"), "candidate.txt\n").unwrap();
+            }
+            fs::write(root.join("candidate.txt"), "local file").unwrap();
+        }).await;
+        assert_eq!(report.state, IntegrationState::NeedsUser);
+        let message = &report.events.last().unwrap().summary;
+        assert!(message.contains("candidate.txt") && message.contains("untracked"), "{message}");
+        assert_eq!(report.conflicting_paths, ["candidate.txt"]);
+        assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "local file");
+        assert!(git_text(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn checked_out_main_blocks_an_in_progress_merge_even_with_a_clean_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let report = checked_out_trial(temp.path(), None, |_| {}, |root| {
+        let head = git_text(root, &["rev-parse", "HEAD"]);
+        fs::write(root.join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
+    }).await;
+    assert_eq!(report.state, IntegrationState::NeedsUser);
+    assert!(report.events.last().unwrap().summary.contains("Git operation"));
+    assert!(root.join(".git/MERGE_HEAD").exists());
+    assert!(!root.join("candidate.txt").exists());
+}
+
+#[tokio::test]
+async fn checked_out_main_and_staging_advance_to_the_same_tested_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let report = checked_out_trial(temp.path(), Some("staging"), |root| {
+        super::git(root, &["worktree", "add", "-qb", "staging", "../stage"]);
+    }, |_| {}).await;
+    assert_eq!(report.state, IntegrationState::Promoted, "{:?}", report.events.last());
+    let tested = report.events.last().unwrap().result.as_ref().unwrap();
+    for (directory, branch) in [("workspace", "main"), ("stage", "staging")] {
+        let root = temp.path().join(directory);
+        assert_eq!(git_text(&root, &["branch", "--show-current"]), branch);
+        assert_eq!(git_text(&root, &["rev-parse", "HEAD"]), *tested);
+        assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
+        assert!(git_text(&root, &["status", "--porcelain"]).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn checked_out_staging_collision_rolls_back_main_and_keeps_both_refs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let staging = temp.path().join("stage");
+    let report = checked_out_trial(temp.path(), Some("staging"), |root| {
+        super::git(root, &["worktree", "add", "-qb", "staging", "../stage"]);
+    }, |_| {
+        fs::write(staging.join("candidate.txt"), "local file").unwrap();
+    }).await;
+    assert_eq!(report.state, IntegrationState::NeedsUser);
+    assert!(report.events.last().unwrap().summary.contains("candidate.txt"));
+    assert_eq!(git_text(&root, &["rev-parse", "main"]), git_text(&root, &["rev-parse", "staging"]));
+    assert!(!root.join("candidate.txt").exists());
+    assert!(git_text(&root, &["status", "--porcelain"]).is_empty());
+    assert_eq!(fs::read_to_string(staging.join("candidate.txt")).unwrap(), "local file");
+    assert_eq!(git_text(&staging, &["status", "--porcelain"]), "?? candidate.txt");
 }
 
 #[tokio::test]

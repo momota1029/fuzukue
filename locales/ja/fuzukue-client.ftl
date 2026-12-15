@@ -305,7 +305,10 @@ fuzukue-client-activity-workspace-read = ファイルを読み取り中
 fuzukue-client-activity-worker-status = 作業役に進捗を確認中
 fuzukue-client-activity-tool = { $target } を実行中
 
-fuzukue-client-work-queued = 順番待ち
+fuzukue-client-work-queued = 実行枠待ち
+fuzukue-client-work-dependency = 先行ジョブの完了・取り込み待ち
+fuzukue-client-work-held = 先行ジョブの失敗・中止で保留
+fuzukue-client-integration-rebase = 競合のため再適用が必要
 fuzukue-client-thinking = 考え中
 fuzukue-client-elapsed-seconds = { $seconds }秒
 fuzukue-client-elapsed-minutes-seconds = { $minutes }分{ $seconds }秒

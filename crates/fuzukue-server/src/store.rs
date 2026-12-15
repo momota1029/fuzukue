@@ -916,6 +916,7 @@ impl Store {
                     AND thread_id NOT IN (SELECT value FROM json_each(?1))),
                  EXISTS (SELECT 1 FROM worker_jobs AS job INDEXED BY runnable_workers
                     WHERE (job.outcome IS NULL OR json_extract(job.remote, '$.integration_retry') = 1)
+                      AND json_extract(job.remote, '$.dependency_state') IS NULL
                       AND job.id NOT IN (SELECT value FROM json_each(?2))
                       AND NOT EXISTS (SELECT 1 FROM worker_job_drafts d
                                       WHERE d.job_id = job.id AND d.start_origin IS NULL))"

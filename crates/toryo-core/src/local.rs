@@ -330,7 +330,7 @@ async fn serve_connection(
         return send(&mut writer, Response::Error(Error::Forbidden)).await;
     }
     let local = Hello::local(&[
-        negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE,
+        negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE, negotiation::JOB_ORCHESTRATION,
         negotiation::INTEGRATION_PREFLIGHT, negotiation::INTEGRATION_RETRY, negotiation::CONFLICT_RESOLUTION,
         negotiation::FILE_STREAM, negotiation::DIRECTORY_MODE,
     ]).with_writing();
@@ -338,6 +338,7 @@ async fn serve_connection(
     send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;
 
     let mut reader = BufReader::new(reader);
+    let mut orchestration = false;
     let mut durable_replay = false;
     let mut writing = negotiation::WritingCapabilities::default();
     let request = match read_request(&mut reader).await? {
@@ -345,6 +346,7 @@ async fn serve_connection(
             let Some(ack) = local.negotiate(&offer) else {
                 return send(&mut writer, Response::IncompatibleVersion(negotiation::UPDATE_REQUIRED.into())).await;
             };
+            orchestration = ack.supports(negotiation::JOB_ORCHESTRATION);
             durable_replay = ack.supports(negotiation::DURABLE_REPLAY);
             writing = ack.writing();
             send(&mut writer, Response::HelloAck(ack)).await?;
@@ -375,7 +377,7 @@ async fn serve_connection(
     };
     tokio::select! {
         biased;
-        response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay, writing) => response,
+        response = serve_request(&mut writer, &session, request, owner_key.as_deref(), durable_replay, writing, orchestration) => response,
         disconnected = wait_for_disconnect(&mut reader, can_ack) => disconnected,
     }
 }
@@ -479,11 +481,21 @@ async fn serve_request(
     owner: Option<&agent::OwnerKey>,
     durable_replay: bool,
     writing: negotiation::WritingCapabilities,
+    orchestration: bool,
 ) -> io::Result<()> {
     let request = match request {
         Request::Agent { owner_key, call } => {
             let reply = if owner.is_some_and(|owner| owner.matches(&owner_key)) {
-                agent::serve(writer, session, call, durable_replay, writing).await?
+                if !orchestration && matches!(call, AgentCall::ObservePromotion { .. } | AgentCall::OrderedIntegration { .. }) {
+                    return send(writer, Response::Error(Error::InvalidInput)).await;
+                }
+                let mut reply = agent::serve(writer, session, call, durable_replay, writing).await?;
+                if !orchestration {
+                    if let Ok(Response::Integration(report)) = &mut reply {
+                        report.conflicting_paths.clear();
+                    }
+                }
+                reply
             } else {
                 Err(Error::Forbidden)
             };

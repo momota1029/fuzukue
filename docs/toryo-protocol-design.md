@@ -47,6 +47,7 @@ server → client の EventBody は [同定義](../crates/fuzukue-server-protoco
 | AgentCall: Input, SetPermissions, Status, Events, CommonEvents, Result, Cancel | request、job、input/permissions、after → AgentInput, AgentPermissions, AgentStatus, AgentProgress, CommonAgentProgress, AgentResult, End |
 | AgentCall: ReadDocument, ListFiles, ReadFileChunk, PublishDocuments, StageAttachment | workspace/path、offset、job/generation、id/size/offset/data → DocumentSnapshot, FileEntries, FileChunk, PublishedDocuments, AttachmentStaged |
 | AgentCall: Enqueue, Queue, GitResult, Repair, IntegrateNext | job、workspace、target、test、item → Queue, GitResult または操作結果 |
+| AgentCall: ObservePromotion, OrderedIntegration | `job_orchestration` 交渉後。parent → Version、job・config・after・peers → Integration または Pending |
 | toryo → server: Authenticated, Error | 認証挨拶、Error(型付き理由)。すべての response は `type` と必要なら `value` |
 
 [AgentEvent](../crates/toryo-core/src/agent.rs#L207) は State(state,slot)、Input(input,delivery)、PermissionChanged、CommandStarted、Question、QuestionClosed、Native(command,method,details)、CommandCompleted(result)。AgentResult は JobResult と要求・command 結果・configured_test を持つ。JobEnd は終了コード、timeout、cancel 等の実行事実であり、作業の意味上の成功報告ではない。[jobs.rs](../crates/fuzukue-server/src/jobs.rs) が worker の状態や prompt を thread event に変換する。
@@ -55,7 +56,7 @@ server → client の EventBody は [同定義](../crates/fuzukue-server-protoco
 
 | 送り手 → 受け手 | 名前と目的・主要 payload / 所在 |
 |---|---|
-| desk agent → server MCP | todo_list/add/edit/set_state/set_spec/remove（todo id、text、state、spec）、delegate（task、workspace 等）、list_jobs、job_status(job_id)、message_worker(job_id,text)、answer_worker(prompt_id,text)、cancel_job(job_id)。[jobs/tools.rs](../crates/fuzukue-server/src/jobs/tools.rs#L46) |
+| desk agent → server MCP | todo_list/add/edit/set_state/set_spec/remove（todo id、text、state、spec）、delegate（instruction、workspace、after、closes、refs、allow_duplicate 等）、list_jobs、job_status(job_id)、message_worker(job_id,text)、answer_worker(prompt_id,text)、cancel_job(job_id)、retry_integration(job_id, test?, rebase?)。[jobs/tools.rs](../crates/fuzukue-server/src/jobs/tools.rs) |
 | desk agent → server MCP | memory_save/list/read/update/delete/condense/restore（scope、id、本文・更新内容・復元先）。[desk/memory.rs](../crates/fuzukue-server/src/desk/memory.rs#L196) |
 | agent → git-watch MCP | watch_status、watch_configure(name,thread,repo,remote,branch,interval_seconds 等)、watch_pause(name,paused)、watch_delete(name)、push(workspace,working_directory,remote,branch,commit)。[mcp.rs](../crates/fuzukue-git-watch/src/mcp.rs#L183)。git-watch → server は ExternalEvent(thread_id,idempotency_key,text)、応答 ExternalEventAccepted |
 | worker → toryo build MCP | run_tests（設定済みテスト実行）。[build_mcp.rs](../crates/toryo-core/src/build_mcp.rs#L102)。引数は空 object、応答は BuildReport |
@@ -92,7 +93,7 @@ server は永続 event log の各 stream に単調増加 cursor を付け、保�
 
 `succeeded` かつ commit/branch を生成した job は、toryo が保存した不変 commit ID と完全な Git bundle の artifact ID、到達可能な job ref、base commit を結果に含める。bundle/job-ref package は失敗・needs_user・再作業中だけ保持し、成功反映後（main 昇格は確認後）に削除する。結果 commit は repository に残す。消える作業ディレクトリを参照しない。存在・hash・到達性を検証できなければ統合せず needs_user。各 project は設定で integration branch、明示的な test command（worker と同じ環境、作業ディレクトリ、timeout）、protected paths を持つ。integration branch は任意設定で、未設定なら main を対象にする。設定不足は needs_user。実際の秘密値はイベントやログに載せない。
 
-toryo は project/統合先ごとに永続 FIFO queue を設け、投入順を固定し、同じ統合先は一件ずつ処理する。再起動時は checkpoint と operation ID で照合して再開し、二重適用しない。隔離候補を main の現 head に適用して設定テストを走らせる。合格後 toryo 自身が main をローカルで compare-and-swap 更新し、直前の main head も記録する。project 設定の integration branch は任意の staging 段階とし、main の検証・昇格を省略しない。テスト後に main が動けば再適用・再テストする。force 更新は禁止。競合は agent 解決 loop へ戻し、試行上限で needs_user。protected paths に触れる候補は停止して needs_user とする。main 昇格は常にローカルのみで、push しない。
+Toryo は同じ統合先の自動統合を、作業結果の完了順に一件ずつ処理する。再起動時は checkpoint と operation ID で照合して再開し、二重適用しない。隔離候補を main の現 head に適用して設定テストを走らせる。合格後 toryo 自身が main をローカルで compare-and-swap 更新し、直前の main head も記録する。project 設定の integration branch は任意の staging 段階とし、main の検証・昇格を省略しない。テスト後に main が動けば再適用・再テストする。force 更新は禁止。競合は agent 解決 loop へ戻し、試行上限で needs_user。protected paths に触れる候補は停止して needs_user とする。main 昇格は常にローカルのみで、push しない。
 
 toryo は `integration.queued / integration.started / integration.conflict / integration.test_started / integration.outcome` を永続化し、server は同じ ID と証拠を client に中継する。第2の構造化結果は `integrated / promoted / conflict / tests_failed / tests_passed`、summary、base/candidate/result commit、test log artifact、試行番号を含む。`tests_passed` は候補の試験合格、`integrated` は integration branch 更新、`promoted` は main 更新完了を表し、旧 main head・新 head・test evidence を含む。conflict と tests_failed は試行の結果であり自動修復中は最終終了ではない。
 
@@ -115,21 +116,57 @@ push は権限と必要な承認を確認した server が toryo へ送る `push
 - protected paths の管理主体と停止後の解除権限、revert UX、promoted / push 通知文言。
 - test command の移植性と、worker/thread を再利用できないときの runtime。
 
+## 同じ会話で複数の作業を進める
+
+受付は `delegate` で独立した作業を並行して登録できる。先行作業の結果を使うときは、同じ会話の登録済みジョブ ID を `after` に並べる。未登録の ID、別の会話の ID は受け付けない。登録済みの依存関係は変更しないため、循環しない。
+
+```json
+{"instruction":"Verify the updated import and export together.","after":["job-a","job-b"],"closes":[42]}
+```
+
+登録時に ID を返す。依存待ちの間は作業コピーを作らず、実行枠を使わない。全件が正常に完了し、Git の取り込み対象がすべて `integrated` になってから作業を開始する。テスト未設定で `not_started` の結果も待機対象になる。同じワークスペースの取り込み済み結果があれば、`observe_promotion` で昇格先の現在の先端を取得する。別ブランチを checkout した作業ツリーでも先行変更を参照できる。
+
+`job_status` と `list_jobs` の `status`、進捗ペインの `OpenWork.jobs[].state` は次の状態を区別する。
+
+| 値 | 意味 |
+| --- | --- |
+| `queued` | 会話または Toryo の実行枠待ち |
+| `waiting_dependency` | 先行作業の完了・取り込み待ち。受付では `after` が指定された全 ID、`blocked_by` が未解決の ID |
+| `dependency_held` | 先行作業の失敗、中止、成果未報告、または保留により自動開始を停止 |
+| `running` | Toryo が実行を開始 |
+| `approval` | フォルダーまたは作業の承認待ち |
+
+保留時には `dependency_held` を受付へ一度通知する。保留は再起動後も維持する。受付は先行作業を調べ、必要なら保留中の依頼を `cancel_job` で取り消し、依存先を選び直して登録する。待機中も `message_worker` で対象を指定できる。
+
+`closes` と `refs` のどちらでも、同じ TODO に未終了のジョブが紐づいていれば、その ID を示して二重登録を拒否する。下書きは開始時にも再確認する。意図して同時に扱う場合に限り `allow_duplicate: true` を指定する。同一ターンで同じ依頼を再送した場合は従来どおり登録済みの ID を返す。
+
+実行開始時、同じ Toryo ホスト・ワークスペースの他の作業と、指示中のファイル名、生成予定パス、編集中のパス、取得済みの結果差分を照合する。重なる可能性があれば、受付の通知と `job_status.overlap_warning` に対象 ID とパスを示す。ファイル名やパス末尾を使う推定なので、検出漏れや誤検出があり得る。作業はそのまま続ける。
+
+`job_orchestration` を client ↔ server と server ↔ Toryo で個別に交渉する。未対応の client には依存待ち・保留を `queued`、再適用待ちを `stopped` として返す。未対応の Toryo には従来の `integration` を使い、最新の昇格先を取得できない依存作業は理由を示して停止する。会話 DB は schema 24 のまま、既存の `worker_jobs.spec`、`remote`、通知記録を利用する。
+
 ## ステップ3の設定と運用
 
-書き込み可能な server の Toryo project route で、変更のある job が `succeeded` を報告すると、server は結果を統合キューに送る。候補のテストには route の `test.argv` と `test.timeout`（ミリ秒）を使う。`integration_branch` は任意のローカル staging branch、`protected_paths` はリポジトリ相対のファイル名またはディレクトリ名の配列である。昇格先の `main` と staging branch は別の worktree を含めて checkout されていない状態で用意する。Toryo を再起動した場合、ワークスペースを開くと保留中の統合から再開する。
+書き込み可能な server の Toryo project route で、変更のある job が `succeeded` を報告すると、server は結果を統合キューに送る。候補のテストには route の `test.argv` と `test.timeout`（ミリ秒）を使う。`integration_branch` は任意のローカル staging branch、`protected_paths` はリポジトリ相対のファイル名またはディレクトリ名の配列である。昇格先の `main` と staging branch は、それぞれ元の作業ツリーまたはリンクした作業ツリーで checkout したままにできる。Toryo を再起動した場合、ワークスペースを開くと保留中の統合から再開する。
 
 `integration_checkout_branch` を設定した route は、登録ワークスペースのルートで checkout 中の指定ブランチだけを昇格先とする。job の base がその履歴にあり、ワークツリーが clean であることを検査し、隔離候補のテスト合格後に Git の fast-forward でブランチとワークツリーを更新する。`integration_branch` との併用はできない。Windows/WSL 自己更新の構成では、WSL の登録ブランチをこの方法で更新し、Windows Toryo にはリリースコーディネータが直接ビルドを投入する。
 
-統合予定の job は投入前に `integration_preflight` で取り込み先を確認する。ブランチが使用中、登録した checkout に追跡対象の未コミット変更があるなどの場合は、受付に理由と手動統合の案内を通知する。作業コピーでの実装は続行し、昇格直前にも再確認する。自動でブランチを切り替えたり変更を退避したりしない。
+統合予定の job は投入前に `integration_preflight` で取り込み先を確認する。追跡対象ファイルにステージ済み・未ステージの変更がある場合や、merge、rebase、cherry-pick、revert、bisect などの操作中は、受付に理由と手動統合の案内を通知する。インデックスがロックされている場合、同じブランチが複数箇所で checkout されている場合、`assume-unchanged` や `skip-worktree` で変更を確認できない場合も自動昇格を止める。作業コピーでの実装は続行する。
 
-受付の `job_status` では、実装結果を `implementation`、作業役の設定テストを `worker_tests`、統合候補のテストを `integration.tests` で確認する。`integration.status` は実装待ちの `waiting`、統合処理中の `pending`、未開始の `not_started`、停止中の `stopped`、統合済みの `integrated`、対象外の `not_applicable` を区別する。手動で取り込む場合は `integration.base` と `integration.result.commit` の差分を確認する。`preexisting_paths` は作業開始時点ですでに差分のあったファイル、`changed_paths` は作業役が変更したファイルで、同じファイルが両方に現れることもある。必要な変更だけを取り込み、テストしてから照合する。
+テスト合格後、Toryo は `git update-ref --stdin` の `prepare` で全昇格先の旧 commit ID を照合して参照をロックする。checkout 中の各作業ツリーではインデックスをロックし、更新直前にブランチと作業状態を再確認する。一時的な HEAD とインデックスのコピーを使い、強制オプションを付けずに `git checkout --no-overwrite-ignore` でテスト済みの先端（fast-forward 先またはマージ結果）を反映する。利用者の HEAD は元のブランチを指し続ける。全作業ツリーの更新に成功してから、昇格先の参照と処理済みの印を一つのトランザクションで確定する。checkout されていないブランチは参照だけを更新する。
+
+未追跡ファイルは Git の無視対象も含めて残す。上書きが必要な場合はパスを示して `needs_user`（受付では `stopped`）で停止し、昇格先の参照を動かさない。`job_orchestration` を交渉済みなら、対象パスは `job_status` の `integration.conflicting_paths` からも取得できる。別の作業ツリーを先に更新していた場合も同じ保護付き checkout で元に戻す。自動で stash や強制復元は行わない。利用者が変更を保存するか該当ファイルを移動し、進行中の操作を終えた後、受付から `retry_integration` で再試行できる。
+
+受付の `job_status` では、実装結果を `implementation`、作業役の設定テストを `worker_tests`、統合候補のテストを `integration.tests` で確認する。`integration.status` は実装待ちの `waiting`、統合処理中の `pending`、未開始の `not_started`、競合による再適用待ちの `needs_rebase`、その他の停止中の `stopped`、統合済みの `integrated`、対象外の `not_applicable` を区別する。手動で取り込む場合は `integration.base` と `integration.result.commit` の差分を確認する。`preexisting_paths` は作業開始時点ですでに差分のあったファイル、`changed_paths` は作業役が変更したファイルで、同じファイルが両方に現れることもある。必要な変更だけを取り込み、テストしてから照合する。
 
 既定プロジェクトのない環境や別フォルダーでは job にテストを指定する。指定しなかった場合も保存済みの結果に対して `retry_integration` に `job_id` と `test`（`argv` とミリ秒単位の `timeout_ms`）を渡して統合を開始できる。停止済みの統合は原因を解消してから `job_id` だけで再試行する。どちらも作業役の再実行は伴わない。
 
 作業役の承認依頼はイベントと現在の質問一覧から復元する。「すべて許可」では権限の範囲内でコマンドの一回限りの承認と、選択したフォルダーの実行方針の承認を自動で行う。フォルダーの承認は同じ作業先・ユーザー・ホスト・実行方針に対して次回以降も有効になる。未回答のカードは 10 分経過後に一度だけ受付に通知する。
 
-マージ競合で取り込みが止まると、fuzukue-server は同じワークスペースに競合解消ジョブを一度だけ登録する。サーバーの `config.toml` で対象の Toryo route に `auto_resolve_conflicts = false` を指定すると無効にできる。競合解消ジョブがテストを通過して取り込まれると、Toryo は元のジョブも取り込み済みにする。
+Toryo は結果の確定時に順序を永続化する。受付は同じ昇格先に自動統合する他のジョブの ID を `ordered_integration` に渡す。先に完了した結果が未登録の場合は `Pending` で待ち、先行結果の登録後に再試行する。再起動時も、同じ Git ディレクトリを共有する作業ツリーの保留中の結果を完了順で処理する。古い記録同士では登録順を使う。
+
+各候補は直前の昇格先に対して `git merge-tree` で作成する。競合時はブランチ、インデックス、作業ツリーを変更せず、元の結果と bundle を保持する。Toryo の結果は `conflict` のまま、交渉済みの相手には `conflicting_paths` を添える。受付では `integration.status = needs_rebase` と `integration.conflicting_paths` を確認できる。
+
+`retry_integration` に元の `job_id` と `rebase: true` を渡すと、現在の昇格先に元のパッチを再適用するジョブを登録し、`resolution_job_id` を返す。登録済みなら同じ ID を返す。元のテスト設定を引き継ぐため `test` は併用できない。既定ではマージ競合で取り込みが止まると、fuzukue-server が同じワークスペースに競合解消ジョブを一度だけ登録する。サーバーの `config.toml` で対象の Toryo route に `auto_resolve_conflicts = false` を指定すると無効にできる。競合解消ジョブがテストを通過して取り込まれると、Toryo は元のジョブも取り込み済みにする。
 
 front desk の `push` は `workspace` で開発環境を選ぶ。省略時は既定の環境を使う。`working_directory` にはその環境上の Git 作業ツリーのルートを絶対パスで指定する。server は Toryo の `open_directory` で作業ツリーの workspace ID を取得する。環境に `project_workspace` が設定されている場合は `working_directory` を省略でき、その ID を使う。Git Watch の `push` は環境名を必須とし、同じ処理に転送する。
 

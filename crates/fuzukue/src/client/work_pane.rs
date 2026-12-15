@@ -395,10 +395,13 @@ impl Client {
         } else {
             match job["state"].as_str()? {
                 "queued" => row.child(self.locale.text("fuzukue-client-work-queued")),
+                "waiting_dependency" => row.child(self.locale.text("fuzukue-client-work-dependency")),
+                "dependency_held" => row.text_color(danger).child(self.locale.text("fuzukue-client-work-held")),
                 "cancelling" => row.child(self.locale.text("fuzukue-client-job-cancelling")),
                 "running" => {
                     let start = self.server_start(&job["started_at_ms"]);
                     row.when(!determinate, |row| row.child(Pulse::new(key.clone(), Dots::Work(primary), window, cx)))
+                        .child(self.locale.text("fuzukue-client-delegation-running"))
                         .children(start.map(|start| Elapsed::new(
                             key, self.locale, Some(start), ElapsedKind::Working, window, cx,
                         )))
@@ -429,15 +432,21 @@ impl Client {
             "pending" => "fuzukue-client-integration-pending",
             "integrated" => "fuzukue-client-integration-integrated",
             "stopped" => "fuzukue-client-integration-stopped",
+            "needs_rebase" => "fuzukue-client-integration-rebase",
             _ => return None,
         };
         let theme = cx.theme();
         let mut section = v_flex().min_w_0().gap_1()
             .child(div().text_sm().child(self.locale.text(label)));
-        if status != "stopped" {
+        if !matches!(status, "stopped" | "needs_rebase") {
             return Some(section);
         }
-        if let Some(reason) = integration["reason"].as_str() {
+        let paths = integration["conflicting_paths"].as_array().into_iter().flatten()
+            .filter_map(|path| path.as_str()).collect::<Vec<_>>();
+        if !paths.is_empty() {
+            section = section.child(div().whitespace_normal().text_sm()
+                .text_color(theme.muted_foreground).child(paths.join(", ")));
+        } else if let Some(reason) = integration["reason"].as_str() {
             section = section.child(div().whitespace_normal().text_sm()
                 .text_color(theme.muted_foreground).child(integration_summary(self.locale, reason).to_owned()));
         }

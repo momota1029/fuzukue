@@ -80,8 +80,27 @@ impl Access<'_> {
 
 #[derive(Default, Clone, Copy)]
 struct WorkCapabilities {
+    orchestration: bool,
     followups: bool,
     activity: bool,
+}
+
+impl WorkCapabilities {
+    fn project_jobs(self, work: &mut Value) {
+        if !self.orchestration {
+            for job in work.get_mut("jobs").and_then(Value::as_array_mut).into_iter().flatten() {
+                if matches!(job["state"].as_str(), Some("waiting_dependency" | "dependency_held")) {
+                    job["state"] = "queued".into();
+                }
+                if job["integration"]["status"] == "needs_rebase" {
+                    job["integration"]["status"] = "stopped".into();
+                }
+                if let Some(integration) = job.get_mut("integration").and_then(Value::as_object_mut) {
+                    integration.remove("conflicting_paths");
+                }
+            }
+        }
+    }
 }
 
 struct EventReplay {
@@ -609,7 +628,8 @@ impl Server {
                     if *pause_workers.borrow() || !pending.workers {
                         continue;
                     }
-                    for job in self.store.active_workers()? {
+                    let limit = self.settings.chat_defaults().max_active_jobs_per_thread;
+                    for job in self.store.dispatchable_workers(&workers.claimed, limit)? {
                         workers.start(&self, job, &pause_workers);
                     }
                 }
@@ -764,7 +784,7 @@ impl Server {
                         negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
                         negotiation::CHAT_FOLLOWUPS,
-                        negotiation::DESK_ACTIVITY,
+                        negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
                     ];
                     if !access.updates() {
                         capabilities.retain(|&cap| !matches!(cap, negotiation::UPDATE_STATUS | negotiation::CLIENT_PUSH_UPDATE));
@@ -788,6 +808,7 @@ impl Server {
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     work_caps.followups = ack.supports(negotiation::CHAT_FOLLOWUPS);
+                    work_caps.orchestration = ack.supports(negotiation::JOB_ORCHESTRATION);
                     work_caps.activity = ack.supports(negotiation::DESK_ACTIVITY);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
@@ -1750,6 +1771,7 @@ impl Server {
             }
             if previous.as_ref() != Some(&work) {
                 let mut snapshot = work.clone();
+                work_caps.project_jobs(&mut snapshot);
                 snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
                 send(writer, Response::OpenWork { thread_id: id.to_owned(), work: snapshot }).await?;
                 previous = Some(work);
@@ -1762,7 +1784,7 @@ impl Server {
                     refresh.tick().await;
                     crate::jobs::refresh_stopped_integrations(self, id, work).await
                 }, if work["jobs"].as_array().is_some_and(|jobs| {
-                    jobs.iter().any(|job| job["integration"]["status"] == "stopped")
+                    jobs.iter().any(|job| matches!(job["integration"]["status"].as_str(), Some("stopped" | "needs_rebase")))
                 }) => {
                     if let Err(error) = result {
                         eprintln!("fuzukue-server integration status: {error:#}");

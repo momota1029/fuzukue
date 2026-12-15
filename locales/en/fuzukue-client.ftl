@@ -305,7 +305,10 @@ fuzukue-client-activity-workspace-read = Reading a file
 fuzukue-client-activity-worker-status = Checking worker progress
 fuzukue-client-activity-tool = Using { $target }
 
-fuzukue-client-work-queued = Queued
+fuzukue-client-work-queued = Queued · waiting for a slot
+fuzukue-client-work-dependency = Waiting for dependency
+fuzukue-client-work-held = Held · dependency failed or cancelled
+fuzukue-client-integration-rebase = Needs rebase
 fuzukue-client-thinking = Thinking
 fuzukue-client-elapsed-seconds = { $seconds }s
 fuzukue-client-elapsed-minutes-seconds = { $minutes }m { $seconds }s

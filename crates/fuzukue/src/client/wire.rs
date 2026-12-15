@@ -93,7 +93,7 @@ impl Connection {
             negotiation::TAB_WORK_EVENTS,
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CHAT_FOLLOWUPS,
-            negotiation::DESK_ACTIVITY,
+            negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,
         ]).with_writing();

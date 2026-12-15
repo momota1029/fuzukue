@@ -300,7 +300,7 @@ impl Client {
                     job["open"] != false
                         && matches!(
                             job["state"].as_str(),
-                            Some("queued" | "running" | "cancelling" | "approval")
+                            Some("queued" | "waiting_dependency" | "dependency_held" | "running" | "cancelling" | "approval")
                         )
                 })
             })

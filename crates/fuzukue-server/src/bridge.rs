@@ -4,7 +4,7 @@ use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
     Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
-    DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_PREFLIGHT, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
+    DIRECTORY_MODE, JOB_ORCHESTRATION, INTEGRATION_QUEUE, INTEGRATION_PREFLIGHT, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -105,7 +105,7 @@ impl Session {
         let mut capability_available = required_capability.is_none();
         if let Some(peer) = greeting.hello {
             let offer = Hello::local(&[
-                DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_PREFLIGHT, INTEGRATION_RETRY, CONFLICT_RESOLUTION,
+                DURABLE_REPLAY, JOB_ORCHESTRATION, INTEGRATION_QUEUE, INTEGRATION_PREFLIGHT, INTEGRATION_RETRY, CONFLICT_RESOLUTION,
                 FILE_STREAM, DIRECTORY_MODE,
             ]).with_writing();
             let hello = toryo_core::local::Request::Hello {
@@ -304,6 +304,7 @@ impl Toryo {
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let required_capability = match call["op"].as_str() {
             Some("open_directory") if call.get("mode").is_some() => Some(DIRECTORY_MODE),
+            Some("ordered_integration" | "observe_promotion") => Some(JOB_ORCHESTRATION),
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("integration_preflight") => Some(INTEGRATION_PREFLIGHT),
             Some("retry_integration") => Some(INTEGRATION_RETRY),

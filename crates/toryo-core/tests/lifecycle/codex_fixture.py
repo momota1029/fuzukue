@@ -208,9 +208,20 @@ for line in sys.stdin:
                     assert sandbox == "workspace-write" and scoped
                     pathlib.Path("recovery-evidence").write_text("interrupted work")
                 notify("item/agentMessage/delta", turnId="turn", delta="waiting")
-            elif text == "report integration result" or text.startswith('{"command":"check environment fixture",'):
+            elif text in {"report integration result", "report conflicting result"} or text.startswith(
+                    ('{"command":"check environment fixture",', '{"command":"check promoted fixture",',
+                     '{"command":"Re-apply the original result on top of the current promotion branch.')):
                 import urllib.request
-                pathlib.Path("candidate.txt").write_text("worker change")
+                candidate = pathlib.Path("candidate.txt")
+                if text.startswith('{"command":"check promoted fixture",'):
+                    assert candidate.read_text() == "worker change"
+                if text.startswith('{"command":"Re-apply'):
+                    assert candidate.read_text() == "main change"
+                    patch, = json.loads(text.split("Job input files (paths on this host): ")[1])
+                    assert patch["name"] == "original-result.patch"
+                    assert "+worker change" in pathlib.Path(patch["path"]).read_text()
+                    pathlib.Path("preserved.txt").write_text(candidate.read_text())
+                candidate.write_text("other change" if text == "report conflicting result" else "worker change")
                 headers = servers["toryo"]["http_headers"] | {"Content-Type": "application/json"}
                 if "run_tests" in report_tools:
                     check = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",

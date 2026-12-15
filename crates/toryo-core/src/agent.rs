@@ -304,6 +304,9 @@ impl AgentOutcome {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AgentEntry {
+    /// Position of the terminal checkpoint, independent of slot and polling order.
+    #[serde(default)]
+    pub(crate) completion_order: u64,
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
     #[serde(default)]
@@ -344,6 +347,7 @@ impl AgentEntry {
             codex_thread_id: None,
             claude_session_id: None,
             shared_test: None,
+            completion_order: 0,
             configured_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),

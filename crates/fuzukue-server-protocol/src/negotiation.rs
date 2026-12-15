@@ -10,6 +10,8 @@ pub const MANAGED_UPDATE: &str = "managed_update";
 pub const DURABLE_REPLAY: &str = "durable_replay";
 pub const INTEGRATION_PREFLIGHT: &str = "integration_preflight";
 pub const INTEGRATION_RETRY: &str = "integration_retry";
+/// Ordered promotion, conflict paths and dependency-aware work snapshots.
+pub const JOB_ORCHESTRATION: &str = "job_orchestration";
 pub const INTEGRATION_QUEUE: &str = "integration_queue";
 pub const CONFLICT_RESOLUTION: &str = "conflict_resolution";
 pub const SYNCTEX_NAVIGATION: &str = "synctex_navigation";

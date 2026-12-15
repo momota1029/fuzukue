@@ -32,6 +32,8 @@ pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
+    ObservePromotion { parent: JobId },
+    OrderedIntegration { job: JobId, config: crate::IntegrationConfig, after: u64, peers: Vec<JobId> },
     IntegrationPreflight { workspace: crate::WorkspaceId, config: crate::IntegrationConfig },
     IntegrationStatus { job: JobId, after: u64 },
     PrepareConflictResolution { job: JobId, attachment_id: String },
@@ -235,6 +237,12 @@ pub(super) async fn serve(
             .call(move |core, actor| core.reconcile_conflict_resolution(actor, &original, &resolution, after))
             .await
             .map(Response::Integration),
+        AgentCall::ObservePromotion { parent } => session
+            .call(move |core, actor| core.observe_promotion(actor, &parent))
+            .await.map(Response::Version),
+        AgentCall::OrderedIntegration { job, config, after, peers } => session
+            .call(move |core, actor| core.ordered_integration(actor, &job, config, after, &peers))
+            .await.map(Response::Integration),
         AgentCall::IntegrationPreflight { workspace, config } => session
             .call(move |core, actor| core.integration_preflight(actor, &workspace, &config))
             .await

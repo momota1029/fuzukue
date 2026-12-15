@@ -17,6 +17,8 @@ struct JobId {
 #[serde(deny_unknown_fields)]
 struct IntegrationRetry {
     job_id: String,
+    #[serde(default)]
+    rebase: bool,
     test: Option<super::ProjectTest>,
 }
 
@@ -354,7 +356,8 @@ pub(crate) fn call(
             }
             store.start_draft(thread, &job_id, turn.cursor)?;
             server.announce_changes();
-            Ok(json!({"job_id":job_id, "status":"queued"}))
+            let job = store.worker_status(thread, Some(&job_id))?.pop().context("Missing job")?;
+            Ok(json!({"job_id":job_id, "status":job.status}))
         }
         "list_jobs" => Ok(serde_json::to_value(store.worker_status(thread, None)?)?),
         "job_status" => {
@@ -386,7 +389,16 @@ pub(crate) fn call(
             Ok(json!({"prompt_id":prompt_id, "accepted":true}))
         }
         "retry_integration" => {
-            let IntegrationRetry { job_id, test } = serde_json::from_value(args)?;
+            let IntegrationRetry { job_id, test, rebase } = serde_json::from_value(args)?;
+            if rebase {
+                ensure!(test.is_none(), "A rebase uses the original test");
+                if store.integrated_job_cursor(thread, &job_id)?.is_some() {
+                    return Ok(json!({"job_id":job_id, "status":"already_integrated"}));
+                }
+                let follow_up = store.queue_rebase(thread, &job_id)?;
+                server.announce_changes();
+                return Ok(json!({"job_id":job_id, "resolution_job_id":follow_up}));
+            }
             if let Some(test) = &test {
                 check_test(test)?;
             }
@@ -442,7 +454,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         })
     };
     vec![
-        tool("retry_integration", "Start integration of a saved not_started result, supplying test when the job and matching project have no test. Retry a stopped integration without changing its test. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string,"test":test}), &["job_id"], false),
+        tool("retry_integration", "For needs_rebase set rebase=true to start or locate the single follow-up job that reapplies the retained patch to the latest promotion tip. Otherwise start integration of a saved not_started result, supplying test when the job and matching project have no test. Retry a stopped integration without changing its test. Already integrated results are a no-op. If the desk integrated a heavily edited result by hand, record its commit with git update-ref refs/toryo/manual-integrations/<Toryo-job-id> <commit> in the original repository. Use the Toryo job ID from the result link or the final agent-* component of the job result ref. The recorded commit must be on the configured promotion branch.", json!({"job_id":string,"test":test,"rebase":{"type":"boolean","default":false}}), &["job_id"], false),
         tool("consult", "Get optional read-only advice on consequential design choices or when explicitly requested. Include the question, relevant decisions and known code facts. Returns advice, not an authorization to act.", json!({"question":string}), &["question"], true),
         tool("running_work_status", "Only when the user asks what running work is doing, summarize commands, results, errors and waits since the last status request. Covers all running Toryo jobs unless job_id is supplied. Set language to the conversation's language.", json!({"job_id":string,"language":string}), &["language"], true),
         tool("push", "Push one full commit SHA through Toryo. Use the approval card for the exact destination and commit. Outside local Mac Dev, Allow All also allows a direct push of the local tip on worker completion.", json!({
@@ -458,13 +470,15 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("todo_remove", "Remove a TODO only when explicitly requested by the user; completing work uses todo_set_state instead.", json!({"id":{"type":"integer"}}), &["id"], false),
         tool(
             "delegate",
-            "Queue a project job and return its job ID immediately. Toryo uses commit_message if supplied, then the worker's proposed subject, then the title of the first available TODO in closes, then the first line of instruction. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job can complete the item when it ends. User cancellation and a failure or interruption without a worker result leave the item open. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
+            "Queue a project job and return its job ID immediately. Use after for dependencies. Another job linked to an active TODO requires allow_duplicate=true. Toryo uses commit_message if supplied, then the worker's proposed subject, then the title of the first available TODO in closes, then the first line of instruction. Write the worker instruction in English; reply to the user in the user's language. Normally delegate actionable TODO work directly with its ID in closes. Set start to false to save a draft without running it; only an explicit start_job starts a draft. Use the appropriate work role: light for small, routine work; heavy for complex work; bulk for large volumes of routine work. Model and effort come from the user's role settings. Supply explicit TODO IDs from this thread in closes for work that fulfills those items, or refs for related work. A TODO is doing while at least one closes- or refs-linked job is queued, running, or waiting for approval. A closes job can complete the item when it ends. User cancellation and a failure or interruption without a worker result leave the item open. The completion notification lists any TODOs moved to done. Omit both lists when no TODO is explicitly linked. Finish the current turn normally. A later turn will report the outcome.",
             json!({
                  "instruction":{"type":"string","description":"Worker instructions in English. Start with a short task summary for the fallback result commit subject."},"workspace":string,"skills":{"type":"array","items":string},
                  "working_directory":{"type":"string","description":"Absolute path on the selected development environment"},
                  "test":test,
                  "role":{"type":"string","enum":["light","heavy","bulk"],"default":"light"},"start":{"type":"boolean","default":true},
                  "commit_message":{"type":"string","description":"Explicit Git commit subject with an optional body separated by a blank line. Takes precedence over generated subjects."},
+                 "after":{"type":"array","items":string,"description":"Wait for these existing jobs in this thread to succeed and integrate before taking a snapshot. Failure or cancellation holds this job."},
+                 "allow_duplicate":{"type":"boolean","default":false,"description":"Explicitly allow intentional parallel work on a TODO already linked by closes or refs. Otherwise message the active job."},
                  "closes":{"type":"array","items":{"type":"integer"}},
                  "refs":{"type":"array","items":{"type":"integer"}},
                  "generation":{"type":"object","properties":{
@@ -479,14 +493,14 @@ pub(crate) fn definitions() -> Vec<Value> {
         tool("start_job", "Start a saved draft only on the user's explicit instruction, using the current turn's permissions.", json!({"job_id":string}), &["job_id"], false),
         tool(
             "list_jobs",
-            "List delegated jobs in the current thread.",
+            "List jobs and dependencies in this thread. queued waits for a slot, waiting_dependency waits for prerequisites, dependency_held requires desk review, running is executing, approval awaits a user decision.",
             json!({}),
             &[],
             true,
         ),
         tool(
             "job_status",
-            "Get a job's implementation, worker_tests, integration status, reason, candidate tests, saved result paths and open prompts.",
+            "Get job status, after, blocked_by, overlap_warning (advisory), implementation, worker_tests, integration status, reason, candidate tests, saved result paths and open prompts.",
             json!({"job_id":string}),
             &["job_id"],
             true,
@@ -559,6 +573,9 @@ mod tests {
         let legacy: Delegate = serde_json::from_value(json!({"instruction":"Existing call"}))?;
         let legacy = serde_json::to_value(legacy)?;
         assert!(legacy.get("commit_message").is_none());
+        assert!(legacy.get("after").is_none() && legacy.get("allow_duplicate").is_none());
+        assert_eq!(schema["properties"]["after"]["items"]["type"], "string");
+        assert_eq!(schema["properties"]["allow_duplicate"]["default"], false);
         assert_eq!(schema["properties"]["commit_message"]["type"], "string");
         for link in ["closes", "refs"] {
             assert!(legacy.get(link).is_none());

@@ -1001,3 +1001,24 @@ async fn followups_and_live_activity_require_negotiation_and_skip_history() -> R
     assert_eq!(server.store.events_after(&id, 0)?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn dependency_states_require_job_orchestration_negotiation() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Queue")?.id;
+    server.store.admit(&thread, "test", "start")?;
+    let (parent, _) = server.store.delegate(&thread, "ws", &json!({"instruction":"First"}), 1)?;
+    server.store.delegate(&thread, "ws", &json!({"instruction":"Second","after":[parent]}), 1)?;
+    for (enabled, expected) in [(false, "queued"), (true, "waiting_dependency")] {
+        let mut client = connect(server.clone()).await?;
+        if enabled {
+            hello(&mut client, Hello::local(&[negotiation::JOB_ORCHESTRATION])).await?;
+        }
+        request(&mut client, json!({"op":"watch_open_work","thread_id":thread})).await?;
+        let work = reply(&mut client).await?;
+        assert_eq!(work["work"]["jobs"][0]["state"], "queued");
+        assert_eq!(work["work"]["jobs"][1]["state"], expected);
+    }
+    Ok(())
+}

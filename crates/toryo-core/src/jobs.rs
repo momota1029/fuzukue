@@ -1154,7 +1154,11 @@ impl Completion {
         } else {
             SavedOutput::None
         };
+        let order = state.next_sequence();
         let entry = state.jobs.get_mut(&job.id).expect("known job");
+        if let Some(agent) = &mut entry.agent {
+            agent.completion_order = order;
+        }
         terminal(entry, self.end, output, self.artifacts, self.expires_at);
         // Recover the original deadline if the completion was sealed before a restart.
         entry.work_activity_expires_at = Some(self.work_activity_expires_at.unwrap_or(self.expires_at));

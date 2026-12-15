@@ -161,9 +161,13 @@ impl State {
         }
     }
 
-    pub(crate) fn allocate(&mut self, prefix: &str) -> String {
+    pub(crate) fn next_sequence(&mut self) -> u64 {
         self.sequence += 1;
-        format!("{prefix}-{:016x}", self.sequence)
+        self.sequence
+    }
+
+    pub(crate) fn allocate(&mut self, prefix: &str) -> String {
+        format!("{prefix}-{:016x}", self.next_sequence())
     }
 
     pub(crate) fn workspace(
