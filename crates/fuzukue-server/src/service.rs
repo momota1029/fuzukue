@@ -46,6 +46,8 @@ mod dev_relay;
 
 #[cfg(test)]
 mod document_tests;
+#[cfg(all(test, unix))]
+pub(crate) use document_tests::fixture as test_fixture;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod environment_tests;
 #[cfg(test)]
@@ -581,8 +583,12 @@ impl Server {
         self.changed.subscribe()
     }
 
-    pub(crate) fn announce_changes(&self) {
+    pub(crate) fn announce_work(&self) {
         self.changed.send_replace(());
+    }
+
+    pub(crate) fn announce_changes(&self) {
+        self.announce_work();
         self.notify_jobs();
     }
 
@@ -1646,6 +1652,7 @@ impl Server {
                                 code: "cursor_expired".into(), thread, cursor,
                             }).await?;
                             after = cursor;
+                            previous = None;
                             break;
                         }
                         after = event.cursor;

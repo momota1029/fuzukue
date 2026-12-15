@@ -66,15 +66,19 @@ fn source_schema(
         .context("source schema")?;
     // Both versions can reopen with marker 14. Never infer v23 just because
     // github_intake is missing from what could be a damaged v24 database.
-    ensure!(SCHEMA_VERSION == 25, "source schema");
+    ensure!(SCHEMA_VERSION == 26, "source schema");
     let schema = match (marker, source_v23) {
         (23, _) | (14, true) => 23,
         (24 | 14, false) => 24,
         (25, false) => 25,
+        (26, false) => 26,
         _ => anyhow::bail!("source schema"),
     };
     if schema < 25 {
         expected.retain(|(name, _)| name != "chat_followups");
+    }
+    if schema < 26 {
+        expected.retain(|(name, _)| name != "chat_steers");
     }
     if schema == 23 {
         // v23 already had issue links, inbox and posted comments.
@@ -492,6 +496,7 @@ fn verify(store: &Store) -> Result<()> {
             "schedules",
             "external_events",
             "chat_followups",
+            "chat_steers",
             "github_intake",
             "github_inbox",
             "github_posted_comments",

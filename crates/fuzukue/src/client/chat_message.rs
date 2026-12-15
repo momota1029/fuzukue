@@ -125,6 +125,7 @@ mod tests {
                     uploaded_at: 0,
                 }],
                 regenerates: None,
+                steering: None,
             },
         });
         chat

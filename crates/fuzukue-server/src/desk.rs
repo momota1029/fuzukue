@@ -260,7 +260,10 @@ impl Desk {
             Some(&turn.thread_id), ModelRole::Front, text,
             crate::model_roles::ModelRequest { user: text, image, ..Default::default() },
         ).await?;
-        let first = self.reply_once(server, turn, request, cwd, &next).await?;
+        let first = self.reply_once(server, turn, request, cwd, &next, true).await?;
+        if first.as_ref().is_some_and(|text| text.trim().is_empty()) && server.store.steering_attempted(turn)? {
+            return Ok(first);
+        }
         retry_empty(first, || async {
             let mut retry_turn = Turn {
                 thread_id: turn.thread_id.clone(), cursor: turn.cursor, text: turn.text.clone(),
@@ -271,7 +274,7 @@ impl Desk {
                 developer,
                 input: serde_json::json!({"instruction": "Please reply to the user now in the conversation's language."}),
             };
-            self.reply_once(server, &mut retry_turn, request, cwd, &next).await
+            self.reply_once(server, &mut retry_turn, request, cwd, &next, false).await
         }).await
     }
 
@@ -282,6 +285,7 @@ impl Desk {
         mut request: Request<'_>,
         cwd: &Path,
         next: &fuzukue_server_protocol::ConversationModelSelection,
+        allow_steering: bool,
     ) -> Result<Option<String>> {
         let home = &server.home;
         let store = &server.store;
@@ -344,7 +348,7 @@ impl Desk {
             // tools ran. A recovered checkpoint must never resubmit that input.
             server.checkpoint(turn, turn.work.as_ref(), None, &[])?;
             connection
-                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers)
+                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers, allow_steering)
                 .await
         }
         .await;
@@ -394,7 +398,7 @@ impl Desk {
             attachments: Vec::new(), request_id: turn.request_id.clone(), work: None,
             cancel: false, permission_mode: PermissionMode::Plan,
         };
-        let result = connection.turn(&opened.conversation, input.to_owned(), server, &read_only_turn, None).await;
+        let result = connection.turn(&opened.conversation, input.to_owned(), server, &read_only_turn, None, false).await;
         connection.disconnect(opened.conversation.id).await;
         result
     }
@@ -546,6 +550,7 @@ pub(crate) fn history(store: &Store, turn: &Turn) -> Result<Vec<Event>> {
             break;
         }
         match event.body {
+            EventBody::UserMessage { steering: Some(ref steering), .. } if !steering.confirmed => {}
             EventBody::UserMessage { regenerates: Some(source), .. } => {
                 replacement = Some((source, Vec::new()));
             }

@@ -30,6 +30,7 @@ impl Runner {
                     text: format!("Observation {index} — compare the latest reading."),
                     attachments: Vec::new(),
                     regenerates: None,
+                    steering: None,
                 },
             }).collect();
             // Measure all rows so changing estimates cannot shift the pixel origin.

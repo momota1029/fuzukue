@@ -16,6 +16,13 @@ use tokio::{
 };
 use toryo_core::{CodexApproval, CodexTransport};
 
+mod steering;
+mod turn_tasks;
+use steering::Steering;
+
+#[cfg(all(test, unix))]
+mod steering_tests;
+
 pub const RUNTIME: &str = "codex";
 #[path = "codex_measurement.rs"]
 mod measurement;
@@ -512,7 +519,7 @@ impl Connection {
         }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let result = follow(&mut events, thread, turn, conversation.fast, &|| Ok(false), None, remaining, &mut Default::default()).await;
+        let result = follow(&mut events, thread, turn, conversation.fast, &|| Ok(false), None, remaining, &mut Default::default(), None).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }
@@ -526,6 +533,7 @@ impl Connection {
         server: &Server,
         desk_turn: &Turn,
         mcp_servers: Option<&BTreeMap<String, toml::Table>>,
+        allow_steering: bool,
     ) -> Result<Option<String>> {
         let cancelled = || server.store.cancel_requested(desk_turn);
         if cancelled()? {
@@ -557,12 +565,19 @@ impl Connection {
         if let Some(effort) = &conversation.effort {
             params["effort"] = json!(effort);
         }
+        let posts = server.store.subscribe_chat_posts();
         let mut usage = ContextUsage::measured(&server.home);
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
+        let terminal = matches!(started["turn"]["status"].as_str(), Some("completed" | "interrupted" | "failed"));
+        let mut steering = (allow_steering && !terminal && desk_turn.source() == "user")
+            .then(|| Steering::new(server, desk_turn, self, thread, turn, posts));
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
-        let result = follow(&mut events, thread, turn, conversation.fast, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
+        let result = follow(&mut events, thread, turn, conversation.fast, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage, steering.as_mut()).await;
         if let Ok(output) = result {
+            if let Some(steering) = &mut steering {
+                steering.settle().await?;
+            }
             // Failed and interrupted are terminal. Never turn them into empty
             // successful replies (which would send a follow-up), or interrupt twice.
             let output = output.context("Codex desk turn did not complete")?;
@@ -577,6 +592,9 @@ impl Connection {
 
         // Drain the terminal event so only this turn is interrupted and the
         // next message on this thread can safely reuse the conversation.
+        if let Some(steering) = &mut steering {
+            steering.stop_sending();
+        }
         let interrupted = self
             .call(
                 "turn/interrupt",
@@ -587,12 +605,17 @@ impl Connection {
         // Completion can race with the interrupt request.
         if let Err(error) = interrupted {
             if !error.is::<Rejected>() {
+                if let Some(steering) = &mut steering {
+                    steering.settle().await?;
+                }
                 return Err(error);
             }
         }
-        follow(&mut events, thread, turn, false, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
-            .await
-            .context("Codex did not finish its interrupted desk turn")?;
+        let drained = follow(&mut events, thread, turn, false, &|| Ok(false), None, RPC_TIMEOUT, &mut usage, steering.as_mut()).await;
+        if let Some(steering) = &mut steering {
+            steering.settle().await?;
+        }
+        drained.context("Codex did not finish its interrupted desk turn")?;
         if cancelled()? {
             return Ok(None);
         }
@@ -801,6 +824,7 @@ async fn follow(
     approval: Option<&McpApproval<'_>>,
     budget: Duration,
     usage: &mut ContextUsage,
+    mut steering: Option<&mut Steering<'_>>,
 ) -> Result<Option<String>> {
     let mut deadline = TokioInstant::now() + budget;
     let mut tick = interval(Duration::from_millis(100));
@@ -809,9 +833,16 @@ async fn follow(
     let mut draft = String::new();
     let mut draft_id = None;
     let mut preview = String::new();
+    let mut tasks = approval.filter(|a| a.mcp_servers.is_some()).map(turn_tasks::Progress::new);
     loop {
         let frame = tokio::select! {
             frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
+            ready = Steering::ready(&mut steering) => {
+                if let Some(steering) = steering.as_mut() {
+                    steering.process(ready)?;
+                }
+                continue;
+            }
             _ = sleep_until(deadline) => bail!("Codex desk turn timed out"),
             _ = tick.tick() => {
                 ensure!(!cancelled()?, "Codex desk turn cancelled");
@@ -823,7 +854,17 @@ async fn follow(
             continue;
         }
         usage.measure_event(&frame, turn);
+        if params["turnId"] == turn {
+            if let Some(tasks) = &mut tasks {
+                tasks.observe(&frame)?;
+            }
+        }
         match frame["method"].as_str() {
+            Some("item/completed") if params["item"]["type"] == "userMessage" => {
+                if let Some(steering) = &mut steering {
+                    steering.observe_user(params)?;
+                }
+            }
             Some("model/rerouted") if fast && (params["turnId"].is_null() || params["turnId"] == turn) => {
                 // The original model's Fast acknowledgement no longer applies.
                 // The caller interrupts this turn and discards the connection.
@@ -962,11 +1003,23 @@ async fn dispatch(
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "error" | "model/rerouted" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    let forwarded = if native {
+                        Some(frame.clone())
+                    } else if frame.get("id").is_none() {
+                        if matches!(method, "error" | "model/rerouted" | "thread/compacted"
+                            | "item/agentMessage/delta" | "thread/tokenUsage/updated") {
+                            Some(frame.clone())
+                        } else {
+                            turn_tasks::public_frame(method, &frame["params"])
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(frame) = forwarded {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
-                                // A desk may be persisting deltas or waiting on an approval.
-                                if stream.send(frame.clone()).is_ok() {
+                                // A desk may be waiting on an approval.
+                                if stream.send(frame).is_ok() {
                                     continue;
                                 }
                                 streams.remove(&thread);
@@ -979,7 +1032,13 @@ async fn dispatch(
                         }})).await?;
                     }
                 } else if let Some((method, reply)) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
-                    let value = frame.get("result").cloned().ok_or_else(|| Rejected(method, frame["error"]["code"].as_i64()));
+                    let value = frame.get("result").map(|result| {
+                        if method == "turn/start" {
+                            json!({"turn":turn_tasks::turn_identity(&result["turn"])})
+                        } else {
+                            result.clone()
+                        }
+                    }).ok_or_else(|| Rejected(method, frame["error"]["code"].as_i64()));
                     let _ = reply.send(value);
                 }
             }
@@ -1040,7 +1099,7 @@ async fn only_a_successful_matching_thread_and_turn_can_supply_the_reply() -> Re
         }}))?;
         drop(tx);
         let reply = follow(&mut events, "desk", "current", false, &|| Ok(false), None,
-            RPC_TIMEOUT, &mut ContextUsage::default()).await?;
+            RPC_TIMEOUT, &mut ContextUsage::default(), None).await?;
         assert_eq!(reply.as_deref(), (status == "completed").then_some("new"));
     }
     Ok(())
@@ -1055,7 +1114,7 @@ async fn fast_never_accepts_a_rerouted_model_for_the_current_turn() -> Result<()
         tx.send(json!({"method":"turn/completed","params":{"threadId":"desk","turn":{"id":"t1","status":"completed"}}}))?;
         drop(tx);
         let reply = follow(&mut events, "desk", "t1", fast, &|| Ok(false), None,
-            RPC_TIMEOUT, &mut ContextUsage::default()).await;
+            RPC_TIMEOUT, &mut ContextUsage::default(), None).await;
         assert_eq!(reply.is_err(), rejected);
     }
     Ok(())

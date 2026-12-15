@@ -8,6 +8,7 @@ pub mod signed_update;
 pub mod server_home;
 pub mod resident;
 pub mod rate_limits;
+pub mod turn_tasks;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -527,7 +528,8 @@ pub enum Request {
         thread_id: String,
         client_request_id: String,
         text: String,
-        /// Opt in to MessageQueued when another turn is running. Older
+        /// Opt in to MessageQueued when another turn is running. Eligible text
+        /// may be delivered to that turn before it finishes. Older
         /// clients still receive busy and never discard a pending draft.
         #[serde(default)]
         queue_if_busy: bool,
@@ -972,6 +974,12 @@ pub struct WorkerEvidence {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Steering {
+    pub turn_cursor: u64,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventBody {
     UserMessage {
@@ -982,6 +990,8 @@ pub enum EventBody {
         /// The first user message for this request, when this turn replaces its reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         regenerates: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steering: Option<Steering>,
     },
     ReplyDelta {
         text: String,
@@ -1228,7 +1238,8 @@ pub enum Response {
     DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
-    /// Stored durably. Its UserMessage and cursor follow the preceding TurnFinished.
+    /// Stored durably. The UserMessage arrives when delivery is resolved or a
+    /// queued follow-up starts a new turn.
     MessageQueued { thread_id: String, client_request_id: String },
     ExternalEventAccepted { thread_id: String },
     Event { thread_id: String, event: Event },

@@ -60,6 +60,7 @@ mod right_area;
 mod history;
 mod history_pages;
 mod progress_data;
+mod turn_tasks;
 mod rate_limits;
 mod title_bar;
 
@@ -668,6 +669,9 @@ impl Client {
                                 let applied_cursor = event.cursor;
                                 let boundary = matches!(event.body, EventBody::TurnFinished { .. });
                                 let state = view.update_in(cx, |this, window, cx| {
+                                    if this.selected_opening.as_ref() != Some(&opening) {
+                                        return None;
+                                    }
                                     if let EventBody::UserMessage {
                                         client_request_id, ..
                                     } = &event.body
@@ -719,6 +723,9 @@ impl Client {
                                 );
                                 view.update_in(cx, |this, window, cx| {
                                     this.install_replay_snapshot(&opening, &thread, window, cx);
+                                    if !combined && this.selected_opening.as_ref() == Some(&opening) {
+                                        this.watch_progress(window, cx);
+                                    }
                                 })?;
                                 cursor = Some(replacement);
                                 if let Some(cache) = cache {
@@ -764,6 +771,8 @@ impl Client {
                                 return;
                             }
                             this.stream_error = Some(err.to_string());
+                            this.work_watch = None;
+                            this.set_open_work(serde_json::Value::Null);
                             cx.notify();
                         })
                         .is_err()
@@ -780,8 +789,11 @@ impl Client {
     fn install_replay_snapshot(
         &mut self, opening: &EditorTab, thread: &Thread, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.reset_history_pages();
-        self.display_snapshot(opening, thread, &[], window, cx);
+        if self.selected_opening.as_ref() == Some(opening) {
+            self.set_open_work(serde_json::Value::Null);
+            self.reset_history_pages();
+            self.display_snapshot(opening, thread, &[], window, cx);
+        }
     }
 
     fn install_chat_work(
@@ -826,6 +838,12 @@ impl Client {
                     }
                 }.await;
                 if result.is_err() {
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        if this.selected_opening.as_ref() == Some(&work_tab) && !this.open_work.is_null() {
+                            this.set_open_work(serde_json::Value::Null);
+                            cx.notify();
+                        }
+                    });
                     smol::Timer::after(Duration::from_secs(2)).await;
                 }
             }
@@ -1334,7 +1352,10 @@ impl Client {
         let border = theme.border;
         let sending = self.selected.as_ref().and_then(|id| self.drafts.get(id))
             .and_then(|draft| draft.post.as_ref()).filter(|post| post.sending);
-        let thinking = if self.stream_error.is_some() {
+        let stopping = self.transcript.as_ref().and_then(Transcript::thinking_since)
+            .is_some_and(|(cursor, _)| self.open_work["desk"]["cursor"] == cursor
+                && self.open_work["desk"]["cancelling"] == true);
+        let thinking = if self.stream_error.is_some() || stopping {
             None
         } else if let Some(transcript) = self.transcript.as_ref().filter(|t| t.pending.is_none()) {
             if let Some((cursor, started)) = transcript.thinking_since() {
@@ -1351,6 +1372,8 @@ impl Client {
         };
         let status = if self.stream_error.is_some() {
             Some("Reconnecting")
+        } else if stopping {
+            Some(self.locale.text("turn-tasks-stopping"))
         } else if self.transcript.as_ref().is_some_and(|t| t.pending.is_some()) {
             Some(self.locale.text("fuzukue-client-waiting-for-response"))
         } else if self.transcript.is_none() && self.selected.is_some() {
@@ -1358,6 +1381,9 @@ impl Client {
         } else {
             None
         };
+        let current_tasks = self.transcript.as_ref().filter(|_| self.stream_error.is_none())
+            .map(|transcript| turn_tasks::rows(transcript, &self.open_work, self.locale))
+            .unwrap_or_default();
         let status = thinking.map(|start| {
             use working_status::{Dots, Elapsed, ElapsedKind, Pulse};
             h_flex()
@@ -1518,6 +1544,7 @@ impl Client {
                     })
                     .children(chat_message::queue(&self.open_work, self.locale, muted))
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
+                    .children(turn_tasks::render(current_tasks, self.locale, muted))
                     .child(self.chat_status_row(id, status, cx))
                     .child(
                         h_flex()

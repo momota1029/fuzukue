@@ -18,7 +18,7 @@ impl Runner {
             for (index, body) in [
                 EventBody::UserMessage {
                     client_request_id: "context-fixture".into(), text: "観測の準備はどこまで進んだ？".into(),
-                    attachments: vec![], regenerates: None,
+                    attachments: vec![], regenerates: None, steering: None,
                 },
                 EventBody::ReplyDelta { text: "機材の点検が終わったよ。次は観測地点の確認だね。".into(), document_edit: None },
                 EventBody::TurnFinished { outcome: "completed".into() },

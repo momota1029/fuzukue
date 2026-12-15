@@ -24,10 +24,16 @@ pub(crate) mod memory;
 pub(crate) mod todos;
 
 mod model_roles;
+mod steering;
+mod turn_tasks;
 
-const SCHEMA_VERSION: u32 = 25;
+const SCHEMA_VERSION: u32 = 26;
 
-pub struct Store(Mutex<Connection>);
+pub struct Store(
+    Mutex<Connection>,
+    tokio::sync::broadcast::Sender<String>,
+    Mutex<std::collections::HashMap<String, turn_tasks::ActiveTasks>>,
+);
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct PendingWork {
@@ -371,7 +377,7 @@ impl Store {
         if version < 24 {
             github::migrate(&tx)?;
         }
-        if version < SCHEMA_VERSION {
+        if version < 25 {
             tx.execute_batch(
                 "CREATE TABLE IF NOT EXISTS chat_followups (
                     sequence INTEGER PRIMARY KEY,
@@ -384,6 +390,10 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS chat_delivery ON chat_followups(thread_id, sequence);",
             )?;
         }
+        if version < 26 {
+            steering::migrate(&tx)?;
+            history_pages::index_turn_starts(&tx)?;
+        }
         // The legacy, idempotent tab/rename initializers also write version 14.
         // Keep the current marker on reopen so older servers cannot skip the queue.
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -393,7 +403,7 @@ impl Store {
         )?;
         compaction::init(&tx)?;
         tx.commit()?;
-        Ok(Self(Mutex::new(conn)))
+        Ok(Self(Mutex::new(conn), tokio::sync::broadcast::channel(64).0, Mutex::default()))
     }
 
     pub(crate) fn running_work_aliases(&self) -> Result<Vec<(String, String, String)>> {
@@ -859,7 +869,11 @@ impl Store {
     pub fn admit_message(
         &self, id: &str, request: &str, text: &str, attachment_ids: &[String], queue_if_busy: bool,
     ) -> Result<Admission> {
-        self.write(|tx| admit_message(tx, id, request, text, attachment_ids, queue_if_busy))
+        let admission = self.write(|tx| admit_message(tx, id, request, text, attachment_ids, queue_if_busy))?;
+        if admission == Admission::Queued {
+            let _ = self.1.send(id.to_owned());
+        }
+        Ok(admission)
     }
 
     pub(crate) fn regenerate_reply(&self, id: &str, expected_cursor: u64) -> Result<Action> {
@@ -897,7 +911,9 @@ impl Store {
             });
             let edited_document = events.iter().any(|event| matches!(event.body,
                 EventBody::ReplyDelta { document_edit: Some(_), .. } | EventBody::DocumentCreated { .. }));
-            if !completed || !has_reply || edited_document {
+            let steered = events.iter().any(|event| matches!(event.body,
+                EventBody::UserMessage { steering: Some(_), .. }));
+            if !completed || !has_reply || edited_document || steered {
                 return Ok(Action::Conflict);
             }
             let cursor = append(tx, id, &EventBody::UserMessage {
@@ -905,6 +921,7 @@ impl Store {
                 text: text.clone(),
                 attachments: attachments.clone(),
                 regenerates: Some(regenerates.unwrap_or(previous as u64)),
+                steering: None,
             })?;
             record_turn(tx, id, cursor, &request_id, text)?;
             // The previous model session includes the answer being replaced.
@@ -1091,10 +1108,12 @@ impl Store {
             if changed != 1 {
                 bail!("Turn is no longer active");
             }
+            if finished {
+                steering::finish(tx, turn)?;
+            }
             for event in events {
                 append(tx, &turn.thread_id, event)?;
             }
-            // Never publish a queued UserMessage in the middle of a reply.
             // The terminal event and the next turn commit together, so no
             // competing post, compaction, or restart can overtake this queue.
             if finished {
@@ -1189,8 +1208,12 @@ impl Store {
             let Some((turn, _, previous)) = active(tx, id)? else {
                 return Ok(Action::Conflict);
             };
-            if expected.is_some_and(|cursor| cursor != turn as u64) {
-                return Ok(Action::Conflict);
+            if let Some(cursor) = expected.filter(|&cursor| cursor != turn as u64) {
+                // Clients predating the steering field use the last user
+                // message as the stop cursor.
+                if !steering::owns_event(tx, id, turn, cursor)? {
+                    return Ok(Action::Conflict);
+                }
             }
             if let Some(cursor) = previous {
                 return Ok(Action::Accepted(cursor as u64));
@@ -1304,7 +1327,12 @@ fn admit_message(
              WHERE thread_id = ?1 AND request_id = ?2
              UNION ALL
              SELECT NULL, text, attachments FROM chat_followups
-             WHERE thread_id = ?1 AND request_id = ?2",
+             WHERE thread_id = ?1 AND request_id = ?2
+             UNION ALL
+             SELECT events.cursor, json_extract(body, '$.text'), '[]'
+             FROM chat_steers JOIN events ON events.thread_id = chat_steers.thread_id
+                  AND events.cursor = chat_steers.event_cursor
+             WHERE chat_steers.thread_id = ?1 AND request_id = ?2",
             params![id, request],
             |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )
@@ -1320,10 +1348,12 @@ fn admit_message(
     }
     let queued = match active(tx, id)? {
         // A pending question or approval must go through its own decision path.
-        Some((_, None, _)) if queue_if_busy => true,
+        Some((cursor, pending, cancel)) if queue_if_busy => {
+            Some((cursor, pending.is_none() && cancel.is_none()))
+        }
         Some(_) => return Ok(Admission::Busy),
         None if compaction::running(tx, id)? => return Ok(Admission::Busy),
-        None => false,
+        None => None,
     };
     let mut attachments = Vec::with_capacity(attachment_ids.len());
     for attachment_id in attachment_ids {
@@ -1335,12 +1365,15 @@ fn admit_message(
     for attachment in &attachments {
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
     }
-    if queued {
+    if let Some((cursor, steerable)) = queued {
         tx.execute(
             "INSERT INTO chat_followups(thread_id, request_id, text, attachments)
              VALUES (?1, ?2, ?3, ?4)",
             params![id, request, text, serde_json::to_string(&attachments)?],
         )?;
+        if steerable && attachments.is_empty() && !text.trim().is_empty() {
+            steering::target(tx, id, request, cursor)?;
+        }
         return Ok(Admission::Queued);
     }
     let cursor = create_turn(tx, id, request, request, text, attachments)?;
@@ -1377,6 +1410,7 @@ fn create_turn(
             text: text.to_owned(),
             attachments,
             regenerates: None,
+            steering: None,
         },
     )?;
     record_turn(tx, id, cursor, request, text)?;
@@ -1578,7 +1612,7 @@ mod tests {
             prompt_id: "approval".into(), text: "Proceed?".into(),
         }])?;
         assert_eq!(post()?, Admission::Queued);
-        assert_eq!(db.admit_message(&id, "blocked", "yes", &[], true)?, Admission::Busy);
+        assert_eq!(db.admit_message(&id, "after-approval", "yes", &[], true)?, Admission::Queued);
         assert_eq!(db.get(&id)?.unwrap().pending.unwrap().id, "approval");
         assert!(matches!(db.approve(&id, "approval", false)?, Action::Accepted(_)));
         db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "denied".into() }])?;

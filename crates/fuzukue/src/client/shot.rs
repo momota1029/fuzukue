@@ -23,7 +23,8 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context as _, Result};
-use fuzukue_server_protocol::{EventBody, Request, Response};
+use fuzukue_i18n::Locale;
+use fuzukue_server_protocol::{Event, EventBody, Request, Response};
 use gpui_kit::{
     px, AnyWindowHandle, AppContext as _, AsyncApp, Context, Entity, EntityInputHandler as _, Focusable as _,
     Keystroke, MouseDownEvent, MouseUpEvent, OperatingSystem, PlatformInput, Window,
@@ -165,7 +166,7 @@ impl Runner {
             for (index, body) in [
                 EventBody::UserMessage {
                     client_request_id: "fixture".into(), text: "前回の観測記録を開いて".into(),
-                    attachments: vec![], regenerates: None,
+                    attachments: vec![], regenerates: None, steering: None,
                 },
                 EventBody::Progress {
                     text: "Front desk: Codex app-server stopped".into(),
@@ -756,6 +757,57 @@ impl Runner {
             check_chat_status_layout(window, true)
         })??;
         self.capture(cx, "fuzukue-client-status-narrow.png")?;
+        let (transcript, work) = self.update(cx, |view, _, cx| {
+            let mut active = super::Transcript::default();
+            active.apply(Event { cursor: 1, body: EventBody::UserMessage {
+                client_request_id: "shot-active-tasks".into(),
+                text: "Review the sample design".into(), attachments: vec![],
+                regenerates: None, steering: None,
+            }});
+            let (reviewing, preparing, completed, worker) = if view.locale == Locale::JAPANESE {
+                ("設計の例を照合する", "変更案をまとめる", "確認項目を整理する", "参考例を見直す")
+            } else {
+                ("Check the design examples", "Draft the changes", "List the review criteria", "Review reference examples")
+            };
+            active.apply(Event { cursor: 2, body: EventBody::WorkerStatus {
+                job_id: "review-worker".into(), workspace: "sample".into(),
+                status: "running".into(), title: Some(worker.into()), model: None,
+            }});
+            let transcript = view.transcript.replace(active);
+            let work = view.open_work.clone();
+            view.drafts.get_mut(&review).unwrap().post = None;
+            let mut fixture = work.clone();
+            fixture["desk"] = serde_json::json!({"cursor":1, "request_id":"shot-active-tasks", "tasks":{
+                "plan":[{"step":reviewing,"status":"inProgress"},
+                        {"step":preparing,"status":"pending"},
+                        {"step":completed,"status":"completed"}],
+                "activities":[["search",1]]
+            }});
+            fixture["jobs"] = serde_json::json!([{"id":"review-worker","state":"approval","open":true}]);
+            view.set_open_work(fixture);
+            cx.notify();
+            (transcript, work)
+        })?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            check_chat_status_layout(window, true)?;
+            let panel = window.shot_element_bounds("turn-tasks").context("Missing active tasks")?;
+            let strip = window.shot_element_bounds("chat-status-row").context("Missing status strip")?;
+            ensure!(panel.bottom() <= strip.top(), "Tasks must leave the composer controls reachable");
+            for index in 0..5 {
+                let row = window.shot_element_bounds(&format!("turn-task-{index}"))
+                    .context("Missing task row")?;
+                ensure!(row.left() >= strip.left() && row.right() <= strip.right(),
+                    "Task row must fit the narrow composer");
+            }
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, "fuzukue-client-thinking-tasks-narrow.png")?;
+        self.update(cx, |view, _, cx| {
+            view.transcript = transcript;
+            view.set_open_work(work);
+            cx.notify();
+        })?;
         self.update(cx, |view, window, cx| {
             view.drafts.get_mut(&review).expect("review draft").post = saved_post;
             view.open_work["context_used_percent"] = serde_json::json!(42);
@@ -1049,6 +1101,7 @@ impl Runner {
         })??;
         self.assert_visible(cx, "tab-menu-rename", false)?;
         self.capture(cx, "fuzukue-client-thinking-before-reply.png")?;
+        self.assert_visible(cx, "turn-tasks", false)?;
 
         let initial_reply = format!("Fixture reply: {REVIEW}");
         self.wait(cx, "first reply delta", |view| {
@@ -1939,6 +1992,7 @@ impl Runner {
                         text: format!("Review heading {pair} and the related notes."),
                         attachments: Vec::new(),
                         regenerates: None,
+                        steering: None,
                     },
                 });
                 transcript.apply(Event {
@@ -2030,6 +2084,7 @@ impl Runner {
                     text: "A new message at the end.".into(),
                     attachments: Vec::new(),
                     regenerates: None,
+                    steering: None,
                 },
             });
             cx.notify();

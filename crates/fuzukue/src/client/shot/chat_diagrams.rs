@@ -23,6 +23,7 @@ impl Runner {
                     attachments: Vec::new(),
                     client_request_id: "chat-diagram-shot".into(),
                     regenerates: None,
+                    steering: None,
                 },
                 reply_delta(
                     "**入力後、集計と検証は並行して進む。**\n\n\

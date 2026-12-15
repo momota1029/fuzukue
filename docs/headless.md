@@ -38,6 +38,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 `files-main.png` に、両方のペインを開いた状態を `files-right.png` に保存します。
 全体設定で UI フォントを 14 px、編集用フォントを 18 px に変更して `global-font-settings.png` に、メインペインを 20 px、右ペインを 12 px に設定した一覧とプレビューを `files-font-override.png` に保存します。
 
+標準のクライアントシナリオでは、送信直後の表示を `fuzukue-client-thinking-before-reply.png` に、狭幅で作業中・未着手・完了の手順と承認待ちのワーカーを同時に表示した例を `fuzukue-client-thinking-tasks-narrow.png` に保存します。後者は架空の進捗スナップショットを使い、作業の行が入力欄や操作ボタンの領域にはみ出さないことを確認します。
+
 同じコマンドは、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。新着 Issue の受信設定、受信箱、転送前の確認画面は、それぞれ `fuzukue-client-github-intake.png`、`fuzukue-client-github-inbox.png`、`fuzukue-client-github-review.png` に保存します。
 
 論文の閲覧レイアウトは `bash scripts/shot.sh --rich-document-reader <出力先>` で確認できます。架空の文書を使い、目次からの移動、折りたたみと参照位置の復元、狭幅の目次、ファイルが書き換わらないことを検証します。日本語の操作文言は `FUZUKUE_HARNESS_LANG=ja` で表示できます。

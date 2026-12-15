@@ -6,7 +6,7 @@ use super::*;
 
 // Use the same predicates in the indexes and in the seek queries.
 const TURN_START: &str = "(json_extract(body, '$.type') = 'user_message'
-    AND json_extract(body, '$.regenerates') IS NULL)
+    AND json_extract(body, '$.regenerates') IS NULL AND json_extract(body, '$.steering') IS NULL)
     OR json_extract(body, '$.type') = 'worker_event'";
 pub(super) const PROMPT_EVENT: &str =
     "json_extract(body, '$.type') IN ('question', 'approval', 'worker_prompt')";
@@ -18,6 +18,14 @@ pub(super) const SCHEMA_VERSION: u32 = 16;
 const PAGE_EVENTS: i64 = 96;
 const LATEST_PAGE_EVENTS: i64 = 24;
 const LATEST_PAGE_BODY_BYTES: i64 = 32 * 1024;
+
+pub(super) fn index_turn_starts(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(&format!(
+        "DROP INDEX IF EXISTS event_turn_starts;
+         CREATE INDEX event_turn_starts ON events(thread_id, cursor) WHERE {TURN_START};",
+    ))?;
+    Ok(())
+}
 
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&format!(
@@ -219,7 +227,9 @@ fn thread_page(
                 .collect::<rusqlite::Result<_>>()?;
             if let Some(request) = pending_request {
                 page.confirmed_post = conn.query_row(
-                    "SELECT request_id FROM turns WHERE thread_id = ?1 AND request_id = ?2 AND cursor < ?3",
+                    "SELECT request_id FROM turns WHERE thread_id = ?1 AND request_id = ?2 AND cursor < ?3
+                     UNION ALL
+                     SELECT request_id FROM chat_steers WHERE thread_id = ?1 AND request_id = ?2 AND event_cursor < ?3",
                     params![id, request, first], |row| row.get(0),
                 ).optional()?;
             }

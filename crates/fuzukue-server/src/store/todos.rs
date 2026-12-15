@@ -149,10 +149,10 @@ fn refresh_worker_evidence(tx: &Transaction<'_>, id: i64, may_close: bool) -> Re
 
 impl Store {
     pub(crate) fn open_work(&self, thread: &str) -> Result<serde_json::Value> {
-        self.read(|conn| Self::work_snapshot(conn, thread))
+        self.read(|conn| self.work_snapshot(conn, thread))
     }
 
-    fn work_snapshot(conn: &rusqlite::Connection, thread: &str) -> Result<serde_json::Value> {
+    fn work_snapshot(&self, conn: &rusqlite::Connection, thread: &str) -> Result<serde_json::Value> {
         let visible_todos = "WITH visible_todos AS (
             SELECT id FROM thread_todos WHERE thread_id = ?1 AND state != 'done'
             UNION
@@ -221,7 +221,7 @@ impl Store {
                     job.completed_duration_ms, json_extract(job.remote, '$.integration'), job.resolves_job
              FROM visible_jobs visible JOIN worker_jobs job ON job.id = visible.id
              LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
-             WHERE json_extract(job.remote, '$.integration.status') IS NOT 'integrated'
+             WHERE job.thread_id = ?1 AND json_extract(job.remote, '$.integration.status') IS NOT 'integrated'
                AND (job.outcome IS NULL OR json_extract(job.remote, '$.integration.status') IN ('pending', 'stopped'))
              ORDER BY job.rowid",
         ))?;
@@ -233,6 +233,13 @@ impl Store {
                 "state": r.get::<_, String>(2)?, "workspace": r.get::<_, String>(3)?,
                 "todo_ids": todo_ids, "open": r.get::<_, bool>(5)?
             });
+            if matches!(job["state"].as_str(), Some("queued" | "running" | "approval")) {
+                if let Some(title) = job["text"].as_str().and_then(super::jobs::worker_title) {
+                    if let Some(title) = fuzukue_server_protocol::turn_tasks::public_task_label(&title) {
+                        job["task_title"] = title.into();
+                    }
+                }
+            }
             if let Some(model) = r.get::<_, Option<String>>(6)? {
                 job["model"] = model.into();
             }
@@ -263,11 +270,24 @@ impl Store {
             Ok(job)
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let desk = conn.prepare_cached(
-            "SELECT cursor, started_at_ms FROM turns WHERE thread_id = ?1 AND finished = 0"
-        )?.query_row(
-            [thread],
-            |row| Ok(serde_json::json!({"cursor": row.get::<_, i64>(0)?, "started_at_ms": row.get::<_, Option<i64>>(1)?})),
-        ).optional()?;
+            "SELECT cursor, started_at_ms, request_id, cancel_cursor IS NOT NULL
+             FROM turns WHERE thread_id = ?1 AND finished = 0"
+        )?.query_row([thread], |row| {
+            let cursor = row.get::<_, i64>(0)?;
+            let started_at_ms = row.get::<_, Option<i64>>(1)?;
+            let request = row.get::<_, String>(2)?;
+            let cancelling = row.get::<_, bool>(3)?;
+            let mut desk = serde_json::json!({"cursor":cursor, "started_at_ms":started_at_ms});
+            if cancelling {
+                desk["cancelling"] = true.into();
+            } else if let Some(entry) = self.2.lock().unwrap().get(thread).filter(|entry| {
+                entry.cursor == cursor && entry.request == request
+            }) {
+                desk["request_id"] = request.into();
+                desk["tasks"] = serde_json::to_value(&entry.tasks).expect("typed desk tasks");
+            }
+            Ok(desk)
+        }).optional()?;
         let todo_counts = conn.prepare_cached(
             &format!("SELECT count(*) FILTER (WHERE todo.state = 'doing' OR {ACTIVE_JOB}), count(*)
                       FROM thread_todos todo WHERE todo.thread_id = ?1 AND todo.state != 'done'")
@@ -497,6 +517,7 @@ mod tests {
         let work = db.open_work(&thread)?;
         assert_eq!(work["jobs"][0]["todo_ids"], serde_json::json!([linked, related]));
         assert_eq!(work["jobs"][0]["workspace"], "project");
+        assert_eq!(work["jobs"][0]["task_title"], "Review notes");
         assert_eq!(work["jobs"][0]["state"], "queued");
         assert_eq!(work["jobs"][0]["model"], "actual-model");
         assert_eq!(work["jobs"][0]["plan_progress"], serde_json::json!([1, 3]));

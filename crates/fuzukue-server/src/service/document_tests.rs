@@ -3,7 +3,7 @@ use anyhow::ensure;
 use serde_json::json;
 use std::{path::Path, sync::Barrier};
 
-pub(super) fn fixture(home: &Path) -> Result<Server> {
+pub(crate) fn fixture(home: &Path) -> Result<Server> {
     Ok(Server {
         home: home.to_owned(),
         settings: toml::from_str("port = 0\ntoryo = []\n[models]\nfront = 'fixture'")?,

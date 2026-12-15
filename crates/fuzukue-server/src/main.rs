@@ -320,6 +320,7 @@ fn handle(s: &mut State, q: Q) -> R {
                             text: text.clone(),
                             attachments: Vec::new(),
                             regenerates: None,
+                            steering: None,
                         },
                     );
                     t.active = true;
