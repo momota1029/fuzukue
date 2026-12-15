@@ -51,6 +51,15 @@ fn main() -> Result<()> {
         }
     }
     match args.first().map(String::as_str) {
+        Some("book") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
+                bail!("book accepts only --root before the subcommand");
+            }
+            if !fuzukue_cards::book_harness::run(&root, &args[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Some("literature") => {
             if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
                 bail!("literature accepts only --root before the subcommand");

@@ -1,5 +1,36 @@
 # LaTeX の本をカードで編集する
 
+## 構成・抜粋・講義ノートのための CLI
+
+`fuzukue-cards --root WORKSPACE book --help` で引数を確認できる。デッキと出力先は
+ワークスペース相対で指定する。次の処理は Rust で実行し、Python・Pandoc・TeX を起動しない。
+
+| コマンド | 出力 |
+| --- | --- |
+| `book structure BOOK` | JSON の `sections` に講義と共通の節キー・題名・カード順、`layout` に `structure.yaml` の内容。従来の小節マーカー、取り込み済みの見出し、証明の配置も `layout` に残る。 |
+| `book excerpt BOOK --section KEY` / `book excerpt BOOK --card ID` | 選択したカードの JSON 抜粋。節指定時は `sections` に出たキーを使う。 |
+| `book course-structure LECTURE` | 講義デッキの `course.toml` から、`written`・`done` の節を記録順で並べた `structure.yaml` の下書き。各カードの存在と `from` を照合する。 |
+| `book sync BOOK` | `reading_sync_check` と同じ JSON 報告。ずれや未追跡範囲などがある場合、または照合したハッシュがない場合は終了ステータス 1。 |
+
+抜粋には `statement.tex` と `proof.tex`、または Markdown の Statement と Proof を使う。
+見出し付きの部位も TeX 添付もないカードでは Markdown 本文を使う。各部位の `path` は
+ワークスペース相対、`first_line` と `last_line` は 1 始まりで両端を含む。
+Markdown の見出し付き部位は共通カードパーサーで前後の空白を除く。`sha256` は出力した
+`text` の UTF-8 バイト列のハッシュ。PDF ページなどカードに記録された出典は `citation`
+に残る。
+
+`manuscript_ranges` の位置は、ワークスペース相対の `source_base` を基点とする。
+`matched` は記録済みの原稿範囲のハッシュが一致した状態を示す。`untracked` はハッシュの
+記録がない状態、`changed` は不一致を示す。無効な位置や欠落もその理由を返す。
+カード本文の抜粋と原稿の照合結果は別の記録であり、取り込み後にカードだけを編集しても
+原稿のハッシュは変わらない。抜粋を使う前に必要な範囲を確認する。
+
+抜粋と講義構成は標準出力に返す。`--out FILE` で保存する場合は、既存ディレクトリ内の
+未使用のパスを指定する。原稿・カード・講義台帳や既存出力を上書きしない。
+講義の節選択・執筆・査読は [講義ノートの手順](lecture-notes.md) に従う。
+CLI の互換検査には `cargo test --locked --offline -p fuzukue-cards --test book_harness -- --nocapture`
+を使う。テストはリポジトリのサンプルと合成データを用い、空の PATH で CLI を実行する。
+
 ## 取り込んで開く
 
 原本の主ファイルを指定する。出力先には、親ディレクトリが存在する新しいパスを使う。

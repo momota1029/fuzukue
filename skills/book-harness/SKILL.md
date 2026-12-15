@@ -1,6 +1,6 @@
 ---
 name: book-harness
-description: Move an existing LaTeX book into fuzukue cards and keep it in step with the original when working with import_latex_book, an imported book deck (structure.yaml, statement.tex, proof.tex, card.md), or reading_sync_check. Covers the mirror, verify and cut-over rules and how they relate to labo-skills' book-harness.
+description: Inspect native Book structure, export source-traceable card excerpts and lecture outlines, and import and verify existing LaTeX books in fuzukue.
 ---
 
 # Book harness
@@ -13,6 +13,18 @@ Guide: `docs/book-harness.md` in the fuzukue repository. This skill follows the 
 - The deck holds `structure.yaml` (parts, chapters, sections, card order), `preamble.tex`, and one directory per card with `statement.tex`, `proof.tex` when there is a proof, and `card.md` (id, kind, title, source line ranges). Sibling `<deck>.import-report.md` records warnings and the PDF comparison.
 - The importer takes everything it can parse, labelled or not. It does not take a label catalogue, a line range or an owner.
 - `build-latex <deck>` (or the GUI) assembles `build/paper.pdf` from the cards.
+
+## Structure, excerpts and teaching outlines
+
+Use `fuzukue-cards --root WORKSPACE book` followed by one of these commands.
+Deck and output arguments are relative to the workspace.
+
+- `structure BOOK` returns ordered course section keys and card IDs alongside the complete layout. Heading and proof entries stay in their original order in the layout.
+- `excerpt BOOK --section KEY` or `excerpt BOOK --card ID` exports JSON with the selected card text, its file and line range, and the hash of the exported text. Read each manuscript range's status before citing it. A matching manuscript hash verifies the recorded original range. The current card may have been edited independently.
+- `course-structure LECTURE` produces a `structure.yaml` draft from written and done sections, in the order recorded in `course.toml`. Keep the lecture deck separate from the book. Review the draft before applying it to an existing outline.
+- `sync BOOK` emits the source drift and theorem coverage report. An outstanding finding or lack of tracked sources produces exit status 1.
+
+Excerpt and outline output goes to stdout by default. Use `--out FILE` to save to a fresh file in an existing workspace directory. Keep excerpts local when they contain private material. These commands require no Python, Pandoc or TeX subprocesses.
 
 ## Rules
 
