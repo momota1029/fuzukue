@@ -308,6 +308,7 @@ mod tests {
                     "pdf_revision":fuzukue_server_protocol::PdfRevision::from_build(b"pdf", b"sync")}),
                 json!({"op":"search_citations","document":"root","query":"key","limit":4}),
                 json!({"op":"check_citations","document":"root"}),
+                json!({"op":"list_citation_locations","document":"root","key":"a","offset":0}),
                 json!({"op":"list_threads"}),
                 json!({"op":"create_file", "toryo_id":"fixture", "dir":"..", "name":"outside.txt"}),
                 json!({"op":"create_thread","title":"From remote"}),
@@ -364,4 +365,6 @@ mod tests {
         assert!(result.contains("nonce"));
         Ok(())
     }
+
+    include!("dev_relay/citations.rs");
 }

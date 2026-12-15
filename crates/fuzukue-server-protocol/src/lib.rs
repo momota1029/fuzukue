@@ -14,7 +14,10 @@ pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocum
 mod document_merge;
 pub mod citations;
 pub mod synctex_navigation;
-pub use citations::{CitationDiagnostics, CitationMatch, UndefinedCitation, UnusedCitation};
+pub use citations::{
+    CitationDiagnostics, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
+    UndefinedCitation, UnusedCitation,
+};
 pub use synctex_navigation::{
     PageFraction, PdfRevision, PdfSourceLocation, SourceCard, SourcePdfLocation,
 };
@@ -659,6 +662,16 @@ pub enum Request {
         /// Server-issued ID of the manuscript root document.
         document: DocumentId,
     },
+    /// Find occurrences in the saved root and its literal inputs.
+    ListCitationLocations {
+        document: DocumentId,
+        key: String,
+        /// Restrict to this declared definition when selecting from search.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bib_file: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    },
     GetDocumentEditProposal {
         document_id: DocumentId,
         client_request_id: String,
@@ -1164,6 +1177,7 @@ pub enum Response {
     },
     /// Result of CheckCitations.
     CitationDiagnostics(CitationDiagnostics),
+    CitationLocations(CitationLocations),
     DocumentEditPreview {
         document_id: DocumentId,
         preview: DocumentEditPreview,

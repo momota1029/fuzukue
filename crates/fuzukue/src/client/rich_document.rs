@@ -1003,6 +1003,11 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.workspace.is_some() && self.remote.as_ref().is_some_and(|r| r.pdf.is_none()) {
+            if let Some(source) = self.located_source(cx) {
+                return div().size_full().bg(cx.theme().background).child(source);
+            }
+        }
         self.enable_citations(cx);
         let wide = self.wide(window);
         self.geometry = Measurements::default();

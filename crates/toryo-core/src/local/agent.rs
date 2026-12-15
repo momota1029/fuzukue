@@ -83,6 +83,15 @@ pub enum AgentCall {
         limit: u32,
     },
     CheckCitations { workspace: crate::WorkspaceId, relative_path: String },
+    ListCitationLocations {
+        workspace: crate::WorkspaceId,
+        relative_path: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bib_file: Option<String>,
+        #[serde(default)]
+        offset: usize,
+    },
     ListFiles { workspace: crate::WorkspaceId, relative_path: String },
     ListEnvironmentFiles { directory: String, path: String },
     InspectSource { workspace: crate::WorkspaceId, query: super::SourceQuery },
@@ -363,6 +372,8 @@ pub(super) async fn serve(
             if !writing.synctex_navigation => Err(Error::NotImplemented),
         AgentCall::SearchCitations { .. } | AgentCall::CheckCitations { .. }
             if !writing.citations => Err(Error::NotImplemented),
+        AgentCall::ListCitationLocations { .. }
+            if !writing.citation_locations => Err(Error::NotImplemented),
         AgentCall::LocatePdf { workspace, relative_path, pdf_revision, page, x, y } => session
             .call(move |core, actor| core.locate_pdf(actor, &workspace, &relative_path, pdf_revision, (page, x.into(), y.into())))
             .await.map(Response::PdfSourceLocation),
@@ -371,7 +382,15 @@ pub(super) async fn serve(
             .await.map(Response::SourcePdfLocation),
         AgentCall::SearchCitations { workspace, relative_path, query, limit } => session
             .call(move |core, actor| core.search_citations(actor, &workspace, &relative_path, &query, limit))
-            .await.map(Response::CitationMatches),
+            .await.map(|mut matches| {
+                if !writing.citation_locations {
+                    for hit in &mut matches { hit.usage = None; }
+                }
+                Response::CitationMatches(matches)
+            }),
+        AgentCall::ListCitationLocations { workspace, relative_path, key, bib_file, offset } => session
+            .call(move |core, actor| core.citation_locations(actor, &workspace, &relative_path, &key, bib_file.as_deref(), offset))
+            .await.map(Response::CitationLocations),
         AgentCall::CheckCitations { workspace, relative_path } => session
             .call(move |core, actor| core.check_citations(actor, &workspace, &relative_path))
             .await.map(Response::CitationDiagnostics),
@@ -524,12 +543,14 @@ mod writing_tests {
             json!({"op":"search_citations","workspace":"w","relative_path":"a.tex",
                 "query":"a","limit":4}),
             json!({"op":"check_citations","workspace":"w","relative_path":"a.tex"}),
+            json!({"op":"list_citation_locations","workspace":"w","relative_path":"a.tex","key":"a","offset":0}),
         ] {
             let call: AgentCall = serde_json::from_value(frame.clone())?;
             assert_eq!(serde_json::to_value(&call)?, frame);
             let implemented = match call {
                 AgentCall::LocatePdf { .. } | AgentCall::LocateSourceInPdf { .. } => WritingCapabilities::IMPLEMENTED.synctex_navigation,
                 AgentCall::SearchCitations { .. } | AgentCall::CheckCitations { .. } => WritingCapabilities::IMPLEMENTED.citations,
+                AgentCall::ListCitationLocations { .. } => WritingCapabilities::IMPLEMENTED.citation_locations,
                 _ => unreachable!(),
             };
             let writing = if implemented { WritingCapabilities::default() } else { both };

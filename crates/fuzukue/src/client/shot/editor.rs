@@ -59,6 +59,9 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
         fs::metadata(&image_path)?.len() > 384 * 1024,
         "Image must exercise multiple chunks"
     );
+    if std::env::var_os("FUZUKUE_SHOT_CITATIONS").is_some() {
+        prepare_citations(dir, &introduction)?;
+    }
     Ok(introduction)
 }
 
@@ -72,6 +75,9 @@ impl Runner {
             !view.fetching && view.active_tab == Some(0) && view.tabs.len() == 1
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_CITATIONS").is_some() {
+            return self.verify_citations(&dir, cx).await;
+        }
         let intro_viewer = self
             .update(cx, |view, _, _| view.tabs[0].viewer.clone())?
             .context("Missing introduction editor")?;
@@ -1181,3 +1187,5 @@ impl Runner {
         }
     }
 }
+
+include!("../rich_document/citations/tests/editor.rs");

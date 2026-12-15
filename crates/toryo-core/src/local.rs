@@ -182,6 +182,7 @@ pub enum Response {
     SourcePdfLocation(fuzukue_server_protocol::SourcePdfLocation),
     CitationMatches(Vec<fuzukue_server_protocol::CitationMatch>),
     CitationDiagnostics(fuzukue_server_protocol::CitationDiagnostics),
+    CitationLocations(fuzukue_server_protocol::CitationLocations),
     FileEntries(Vec<fuzukue_server_protocol::FileEntry>),
     SourceInspection(SourceInspection),
     DocumentPreflight(crate::DocumentPreflight),

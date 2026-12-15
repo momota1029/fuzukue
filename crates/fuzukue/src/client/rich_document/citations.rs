@@ -15,6 +15,7 @@ use std::{net::SocketAddr, time::Duration};
 
 mod diagnostics;
 mod insertion;
+mod locations;
 use insertion::Target;
 
 struct Picker {
@@ -27,6 +28,7 @@ struct Picker {
     input: Entity<InputState>,
     search: Option<Task<()>>,
     matches: Vec<CitationMatch>,
+    locations: bool,
     scroll: ScrollHandle,
     selected: usize,
     error: Option<&'static str>,
@@ -77,6 +79,7 @@ impl Viewer {
                 input: input.clone(),
                 search: None,
                 matches: Vec::new(),
+                locations: remote.writing.citation_locations,
                 scroll: ScrollHandle::new(),
                 selected: 0,
                 error: None,
@@ -91,7 +94,7 @@ impl Viewer {
                     locale.text("fuzukue-client-insert-citation"),
                     locale.text("fuzukue-client-close"),
                 ))
-                .w(px(580.))
+                .w(px(660.))
                 .on_ok(|_, _, _| false)
                 .child(picker.clone())
         });
@@ -132,6 +135,29 @@ impl Picker {
             });
         }));
         cx.notify();
+    }
+
+    fn show_locations(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.matches.get(index) else {
+            return;
+        };
+        let Some(view) = self.owner.upgrade() else {
+            return;
+        };
+        window.close_dialog(cx);
+        view.update(cx, |v, cx| {
+            if v.remote
+                .as_ref()
+                .is_some_and(|r| r.file.id == self.document && r.address == self.address)
+            {
+                v.open_citation_locations(
+                    item.key.clone(),
+                    Some(item.bib_file.clone()),
+                    window,
+                    cx,
+                );
+            }
+        });
     }
 
     fn accept(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -224,6 +250,7 @@ impl Render for Picker {
                     .track_scroll(&self.scroll)
                     .children(self.matches.iter().enumerate().map(|(index, hit)| {
                         let selected = index == self.selected;
+                        let usage = hit.usage.filter(|_| self.locations);
                         let metadata = [
                             hit.authors.join(", "),
                             hit.year.clone().unwrap_or_default(),
@@ -233,9 +260,21 @@ impl Render for Picker {
                         .filter(|part| !part.is_empty())
                         .collect::<Vec<_>>()
                         .join("  ·  ");
-                        v_flex()
+                        let mut notes = Vec::new();
+                        if let Some(usage) = usage {
+                            if usage.ambiguous {
+                                notes.push(self.locale.text("citations-ambiguous"));
+                            }
+                            if usage.listed {
+                                notes.push(self.locale.text("citations-listed"));
+                            }
+                            if !usage.declared {
+                                notes.push(self.locale.text("citations-external"));
+                            }
+                        }
+                        let entry = v_flex()
                             .id(format!("citation-result-{index}"))
-                            .flex_none()
+                            .flex_1()
                             .min_w_0()
                             .px_3()
                             .py_2()
@@ -260,9 +299,36 @@ impl Render for Picker {
                                     }),
                             )
                             .child(div().text_sm().truncate().text_color(muted).child(metadata))
+                            .when(!notes.is_empty(), |row| {
+                                row.child(
+                                    div().text_xs().text_color(muted).child(notes.join("  ·  ")),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.accept(index, window, cx)
-                            }))
+                            }));
+                        h_flex()
+                            .min_w_0()
+                            .flex_none()
+                            .gap_2()
+                            .child(entry)
+                            .when_some(usage, |row, usage| {
+                                let label = format!(
+                                    "{} {}",
+                                    self.locale.text("citations-count"),
+                                    usage.count
+                                );
+                                row.child(
+                                    touch_button(format!("citation-count-{index}"))
+                                        .outline()
+                                        .label(label)
+                                        .disabled(!usage.declared)
+                                        .tooltip(self.locale.text("citations-show"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.show_locations(index, window, cx)
+                                        })),
+                                )
+                            })
                     })),
             )
             .when(!issues.is_empty(), |body| {

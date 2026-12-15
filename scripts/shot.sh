@@ -618,7 +618,11 @@ PY
         "${capture[@]}"
     fi
 )
-if [[ $editor_fixture == true && ${FUZUKUE_SHOT_FILES:-} != 1 ]]; then
+if [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
+    for stage in counts locations jump; do
+        [[ -s $out/citation-$stage.png ]] || { echo "Missing citation capture $stage" >&2; exit 1; }
+    done
+elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_FILES:-} != 1 ]]; then
     for stage in slides move swap positioned reopened; do
         [[ -s $out/beamer-$stage.png ]] || { echo "Missing Beamer capture $stage" >&2; exit 1; }
     done

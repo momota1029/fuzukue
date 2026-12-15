@@ -1,6 +1,6 @@
 # Remote writing queries
 
-Both capabilities require protocol v3. The client and server must both offer
+Writing queries require protocol v3. The client and server must both offer
 the requested capability in `Hello`. The Dev relay forwards this connection
 unchanged. The server resolves the opaque `document` ID under the usual
 document and rename rules, then negotiates again with the owning Toryo.
@@ -8,12 +8,12 @@ The authenticated agent call replaces `document` with the stored locator's
 `workspace` and `relative_path`. A query never selects a host or supplies a
 filesystem root.
 
-The default offers include both capabilities. The editor uses the document
+The default offers include all three capabilities. The editor uses the document
 watch connection's negotiated capabilities to show commands and checks again
 on the sending connection. The server returns `unsupported_capability` before
 document resolution for an unnegotiated request. A host missing the capability
 also causes `unsupported_capability` before the bridge sends an agent call.
-All four queries are read-only.
+All queries are read-only.
 
 ## Messages
 
@@ -24,8 +24,9 @@ A trailing `?` means the field may be omitted.
 | --- | --- | --- |
 | `synctex_navigation` | `locate_pdf {document, pdf_revision, page, x, y}` | `pdf_source_location {file, line, column?, card?: {id, part}, stale}` |
 | `synctex_navigation` | `locate_source_in_pdf {document, pdf_revision, file, line, column?}` | `source_pdf_location {page, x, y, width?, height?, stale}` |
-| `citations` | `search_citations {document, query, limit}` | `citation_matches {matches: [{key, title, authors, year, bib_file, span}]}` |
+| `citations` | `search_citations {document, query, limit}` | `citation_matches {matches: [{key, title, authors, year, bib_file, span, usage?}]}` |
 | `citations` | `check_citations {document}` | `citation_diagnostics {undefined: [{key, file, range, line?, column?}], unused: [{key, bib_file, range, line?}]}` |
+| `citation_locations` | `list_citation_locations {document, key, bib_file?, offset}` | `citation_locations {root, definitions, locations: [{file, revision, line, column, range, preview, listed}], next_offset?}` |
 
 For both navigation directions, `document` identifies the displayed PDF.
 Ctrl-click (Command-click on macOS) prepares a reverse lookup. **Show in PDF**
@@ -52,6 +53,31 @@ column of each undefined citation. The editor shows `reading.bib:2` or
 derive positions for matching keys in the open root and shows the file name
 alone for other files.
 
+## Citing locations
+
+Select the count beside a search result or place the caret on a key and choose
+**Show citing locations**. Each group shows one saved file, with a preview
+and one-based line and Unicode character column for each occurrence. Selecting
+a row checks the file revision and selects the exact key in the matching
+source editor. For an included file, a typeset view or a different draft, the
+editor opens a read-only source view. **Back to manuscript** restores the editor.
+
+The host rebuilds the index from the requested root and its literal inputs.
+The optional search field `usage` contains `{count, listed, ambiguous, declared}`
+when both connections negotiated `citation_locations`. Search suggestions
+outside the declared bibliographies have a zero count. Only a declared
+definition can be selected by `bib_file`. A lookup from the editor omits it
+and can also show occurrences of an undefined key. The `definitions` array
+contains one path per matching definition, including repeated paths for
+duplicates in a single file. Duplicate entries show the same ambiguous key
+occurrences once each. TeX alone cannot attribute them to a specific entry.
+
+Both `\nocite{key}` and `\nocite{*}` appear separately as listings and
+contribute zero to the in-text count. A wildcard applies only to defined
+entries. Start at offset zero and use `next_offset` for subsequent pages.
+The host returns up to 128 locations in file and byte order, with listings
+last. The range covers the key or the wildcard star.
+
 ## Build identity
 
 `FileChunk.revision` stays the PDF content hash. A navigable PDF additionally
@@ -71,7 +97,8 @@ arrived.
 ## Verification
 
 The Linux citation fixture exercises relay queries, automatic diagnostics,
-keyboard and toolbar insertion, and undo in a disposable checkout. Run it from
+keyboard and toolbar insertion, undo, citation counts, and navigation from
+both the editor and the picker. Run it from
 the repository root with an output directory for the screenshots.
 
 ```sh
