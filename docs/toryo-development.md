@@ -35,6 +35,20 @@ Linux では Bubblewrap の起動ゲートを開いた後、単調時計でコ�
 
 Linux の設定済みテストでは、ワークスペースごとに `build-cache` に保持する Cargo の依存キャッシュを `/cargo-home`、ビルド先を `/build/target` にマウントします。`CARGO_TARGET_DIR` と `CARGO_BUILD_BUILD_DIR` はこのビルド先を指します。リリース用のキャッシュは別に管理します。再利用できる成果物は Cargo が判定し、複製したローカルクレートは再ビルドされることがあります。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
 
+### macOS の設定済みテスト用に Cargo の依存ソースを用意する
+
+macOS では、設定済みテストごとに Seatbelt の書き込み範囲内に専用の `HOME` と `CARGO_TARGET_DIR` を用意します。ホスト側の Cargo に依存物があっても、テストはその Cargo キャッシュを自動では使いません。オフラインの `run_tests` と統合テストには、運用者がワークスペースと `Cargo.lock` ごとに用意した vendor ディレクトリを使えます。
+
+1. 対象のワークスペース直下で `toryo cache worker-path <管理ディレクトリ> "$PWD"` を実行し、表示された `target` の親ディレクトリを確認します。
+2. `shasum -a 256 Cargo.lock` でロックファイルの SHA-256 を求めます。必要な crates.io と HTTPS Git の依存物を含む信頼済みの Cargo キャッシュがある環境で、同じロックファイルに対して `cargo vendor --locked --offline <準備用ディレクトリ>/vendor` を実行します。
+3. 完成した `vendor` だけを、先ほど確認した親ディレクトリの `offline-cargo/<SHA-256>/vendor` に配置します。配置先には実ディレクトリを使い、信用できる依存ソースだけを置いてください。実行中に中身を書き換えず、準備済みのディレクトリを同じファイルシステムからまとめて移動します。Cargo home、個人の設定、認証ファイル、キャッシュへのリンクは入れません。
+
+Toryo はロックファイルが一致したときに、依存ソースの置換設定をテスト専用の Cargo home に生成します。共有する vendor には Seatbelt の書き込み許可を追加しません。依存ソースを配置していない場合は、従来どおりの隔離環境で設定済みコマンドを実行します。依存不足は Cargo のテスト失敗として記録されます。テストコマンドには引き続き `--locked --offline` を指定します。Seatbelt の既存のホスト読み取り範囲は [API v0 の実行境界](design/toryo-core-api-v0.md#実行境界と承認) のとおりです。
+
+機能の反映には、この変更を含む macOS の `toryo-server` のビルドと切り替えが必要です。専用のクライアント、fuzukue-server、ランチャーの変更はありません。切り替え後は、ロックファイルを更新するたびに対応する vendor を用意すれば次回のテストから使えます。
+
+### 共有ビルドの実行枠
+
 管理ディレクトリに `build-copies.toml` を置き、サーバーを再起動すると設定が反映されます。以下は既定値です。
 
 ```toml

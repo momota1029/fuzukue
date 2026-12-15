@@ -32,6 +32,8 @@ mod linux;
 pub mod local;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod offline_cargo;
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 #[path = "macos/cleanup.rs"]
 mod macos_cleanup;
