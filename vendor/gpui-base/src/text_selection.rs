@@ -672,6 +672,7 @@ pub(crate) enum CopyPurpose {
 pub(crate) enum SelectionCopy {
     Text(String),
     Markdown(String),
+    Message(String),
     CodeOrMarkdown { code: String, markdown: String },
     Verbatim(String),
 }
@@ -714,7 +715,7 @@ fn resolve_selection_items(mut items: Vec<CopyItem>, purpose: CopyPurpose, cx: &
 fn resolve_selection_copies(copies: Vec<SelectionCopy>, purpose: CopyPurpose) -> String {
     let count = copies.iter().filter(|copy| match copy {
         SelectionCopy::Text(text) | SelectionCopy::Markdown(text) => !text.trim().is_empty(),
-        SelectionCopy::Verbatim(text) => !text.is_empty(),
+        SelectionCopy::Verbatim(text) | SelectionCopy::Message(text) => !text.is_empty(),
         SelectionCopy::CodeOrMarkdown { code, .. } => !code.is_empty(),
     }).count();
     let mut parts = copies
@@ -726,6 +727,7 @@ fn resolve_selection_copies(copies: Vec<SelectionCopy>, purpose: CopyPurpose) ->
                 }
                 SelectionCopy::Text(text) => (!text.trim().is_empty()).then_some((text, false, false)),
                 SelectionCopy::Markdown(text) => (!text.trim().is_empty()).then_some((text, false, true)),
+                SelectionCopy::Message(text) => (!text.is_empty()).then_some((text, true, true)),
                 SelectionCopy::Verbatim(text) => (!text.is_empty()).then_some((text, true, false)),
             }
         })
@@ -3982,6 +3984,16 @@ pub(crate) fn clear_window_text_selection(window_id: gpui::WindowId, cx: &mut Ap
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_preserves_literal_and_markdown_message_boundaries() {
+        let parts = ["  user **input** ", "**ol**", "```rs\nlet x\n```"]
+            .map(|text| SelectionCopy::Message(text.to_owned()));
+        assert_eq!(
+            resolve_selection_copies(parts.into(), CopyPurpose::Clipboard),
+            "  user **input** \n\n**ol**\n\n```rs\nlet x\n```"
+        );
+    }
 
     #[test]
     fn code_selection_uses_markdown_when_another_message_is_selected() {

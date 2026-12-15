@@ -380,6 +380,7 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "shot.rs" // Japanese fixture text for headless scenarios.
                 | "client/shot.rs" // Japanese IME fixture for fuzukue-client.
                 | "client/shot/editor.rs" // Japanese document fixture and edits.
+                | "client/shot/chat_markdown.rs" // Japanese Markdown composer fixture.
                 | "client/shot/chat_diagrams.rs" // Japanese chat and inline diagram fixture.
                 | "client/shot/compaction.rs" // Japanese conversation, TODO and draft fixture.
                 | "client/shot/followups.rs" // Japanese desk follow-up and activity fixture.

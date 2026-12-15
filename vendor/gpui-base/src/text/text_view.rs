@@ -315,6 +315,14 @@ impl TextView {
         }
     }
 
+    /// Selectable literal text with the same focus and commands as a Markdown view.
+    pub fn plain(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            format: Some(TextViewFormat::Plain),
+            ..Self::markdown(id, text)
+        }
+    }
+
     /// Create a new markdown text view.
     pub fn markdown(id: impl Into<ElementId>, markdown: impl Into<SharedString>) -> Self {
         Self {
@@ -836,11 +844,7 @@ impl Element for TextView {
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
-                    if default_format == TextViewFormat::Markdown {
-                        TextViewState::markdown(default_text.as_str(), cx)
-                    } else {
-                        TextViewState::html(default_text.as_str(), cx)
-                    }
+                    TextViewState::new(default_format, &default_text, Arc::default(), false, cx)
                 },
             );
             self.state = Some(state.clone());

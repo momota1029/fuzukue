@@ -720,11 +720,14 @@ impl BlockNode {
     /// [`SelectionFormat::Source`] reconstructs the Markdown source of the
     /// selection instead of the rendered text.
     pub(super) fn selected_text(&self, format: SelectionFormat) -> String {
+        if format == SelectionFormat::Markdown && let Self::Table(table) = self {
+            return table_selected_source(table, true);
+        }
         let kind = match format {
             SelectionFormat::Plain | SelectionFormat::PlainWithSourceSelectAll => {
                 return self.selected_plain_text(false);
             }
-            SelectionFormat::Source | SelectionFormat::SourceAcrossStyles => {
+            SelectionFormat::Source | SelectionFormat::SourceAcrossStyles | SelectionFormat::Markdown => {
                 BlockTextKind::SelectedSource
             }
         };
@@ -917,7 +920,7 @@ impl BlockNode {
             }
             BlockNode::Table(table) => {
                 if matches!(kind, BlockTextKind::SelectedSource) {
-                    let block_text = table_selected_source(table);
+                    let block_text = table_selected_source(table, false);
                     if !block_text.is_empty() {
                         text.push_str(&block_text);
                         text.push('\n');
@@ -1357,6 +1360,11 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
     }));
 }
 
+fn backtick_delimiter(code: &str, minimum: usize) -> String {
+    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    "`".repeat(minimum.max(longest + 1))
+}
+
 /// Wrap `text` with the Markdown syntax implied by `mark`.
 ///
 /// This mirrors the per-mark formatting in [`Paragraph::to_markdown`] but
@@ -1370,16 +1378,25 @@ pub(crate) fn wrap_with_mark(text: &str, mark: &TextMark) -> String {
 
     let mut out = text.to_string();
     if mark.code {
-        out = format!("`{}`", out);
+        let delimiter = backtick_delimiter(&out, 1);
+        let pad = if out.starts_with('`') || out.ends_with('`')
+            || (out.starts_with(' ') && out.ends_with(' ') && !out.trim().is_empty())
+        {
+            " "
+        } else {
+            ""
+        };
+        out = format!("{delimiter}{pad}{out}{pad}{delimiter}");
     }
-    if mark.italic {
-        out = format!("*{}*", out);
-    }
-    if mark.bold {
-        out = format!("**{}**", out);
-    }
-    if mark.strikethrough {
-        out = format!("~~{}~~", out);
+    // A drag can stop on a space inside emphasis. Keep that space outside
+    // the delimiters so CommonMark still recognizes the selected run.
+    for (enabled, delimiter) in [(mark.italic, "*"), (mark.bold, "**"), (mark.strikethrough, "~~")] {
+        if enabled && !out.trim().is_empty() {
+            let start = out.len() - out.trim_start().len();
+            let end = out.trim_end().len();
+            out.insert_str(end, delimiter);
+            out.insert_str(start, delimiter);
+        }
     }
     if mark.underline {
         // Markdown has no underline syntax, and `__` reads as bold to most
@@ -1642,18 +1659,36 @@ pub(crate) fn reconstruct_markdown(
 /// table round-trips as a Markdown table. A selection in one cell (a drag that
 /// started in a cell stays in it) is that cell's source alone. Returns an empty
 /// string when no cell is selected.
-fn table_selected_source(table: &Table) -> String {
+fn table_selected_source(table: &Table, keep_table: bool) -> String {
     let cell_source = |cell: &TableCell| cell.children.selected_source().replace('\n', " ");
 
     let mut selected = table
         .children
         .iter()
-        .flat_map(|row| row.children.iter())
-        .map(cell_source)
-        .filter(|source| !source.trim().is_empty());
+        .enumerate()
+        .flat_map(|(row, cells)| cells.children.iter().enumerate()
+            .map(move |(col, cell)| (row, col, cell_source(cell))))
+        .filter(|(_, _, source)| !source.trim().is_empty());
     match (selected.next(), selected.next()) {
         (None, _) => return String::new(),
-        (Some(only), None) => return only.trim().to_string(),
+        (Some((row, col, only)), None) => {
+            if !keep_table {
+                return only.trim().to_string();
+            }
+            // A one-column table keeps alignment without exposing unselected cells.
+            let separator = match table.column_align(col) {
+                ColumnumnAlign::None => "---",
+                ColumnumnAlign::Left => ":---",
+                ColumnumnAlign::Center => ":---:",
+                ColumnumnAlign::Right => "---:",
+            };
+            let cell = only.trim().replace('|', "\\|");
+            return if row == 0 {
+                format!("| {cell} |\n| {separator} |")
+            } else {
+                format!("| |\n| {separator} |\n| {cell} |")
+            };
+        }
         _ => {}
     }
 
@@ -2044,7 +2079,6 @@ impl Paragraph {
         (text, highlights, links)
     }
 
-    #[cfg(test)]
     pub(super) fn selected_text(&self) -> String {
         self.selected_plain_text(false)
     }
@@ -2952,7 +2986,8 @@ impl CodeBlock {
         // Trim trailing newlines so the closing fence sits on its own line
         // directly after the last code line (no blank line before it).
         let code = code.trim_end_matches('\n');
-        format!("```{}\n{}\n```", lang, code)
+        let fence = backtick_delimiter(code, 3);
+        format!("{fence}{lang}\n{code}\n{fence}")
     }
 
     pub(super) fn text(&self) -> String {
@@ -6530,6 +6565,45 @@ mod tests {
     fn set_paragraph_selection(paragraph: &Paragraph, range: Range<usize>) {
         if let Ok(mut state) = paragraph.state.lock() {
             state.selection = Some(range.into());
+        }
+    }
+
+    #[test]
+    fn markdown_clipboard_wraps_partial_rendered_ranges() {
+        for (source, selection, expected) in [
+            ("prefix **bold**", 8..10, "**ol**"),
+            ("**two words**", 2..4, "**o** "),
+            ("``a`b``", 1..3, "`` `b ``"),
+            ("## [Title](https://example.org)", 1..4, "## [itl](https://example.org)"),
+            ("- `seven`", 1..4, "- `eve`"),
+            ("```rust\nlet value = 42;\n```", 4..9, "```rust\nvalue\n```"),
+            ("| Name |\n| ---: |\n| Alice |", 1..4, "| |\n| ---: |\n| lic |"),
+        ] {
+            let doc = crate::text::format::markdown::parse(source, &mut NodeContext::default()).unwrap();
+            let mut block = &doc.blocks[0];
+            loop {
+                match block {
+                    BlockNode::List { children, .. } | BlockNode::ListItem { children, .. } => {
+                        block = &children[0];
+                    }
+                    BlockNode::CodeBlock(code) => {
+                        code.set_selection(selection);
+                        break;
+                    }
+                    _ => {
+                        let paragraph = match block {
+                            BlockNode::Paragraph(p) | BlockNode::Heading { children: p, .. } => p,
+                            BlockNode::Table(t) => &t.children[1].children[0].children,
+                            _ => panic!("unexpected block for {source}"),
+                        };
+                        let rendered = paragraph.text();
+                        paragraph.state.lock().unwrap().set_text(rendered.into());
+                        set_paragraph_selection(paragraph, selection);
+                        break;
+                    }
+                }
+            }
+            assert_eq!(doc.selected_text(SelectionFormat::Markdown, None), expected, "{source}");
         }
     }
 

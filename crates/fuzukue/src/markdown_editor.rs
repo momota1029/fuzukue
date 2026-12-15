@@ -5,6 +5,10 @@ use std::{collections::HashMap, ops::Range};
 
 use markdown::mdast::Node;
 
+#[path = "markdown_editor/projection.rs"]
+mod projection;
+pub(crate) use projection::markdown_projection;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Style {
     Heading(u8),
@@ -21,6 +25,7 @@ pub(crate) enum Style {
 pub(crate) struct Symbol {
     pub range: Range<usize>,
     pub replacement: String,
+    pub reveal: Option<Range<usize>>,
 }
 
 #[derive(Default)]
@@ -29,6 +34,7 @@ pub(crate) struct Markdown {
     pub styles: Vec<(Range<usize>, Style)>,
     pub links: Vec<(Range<usize>, String)>,
     pub math_exclusions: Vec<Range<usize>>,
+    #[allow(dead_code)] // Only the Workbench viewport index needs the block boundaries.
     pub blocks: Vec<Range<usize>>,
 }
 
@@ -68,6 +74,7 @@ impl Markdown {
     fn symbol(&mut self, range: Range<usize>, replacement: impl Into<String>) {
         if !range.is_empty() {
             self.symbols.push(Symbol {
+                reveal: None,
                 range,
                 replacement: replacement.into(),
             });
@@ -108,11 +115,13 @@ impl Markdown {
         let Some(range) = node_range(node) else {
             return;
         };
+        let group = range.clone();
         let raw = &source[range.clone()];
         let child_range = || {
             let children = node.children()?;
             Some(node_range(children.first()?)?.start..node_range(children.last()?)?.end)
         };
+        let first_symbol = self.symbols.len();
         match node {
             Node::Strong(_) => self.delimited(range, 2, 2, Style::Strong),
             Node::Emphasis(_) => self.delimited(range, 1, 1, Style::Emphasis),
@@ -226,6 +235,23 @@ impl Markdown {
             _ => {}
         }
 
+        // Record the parser's enclosing range before visiting nested spans.
+        // Fences are independent: each opens only on its own line.
+        if matches!(
+            node,
+            Node::Strong(_)
+                | Node::Emphasis(_)
+                | Node::Delete(_)
+                | Node::InlineCode(_)
+                | Node::Link(_)
+                | Node::LinkReference(_)
+                | Node::Heading(_)
+                | Node::ListItem(_)
+        ) {
+            for symbol in &mut self.symbols[first_symbol..] {
+                symbol.reveal = Some(group.clone());
+            }
+        }
         if let Some(children) = node.children() {
             let quotes = quotes + usize::from(matches!(node, Node::Blockquote(_)));
             let start = if let Node::List(list) = node {

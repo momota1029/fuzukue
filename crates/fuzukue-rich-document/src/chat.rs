@@ -10,7 +10,9 @@ pub enum ReplyPart<'a> {
     Diagram(Diagram),
 }
 
+#[derive(Clone)]
 pub struct Diagram {
+    pub range: std::ops::Range<usize>,
     pub title: Option<String>,
     pub labels: Vec<String>,
     pub edges: Vec<(usize, usize)>,
@@ -108,6 +110,7 @@ impl Diagram {
             .collect::<Option<_>>()?;
         let layers = layout(labels.len(), &edges);
         Some(Self {
+            range: element.range.clone(),
             title: element.attributes.get("title").cloned(),
             labels,
             edges,

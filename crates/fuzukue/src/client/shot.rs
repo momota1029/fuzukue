@@ -1,6 +1,7 @@
 mod arrows;
 mod chat_diagrams;
 mod chat_links;
+mod chat_markdown;
 mod compaction;
 mod followups;
 mod document_rename;
@@ -100,6 +101,8 @@ pub(super) fn run(
                     runner.verify_compaction(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_RECONNECT").is_some() {
                     runner.verify_reconnect(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CHAT_MARKDOWN").is_some() {
+                    runner.verify_chat_markdown(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
                     runner.verify_chat_diagrams(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_CHAT_LINKS").as_deref() == Ok("1") {

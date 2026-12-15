@@ -387,7 +387,7 @@ pub(crate) fn chat_diagram(diagram: Diagram, key: String, window: &mut Window, c
         .read(cx)
         .clone();
     let theme = cx.theme();
-    let Diagram { title, labels, edges, layers } = diagram;
+    let Diagram { title, labels, edges, layers, .. } = diagram;
     let [node_width, node_height] = CHAT_NODE_SIZE;
     let horizontal_step = node_width + 40.;
     let vertical_step = node_height + 36.;

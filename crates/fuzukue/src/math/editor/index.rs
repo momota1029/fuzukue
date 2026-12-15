@@ -129,6 +129,7 @@ impl DocumentIndex {
                 .map(|(range, replacement)| Symbol {
                     range: shift(range),
                     replacement: replacement.clone(),
+                    reveal: None, // Workbench reveals each marker independently.
                 })
                 .collect(),
             styles: self

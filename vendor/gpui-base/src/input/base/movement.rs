@@ -336,7 +336,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_all_cursors(
             |s, sel| {
                 let offset = if sel.is_empty() {
-                    s.previous_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), false)
                 } else {
                     sel.start
                 };
@@ -363,7 +363,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.move_all_cursors(
             |s, sel| {
                 let offset = if sel.is_empty() {
-                    s.next_boundary(sel.cursor_offset())
+                    s.horizontal_step(sel.cursor_offset(), true)
                 } else {
                     sel.end
                 };
