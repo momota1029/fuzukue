@@ -1,5 +1,5 @@
 use super::*;
-use fuzukue_server_protocol::enrollment::dev::control::{Hold, Phase, Progress};
+use fuzukue_server_protocol::enrollment::dev::control::{Detail, Hold, Phase, Progress};
 use gpui_kit::{base::StyledExt as _, Role};
 use std::fs;
 
@@ -160,6 +160,7 @@ impl Client {
             .as_ref()
             .filter(|state| !matches!(state.phase, Phase::Idle | Phase::Local));
         let s = &panel.status;
+        let panel_detail = panel.progress.as_ref().and_then(|state| state.detail);
         let busy = matches!(
             s.phase.as_str(),
             "starting" | "fetch" | "merge" | "services" | "client" | "verify" | "close"
@@ -215,7 +216,13 @@ impl Client {
                     })),
             );
         }
-        let phase = if s.phase == "error" && s.detail.is_empty() {
+        let detail = match s.phase.as_str() {
+            "error" | "waiting" => serde_json::from_value::<Detail>(s.detail.clone().into()).ok(),
+            _ => None,
+        };
+        let phase = if let Some(detail) = detail {
+            self.locale.text(detail_key(detail)).to_owned()
+        } else if s.phase == "error" && s.detail.is_empty() {
             self.locale
                 .text(failure_key(match s.step.as_str() {
                     "services" => Phase::Services,
@@ -259,6 +266,7 @@ impl Client {
                     v_flex()
                         .p_2()
                         .gap_1()
+                        .whitespace_normal()
                         .border_t_1()
                         .border_color(cx.theme().border)
                         .when(warning, |status| status.text_color(cx.theme().danger))
@@ -270,9 +278,20 @@ impl Client {
                                     .child(self.build_counts(s.compiled, s.errors)),
                             )
                         })
-                        .when(!s.detail.is_empty() && s.detail != s.head, |status| {
-                            status
-                                .child(div().text_xs().whitespace_normal().child(s.detail.clone()))
+                        .when(
+                            detail.is_none() && !s.detail.is_empty() && s.detail != s.head,
+                            |status| {
+                                status.child(
+                                    div().text_xs().whitespace_normal().child(s.detail.clone()),
+                                )
+                            },
+                        )
+                        .when_some(panel_detail, |status, issue| {
+                            status.child(
+                                div()
+                                    .text_color(cx.theme().danger)
+                                    .child(self.locale.text(detail_key(issue))),
+                            )
                         }),
                 )
             })
@@ -345,6 +364,24 @@ fn failure_key(phase: Phase) -> &'static str {
     }
 }
 
+pub(super) fn detail_key(detail: Detail) -> &'static str {
+    match detail {
+        Detail::Checkout => "dev-head-checkout-error",
+        Detail::Services => "dev-head-services-error",
+        Detail::Client => "dev-head-client-error",
+        Detail::Verify => "dev-head-verify-error",
+        Detail::Changed => "dev-head-changed",
+        Detail::Expired => "dev-head-expired",
+        Detail::WorkerStopped => "dev-head-worker-stopped",
+        Detail::Coordination => "dev-head-coordination-error",
+        Detail::IdentityRetry => "dev-relay-identity-retry",
+        Detail::RelayRestart => "dev-relay-restart",
+        Detail::RelayTimeout => "dev-relay-timeout",
+        Detail::RelayStopped => "dev-relay-stopped",
+        Detail::RelayUnavailable => "dev-relay-unavailable",
+    }
+}
+
 fn phase_key(phase: Phase) -> &'static str {
     match phase {
         Phase::Idle => "dev-head-idle",
@@ -363,6 +400,12 @@ fn phase_key(phase: Phase) -> &'static str {
 impl Client {
     fn progress_lines(&self, state: &Progress) -> Vec<String> {
         let mut lines = Vec::new();
+        if let Some(detail) = state.detail {
+            if state.phase != Phase::Failed {
+                lines.push(self.locale.text(detail_key(detail)).to_owned());
+            }
+            return lines;
+        }
         let show_wait =
             matches!(state.phase, Phase::Waiting | Phase::Confirm) || state.completed.is_some();
         if show_wait {
@@ -393,9 +436,10 @@ impl Client {
 
     fn build_log(&self, state: &Progress, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let title = self
-            .locale
-            .text(if state.phase == Phase::Idle && state.completed.is_some() {
+        let title = self.locale.text(
+            if let (Phase::Failed, Some(detail)) = (state.phase, state.detail) {
+                detail_key(detail)
+            } else if state.phase == Phase::Idle && state.completed.is_some() {
                 "dev-head-promoted"
             } else if state.phase == Phase::Failed {
                 failure_key(
@@ -409,7 +453,8 @@ impl Client {
                 )
             } else {
                 phase_key(state.phase)
-            });
+            },
+        );
         v_flex()
             .p_2()
             .gap_1()

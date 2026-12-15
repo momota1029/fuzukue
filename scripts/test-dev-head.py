@@ -13,8 +13,11 @@ save = module["save"]
 
 
 class Host:
+    status = module["Developer"].status
+    branch, source, step, windows = "branch", None, "", True
+
     def __init__(self, box):
-        self.box = box
+        self.repo = self.box = box
         self.head = "a" * 40
         self.state = {"current": {"commit": "b" * 40}}
         self.client = "fuzukue-client.exe"
@@ -38,9 +41,6 @@ class Host:
 
     def windows_copy(self, version, exe):
         return exe
-
-    def status(self, phase, detail):
-        assert phase == "error" and not detail
 
 
 class Supervisor(unittest.TestCase):
@@ -82,10 +82,65 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.dev.builds, 0)
         self.flow.begin(self.request)
         self.flow.begin(self.request)
-        self.flow.fail()
+        self.flow.fail(module["UPDATE_FAILED"])
         self.flow.begin(self.request)
         self.assertEqual(self.dev.builds, 1)
         self.assertEqual(self.dev.state["current"]["commit"], "b" * 40)
+
+    def test_relay_outage_releases_reservation_and_requires_fresh_votes(self):
+        self.confirm()
+        self.vote("host")
+        self.vote("grant")
+        self.flow.tick()
+        self.assertIsNotNone(self.flow.reserved)
+        previous = self.flow.challenge
+        self.flow.tick(module["RELAY_TIMEOUT"])
+        self.assertEqual(self.flow.phase, "waiting")
+        self.assertIsNone(self.flow.reserved)
+        self.assertNotEqual(previous, self.flow.challenge)
+        self.assertTrue(all(not path.exists() for path in self.flow.probes))
+        for name in ("progress", "status"):
+            info = json.loads((self.box / (name + ".json")).read_text())
+            self.assertIn("Tailscale identity query timed out", info["detail"])
+        self.flow.tick()
+        self.assertEqual(self.flow.vote("grant.json"), "offline")
+        self.assertNotIn("detail", json.loads((self.box / "progress.json").read_text()))
+        self.assertEqual(self.dev.builds, 1)
+
+    def test_restart_limit_and_worker_exit_have_safe_failure_details(self):
+        for reason, args in [(module["RELAY_STOPPED"], (module["RELAY_STOPPED"],)),
+                             (module["WORKER_STOPPED"], (None, False))]:
+            self.flow.begin(dict(op="head", ticket=self.flow.ticket))
+            self.flow.tick(*args)
+            self.assertEqual(self.flow.phase, "failed")
+            for name in ("progress", "status"):
+                state = json.loads((self.box / (name + ".json")).read_text())
+                self.assertEqual(state["detail"], reason)
+            self.flow.tick()
+
+    def test_relay_stops_retrying_after_limit(self):
+        relay = self.box / "relay"
+        relay.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+sys.stdin.readline()
+with Path("attempts").open("a") as log:
+    print("started", file=log)
+print("Error: Tailscale identity query timed out", file=sys.stderr)
+sys.exit(1)
+""")
+        relay.chmod(0o700)
+
+        class ShortRelay(module["Relay"]):
+            BACKOFF = (.05, .1)
+
+        guard = ShortRelay(relay, {}, self.box / "relay.log", [])
+        self.addCleanup(guard.close)
+        guard.thread.join(timeout=5)
+        self.assertFalse(guard.thread.is_alive())
+        self.assertEqual(guard.issue, module["RELAY_STOPPED"])
+        self.assertEqual((self.box / "attempts").read_text().splitlines(), ["started"] * 3)
+        self.assertIn("Attempt 2", (self.box / "relay.log").read_text())
 
     def test_each_client_and_worker_is_independent(self):
         self.flow.begin(self.request)
@@ -181,6 +236,22 @@ class Supervisor(unittest.TestCase):
         self.assertNotIn("secret", report)
         self.assertEqual(json.loads(report)["compiled"], 1)
         self.assertEqual(json.loads(report)["errors"], 1)
+
+    def test_error_details_are_nonempty_and_never_forward_arbitrary_text(self):
+        for raw in ("", "  ", "secret-token or private path"):
+            self.dev.status("error", raw)
+            status = json.loads((self.box / "status.json").read_text())
+            self.assertEqual(status["detail"], module["CHECKOUT"])
+            self.flow.fail(raw)
+            progress = json.loads((self.box / "progress.json").read_text())
+            self.assertEqual(progress["detail"], module["UPDATE_FAILED"])
+
+    def test_expired_receipt_does_not_report_a_failed_update(self):
+        receipt = Update(self.dev, self.box, self.flow.ticket)
+        receipt.waiting_since -= 3601
+        receipt.tick()
+        self.assertIsNone(receipt.completed)
+        self.assertEqual(receipt.phase, "idle")
 
 
 if __name__ == "__main__":

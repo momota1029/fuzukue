@@ -124,35 +124,124 @@ def bootstrap(proc, data):
     proc.stdin.flush()
 
 
+# Only fixed reasons cross the Dev control channel. Keep these in sync with
+# enrollment::dev::control::Detail. Never copy exception text or log lines.
+CHECKOUT = "Could not check the Dev checkout."
+BUILD_ERRORS = {
+    "services": "Server or Toryo build failed.",
+    "client": "Windows client build failed.",
+    "verify": "Dev build verification failed.",
+}
+CHANGED = "The Dev checkout changed during the update."
+EXPIRED = "The Dev update request expired."
+WORKER_STOPPED = "The Dev server or Toryo stopped."
+UPDATE_FAILED = "Could not coordinate the Dev update."
+IDENTITY_RETRY = "Tailscale identity query timed out. Retrying the check."
+RELAY_RESTART = "Dev relay stopped. Restarting the relay."
+RELAY_TIMEOUT = "Dev relay stopped: Tailscale identity query timed out. Restarting the relay."
+RELAY_STOPPED = "Dev relay restart limit reached. Check Tailscale and reopen Dev on HNO3."
+RELAY_UNAVAILABLE = "Could not verify or restart the Dev relay on HNO3."
+ERROR_DETAILS = {CHECKOUT, *BUILD_ERRORS.values(), CHANGED, EXPIRED, WORKER_STOPPED,
+                 UPDATE_FAILED, RELAY_STOPPED, RELAY_UNAVAILABLE}
+
+
 class Relay:
-    def __init__(self, exe, target, log, owners, *, launcher=None):
+    BACKOFF = (1, 2, 4, 8, 16)
+
+    def __init__(self, exe, target, log, owners, *, launcher=None, hashes=None):
         self.done = threading.Event()
-        with log.open("w") as stream:
-            cmd = [launcher, "--relay", exe.name[:32], "run"] if launcher else [exe, "run"]
-            self.proc = sp.Popen(cmd, cwd=exe.parent, stdin=sp.PIPE,
-                                 stdout=stream, stderr=stream, env=dict(os.environ, WSLENV=""))
+        self.exe, self.launcher, self.target, self.log = exe, launcher, target, log
+        self.hashes = hashes or {path: digest(path) for path in (exe, launcher) if path}
+        self.proc = self.issue = None
+        self.offset = 0
+        self.start()
+        # Builds can block the main supervisor loop for minutes. The guard
+        # owns the process and its pipe, never the update or worker state.
+        self.thread = threading.Thread(target=self.guard, args=(owners,))
         try:
-            bootstrap(self.proc, target)
-            # Builds can block the main supervisor loop for minutes. A closed
-            # desktop or dead worker must end the relay even during a build.
-            self.thread = threading.Thread(target=self.guard, args=(owners, log))
             self.thread.start()
         except BaseException:
             self.stop()
             raise
 
-    def guard(self, owners, log):
+    def start(self):
         try:
-            while not self.done.wait(.2):
-                if any(proc.poll() is not None for proc in owners):
+            exe = self.exe
+            cmd = [self.launcher, "--relay", exe.name[:32], "run"] if self.launcher else [exe, "run"]
+            with self.log.open("a") as stream:
+                self.proc = sp.Popen(cmd, cwd=exe.parent, stdin=sp.PIPE,
+                                     stdout=stream, stderr=stream, env=dict(os.environ, WSLENV=""))
+            bootstrap(self.proc, self.target)
+        except (OSError, RuntimeError) as error:
+            self.stop()
+            self.proc = None
+            self.record(f"Dev relay launch failed ({type(error).__name__})")
+
+    def record(self, message):
+        print(message, file=sys.stderr, flush=True)
+        with self.log.open("a") as stream:
+            print(message, file=stream)
+
+    def read_health(self):
+        # Consume only complete, fixed relay markers, including the previous
+        # binary's fatal timeout. Other diagnostics stay in the per-run log.
+        with self.log.open("rb") as stream:
+            stream.seek(self.offset)
+            for line in stream:
+                if not line.endswith(b"\n"):
                     break
-                if self.proc.poll() is not None:
-                    print(f"Dev relay stopped. See {log}", file=sys.stderr, flush=True)
+                self.offset = stream.tell()
+                if line.startswith(b"Dev relay local: Tailscale identity query timed out"):
+                    self.issue = IDENTITY_RETRY
+                elif line.startswith(b"Error: Tailscale identity query timed out"):
+                    self.issue = RELAY_TIMEOUT
+                elif line.startswith((b"Dev relay ready ", b"Dev relay local: Tailscale identity verified")):
+                    self.issue = None
+
+    def guard(self, owners):
+        def running():
+            return not self.done.is_set() and all(proc.poll() is None for proc in owners)
+
+        attempts = 0
+        try:
+            while not self.done.wait(.2) and running():
+                code = self.proc.poll() if self.proc else "launch failed"
+                self.read_health()
+                if code is None:
+                    continue
+                self.stop()
+                # A crash bypasses the relay's normal grant cleanup. A new
+                # connection must cast a fresh vote, even on the same ticket.
+                (self.exe.parent / "grant.json").unlink(missing_ok=True)
+                if attempts == len(self.BACKOFF):
+                    self.issue = RELAY_STOPPED
+                    self.record(f"Dev relay exit {code}. {self.issue}")
                     break
+                delay = self.BACKOFF[attempts]
+                attempts += 1
+                self.issue = RELAY_TIMEOUT if self.issue in (IDENTITY_RETRY, RELAY_TIMEOUT) else RELAY_RESTART
+                self.record(f"Dev relay exit {code}. {self.issue} Attempt {attempts} in {delay}s")
+                deadline = time.monotonic() + delay
+                while running() and time.monotonic() < deadline:
+                    self.done.wait(.1)
+                if not running():
+                    break
+                if any(path.resolve() != path or digest(path) != expected
+                       for path, expected in self.hashes.items()):
+                    self.issue = RELAY_UNAVAILABLE
+                    self.record("Dev relay or launcher changed. Restart refused.")
+                    break
+                if running():
+                    self.start()
+        except OSError as error:
+            self.issue = RELAY_UNAVAILABLE
+            print(f"Dev relay supervision failed: {error}", file=sys.stderr, flush=True)
         finally:
             self.stop()
 
     def stop(self):
+        if not self.proc:
+            return
         try:
             self.proc.stdin.close()
         except BrokenPipeError:
@@ -195,6 +284,7 @@ class Update:
         self.box = dev.box
         self.probes = [run / (name + ".probe") for name in ("fuzukue-server", "toryo-server")]
         self.phase = "local" if dev.state.get("pending") else "idle"
+        self.detail = self.relay_issue = None
         self.ticket = nonce()
         self.completed = completed
         self.waiting_since = time.monotonic()
@@ -219,10 +309,12 @@ class Update:
             self.phase = phase
             if phase not in self.log:
                 self.log = (self.log + [phase])[-8:]
+        detail = self.detail or self.relay_issue
         save(self.box / "progress.json", dict(
             phase=self.phase, ticket=self.ticket, challenge=self.challenge,
             host=self.host, peer=self.peer, work=self.work, completed=self.completed,
-            commit=self.commit, log=self.log, compiled=self.compiled, errors=self.errors))
+            commit=self.commit, log=self.log, compiled=self.compiled, errors=self.errors,
+            **({"detail": detail} if detail else {})))
 
     def release(self):
         for path in self.probes:
@@ -265,6 +357,7 @@ class Update:
             return
         self.release()
         self.completed = self.commit = None
+        self.detail = None
         self.compiled = self.errors = 0
         self.log = []
         self.renew()
@@ -288,15 +381,16 @@ class Update:
         self.renew()
         self.show("waiting")
 
-    def fail(self):
+    def fail(self, detail):
         self.release()
         self.ticket = nonce()
         self.completed = self.candidate = None
+        self.detail = detail if detail in ERROR_DETAILS else UPDATE_FAILED
         self.renew()
         self.show("failed")
-        self.dev.status("error", "")
+        self.dev.status("error", self.detail)
 
-    def tick(self):
+    def tick(self, relay_issue=None, workers_alive=True):
         now = time.monotonic()
         if self.finished:
             return
@@ -306,28 +400,50 @@ class Update:
             self.finished = True
             self.release()
             return
+        if not workers_alive and self.phase not in ("failed", "local"):
+            self.fail(WORKER_STOPPED)
+            return
+        if self.completed and now - self.waiting_since > 3600:
+            # A receipt has no acknowledgement. Expiring it is not a failure.
+            self.completed = None
+            self.release()
+            self.show()
+        if self.phase in ("waiting", "confirm", "switching") or self.completed:
+            if relay_issue in (RELAY_STOPPED, RELAY_UNAVAILABLE):
+                self.fail(relay_issue)
+                return
+            if now - self.waiting_since > 3600:
+                self.fail(EXPIRED)
+                return
+        if self.relay_issue != relay_issue:
+            self.relay_issue = relay_issue
+            if self.phase in ("waiting", "confirm", "switching"):
+                # Invalidate votes and release admission locks immediately.
+                self.retry()
+                if relay_issue:
+                    self.dev.status("waiting", relay_issue)
+                else:
+                    self.dev.status("ready", self.commit)
+            elif self.completed:
+                self.release()
+                self.renew()
+                self.show()
+            else:
+                self.show()
+        if self.phase == "local" or relay_issue or not workers_alive:
+            return
         if self.phase in ("idle", "failed"):
             request = mailbox(self.box / "head.json", consume=True)
             if request:
                 self.begin(request)
                 return
             if self.completed:
-                # A matching receipt is scoped to this session. Drop the extra
-                # worker polling after the reconnect window has elapsed.
-                if now - self.waiting_since > 3600:
-                    self.completed = None
-                    self.release()
-                    self.show()
-                    return
                 if now - self.since > 3:
                     self.renew()
                 self.host = self.vote("host.json")
                 self.workers(now)
                 self.show()
             return
-        if self.phase == "local":
-            return
-        require(now - self.waiting_since < 3600, "Dev request expired")
         if now - self.since > 3 or (self.reserved and now - self.reserved > 1.1):
             self.retry()
             return
@@ -446,9 +562,13 @@ class Developer:
                 self.update.show(phase)
         if phase in ("services", "client", "verify"):
             self.step = phase
-        if phase == "error" and self.windows:
-            # Exceptions can include command lines, credentials or filenames.
-            detail = ""
+        if phase == "error":
+            # Never expose command lines, credentials or filenames in Windows
+            # diagnostics, even if an exception has no message.
+            if self.windows and detail not in ERROR_DETAILS:
+                detail = BUILD_ERRORS.get(self.step, CHECKOUT)
+            elif not detail.strip():
+                detail = UPDATE_FAILED
         print(phase, detail, flush=True)
         save(self.box / "status.json", dict(
             checkout=str(self.repo), branch=self.branch, head=self.head, source=self.source, phase=phase,
@@ -691,6 +811,7 @@ class Developer:
                 self.build(True, selected=action.partition(":")[2] or "upstream/main")
             elif action in ("pending", "previous"):
                 candidate = self.state.get(action)
+                self.step = "verify"
                 self.verify(candidate)
                 self.queued = candidate
                 self.status("close", candidate["commit"])
@@ -698,6 +819,7 @@ class Developer:
             self.status("error", str(error))
 
     def session(self, version):
+        self.step = ""
         folder = self.verify(version)
         instance = None
         policy = self.root / "zno-relay.json"
@@ -808,9 +930,13 @@ class Developer:
                         digest(tool) == version["hashes"][RELAY], "Dev copies changed")
             self.promote(version)
             if instance:
+                hashes = {tool: version["hashes"][RELAY]}
+                if self.launcher:
+                    hashes[self.launcher] = self.state["launcher_hash"]
                 relay = Relay(tool, dict(instance=instance, port=int(target[1]), pin=json.loads(target[2]),
                                          **self.relay_current(version, exe, tool)),
-                              run / "relay.log", [client, *(proc for proc, _ in workers)], launcher=self.launcher)
+                              run / "relay.log", [client, *(proc for proc, _ in workers)],
+                              launcher=self.launcher, hashes=hashes)
                 if all(self.probe(path, "--dev-head") == version["commit"] + " dev-head-v1"
                        for path in (tool, exe)):
                     self.update = Update(self, run, self.transition[1] if self.transition else None)
@@ -828,19 +954,19 @@ class Developer:
                     if not self.update or self.update.phase in ("idle", "failed", "local"):
                         if self.update:
                             self.update.release()
+                            self.update.detail = None
                             self.update.show("local")
                         self.request(command)
                         if self.update and not self.queued:
                             self.update = Update(self, run)
                 if self.update and not self.queued:
                     try:
-                        if self.update.accepted() or (relay.proc.poll() is None and
-                                                      all(p.poll() is None for p, _ in workers)):
-                            self.update.tick()
-                        elif self.update.phase != "failed":
-                            self.update.fail()
-                    except Exception:
-                        self.update.fail()
+                        self.update.tick(relay.issue, all(p.poll() is None for p, _ in workers))
+                    except Exception as error:
+                        phase = self.update.phase
+                        detail = CHECKOUT if phase == "checking" else (
+                            CHANGED if str(error) == "Dev checkout changed" else UPDATE_FAILED)
+                        self.update.fail(BUILD_ERRORS.get(phase, detail))
                 time.sleep(.1 if self.update and self.update.phase not in ("idle", "local") else .25)
             if client.returncode == 0 and self.update and self.update.accepted():
                 self.queued = self.update.candidate

@@ -513,6 +513,8 @@ home = Path.home()
 root = home / '.fuzukue-dev'
 policy = root / 'zno-relay.json'
 active = root / 'active'
+crash = root / 'crash-relay'
+crashed = root / 'relay-crashed'
 events = root / 'events'
 def record(event):
     with events.open('a') as out:
@@ -529,14 +531,28 @@ if name == 'fuzukue-dev-relay':
     assert target['port'] == int((root / 'port').read_text()) and target['pin'] == [7]*32
     state = json.loads((root / 'versions.json').read_text())
     version = state['current']
-    assert version['commit'] == sha and state['pending'] is None
+    assert version['commit'] == sha and (state['pending'] is None or crashed.exists())
     assert target['current'] == dict(
         commit=sha, sha256=version['hashes']['fuzukue-client.exe'],
         size=(root / version['id'] / 'fuzukue-client.exe').stat().st_size,
         promotion=state['promotion'], rollback=state['rollback'])
     assert (root / 'connected').read_text() == sha and not active.exists()
+    if os.getenv("CRASH_RELAY") == "local" and crashed.exists() and not (root / "local-ready").exists():
+        sys.exit(1)  # Keep the relay offline until the local candidate is ready.
     active.touch()
     record('relay-start')
+    print("Dev relay ready fixture", flush=True)
+    if os.getenv('CRASH_RELAY') and not crashed.exists():
+        for _ in range(500):
+            if crash.exists():
+                active.unlink()
+                crashed.touch()
+                record('relay-crash')
+                print("Error: Tailscale identity query timed out", file=sys.stderr)
+                print("Caused by: deadline has elapsed", file=sys.stderr)
+                sys.exit(1)
+            time.sleep(.02)
+        sys.exit(9)
     assert sys.stdin.read() == ''
     active.unlink()
     record('relay-end')
@@ -563,6 +579,30 @@ if name == 'fuzukue-client':
         time.sleep(.05)
     else:
         sys.exit(4)
+    if os.getenv("CRASH_RELAY") == "local" and not (root / "local-ready").exists():
+        crash.touch()
+        for _ in range(200):
+            if json.loads((box / "progress.json").read_text()).get("detail"):
+                break
+            time.sleep(.02)
+        assert crashed.exists() and not active.exists()
+        (box / "action").write_text("head")
+        for _ in range(300):
+            status = json.loads((box / "status.json").read_text())
+            info = json.loads((box / "progress.json").read_text())
+            assert status["phase"] != "error" and info["phase"] != "failed"
+            if status["phase"] == "ready" and info["phase"] == "local" and info.get("detail"):
+                assert not active.exists() and "Dev relay stopped" in info["detail"]
+                (root / "local-ready").touch()
+                (box / "action").write_text("pending")
+                break
+            time.sleep(.03)
+        for _ in range(200):
+            status = json.loads((box / "status.json").read_text())
+            if status["phase"] == "close":
+                sys.exit(0)
+            time.sleep(.03)
+        sys.exit(7)
     if os.getenv("REMOTE_HEAD"):
         def send(name, **data):
             temp = box / 'send.tmp'
@@ -580,6 +620,16 @@ if name == 'fuzukue-client':
                 sent.write_text(json.dumps(info['ticket']))
                 send('head', op='head', ticket=info['ticket'])
             elif info['phase'] in ('waiting', 'confirm', 'switching'):
+                if os.getenv("CRASH_RELAY") and not (root / "saw-reason").exists():
+                    crash.touch()
+                    status = json.loads((box / "status.json").read_text())
+                    if 'Tailscale identity query timed out' in info.get('detail', '') and status['detail'] == info['detail']:
+                        (root / "saw-reason").touch()
+                    time.sleep(.03)
+                    continue
+                if info.get('detail'):
+                    time.sleep(.03)
+                    continue
                 vote = dict(op='check', ticket=info['ticket'], challenge=info['challenge'], hold='clear')
                 send('host', **vote)
                 if info['phase'] == 'switching':
@@ -902,14 +952,26 @@ for i, arg in enumerate(sys.argv):
             assert (root / "port").read_text() == "45680"
             assert not (root / "active").exists()
             if maintainer:
+                env["CRASH_RELAY"] = "remote"
                 env["REMOTE_HEAD"] = "1"
                 updated = launch()
+                assert (root / "saw-reason").exists()
+                assert (root / "events").read_text().splitlines()[8:14] == [
+                    event + " " + tree for event in ["server-start", "relay-start", "relay-crash",
+                                                    "relay-start", "relay-end", "server-end"]]
                 assert (root / "received").read_text() == next_sha
                 assert updated["current"]["commit"] == next_sha
                 assert updated["previous"] == rolled_back["current"] and not updated["pending"]
                 assert updated["promotion"] == rolled_back["promotion"] + 1
                 del env["REMOTE_HEAD"]
-                print("Authenticated mailbox fixture: automatic HEAD switch and promotion receipt passed")
+                print("Relay restart on same server, waiting reason, HEAD switch and receipt passed")
+            else:
+                env["CRASH_RELAY"] = "local"
+                updated = launch()
+                assert (root / "local-ready").exists()
+                assert updated["current"]["commit"] == next_sha and not updated["pending"]
+                print("Local HEAD build and switch with relay down passed")
+            del env["CRASH_RELAY"]
             (root / "zno-relay.json").unlink()
             print("Dev client export, opt-in, fresh per-run handoff, switch and rollback teardown passed")
         assert git("rev-parse", "HEAD", cwd=fork) == next_sha and not git("status", "--porcelain", cwd=fork)

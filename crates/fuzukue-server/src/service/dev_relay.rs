@@ -38,36 +38,43 @@ async fn serve<
     acceptor: tokio_rustls::TlsAcceptor,
     mut accept: impl FnMut() -> F,
 ) -> Result<()> {
-    let mut sessions = JoinSet::new();
-    let (lease_tx, mut lease_rx) = mpsc::channel::<tokio_rustls::server::TlsStream<S>>(1);
-    let mut lease: Option<tokio_rustls::server::TlsStream<S>> = None;
+    type Stream<S> = tokio_rustls::server::TlsStream<S>;
+    let mut sessions = JoinSet::<Result<Option<Stream<S>>>>::new();
+    let mut lease: Option<Stream<S>> = None;
     loop {
         tokio::select! {
-            Some(mut stream) = lease_rx.recv() => {
-                ensure!(lease.is_none(), "Duplicate Dev relay lease");
-                timeout(IO_TIMEOUT, instance.confirm(&mut stream, Kind::Lease)).await??;
-                lease = Some(stream);
-            }
             _ = async { lease.as_mut().unwrap().read_u8().await }, if lease.is_some() => {
-                // EOF or unexpected data ends this instance, including subscriptions.
-                return Ok(());
+                // Drop every stream and in-flight handshake from this lease before
+                // admitting a replacement on the same per-run, pinned listener.
+                lease = None;
+                sessions.shutdown().await;
             }
-            Some(_) = sessions.join_next() => {}
+            Some(result) = sessions.join_next() => {
+                if let Ok(Ok(Some(mut stream))) = result {
+                    if lease.is_none() && matches!(
+                        timeout(IO_TIMEOUT, instance.confirm(&mut stream, Kind::Lease)).await,
+                        Ok(Ok(()))
+                    ) {
+                        lease = Some(stream);
+                    }
+                }
+            }
             accepted = accept() => {
                 let socket = accepted?;
                 if sessions.len() >= 64 {
                     continue;
                 }
-                let (server, requests, instance, acceptor, lease_tx) =
-                    (server.clone(), requests.clone(), instance.clone(), acceptor.clone(), lease_tx.clone());
+                let (server, requests, instance, acceptor) =
+                    (server.clone(), requests.clone(), instance.clone(), acceptor.clone());
                 let leased = lease.is_some();
                 sessions.spawn(async move {
                     let (kind, mut stream) = timeout(IO_TIMEOUT, instance.accept(&acceptor, socket)).await??;
                     match kind {
-                        Kind::Lease if !leased => lease_tx.send(stream).await.map_err(|_| anyhow::anyhow!("Lease closed")),
+                        Kind::Lease if !leased => Ok(Some(stream)),
                         Kind::Client if leased => {
                             timeout(IO_TIMEOUT, instance.confirm(&mut stream, kind)).await??;
-                            serve_client(&server, &requests, &instance, stream).await
+                            serve_client(&server, &requests, &instance, stream).await?;
+                            Ok(None)
                         }
                         _ => anyhow::bail!("Missing or duplicate Dev relay lease"),
                     }
@@ -139,7 +146,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dev_relay_needs_a_live_lease_and_drops_all_streams_on_loss() -> Result<()> {
+    async fn dev_relay_drops_old_streams_and_accepts_a_fresh_lease_on_the_same_server() -> Result<()>
+    {
         let root = tempfile::tempdir()?;
         let home = tempfile::tempdir()?;
         let server = Arc::new(super::super::document_tests::fixture(home.path())?);
@@ -176,10 +184,16 @@ mod tests {
             for stream in [&mut first, &mut second] {
                 assert!(stream.read_u8().await.is_err());
             }
+            assert!(open(Kind::Client).await.is_err());
+            let _replacement = open(Kind::Lease).await?;
+            let _connected = open(Kind::Client).await?;
             Ok::<_, anyhow::Error>(())
         };
         timeout(Duration::from_secs(5), async {
-            tokio::try_join!(backend, exercise)
+            tokio::select! {
+                result = backend => panic!("Dev listener exited: {result:?}"),
+                result = exercise => result,
+            }
         })
         .await??;
         Ok(())
@@ -245,7 +259,10 @@ mod tests {
                 let result: Value = serde_json::from_str(&reply)?;
                 match request["op"].as_str().unwrap() {
                     "hello" => {
-                        assert_eq!(result["enabled_capabilities"], json!(["durable_replay", negotiation::CREATE_FILE_PROTOCOL]))
+                        assert_eq!(
+                            result["enabled_capabilities"],
+                            json!(["durable_replay", negotiation::CREATE_FILE_PROTOCOL])
+                        )
                     }
                     "create_file" => assert_eq!(result["code"], "invalid_name"),
                     "list_threads" => assert_eq!(result["threads"][0]["id"], original),

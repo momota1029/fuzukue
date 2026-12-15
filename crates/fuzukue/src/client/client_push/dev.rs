@@ -32,7 +32,7 @@ impl Intent {
 
 #[cfg(any(test, feature = "dev-relay"))]
 fn ready(progress: &Progress) -> bool {
-    !progress.work && progress.host == Hold::Clear
+    progress.detail.is_none() && !progress.work && progress.host == Hold::Clear
 }
 
 #[cfg(feature = "dev-relay")]
@@ -134,20 +134,20 @@ pub(super) fn watch(
                     let hold = client.dev_hold(window, cx);
                     let notice = &mut client.client_update.dev;
                     let Some(request) = notice.request.as_mut() else {
-                        return Ok(Some(Control::Poll {}));
+                        return Ok(Some(Control::PollDetails {}));
                     };
                     let Some((_, progress)) = &notice.snapshot else {
-                        return Ok(Some(Control::Poll {}));
+                        return Ok(Some(Control::PollDetails {}));
                     };
                     if request.ticket != progress.ticket {
-                        return Ok(Some(Control::Poll {}));
+                        return Ok(Some(Control::PollDetails {}));
                     }
                     if !request.sent {
                         if request.started.elapsed() > Duration::from_secs(15) {
                             notice.request = None;
-                            notice.message = Some("dev-head-failed");
+                            notice.message = Some("dev-head-expired");
                             cx.notify();
-                            return Ok(Some(Control::Poll {}));
+                            return Ok(Some(Control::PollDetails {}));
                         }
                         request.sent = true;
                         return Ok(Some(Control::Head {
@@ -155,7 +155,7 @@ pub(super) fn watch(
                         }));
                     }
                     if !matches!(progress.phase, Phase::Waiting | Phase::Confirm) {
-                        return Ok(Some(Control::Poll {}));
+                        return Ok(Some(Control::PollDetails {}));
                     }
                     let vote = Control::Check {
                         ticket: request.ticket,
@@ -172,6 +172,9 @@ pub(super) fn watch(
                     Ok(Some(vote))
                 })??;
                 if let Some(message) = request {
+                    if matches!(message, Control::PollDetails {}) {
+                        return restart::poll(address, &mut stream).await;
+                    }
                     let result = restart::control(&mut stream, &message).await;
                     if result.is_err() && matches!(message, Control::Check { .. }) {
                         return restart::progress(address).await;
@@ -220,7 +223,12 @@ pub(super) fn watch(
                                 && request.started.elapsed() > Duration::from_secs(15))
                         {
                             notice.request = None;
-                            notice.message = Some("dev-head-failed");
+                            notice.message = Some(
+                                progress
+                                    .detail
+                                    .map(crate::developer::detail_key)
+                                    .unwrap_or("dev-head-failed"),
+                            );
                         }
                     }
                 }
@@ -472,6 +480,7 @@ mod tests {
             challenge: [4; 16],
             completed: None,
             phase: Phase::Idle,
+            detail: None,
             peer: Hold::Offline,
             host: Hold::Offline,
             work: true,
@@ -499,6 +508,9 @@ mod tests {
         assert!(!ready(&state));
         state.work = false;
         assert!(ready(&state));
+        state.detail = Some(fuzukue_server_protocol::enrollment::dev::control::Detail::IdentityRetry);
+        assert!(!ready(&state));
+        state.detail = None;
         state.host = Hold::Saving;
         assert!(!ready(&state));
         state.phase = Phase::Waiting;

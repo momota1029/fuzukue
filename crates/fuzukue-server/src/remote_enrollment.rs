@@ -241,6 +241,10 @@ impl RemoteAuth {
         if let Some((_, peers)) = &self.test_transport {
             return peers.get(&address).cloned().context("Unknown test peer");
         }
+        #[cfg(all(feature = "dev-relay", any(windows, test)))]
+        if self.dev_device.is_some() {
+            return dev::retry_identity(None, || tailscale::authenticate(address)).await;
+        }
         tailscale::authenticate(address).await
     }
 
@@ -350,17 +354,23 @@ impl RemoteAuth {
     }
 
     pub(crate) async fn expires(&self, id: Id, peer: Peer, address: SocketAddr) -> Result<()> {
-        let check = async {
+        let registry = async {
             let mut revocations = interval(Duration::from_millis(500));
-            let mut identity = interval(Duration::from_secs(15));
-            identity.tick().await;
             loop {
-                tokio::select! {
-                    _ = revocations.tick() => self.check(id)?,
-                    _ = identity.tick() => {
-                        ensure!(self.identify(address).await? == peer, "Remote peer identity changed");
-                    }
-                }
+                revocations.tick().await;
+                self.check(id)?;
+            }
+        };
+        let identity = async {
+            loop {
+                sleep(Duration::from_secs(15)).await;
+                ensure!(self.identify(address).await? == peer, "Remote peer identity changed");
+            }
+        };
+        let check = async {
+            tokio::select! {
+                result = registry => result,
+                result = identity => result,
             }
         };
         timeout(ACTIVE_LIMIT, check)

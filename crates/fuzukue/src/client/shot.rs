@@ -222,7 +222,7 @@ impl Runner {
         self.capture(cx, "dev-update-rollback.png")?;
         self.click(cx, "dev-update-dismiss")?;
         // This fixture never connects to the Windows relay or opens a control directory.
-        use fuzukue_server_protocol::enrollment::dev::control::{Hold, Phase, Progress};
+        use fuzukue_server_protocol::enrollment::dev::control::{Detail, Hold, Phase, Progress};
         self.update(cx, |view, window, cx| {
             let peer = view.dev_hold(window, cx);
             assert_eq!(peer, Hold::Draft);
@@ -232,7 +232,7 @@ impl Runner {
                 sha256: "a0b1c2d3e4f5abcd".repeat(4),
                 size: 1234, promotion: 7, rollback: false,
             }, Progress {
-                phase: Phase::Idle, ticket: [7; 16], challenge: [8; 16], completed: None,
+                phase: Phase::Idle, detail: None, ticket: [7; 16], challenge: [8; 16], completed: None,
                 host: Hold::Offline, peer, work: true, commit: None, log: vec![], compiled: 0, errors: 0,
             }));
             cx.notify();
@@ -246,6 +246,17 @@ impl Runner {
         self.capture(cx, "dev-head-request.png")?;
         self.click(cx, "dev-head-request")?;
         ensure!(self.update(cx, |view, _, _| view.client_update.dev.requested())?);
+        let saved = self.update(cx, |view, _, cx| {
+            let snapshot = view.client_update.dev.snapshot.take();
+            assert!(!view.client_update.dev.can_request());
+            cx.notify();
+            snapshot
+        })?;
+        self.capture(cx, "dev-head-relay-offline.png")?;
+        self.update(cx, |view, _, cx| {
+            view.client_update.dev.snapshot = saved;
+            cx.notify();
+        })?;
         for (phase, file) in [
             (Phase::Services, "dev-head-build.png"),
             (Phase::Waiting, "dev-head-wait.png"),
@@ -303,6 +314,30 @@ impl Runner {
         self.assert_visible(cx, "dev-head-request", false)?;
         self.assert_visible(cx, "sync", true)?;
         self.capture(cx, "dev-head-host.png")?;
+        self.update(cx, |view, _, cx| {
+            let state = view.developer.as_mut().unwrap().progress.as_mut().unwrap();
+            state.detail = Some(Detail::RelayTimeout);
+            state.host = Hold::Offline;
+            state.peer = Hold::Offline;
+            state.log = vec![Phase::Checking, Phase::Services, Phase::Client, Phase::Verify, Phase::Waiting];
+            cx.notify();
+        })?;
+        self.capture(cx, "dev-head-relay-wait.png")?;
+        self.update(cx, |view, _, cx| {
+            let state = view.developer.as_mut().unwrap().progress.as_mut().unwrap();
+            state.phase = Phase::Failed;
+            state.detail = Some(Detail::RelayStopped);
+            state.log.push(Phase::Failed);
+            cx.notify();
+        })?;
+        self.capture(cx, "dev-head-relay-error.png")?;
+        self.update(cx, |view, _, cx| {
+            let state = view.developer.as_mut().unwrap().progress.as_mut().unwrap();
+            state.phase = Phase::Local;
+            state.detail = Some(Detail::IdentityRetry);
+            cx.notify();
+        })?;
+        self.capture(cx, "dev-head-relay-local.png")?;
         self.key(cx, "escape")?;
         ensure!(self.update(cx, |_, _, cx| input.read(cx).value() == "まだ送っていないメッセージ")?);
         self.update(cx, |view, window, cx| {

@@ -64,12 +64,23 @@ pub(super) async fn control(
     .await
 }
 
-pub(super) async fn progress(address: SocketAddr) -> Result<(Current, dev::control::Progress)> {
+pub(super) async fn poll(
+    address: SocketAddr,
+    stream: &mut Box<dyn WireStream>,
+) -> Result<(Current, dev::control::Progress)> {
+    if let Ok(snapshot) = control(stream, &dev::control::Control::PollDetails {}).await {
+        return Ok(snapshot);
+    }
+    // Older relays reject unknown operations. Retry only a read-only poll.
     control(
         &mut connect(address).await?,
         &dev::control::Control::Poll {},
     )
     .await
+}
+
+pub(super) async fn progress(address: SocketAddr) -> Result<(Current, dev::control::Progress)> {
+    poll(address, &mut connect(address).await?).await
 }
 
 async fn open(

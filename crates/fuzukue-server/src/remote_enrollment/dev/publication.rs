@@ -77,7 +77,7 @@ impl Publication {
     ) -> Result<()> {
         let message = control::receive(remote).await?;
         auth.check(id)?;
-        let state = self.progress()?;
+        let mut state = self.progress()?;
         let write = |name: &str| -> Result<()> {
             let mut temp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
             temp.write_all(&serde_json::to_vec(&message)?)?;
@@ -85,7 +85,7 @@ impl Publication {
             Ok(())
         };
         match message {
-            Control::Poll {} => {}
+            Control::Poll {} | Control::PollDetails {} => {}
             Control::Head { ticket } => {
                 ensure!(
                     state.available() && state.ticket == ticket,
@@ -127,6 +127,9 @@ impl Publication {
             }
         }
         auth.check(id)?;
+        if !matches!(message, Control::PollDetails {}) {
+            state.detail = None;
+        }
         write_frame(remote, &(&self.current, state)).await?;
         remote.shutdown().await?;
         Ok(())
@@ -312,6 +315,7 @@ mod tests {
             challenge: [8; 16],
             completed: None,
             phase: Phase::Idle,
+            detail: None,
             peer: Hold::Offline,
             host: Hold::Offline,
             work: true,
@@ -388,6 +392,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dev_relay_reports_only_known_reasons_to_supporting_clients() -> Result<()> {
+        use control::Detail;
+        let root = tempfile::tempdir()?;
+        let (auth, device, _) = fixture(root.path())?;
+        let (current, relay) = image(root.path())?;
+        let publication = Publication::open(current.clone(), &relay, &current.commit)?;
+        let path = root.path().join("progress.json");
+        let mut state = serde_json::json!({
+            "phase":"failed", "ticket":([1; 16]), "challenge":([2; 16]),
+            "host":"offline", "peer":"offline", "work":true,
+            "log":["failed"], "compiled":0, "errors":0
+        });
+        fs::write(&path, serde_json::to_vec(&state)?)?;
+        assert_eq!(publication.progress()?.detail, None);
+        state["detail"] = "arbitrary build output".into();
+        fs::write(&path, serde_json::to_vec(&state)?)?;
+        assert!(publication.progress().is_err());
+        state["detail"] =
+            "Dev relay restart limit reached. Check Tailscale and reopen Dev on HNO3.".into();
+        fs::write(&path, serde_json::to_vec(&state)?)?;
+        for (request, expected) in [
+            (Control::Poll {}, None),
+            (Control::PollDetails {}, Some(Detail::RelayStopped)),
+        ] {
+            let (mut client, mut server) = duplex(4096);
+            let (_, (_, reply)) = tokio::try_join!(
+                publication.reply(&auth, device.settings.delivery, &mut server),
+                control::exchange(&mut client, &request)
+            )?;
+            assert_eq!(reply.detail, expected);
+            if expected.is_none() {
+                assert!(serde_json::to_value(reply)?.get("detail").is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dev_relay_final_vote_expires_on_disconnect() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (auth, device, _) = fixture(root.path())?;
@@ -398,6 +440,7 @@ mod tests {
             challenge: [8; 16],
             completed: None,
             phase: Phase::Confirm,
+            detail: None,
             peer: Hold::Offline,
             host: Hold::Clear,
             work: false,

@@ -1,13 +1,55 @@
 //! Windows end of the opt-in Dev relay. No native installation or feed lookup.
 use super::*;
 use crate::dev_handoff::{read_bootstrap, Identity, Instance, Kind};
-use std::{net::Ipv4Addr, sync::Arc};
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 use tokio::{io::AsyncReadExt, net::TcpListener, task::JoinSet};
 
 mod provision;
 pub(crate) mod publication;
 pub use provision::client;
 use publication::Publication;
+
+// Only the CLI deadline is transient. A different identity, invalid response
+// or revocation still fails immediately. The caller owns the overall deadline
+// (handshake, session lifetime, or supervisor pipe).
+pub(super) async fn retry_identity<T, F: std::future::Future<Output = Result<T>>>(
+    local: Option<&AtomicBool>,
+    mut query: impl FnMut() -> F,
+) -> Result<T> {
+    let mut seconds = 1;
+    loop {
+        match query().await {
+            Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+                let scope = if let Some(ready) = local {
+                    ready.store(false, Ordering::Release);
+                    "local"
+                } else {
+                    "peer"
+                };
+                eprintln!(
+                    "Dev relay {scope}: Tailscale identity query timed out, retrying in {seconds}s"
+                );
+                sleep(Duration::from_secs(seconds)).await;
+                seconds = (seconds * 2).min(30);
+            }
+            result => {
+                if result.is_ok() && seconds > 1 {
+                    if let Some(ready) = local {
+                        ready.store(true, Ordering::Release);
+                        eprintln!("Dev relay local: Tailscale identity verified");
+                    }
+                }
+                return result;
+            }
+        }
+    }
+}
 
 fn local_app_data() -> Result<PathBuf> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing Windows profile")?);
@@ -79,12 +121,13 @@ impl Target {
         auth: Arc<RemoteAuth>,
         socket: TcpStream,
         publication: Option<Arc<Publication>>,
+        local: Arc<AtomicBool>,
     ) -> Result<()> {
         socket.set_nodelay(true)?;
         let (remote, id, peer, address) = timeout(IO_TIMEOUT, auth.authenticate(socket)).await??;
         let device = &self.instance.device;
         ensure!(
-            id == device.settings.delivery && peer == device.peer,
+            local.load(Ordering::Acquire) && id == device.settings.delivery && peer == device.peer,
             "Unexpected Dev peer"
         );
         auth.check(id)?;
@@ -98,7 +141,9 @@ impl Target {
         let device = &self.instance.device;
         device.validate()?;
         let endpoint = device.settings.endpoint;
-        let mut auth = RemoteAuth::load(root, endpoint).await?;
+        let local = Arc::new(AtomicBool::new(true));
+        let mut auth =
+            retry_identity(Some(&local), || RemoteAuth::load(root.clone(), endpoint)).await?;
         auth.dev_device = Some(device.clone());
         let id = device.settings.delivery;
         auth.check(id)?;
@@ -122,21 +167,32 @@ impl Target {
         eprintln!("Dev relay ready {endpoint}");
         let mut sessions = JoinSet::new();
         let mut guard = interval(Duration::from_millis(500));
-        let mut local = interval(Duration::from_secs(15));
-        local.tick().await;
+        // Keep polling the lease, registry and existing sessions during CLI
+        // timeouts. New connections require a successful local check again.
+        let check_local = async {
+            loop {
+                sleep(Duration::from_secs(15)).await;
+                retry_identity(Some(&local), || {
+                    tailscale::check_local(endpoint, &auth.node)
+                })
+                .await?;
+            }
+        };
+        tokio::pin!(check_local);
         let target = Arc::new(self);
         loop {
             tokio::select! {
                 _ = lease.read_u8() => bail!("Dev server disconnected"),
                 _ = guard.tick() => auth.check(id)?,
-                _ = local.tick() => tailscale::check_local(endpoint, &auth.node).await?,
+                result = &mut check_local => return result,
                 Some(_) = sessions.join_next() => {}
                 accepted = listener.accept() => {
                     let (socket, _) = accepted?;
-                    if sessions.len() < 64 {
+                    if local.load(Ordering::Acquire) && sessions.len() < 64 {
                         let (auth, target) = (auth.clone(), target.clone());
                         let image = publication.clone();
-                        sessions.spawn(async move { target.session(auth, socket, image).await });
+                        let ready = local.clone();
+                        sessions.spawn(async move { target.session(auth, socket, image, ready).await });
                     }
                 }
             }
@@ -222,6 +278,36 @@ pub(crate) fn fixture(root: &Path) -> Result<(RemoteAuth, Identity, Key)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dev_relay_retries_only_tailscale_timeouts_and_pauses_admission() -> Result<()> {
+        let ready = AtomicBool::new(true);
+        let mut attempts = 0;
+        let check = retry_identity(Some(&ready), || {
+            attempts += 1;
+            let attempt = attempts;
+            async move {
+                if attempt == 1 {
+                    timeout(Duration::ZERO, std::future::pending::<()>())
+                        .await
+                        .context("Tailscale identity query timed out")?;
+                }
+                Ok(())
+            }
+        });
+        tokio::pin!(check);
+        assert!(timeout(Duration::from_millis(100), &mut check)
+            .await
+            .is_err());
+        assert!(!ready.load(Ordering::Acquire));
+        timeout(Duration::from_secs(2), check).await??;
+        assert!(ready.load(Ordering::Acquire));
+        let mismatch = retry_identity::<(), _>(None, || async { bail!("identity changed") });
+        assert!(timeout(Duration::from_millis(100), mismatch)
+            .await?
+            .is_err());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn dev_relay_denies_other_node_login_key_and_ambiguous_registry() -> Result<()> {

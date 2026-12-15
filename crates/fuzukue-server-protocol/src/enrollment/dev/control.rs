@@ -30,6 +30,40 @@ pub enum Phase {
     Failed,
 }
 
+/// Allow only supervisor-authored diagnostics on the publication. Keep the
+/// JSON readable on disk without exposing command output, paths or log lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Detail {
+    #[serde(rename = "Could not check the Dev checkout.")]
+    Checkout,
+    #[serde(rename = "Server or Toryo build failed.")]
+    Services,
+    #[serde(rename = "Windows client build failed.")]
+    Client,
+    #[serde(rename = "Dev build verification failed.")]
+    Verify,
+    #[serde(rename = "The Dev checkout changed during the update.")]
+    Changed,
+    #[serde(rename = "The Dev update request expired.")]
+    Expired,
+    #[serde(rename = "The Dev server or Toryo stopped.")]
+    WorkerStopped,
+    #[serde(rename = "Could not coordinate the Dev update.")]
+    Coordination,
+    #[serde(rename = "Tailscale identity query timed out. Retrying the check.")]
+    IdentityRetry,
+    #[serde(rename = "Dev relay stopped. Restarting the relay.")]
+    RelayRestart,
+    #[serde(
+        rename = "Dev relay stopped: Tailscale identity query timed out. Restarting the relay."
+    )]
+    RelayTimeout,
+    #[serde(rename = "Dev relay restart limit reached. Check Tailscale and reopen Dev on HNO3.")]
+    RelayStopped,
+    #[serde(rename = "Could not verify or restart the Dev relay on HNO3.")]
+    RelayUnavailable,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
@@ -37,6 +71,8 @@ pub struct Progress {
     pub challenge: Id,
     pub completed: Option<Id>,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
     pub host: Hold,
     pub peer: Hold,
     pub work: bool,
@@ -65,6 +101,8 @@ impl Progress {
 #[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
 pub enum Control {
     Poll {},
+    // v1 readers reject unknown progress fields. Only send a reason on opt-in.
+    PollDetails {},
     Head {
         ticket: Id,
     },
