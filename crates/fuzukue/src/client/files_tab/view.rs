@@ -637,6 +637,24 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
+                        .children(file.file.as_ref()
+                            .filter(|file| super::super::method::is_source(&file.locator.relative_path))
+                            .map(|file| {
+                                let id = file.id.clone();
+                                let label = if self.locale == fuzukue_i18n::Locale::JAPANESE {
+                                    "タブで開く"
+                                } else {
+                                    "Open in tab"
+                                };
+                                touch_button(self.pane.id("preview-source-tab"))
+                                    .ghost()
+                                    .label(label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let _ = this.client.update(cx, |client, cx| {
+                                            client.open_document_id(id.clone(), window, cx);
+                                        });
+                                    }))
+                            }))
                         .when(!self.reference_only, |header| header.child(
                             touch_button(self.pane.id("preview-other"))
                                 .ghost()

@@ -1,18 +1,22 @@
 # Offline literature in Fuzukue Dev
 
-Run the exporter on the Toryo host with an operator-selected, trusted local
-Python module. Both the corpus and the generated files need to be visible on
-that Toryo host. Give the corpus a directory of its own, such as `Lantern`.
+Run the bundled Rust exporter on the Toryo host that can read the corpus. Give
+the corpus a directory of its own, such as `Lantern`. Select it with a path
+relative to the working directory or an absolute path without symlinks.
 
 ```sh
-/usr/bin/python3 -I -B scripts/export-literature-index.py \
-  --trusted-lit "$TRUSTED_LIT_PY" --project-root "$CORPUS_DIRECTORY"
+fuzukue-cards --root Lantern literature export
+fuzukue-cards --root Lantern literature export --watch
 ```
 
-The supplied module runs with the operator's Python permissions. Use a version
-you have audited for local reads and offline operation. The exporter calls
-`Project`, `classify`, `review_state` and `closure` from that file.
-The application reads the resulting JSON through Toryo.
+The one-shot command prints a JSON report with the manifest name, generation,
+elapsed time and file counts. `changed_files` counts changed payloads,
+excluding generation-only updates. `written_files` includes files whose
+generation field had to change. The second command opts the selected corpus into
+foreground refresh. It checks the selected inputs every two seconds, batches
+stable changes into one edition, and keeps running after a failed refresh.
+Stop it with Ctrl+C. Both commands use the native Harness with bounded local
+file reads. The application reads the generated JSON through Toryo.
 
 On Mac, open **File → Files**, select the Mac Toryo **Environment**, and enter
 the absolute path to the corpus's parent directory in **Folder path**.
@@ -46,21 +50,32 @@ source locations, and evidence groups for each addition. Closing it discards
 the session. **Export text** asks for a local destination and creates a new
 file only.
 
-After changing authoritative Markdown, YAML or TOML, run the same export
-command and press **Refresh** in the literature tab. The exporter checks the
-authoritative text inputs before replacing the manifest. The output lives beside
-the corpus. Keep the manifest and its generation beside the corpus on the
-selected host. Older generation directories can be removed once no open tabs still
-use them. Keep generated files out of synchronization and publication.
+After changing authoritative Markdown, YAML or TOML, run the export command
+again or let the watcher publish. Press **Refresh** or reopen the tab to load
+the published generation. An unchanged projection keeps its generation and
+writes zero files. A changed projection reuses byte-identical, read-only native
+entry details on Unix when hard links are available. Each map, route and
+evidence sidecar carries its generation and is written for the new edition.
+
+The exporter checks the inputs again before publishing and switches editions
+with an atomic manifest replacement. An invalid input, limit violation or
+interrupted staging leaves the last published edition readable. Older
+generation directories stay available to open tabs. Treat the generated files
+as immutable. They live beside the corpus and can be pruned by the operator
+when no tabs use them. Keep generated files out of synchronization and
+publication.
 
 ## Index format
 
 Version 1 uses `<directory>.fuzukue-literature.json` for the manifest and searchable
 summaries. The manifest contains the format marker, version, generation,
-project title and up to 20,000 ordered summaries (4 MiB total). IDs are stable
+project title and up to 20,000 ordered entry, map and route summaries. The
+entire manifest, including facets and evidence summaries, is limited to 4 MiB.
+IDs are stable
 within each entry kind and project. A selection reads one detail file, bounded
 at 512 KiB, from `<directory>.literature-<generation>/<ordinal / 100>/<ordinal>.json`.
 Ordinals are zero-based within a generation. Refresh loads the new generation.
+An oversized manifest identifies the v1 manifest limit in the export error.
 An oversized manifest or detail aborts export before switching generations.
 Optional v1 fields list map and route summaries and facet labels. Each map and
 route loads from its own 512 KiB `maps-<ordinal>.json` or
@@ -70,14 +85,49 @@ route section order when composing a selection. V1 indexes without these fields 
 
 The detail includes claim Markdown, its four independent evidence groups
 (supporting, opposing, null and context), source metadata and search history.
+Search matches the entry title and ID as well as the summary's search text.
+The exporter builds that text in field order, removes NULs, and keeps the
+first occurrence of each nonempty value after taking its 512-byte UTF-8
+prefix. It joins the values with spaces and takes a final 192-byte UTF-8
+prefix. Records use source ID, locator, direction and conditions. Sources
+use the first populated field among tags, keywords and author. Claims use
+conditions (falling back to scope), tags (falling back to keywords), then
+evidence record IDs followed by source IDs, each in supports, against, null
+and context order. The search budget applies only to the summary search text.
 Classification and review are independent fields. Source and record entries
 also work in a corpus without claims. The exporter accepts group IDs or
-`{record, condition}` entries, and closure metadata keyed by ID or in lists
-with `id` fields. For local originals, use project-relative filenames in the
+`{record, condition}` entries. For local originals, use project-relative filenames in the
 source card's `originals` field. Supported formats are PDF, Markdown, text,
 PNG, JPEG, GIF and WebP. For an indexed card or original, the exporter checks
 the file's location without copying the original into the export. The UI
 displays license and terms information as text.
+
+### Native inputs
+
+The Rust Harness reads `harness.toml`, `src/*.md`, `pool/claims/*.md`,
+`pool/records/*.{yaml,yml}`, `search/*.{yaml,yml}`, referenced search ID files
+and `pool/reviews.yaml`. Use `[project].title` for the index title and
+`[schema].subject` for the subject field used by item facets. Cards carry
+front matter with IDs that match their filenames. Source metadata supplies
+depth, license and terms. Claim search histories use explicit `searches` and
+local search references. A corpus containing only sources or records opens
+as an atlas.
+
+Native navigation reads the map dictionary in `diagram/maps.yaml`, each
+authored route in `route/<id>/route.yaml`, and the facets in `pool/tags.yaml`.
+`pool/items.yaml` associates source IDs with item IDs. Optional
+`pool/sections.yaml` and `pool/points.yaml` contain evidence nodes. The split
+layout also reads `pool/diagrams/*.yaml` (IDs from file stems) and front matter
+in `pool/sections/*.md` and `pool/points/*.md`. Both layouts may coexist;
+duplicate evidence IDs are marked ambiguous, while duplicate diagram IDs
+reject the refresh. Diagram ordering is overview, region, then topic, with
+`source_only` diagrams omitted. Section `main` and `also` cite claims. Points
+cite `sections`, nested `claims.main` and `claims.also`, and flat `says` and
+`against`; inline section claim references are included. A failed refresh
+keeps the last published edition.
+Items, sections and points accept lists with `id` fields or dictionaries
+keyed by ID. `pool/anchors.yaml` maps citer IDs to target fingerprints.
+Use `route-id/section-id` as a citer key for an authored route section.
 
 ## Manuscript and method evidence
 
@@ -95,8 +145,7 @@ the declared roots and their supported card layouts; it does not scan other
 children of the Method root.
 
 ```sh
-/usr/bin/python3 -I -B scripts/export-literature-index.py \
-  --trusted-lit "$TRUSTED_LIT_PY" --project-root "$CORPUS_DIRECTORY" \
+fuzukue-cards --root Lantern literature export \
   --literature-namespace lit --writing writing=Books/Demo/Manuscript --method method=Method \
   --fingerprints method=Method/fingerprints.json \
   --fingerprints writing=Books/Demo/Manuscript/fingerprints.json
@@ -104,13 +153,11 @@ children of the Method root.
 
 Each fingerprint file is optional. Supply previously prepared JSON such as
 `{"estimate":"revision-2"}`, with bare IDs as keys and fingerprints as strings.
-Use the same fingerprint scheme as the authored anchors. No corpus command is
-needed to import. The exporter intercepts qualified fingerprint calls, including
-calls made by the trusted adapter's review or closure functions. It resolves
-those calls from the supplied JSON and returns an unknown value for absent keys.
-It uses the adapter's local fingerprint API for literature entries and blocks
-Python process and socket audit events in the CLI. The trusted adapter still
-runs with the operator's file permissions.
+Use the same fingerprint scheme as the authored anchors. The native exporter
+uses the Harness's record, search and claim fingerprints and the explicitly
+supplied JSON for approved qualified dependencies. The lookup is offline, and
+a missing fingerprint stays unknown. Source fingerprints and other declared
+IDs can be supplied in a fingerprint file for use in the evidence graph.
 
 - Writing reads only front matter in `cards/*/*.md`. Set `id`, optionally
   `title`, and list qualified IDs under `evidence`. For example, list
@@ -123,28 +170,25 @@ runs with the operator's file permissions.
   Use `anchors` keyed by the referenced ID. Qualify IDs for cross-corpus links.
 - Literature uses claim and record `ext`, local dependencies, source and record
   relationships, project sections and points, and the authored items in route
-  sections. Route section IDs appear as `lit:route.section`. Local literature
-  anchors come from the adapter's citer-to-target mapping, with route sections
-  keyed as `route/section`. Referenced search records use the adapter's local
-  fingerprint API and appear by ID, with no query body in the index.
+  sections. Route section IDs appear as `lit:route.section`. Referenced search
+  records use the Harness fingerprint and appear by ID, with no query body.
 
-Cards support JSON objects between the Markdown front matter delimiters.
-YAML requires a trusted adapter that exposes PyYAML. The exporter rejects duplicate
+Cards support JSON objects and YAML mappings between the Markdown front
+matter delimiters. The exporter rejects duplicate
 metadata keys. Exported locations are scoped relative card paths or IDs. An
 explicit ID listed only in a fingerprint file has a fingerprint but no card
 location. Missing targets, unknown fingerprints, unsupported references,
 unanchored links and duplicate IDs remain visible. IDs are case-sensitive.
-The exporter skips symlinked card paths. The synthetic inputs used by the
-verification command are prepared by `scripts/test-literature-index.py --shot-fixture`.
+The exporter skips symlinked external card entries and reads only external
+card front matter.
 
 Open **Trace evidence** and search by title or qualified ID. Open a manuscript
 card from its scoped location, or follow its outgoing links to literature and
 method evidence. Follow **Referenced by** from an evidence entry to see direct
 consumers and repeat to inspect longer paths. Fingerprint change propagates to
 known consumers as a review candidate, including through cycles. A match
-confirms fingerprint equality. Review status still comes from the literature
-adapter. The exporter does not rewrite anchors, resolve offsets into manuscript
-prose, or infer links from names. The optional v1 evidence catalogue has up to
+confirms fingerprint equality. Review status comes from the native Harness.
+The optional v1 evidence catalogue has up to
 20,000 summaries within the same 4 MiB manifest. A local entry node may omit a
 title that duplicates the catalogue title. The client uses the entry ordinal
 after checking the node kind and ID. V1 nodes with explicit titles still open.
@@ -158,9 +202,26 @@ Repeated confirmation of the same entry and reason in the same conversation
 does not create a second TODO, even if the index was refreshed or the prior TODO
 was edited or removed. Creating TODOs sends no chat message.
 
+## Legacy comparison
+
+The Python exporter and its tests remain available for comparing a v1 edition
+from an explicitly trusted local adapter. The adapter runs with the operator's
+permissions. Use a separate comparison output or retain both generations.
+
+```sh
+/usr/bin/python3 -I -B scripts/export-literature-index.py \
+  --trusted-lit "$TRUSTED_LIT_PY" --project-root "$CORPUS_DIRECTORY"
+```
+
+The native exporter projects declared on-disk fields. Custom adapters may
+compute extra closure metadata, source depth, dependencies or alternate
+layouts. Those adapter-only projections need explicit data in the native
+layout. Private corpus parity is still pending.
+
 ## Verification
 
 ```sh
+cargo test --offline --locked -p fuzukue-cards
 /usr/bin/python3 -B scripts/test-literature-index.py
 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml \
   --features fuzukue-client --bin fuzukue-client literature

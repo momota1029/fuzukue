@@ -32,6 +32,7 @@ mod document_browser;
 mod document_commands;
 mod document_content;
 mod literature;
+mod method;
 mod document_paths;
 mod document_rename;
 mod external;
@@ -199,6 +200,7 @@ struct Client {
     active_tab: Option<usize>,
     reading_tab: Option<Entity<literature::Reading>>,
     reading_active: bool,
+    method: Option<Entity<method::Method>>,
     files_panes: files_tab::FilesPanes,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
@@ -313,6 +315,7 @@ impl Client {
             active_tab: None,
             reading_tab: None,
             reading_active: false,
+            method: None,
             files_panes: files_tab::FilesPanes::default(),
             selected_opening: None,
             tab_busy: false,
@@ -1700,6 +1703,8 @@ impl Render for Client {
             (memo, true)
         } else if let Some(literature) = self.active_literature() {
             (literature.into_any_element(), true)
+        } else if let Some(method) = self.active_method(cx) {
+            (method.into_any_element(), true)
         } else {
             match self.active_document() {
                 Some(Ok(viewer)) => {
@@ -1717,6 +1722,7 @@ impl Render for Client {
                                 }
                             })
                         })
+                        .children(self.method_button(cx))
                         .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
                         .children(self.document_command(&viewer, cx))
                         .into_any_element();

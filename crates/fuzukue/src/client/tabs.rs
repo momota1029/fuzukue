@@ -733,7 +733,8 @@ impl Client {
             EditorTabTarget::Document { .. } => {
                 self.clear_conversation();
                 let tab = &self.tabs[index];
-                let focus = tab.literature.as_ref().map(|view| view.read(cx).focus(cx))
+                let focus = self.active_method(cx).map(|view| view.read(cx).focus())
+                    .or_else(|| tab.literature.as_ref().map(|view| view.read(cx).focus(cx)))
                     .or_else(|| tab.viewer.as_ref().and_then(|viewer| viewer.read(cx).tab_focus(cx)))
                     .unwrap_or_else(|| self.tab_focus.clone());
                 focus.focus(window, cx);

@@ -75,3 +75,47 @@ fn literature_reopen_explicit_local_manifest() {
         }
     }
 }
+
+#[test]
+fn literature_reopens_native_editions() -> Result<()> {
+    use fuzukue_cards::literature::index::{CorpusKind, Exporter, Options};
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("Lantern");
+    let put = |path: &str, text: &str| -> Result<()> {
+        let path = base.join(path);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, text)?;
+        Ok(())
+    };
+    put("Lantern/harness.toml", "[project]\ntitle = 'Lantern'\n")?;
+    put("Lantern/src/log.md", "---\nid: log\n---\n")?;
+    put("Lantern/pool/records/log.yaml", "- {id: survey, src: log, about: Lantern loans}\n")?;
+    let claim = "Lantern/pool/claims/loans.md";
+    put(claim, "---\nid: loans\nsupports: [survey]\n---\nLoans increased.\n")?;
+    put("Lantern/diagram/maps.yaml", "overview:\n  nodes:\n    library: {xy: [2, 3]}\n")?;
+    put("Lantern/route/library/route.yaml", "sections:\n- {id: z, items: [loans]}\n- {id: a, items: [loans]}\n")?;
+    put("Manuscript/cards/book/chapter.md", "---\nid: chapter\nevidence: [lit:loans]\n---\n")?;
+    let mut exporter = Exporter::new(&root, Options {
+        corpora: vec![(CorpusKind::Writing, "writing".into(), "Manuscript".into())],
+        ..Options::default()
+    })?;
+    let first = exporter.refresh()?;
+    let manifest = base.join(&first.manifest);
+    let opened = check(&manifest)?;
+    assert_eq!(opened[..4], [3, 1, 1, 6]);
+    assert!(!exporter.refresh()?.published);
+
+    put(claim, "---\nid: loans\nsupports: [survey]\n---\nLoans increased on the weekend.\n")?;
+    let refresh = exporter.refresh()?;
+    assert_ne!(first.generation, refresh.generation);
+    let reopened = check(&manifest)?;
+    assert_eq!(reopened[..4], opened[..4]);
+    assert!(reopened[4] > opened[4]);
+    put(claim, "---\nid: loans\nid: invalid-duplicate\n---\n")?;
+    assert!(exporter.refresh().is_err());
+    assert_eq!(check(&manifest)?, reopened);
+    Ok(())
+}

@@ -18,6 +18,7 @@ pub(super) fn compact(input: &mut Value) {
         input["open_todo_common_fields"] = fields;
     }
     share_todo_text(input);
+    share_evidence_reports(input);
     share_role_values(input, "automatic_worker_models", "automatic_worker_models_shared");
     share_role_values(input, "automatic_worker_fast", "automatic_worker_fast_shared");
 }
@@ -56,6 +57,108 @@ fn share_todo_text(input: &mut Value) {
         if candidate.to_string().len() < input.to_string().len() {
             *input = candidate;
         }
+    }
+}
+
+fn starts_job_report(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    bytes.starts_with(b"job-")
+        && bytes.get(36) == Some(&b':')
+        && bytes[4..36].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn evidence_parts(evidence: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut offset = 0;
+    for line in evidence.split_inclusive('\n') {
+        if offset > 0 && starts_job_report(line) {
+            // Keep the separator inline so a report can match at any position.
+            let separator = if evidence[..offset].ends_with("\r\n") {
+                2
+            } else {
+                1
+            };
+            let end = offset - separator;
+            if start < end {
+                parts.push(&evidence[start..end]);
+            }
+            parts.push(&evidence[end..offset]);
+            start = offset;
+        }
+        offset += line.len();
+    }
+    parts.push(&evidence[start..]);
+    parts
+}
+
+fn share_evidence_reports(input: &mut Value) {
+    let Some(rows) = input["open_todos"].as_array() else {
+        return;
+    };
+    let histories: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(row, todo)| {
+            let evidence = todo.get("evidence")?.as_str()?;
+            Some((row, evidence_parts(evidence)))
+        })
+        .collect();
+
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for (_, parts) in &histories {
+        for &part in parts.iter().filter(|part| starts_job_report(part)) {
+            *counts.entry(part).or_default() += 1;
+        }
+    }
+    let existing_blocks = input.get("open_todo_text_blocks").and_then(Value::as_array);
+    let mut indices = BTreeMap::new();
+    if let Some(blocks) = existing_blocks {
+        for (index, block) in blocks.iter().enumerate() {
+            if let Some(report) = block.as_str().filter(|report| counts.contains_key(report)) {
+                indices.insert(report, index);
+            }
+        }
+    }
+    let first_new_index = existing_blocks.map_or(0, Vec::len);
+    let mut blocks = Vec::new();
+    for (report, count) in counts {
+        if count > 1 && !indices.contains_key(report) {
+            indices.insert(report, first_new_index + blocks.len());
+            blocks.push(json!(report));
+        }
+    }
+    if indices.is_empty() {
+        return;
+    }
+
+    let mut candidate = input.clone();
+    for (row, parts) in histories {
+        if parts.iter().any(|part| indices.contains_key(part)) {
+            let parts: Vec<_> = parts
+                .into_iter()
+                .map(|part| match indices.get(part) {
+                    Some(index) => json!(index),
+                    None => json!(part),
+                })
+                .collect();
+            let todo = candidate["open_todos"][row].as_object_mut().unwrap();
+            todo.remove("evidence");
+            todo.insert("evidence_parts".into(), Value::Array(parts));
+        }
+    }
+    if !blocks.is_empty() {
+        candidate
+            .as_object_mut()
+            .unwrap()
+            .entry("open_todo_text_blocks")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .unwrap()
+            .extend(blocks);
+    }
+    if candidate.to_string().len() < input.to_string().len() {
+        *input = candidate;
     }
 }
 
@@ -130,6 +233,16 @@ mod tests {
                         row[field] = blocks[index.as_u64().unwrap() as usize].clone();
                     }
                 }
+                if let Some(parts) = row.as_object_mut().unwrap().remove("evidence_parts") {
+                    let evidence: String = parts.as_array().unwrap().iter().map(|part| {
+                        if let Some(index) = part.as_u64() {
+                            blocks[index as usize].as_str().unwrap()
+                        } else {
+                            part.as_str().unwrap()
+                        }
+                    }).collect();
+                    row["evidence"] = json!(evidence);
+                }
             }
         }
         for (key, shared) in [
@@ -173,6 +286,59 @@ mod tests {
         assert!(new.get("automatic_worker_models_shared").is_some());
         assert!(new.get("automatic_worker_fast_shared").is_some());
         assert!(new.get("open_todo_text_blocks").is_some());
+    }
+
+    #[test]
+    fn overlapping_job_histories_round_trip() {
+        let shared = format!("job-{:032x}: {}", 1, "確認 α\n引用: \"結果\"\n".repeat(120));
+        let later = format!("job-{:032X}: {}", 0xabc, "Another report\n".repeat(160));
+        let partial = format!("job-{:032x}: Partial result…", 1);
+        let spec = "Repeated specification. ".repeat(20);
+        let old = json!({
+            "permission_mode":"plan",
+            "open_todos":[
+                {"id":1, "spec":spec, "evidence":format!("Manual note\r\n{shared}\n{later}")},
+                {"id":2, "spec":spec, "evidence":shared},
+                {"id":3, "evidence":format!("{later}\r\n{partial}")},
+                {"id":4, "evidence":null},
+                {"id":5, "waiting":true}
+            ]
+        });
+        let before = old.to_string().len();
+        let mut new = old.clone();
+        let started = std::time::Instant::now();
+        compact(&mut new);
+        let elapsed = started.elapsed();
+        let after = new.to_string().len();
+        println!("overlapping_job_history_bytes before={before} after={after} elapsed={elapsed:?}");
+        assert!(after < before);
+        assert_eq!(new["open_todo_text_blocks"], json!([spec, shared, later]));
+        assert_eq!(new["open_todos"][0]["spec_ref"], 0);
+        assert_eq!(new["open_todos"][0]["evidence_parts"], json!(["Manual note", "\r\n", 1, "\n", 2]));
+        assert_eq!(new["open_todos"][1]["evidence_parts"], json!([1]));
+        assert_eq!(new["open_todos"][2]["evidence_parts"], json!([2, "\r\n", partial]));
+        assert_eq!(expand(new), old);
+    }
+
+    #[test]
+    fn report_candidates_without_savings_leave_evidence_inline() {
+        let short = format!("job-{:032x}:", 1);
+        let long_header = format!("job-{:032x}:", 2);
+        let almost_header = format!("job-{:032x}0:", 3);
+        let body = "長い報告本文".repeat(150);
+        let old = json!({
+            "open_todos":[
+                {"evidence":format!("One\n{short}\njob-{:032x}: End", 4)},
+                {"evidence":format!("Two\n{short}"), "waiting":true},
+                {"evidence":format!("Three {long_header} {body}")},
+                {"evidence":format!("Four {long_header} {body}")},
+                {"evidence":format!("Five\n{almost_header} {body}")},
+                {"evidence":format!("Six\n{almost_header} {body}")}
+            ]
+        });
+        let mut new = old.clone();
+        compact(&mut new);
+        assert_eq!(new, old);
     }
 
     #[test]
