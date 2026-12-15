@@ -295,6 +295,9 @@ fuzukue-client-activity-command = Running a command
 fuzukue-client-activity-edit = Editing files
 fuzukue-client-activity-edit-file = Editing { $target }
 fuzukue-client-activity-search = Searching
+fuzukue-client-activity-workspace-search = Searching files
+fuzukue-client-activity-workspace-read = Reading a file
+fuzukue-client-activity-worker-status = Checking worker progress
 fuzukue-client-activity-tool = Using { $target }
 
 fuzukue-client-work-queued = Queued
@@ -429,3 +432,11 @@ dev-head-checkout-error = Could not start the build. Check HNO3 for uncommitted 
 dev-head-services-error = Server or Toryo build failed. Check the WSL toolchain and source changes.
 dev-head-client-error = Windows build failed. Check MSVC, the SDK and source changes.
 dev-head-verify-error = Build verification failed. Check HEAD and support for Dev updates.
+
+fuzukue-client-desk-approval = Needs your approval
+fuzukue-client-worker-approval = Needs approval
+fuzukue-client-followup-queue = Queue
+fuzukue-client-followup-pending = Pending · Sent together in order after this turn
+fuzukue-client-followup-cancel = Cancel
+fuzukue-client-followup-editing = Edit pending message
+fuzukue-client-followup-changed = This message was delivered or changed elsewhere. Your edit could not be saved.

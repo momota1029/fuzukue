@@ -959,3 +959,45 @@ endpoint = {:?}
     }).await?.language, "en");
     Ok(())
 }
+
+#[tokio::test]
+async fn followups_and_live_activity_require_negotiation_and_skip_history() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let id = server.store.create("Queue")?.id;
+    server.store.admit(&id, "test", "start")?;
+    let turn = server.store.active_turn(&id)?.unwrap();
+    let queue = json!({
+        "op":"change_followup","thread_id":id,"turn_cursor":1,"id":"test-2",
+        "change":{"action":"queue","text":"correction"}
+    });
+    let watch = json!({"op":"watch_open_work","thread_id":id});
+    let mut old = connect(server.clone()).await?;
+    request(&mut old, queue.clone()).await?;
+    assert_eq!(reply(&mut old).await?["code"], "unsupported_capability");
+    let mut client = connect(server.clone()).await?;
+    hello(&mut client, Hello::local(&[negotiation::CHAT_FOLLOWUPS])).await?;
+    let mut subscriber = connect(server.clone()).await?;
+    hello(&mut subscriber, Hello::local(&[negotiation::CHAT_FOLLOWUPS, negotiation::DESK_ACTIVITY])).await?;
+    request(&mut subscriber, watch.clone()).await?;
+    assert_eq!(reply(&mut subscriber).await?["work"]["desk"]["followups"], json!([]));
+    request(&mut client, queue).await?;
+    assert_eq!(reply(&mut client).await?["type"], "accepted");
+    assert_eq!(reply(&mut subscriber).await?["work"]["desk"]["followups"][0]["text"], "correction");
+    let mut tracking = crate::desk::activity::Tracking::new(&server, &turn);
+    let command = json!({"item":{"type":"commandExecution","id":"1","command":"cargo test"}});
+    tracking.observe("item/started", &command);
+    assert_eq!(reply(&mut subscriber).await?["work"]["desk"]["activity"]["kind"], "tests");
+    request(&mut old, watch).await?;
+    let legacy = reply(&mut old).await?;
+    assert!(legacy["work"]["desk"].get("activity").is_none());
+    assert!(legacy["work"]["desk"].get("followups").is_none());
+    tracking.observe("item/started", &json!({"item":{"type":"webSearch","id":"2"}}));
+    assert_eq!(reply(&mut subscriber).await?["work"]["desk"]["activity"]["kind"], "search");
+    tracking.observe("item/completed", &json!({"item":{"id":"2"}}));
+    assert_eq!(reply(&mut subscriber).await?["work"]["desk"]["activity"]["kind"], "tests");
+    drop(tracking);
+    assert!(reply(&mut subscriber).await?["work"]["desk"].get("activity").is_none());
+    assert_eq!(server.store.events_after(&id, 0)?.len(), 1);
+    Ok(())
+}

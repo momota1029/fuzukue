@@ -10,7 +10,7 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) struct Overview {
+pub(crate) struct Overview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,9 +32,16 @@ impl Overview {
     }
 
     pub(super) fn update(&mut self, event: &Value) {
-        let details = &event["details"];
+        self.update_details(event["method"].as_str(), &event["details"]);
+    }
+
+    pub(crate) fn current(&self) -> Option<&WorkActivity> {
+        self.active.last().map(|(_, activity)| activity)
+    }
+
+    pub(crate) fn update_details(&mut self, method: Option<&str>, details: &Value) {
         let item = &details["item"];
-        let (id, activity) = match event["method"].as_str() {
+        let (id, activity) = match method {
             Some("turn/plan/updated") => {
                 if let Some(plan) = details["plan"].as_array() {
                     let (done, total) = plan_counts(plan);

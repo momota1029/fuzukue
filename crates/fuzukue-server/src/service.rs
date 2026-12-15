@@ -78,6 +78,12 @@ impl Access<'_> {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct WorkCapabilities {
+    followups: bool,
+    activity: bool,
+}
+
 struct EventReplay {
     after: u64,
     document_events: bool,
@@ -578,6 +584,10 @@ impl Server {
         self.changed.subscribe()
     }
 
+    pub(crate) fn activity_changed(&self) {
+        self.changed.send_replace(());
+    }
+
     pub(crate) fn announce_changes(&self) {
         self.changed.send_replace(());
         self.notify_jobs();
@@ -632,6 +642,7 @@ impl Server {
         let mut role_model_stream = false;
         let mut chat_title_updates = false;
         let mut desk_reply_preview = false;
+        let mut work_caps = WorkCapabilities::default();
         loop {
             let mut frame = Vec::new();
             if (&mut input)
@@ -710,6 +721,8 @@ impl Server {
                         negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
+                        negotiation::CHAT_FOLLOWUPS,
+                        negotiation::DESK_ACTIVITY,
                     ];
                     if !access.updates() {
                         capabilities.retain(|&cap| !matches!(cap, negotiation::UPDATE_STATUS | negotiation::CLIENT_PUSH_UPDATE));
@@ -732,6 +745,8 @@ impl Server {
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
+                    work_caps.followups = ack.supports(negotiation::CHAT_FOLLOWUPS);
+                    work_caps.activity = ack.supports(negotiation::DESK_ACTIVITY);
                     chat_title_updates = ack.supports(negotiation::CHAT_TITLE_UPDATES);
                     send(&mut output, Response::HelloAck { ack }).await?;
                 }
@@ -807,9 +822,12 @@ impl Server {
                 Ok(Request::WatchConversationAlerts) => {
                     return self.watch_conversation_alerts(&mut input, &mut output, chat_title_updates).await;
                 }
+                Ok(Request::ChangeFollowup { .. }) if !work_caps.followups => {
+                    send(&mut output, error("unsupported_capability", "Negotiate chat_followups first")).await?;
+                }
                 Ok(Request::WatchOpenWork { thread_id }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, None, None)
+                        .stream(&mut input, &mut output, thread_id, work_caps, None, None)
                         .await;
                 }
                 Ok(Request::GetThreadPage { thread_id, before, pending_request }) => {
@@ -830,12 +848,12 @@ impl Server {
                 }
                 Ok(Request::Subscribe { thread_id, after }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events: false, durable_replay, desk_reply_preview, include_work: false }), None)
+                        .stream(&mut input, &mut output, thread_id, work_caps, Some(EventReplay { after, document_events: false, durable_replay, desk_reply_preview, include_work: false }), None)
                         .await;
                 }
                 Ok(Request::WatchEditorTabOpenWork { tab, thread_id }) => {
                     return self
-                        .stream(&mut input, &mut output, thread_id, None, Some(tab))
+                        .stream(&mut input, &mut output, thread_id, work_caps, None, Some(tab))
                         .await;
                 }
                 Ok(request @ (Request::SubscribeEditorTab { .. } | Request::SubscribeEditorTabWithDocumentEvents { .. })) => {
@@ -847,7 +865,7 @@ impl Server {
                         _ => unreachable!(),
                     };
                     return self
-                        .stream(&mut input, &mut output, thread_id, Some(EventReplay { after, document_events, durable_replay, desk_reply_preview, include_work: document_events && tab_work_events }), Some(tab))
+                        .stream(&mut input, &mut output, thread_id, work_caps, Some(EventReplay { after, document_events, durable_replay, desk_reply_preview, include_work: document_events && tab_work_events }), Some(tab))
                         .await;
                 }
                 Ok(Request::WatchFile { document_id, revision }) => {
@@ -1315,6 +1333,24 @@ impl Server {
                     Action::Conflict => error("conflict", "The latest reply cannot be regenerated. Check the current conversation."),
                 }
             }
+            Request::ChangeFollowup { thread_id, turn_cursor, id, change } => {
+                use fuzukue_server_protocol::FollowupChange;
+                let valid = match &change {
+                    FollowupChange::Queue { text, attachment_ids } => {
+                        (!text.trim().is_empty() || !attachment_ids.is_empty())
+                            && attachment_ids.len() <= fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
+                    }
+                    FollowupChange::Edit { text, .. } => !text.trim().is_empty(),
+                    FollowupChange::Cancel { .. } => true,
+                };
+                if !valid || !valid_request_id(&id) {
+                    return Ok(error("invalid_request", "A request ID and a nonempty follow-up are required"));
+                }
+                match self.store.change_followup(&thread_id, turn_cursor, &id, change)? {
+                    Action::Conflict => error("conflict", "The turn or pending message changed, or the combined message exceeds the limit"),
+                    action => action_response(thread_id, action),
+                }
+            }
             Request::PostMessage {
                 thread_id,
                 client_request_id,
@@ -1515,6 +1551,7 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: String,
+        work_caps: WorkCapabilities,
         replay: Option<EventReplay>,
         tab: Option<EditorTab>,
     ) -> Result<()> {
@@ -1539,7 +1576,7 @@ impl Server {
                     Some(replay) if replay.after > last => {
                         send(writer, error("invalid_cursor", "The cursor is ahead of history")).await
                     }
-                    replay => self.subscribe(reader, writer, &id, replay, &mut changed).await,
+                    replay => self.subscribe(reader, writer, &id, work_caps, replay, &mut changed).await,
                 }
             } => result,
         }
@@ -1595,6 +1632,7 @@ impl Server {
         reader: &mut BufReader<impl AsyncRead + Unpin>,
         writer: &mut (impl AsyncWrite + Unpin),
         id: &str,
+        work_caps: WorkCapabilities,
         replay: Option<EventReplay>,
         changed: &mut watch::Receiver<()>,
     ) -> Result<()> {
@@ -1652,7 +1690,17 @@ impl Server {
                     continue;
                 }
             }
-            let work = self.store.open_work(id)?;
+            let mut work = self.store.open_work(id)?;
+            if let Some(desk) = work["desk"].as_object_mut() {
+                if !work_caps.followups {
+                    desk.remove("followups");
+                }
+                if work_caps.activity {
+                    if let Some(activity) = self.desk.activity.current(id, desk["cursor"].as_i64()) {
+                        desk.insert("activity".into(), serde_json::to_value(activity)?);
+                    }
+                }
+            }
             if previous.as_ref() != Some(&work) {
                 let mut snapshot = work.clone();
                 snapshot["server_now_ms"] = crate::jobs::overview::now_ms().into();
@@ -2046,7 +2094,7 @@ impl FixtureEditorTabs {
 }
 
 fn valid_request_id(id: &str) -> bool {
-    !id.is_empty() && !["worker:", "external:", "scheduled:", "regenerate:"].iter().any(|prefix| id.starts_with(prefix))
+    !id.is_empty() && !["worker:", "external:", "scheduled:", "regenerate:", "followups:"].iter().any(|prefix| id.starts_with(prefix))
 }
 
 fn valid_locator(locator: &DocumentLocator) -> bool {

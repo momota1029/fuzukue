@@ -52,14 +52,19 @@ fn plan_progress(job: &serde_json::Value) -> Option<(u64, u64)> {
     (total > 0 && done <= total).then_some((done, total))
 }
 
-fn activity_label(locale: Locale, activity: WorkActivity) -> String {
+pub(super) fn activity_label(locale: Locale, activity: WorkActivity) -> String {
     let (key, argument) = match activity {
         WorkActivity::Tests => ("fuzukue-client-activity-tests", None),
         WorkActivity::Command => ("fuzukue-client-activity-command", None),
         WorkActivity::Edit { file: None } => ("fuzukue-client-activity-edit", None),
         WorkActivity::Edit { file: Some(file) } => ("fuzukue-client-activity-edit-file", Some(file)),
         WorkActivity::Search => ("fuzukue-client-activity-search", None),
-        WorkActivity::Tool { name } => ("fuzukue-client-activity-tool", Some(name)),
+        WorkActivity::Tool { name } => match name.as_str() {
+            "workspace_search" => ("fuzukue-client-activity-workspace-search", None),
+            "workspace_read" => ("fuzukue-client-activity-workspace-read", None),
+            "job_status" | "running_work_status" => ("fuzukue-client-activity-worker-status", None),
+            _ => ("fuzukue-client-activity-tool", Some(name)),
+        },
     };
     if let Some(value) = argument {
         let mut args = FluentArgs::new();
@@ -130,8 +135,11 @@ pub(super) enum WorkSelection {
 }
 
 impl Client {
-    pub(super) fn set_open_work(&mut self, work: serde_json::Value) {
+    pub(super) fn set_open_work(&mut self, mut work: serde_json::Value) {
         self.work_clock = work["server_now_ms"].as_i64().map(ServerClock::sample);
+        self.followups = work.get_mut("desk").and_then(serde_json::Value::as_object_mut)
+            .and_then(|desk| desk.remove("followups"))
+            .and_then(|items| serde_json::from_value(items).ok());
         self.open_work = work;
         self.work_groups = group_jobs(self.work_todos(), self.work_jobs()).into();
     }
@@ -277,7 +285,7 @@ impl Client {
             .vertical_scrollbar(&self.work_overview)
     }
 
-    fn work_jobs(&self) -> &[serde_json::Value] {
+    pub(super) fn work_jobs(&self) -> &[serde_json::Value] {
         self.open_work["jobs"]
             .as_array()
             .map(Vec::as_slice)
@@ -722,6 +730,7 @@ mod tests {
     fn native_activity_labels_are_localized() {
         let ja = Locale::JAPANESE;
         assert_eq!(activity_label(ja, WorkActivity::Tests), "テスト実行中");
+        assert_eq!(activity_label(ja, WorkActivity::Tool { name: "workspace_search".into() }), "作業先を検索中");
         let label = activity_label(ja, WorkActivity::Edit { file: Some("jobs.rs".into()) });
         assert_eq!(label.replace(['\u{2068}', '\u{2069}'], ""), "jobs.rs を編集中");
         assert_eq!(activity_label(Locale::supported("en").unwrap(), WorkActivity::Command), "Running a command");

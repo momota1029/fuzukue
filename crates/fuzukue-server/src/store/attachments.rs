@@ -1,6 +1,12 @@
 use super::{params, Connection, OptionalExtension, Result, Store};
 use fuzukue_server_protocol::Attachment;
 
+pub(crate) enum AttachmentRemoval {
+    Queued,
+    Unlinked,
+    Delete(Attachment),
+}
+
 const FIELDS: &str = "id, thread_id, name, media_type, size, uploaded_at";
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> {
@@ -72,17 +78,24 @@ impl Store {
         self.read(|conn| get(conn, thread, id, false))
     }
 
-    /// Unlink from the inbox. Return the file if no message needs its payload.
-    pub fn remove_attachment(&self, thread: &str, id: &str) -> Result<Option<Attachment>> {
+    /// A pending message still needs the payload. Keep it in the inbox so
+    /// that cancelling the message cannot leave an unreferenced file behind.
+    pub(crate) fn remove_attachment(&self, thread: &str, id: &str) -> Result<AttachmentRemoval> {
         self.write(|tx| {
             let Some(file) = get(tx, thread, id, true)? else {
-                return Ok(None);
+                return Ok(AttachmentRemoval::Unlinked);
             };
+            if let Some((turn, _, _)) = super::active(tx, thread)? {
+                let queue = super::followups::load(tx, thread, turn)?;
+                if queue.items.iter().flat_map(|entry| &entry.attachments).any(|file| file.id == id) {
+                    return Ok(AttachmentRemoval::Queued);
+                }
+            }
             if tx.execute("DELETE FROM attachments WHERE id = ?1 AND NOT sent", [id])? > 0 {
-                return Ok(Some(file));
+                return Ok(AttachmentRemoval::Delete(file));
             }
             tx.execute("UPDATE attachments SET in_inbox = 0 WHERE id = ?1", [id])?;
-            Ok(None)
+            Ok(AttachmentRemoval::Unlinked)
         })
     }
 }

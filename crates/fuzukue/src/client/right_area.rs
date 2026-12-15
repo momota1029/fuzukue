@@ -201,6 +201,40 @@ impl Client {
             .into_any_element()
     }
 
+    pub(super) fn desk_activity_label(&self) -> Option<String> {
+        let desk = &self.open_work["desk"];
+        if desk["cursor"].as_u64().is_some_and(|cursor| {
+            self.transcript.as_ref().and_then(|t| t.turn_cursor()) == Some(cursor)
+        }) {
+            if let Ok(activity) = serde_json::from_value(desk["activity"].clone()) {
+                return Some(super::work_pane::activity_label(self.locale, activity));
+            }
+        }
+        if let Some(job) = self.work_jobs().iter().find(|job| job["open"] != false && job["state"] == "running") {
+            let activity = serde_json::from_value(job["activity"].clone()).ok()
+                .map(|activity| super::work_pane::activity_label(self.locale, activity))
+                .unwrap_or_else(|| self.locale.text("fuzukue-client-delegation-running").to_owned());
+            return Some(self.task_label(job, &activity));
+        }
+        None
+    }
+
+    fn task_label(&self, job: &serde_json::Value, status: &str) -> String {
+        let todo = job["todo_ids"][0].as_i64().and_then(|id| self.open_work["todos"].as_array()?
+            .iter().find(|todo| todo["id"] == id)?["text"].as_str());
+        let title = todo.or_else(|| job["text"].as_str()).unwrap_or_default()
+            .lines().next().unwrap_or_default().trim();
+        if title.is_empty() {
+            return status.to_owned();
+        }
+        let mut chars = title.chars();
+        let mut short: String = chars.by_ref().take(22).collect();
+        if chars.next().is_some() {
+            short.push('…');
+        }
+        format!("{status} · {short}")
+    }
+
     pub(super) fn chat_status_row(&self, thread: &str, status: Option<AnyElement>, cx: &Context<Self>) -> impl IntoElement {
         let mut args = FluentArgs::new();
         let (doing, total) = self.todo_counts();
@@ -221,6 +255,22 @@ impl Client {
             Some(div().id("context-progress").truncate()
                 .when(matches!(state, "failed" | "unconfirmed"), |d| d.text_color(cx.theme().danger))
                 .child(self.locale.text(key)).into_any_element())
+        });
+        let approval = self.transcript.as_ref().and_then(|transcript| {
+            use fuzukue_server_protocol::PromptKind;
+            if self.stream_error.is_some() {
+                return None;
+            }
+            if transcript.pending.as_ref().is_some_and(|p| p.kind == PromptKind::Approval) {
+                return Some(self.locale.text("fuzukue-client-desk-approval").to_owned());
+            }
+            let worker = transcript.worker_prompts.values().any(|p| p.pending.kind == PromptKind::Approval);
+            if transcript.active || worker {
+                if let Some(job) = self.work_jobs().iter().find(|job| job["open"] != false && job["state"] == "approval") {
+                    return Some(self.task_label(job, self.locale.text("fuzukue-client-worker-approval")));
+                }
+            }
+            worker.then(|| self.locale.text("fuzukue-client-worker-approval").to_owned())
         });
         let context = (percent.is_some() || info.is_object()).then(|| {
             let label = if let Some(percent) = percent {
@@ -252,9 +302,15 @@ impl Client {
             .h(crate::sizes::TOUCH_TARGET)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .children(status.map(|text| div().id("chat-status")
-                .flex_none().max_w(px(140.)).overflow_hidden().whitespace_nowrap().child(text)))
-            .child(div().flex_1().min_w_0())
+            .child(h_flex().flex_1().min_w_0().gap_2().overflow_hidden()
+                .children(approval.map(|label| div().id("chat-approval-status")
+                    .min_w_0().flex_shrink(1.).truncate().rounded_md().px_2().py_1()
+                    .when(status.is_some(), |badge| badge.max_w(gpui_kit::relative(0.55)))
+                    .bg(cx.theme().danger.opacity(0.10)).text_color(cx.theme().danger)
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(label)))
+                .children(status.map(|text| div().id("chat-status")
+                    .flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(text))))
             .child(touch_button("work-toggle").ghost()
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(todo))
                 .text_color(cx.theme().muted_foreground)

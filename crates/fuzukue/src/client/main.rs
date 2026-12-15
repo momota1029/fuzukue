@@ -54,6 +54,7 @@ mod remote_enrollment;
 mod enrollment_commands;
 mod work_pane;
 mod working_status;
+mod followups;
 mod right_area;
 mod history;
 mod history_pages;
@@ -117,6 +118,7 @@ struct Draft {
     action_pending: bool,
     compaction: Option<right_area::CompactRequest>,
     worker_answer: Option<String>,
+    followup_edit: Option<followups::Edit>,
     attachments: attachments::Attachments,
     picking_attachments: bool,
 }
@@ -181,6 +183,7 @@ struct Client {
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
     open_work: serde_json::Value,
+    followups: Option<Vec<fuzukue_server_protocol::ChatFollowup>>,
     work_clock: Option<working_status::ServerClock>,
     work_groups: std::rc::Rc<work_pane::WorkGroups>,
     right_area: Option<RightArea>,
@@ -275,6 +278,7 @@ impl Client {
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
+            followups: None,
             work_clock: None,
             work_groups: Default::default(),
             right_area: None,
@@ -412,6 +416,7 @@ impl Client {
                 action_pending: false,
                 compaction: None,
                 worker_answer: None,
+                followup_edit: None,
                 attachments: attachments::Attachments::default(),
                 picking_attachments: false,
             }
@@ -554,11 +559,11 @@ impl Client {
                     }
                     let combined = document_events && documents == Some(true)
                         && stream.supports(negotiation::TAB_WORK_EVENTS) == Some(true);
-                    view.update_in(cx, |this, _, cx| {
+                    view.update_in(cx, |this, window, cx| {
                         if combined {
                             this.work_watch = None;
                         } else if this.work_watch.is_none() {
-                            this.watch_progress(cx);
+                            this.watch_progress(window, cx);
                         }
                     })?;
                     let settings = limit.take().and_then(|send| {
@@ -588,9 +593,9 @@ impl Client {
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if combined && thread_id == id => {
-                                view.update_in(cx, |this, _, cx| {
+                                view.update_in(cx, |this, window, cx| {
                                     if this.selected_opening.as_ref() == Some(&opening) {
-                                        this.set_open_work(work);
+                                        this.receive_work(&id, work, window, cx);
                                         cx.notify();
                                     }
                                 })?;
@@ -703,6 +708,9 @@ impl Client {
                                 return;
                             }
                             this.stream_error = Some(err.to_string());
+                            if this.work_watch.is_none() {
+                                this.set_open_work(serde_json::Value::Null);
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -723,13 +731,13 @@ impl Client {
         self.display_snapshot(opening, thread, &[], window, cx);
     }
 
-    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+    fn watch_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(work_id), Some(work_tab)) = (self.selected.clone(), self.selected_opening.clone()) else {
             return;
         };
         let address = self.address;
         // Older peers use a dedicated work subscription.
-        self.work_watch = Some(cx.spawn(async move |view, cx| {
+        self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
                 let result: Result<()> = async {
                     let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork {
@@ -738,9 +746,9 @@ impl Client {
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
-                                view.update(cx, |this, cx| {
+                                view.update_in(cx, |this, window, cx| {
                                     if this.selected_opening.as_ref() == Some(&work_tab) {
-                                        this.set_open_work(work);
+                                        this.receive_work(&work_id, work, window, cx);
                                         cx.notify();
                                     }
                                 })?;
@@ -750,6 +758,12 @@ impl Client {
                     }
                 }.await;
                 if result.is_err() {
+                    let _ = view.update_in(cx, |this, _, cx| {
+                        if this.selected_opening.as_ref() == Some(&work_tab) {
+                            this.set_open_work(serde_json::Value::Null);
+                            cx.notify();
+                        }
+                    });
                     smol::Timer::after(Duration::from_secs(2)).await;
                 }
             }
@@ -810,15 +824,15 @@ impl Client {
 
     fn pending_answer(&self, draft: &Draft) -> Option<&Pending> {
         let transcript = self.transcript.as_ref()?;
-        transcript.pending.as_ref().or_else(|| self.worker_answer(draft))
-            .filter(|pending| pending.kind == PromptKind::Question)
+        transcript.pending.iter().chain(self.worker_answer(draft))
+            .find(|pending| pending.kind == PromptKind::Question)
     }
 
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
             && !self.compacting(draft)
             && self.transcript.as_ref().is_some_and(|transcript| {
-                !transcript.active || self.pending_answer(draft).is_some()
+                !transcript.active || self.pending_answer(draft).is_some() || self.followup_cursor().is_some()
             })
             && !draft.action_pending
             && draft.post.as_ref().is_none_or(|post| !post.sending)
@@ -843,6 +857,7 @@ impl Client {
         if text.trim().is_empty() && attachment_ids.is_empty() {
             return;
         }
+        let queued = self.followup_cursor();
         let draft = self.drafts.get_mut(&id).expect("selected draft");
         let request_id = draft
             .post
@@ -862,25 +877,31 @@ impl Client {
         draft.error = None;
         let address = self.address;
         cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = wire::command(
-                address,
-                &Request::PostMessage {
-                    thread_id: id.clone(),
-                    client_request_id: request_id.clone(),
-                    text,
-                    attachment_ids,
-                },
-            )
-            .await;
-            let _ = view.update(cx, |this, cx| {
+        cx.spawn_in(window, async move |view, cx| {
+            let request = if let Some(turn_cursor) = queued {
+                Request::ChangeFollowup {
+                    thread_id: id.clone(), turn_cursor, id: request_id.clone(),
+                    change: fuzukue_server_protocol::FollowupChange::Queue { text, attachment_ids },
+                }
+            } else {
+                Request::PostMessage {
+                    thread_id: id.clone(), client_request_id: request_id.clone(), text, attachment_ids,
+                }
+            };
+            let result = wire::command(address, &request).await;
+            let _ = view.update_in(cx, |this, window, cx| {
                 let draft = this.drafts.get_mut(&id).expect("posted draft");
                 let Some(post) = draft.post.as_mut().filter(|post| post.id == request_id) else {
                     return;
                 };
                 match result {
                     Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
-                        // Keep the draft until the server's UserMessage arrives or is replayed.
+                        // Queued posts are confirmed by this receipt. Only their
+                        // eventual batch has a UserMessage event.
+                        if queued.is_some() {
+                            this.confirm_post(&id, &request_id, window, cx);
+                            cx.notify();
+                        }
                         return;
                     }
                     Ok(response @ Response::Error { .. }) => {
@@ -1020,6 +1041,13 @@ impl Client {
                 draft.action_pending = false;
                 match result {
                     Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
+                        if let Request::ChangeFollowup { change: fuzukue_server_protocol::FollowupChange::Edit { text, .. }, .. } = &request {
+                            if draft.followup_edit.as_ref().is_some_and(|edit| {
+                                edit.input.read(cx).value().as_ref() == text && !composing(&edit.input, window, cx)
+                            }) {
+                                draft.followup_edit = None;
+                            }
+                        }
                         if matches!(request, Request::ReconnectBackend { .. }) && this.selected.as_ref() == Some(&id) {
                             if let Some(transcript) = &mut this.transcript {
                                 transcript.reconnect = None;
@@ -1285,7 +1313,7 @@ impl Client {
         };
         let status = if self.stream_error.is_some() {
             Some("Reconnecting")
-        } else if self.transcript.as_ref().is_some_and(|t| t.pending.is_some()) {
+        } else if self.transcript.as_ref().and_then(|t| t.pending.as_ref()).is_some_and(|p| p.kind == PromptKind::Question) {
             Some(self.locale.text("fuzukue-client-waiting-for-response"))
         } else if self.transcript.is_none() && self.selected.is_some() {
             Some("Loading history")
@@ -1294,13 +1322,19 @@ impl Client {
         };
         let status = thinking.map(|start| {
             use working_status::{Dots, Elapsed, ElapsedKind, Pulse};
+            let activity = self.desk_activity_label();
+            let known = activity.is_some();
             h_flex()
-                .child(self.locale.text("fuzukue-client-thinking"))
-                .child(Pulse::new("desk-thinking", Dots::Thinking, window, cx))
+                .min_w_0().w_full()
+                .when(known, |row| row.child(div().mr(sizes::STATUS_GAP)
+                    .child(Pulse::new("desk-activity", Dots::Work(cx.theme().primary), window, cx))))
+                .child(div().min_w_0().truncate()
+                    .child(activity.unwrap_or_else(|| self.locale.text("fuzukue-client-thinking").into())))
+                .when(!known, |row| row.child(Pulse::new("desk-thinking", Dots::Thinking, window, cx)))
                 .child(div().ml(sizes::STATUS_GAP)
                     .child(Elapsed::new("desk-thinking", self.locale, Some(start), ElapsedKind::Thinking, window, cx)))
                 .into_any_element()
-        }).or_else(|| status.map(|text| div().child(text).into_any_element()));
+        }).or_else(|| status.map(|text| div().truncate().child(text).into_any_element()));
 
         let transcript = div()
             .id("history")
@@ -1400,9 +1434,10 @@ impl Client {
                     ready && (has_text || !files.is_empty())
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active)
-                    // While a question is pending, typed text answers it; an empty composer still stops the turn.
-                    && !(answering && has_text);
+                let active = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
+                let queueing = !answering && self.followup_cursor().is_some() && (has_text || !files.is_empty());
+                // Keep Stop available alongside Queue and preserve question routing.
+                let stopping = active && !(answering && has_text) && !queueing;
                 let send_disabled = if stopping {
                     self.stream_error.is_some() || draft.action_pending
                 } else {
@@ -1415,6 +1450,8 @@ impl Client {
                 } else if answering
                 {
                     self.locale.text("chat-answer")
+                } else if queueing {
+                    self.locale.text("fuzukue-client-followup-queue")
                 } else {
                     self.locale.text("chat-send")
                 };
@@ -1448,6 +1485,7 @@ impl Client {
                                 ),
                         )
                     })
+                    .children(self.followup_panel(id, cx))
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .child(self.chat_status_row(id, status, cx))
                     .child(
@@ -1506,9 +1544,17 @@ impl Client {
                                             }),
                                     ),
                             )
+                            .when(queueing, |row| row.child(
+                                touch_button("stop-turn").icon(IconName::Square).outline()
+                                    .tooltip(self.locale.text("chat-stop-reply"))
+                                    .accessibility_label(self.locale.text("chat-stop-reply"))
+                                    .disabled(self.stream_error.is_some() || draft.action_pending)
+                                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
+                            ))
                             .child(
                                 touch_button("send")
-                                    .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
+                                    .when(queueing, |button| button.label(label))
+                                    .when(!queueing, |button| button.icon(if stopping { IconName::Square } else { IconName::ArrowUp }))
                                     .tooltip(label)
                                     .accessibility_label(label)
                                     .primary()

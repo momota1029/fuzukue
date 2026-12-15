@@ -775,6 +775,8 @@ async fn follow(
     let mut deadline = TokioInstant::now() + budget;
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut tracking = approval.filter(|a| a.mcp_servers.is_some())
+        .map(|a| super::activity::Tracking::new(a.server, a.turn));
     let mut final_text = None;
     let mut draft = String::new();
     let mut draft_id = None;
@@ -791,6 +793,13 @@ async fn follow(
         let params = &frame["params"];
         if params["threadId"] != thread {
             continue;
+        }
+        if params["turnId"] == turn {
+            if let (Some(tracking), Some(method @ ("item/started" | "item/completed"))) =
+                (&mut tracking, frame["method"].as_str())
+            {
+                tracking.observe(method, params);
+            }
         }
         match frame["method"].as_str() {
             Some("error" | "item/completed") if params["turnId"] == turn

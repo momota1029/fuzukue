@@ -191,10 +191,15 @@ async fn transfer(
             thread_id,
             attachment_id,
         } => {
-            if let Some(file) = store.remove_attachment(&thread_id, &attachment_id)? {
-                let path = path(&server.home, &file);
-                if let Err(err) = tokio::fs::remove_file(path).await {
-                    ensure!(err.kind() == std::io::ErrorKind::NotFound, "{err}");
+            use crate::store::AttachmentRemoval;
+            match store.remove_attachment(&thread_id, &attachment_id)? {
+                AttachmentRemoval::Queued => return Ok(error("busy", "Cancel the pending message before removing its attachment")),
+                AttachmentRemoval::Unlinked => {}
+                AttachmentRemoval::Delete(file) => {
+                    let path = path(&server.home, &file);
+                    if let Err(err) = tokio::fs::remove_file(path).await {
+                        ensure!(err.kind() == std::io::ErrorKind::NotFound, "{err}");
+                    }
                 }
             }
             Response::AttachmentRemoved

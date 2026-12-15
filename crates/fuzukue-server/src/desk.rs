@@ -1,5 +1,6 @@
 //! The desk owns conversational turns. Project workers use the separate Toryo route.
 
+pub(crate) mod activity;
 mod claude;
 mod codex;
 
@@ -38,6 +39,7 @@ use fuzukue_server_protocol::{
 
 #[derive(Default)]
 pub struct Desk {
+    pub(crate) activity: activity::Activities,
     codex: CodexDesk,
     pub(crate) rate_limits: std::sync::Arc<crate::rate_limits::Usage>,
     codex_models: ModelCache,

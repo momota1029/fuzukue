@@ -70,6 +70,10 @@ impl Transcript {
         transcript
     }
 
+    pub(super) fn turn_cursor(&self) -> Option<u64> {
+        self.turn_started.filter(|_| self.active).map(|(cursor, _)| cursor)
+    }
+
     pub(super) fn thinking_since(&self) -> Option<(u64, std::time::Instant)> {
         if self.active && self.reply.is_none() {
             self.turn_started
