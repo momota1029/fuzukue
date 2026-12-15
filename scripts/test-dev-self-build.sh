@@ -815,6 +815,15 @@ for i, arg in enumerate(sys.argv):
             env.pop(key, None)
         env.update(WSL_DISTRO_NAME="Ubuntu-Fixture", XDG_DATA_HOME=str(home / "XDG Data"),
                    DISPLAY=":fixture", WAYLAND_DISPLAY="")
+        # The Mac installer records the directories of all three tools in
+        # the launcher. Keep the host's CLI and Node paths out of that search.
+        local_bin = home / ".local/bin"
+        local_bin.mkdir(parents=True)
+        for tool in ("codex", "claude", "node"):
+            fake = local_bin / tool
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o700)
+        env["PATH"] = str(local_bin) + os.pathsep + env["PATH"]
         relative = {"linux": "XDG Data/applications/fuzukue-dev.desktop",
                     "darwin": "Applications/fuzukue Dev.app",
                     "windows": "Start Menu/Programs/fuzukue Dev.lnk"}[system]
@@ -893,12 +902,6 @@ for i, arg in enumerate(sys.argv):
             record.write_text(json.dumps(state))
 
         # The desktop launch does not source a login shell.
-        local_bin = home / ".local/bin"
-        local_bin.mkdir(parents=True)
-        for tool in ("codex", "claude"):
-            fake = local_bin / tool
-            fake.write_text("#!/bin/sh\nexit 1\n")
-            fake.chmod(0o700)
         def launch():
             desktop_env = dict(env, PATH=str(tools) + os.pathsep + "/usr/bin:/bin", CHECK_LOCAL_CLI="1")
             proc = sp.run([launcher], env=desktop_env, capture_output=True, text=True, timeout=45)

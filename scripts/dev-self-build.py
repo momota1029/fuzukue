@@ -1094,9 +1094,30 @@ class Developer:
             action = box / "action"
             while True:
                 exited = client is None or client.poll() is not None
-                if exited and resident:
-                    if self.queued and not resident.stop.is_file():
-                        return self.queued if client.returncode == 0 else None
+                if resident and not exited:
+                    resident.reopen.unlink(missing_ok=True)
+                if action.exists() and action.stat().st_size and not self.queued:
+                    command = action.read_text()
+                    action.unlink()
+                    # A fast window close can beat the polling interval. Only
+                    # consume an explicit switch on a clean exit, never a build.
+                    allowed = not exited or (client is not None and client.returncode == 0
+                                             and command in ("pending", "previous"))
+                    if allowed and (not self.update or self.update.phase in ("idle", "failed", "local")):
+                        if self.update:
+                            self.update.release()
+                            self.update.detail = None
+                            self.update.show("local")
+                        self.request(command)
+                        if self.update and not self.queued:
+                            self.update = Update(self, run)
+                if exited:
+                    if not resident:
+                        break
+                    # request() already saved the exact local choice. Use the
+                    # common exit path to cancel it if the client crashed.
+                    if self.queued and (client.returncode != 0 or not resident.stop.is_file()):
+                        break
                     self.queued = None
                     if not resident.wait_for_client(workers):
                         return None
@@ -1110,24 +1131,6 @@ class Developer:
                         # A failed UI launch must not end a healthy resident job.
                         print("Could not reconnect Dev:", error, file=sys.stderr)
                     continue
-                if resident:
-                    resident.reopen.unlink(missing_ok=True)
-                if action.exists() and action.stat().st_size and not self.queued:
-                    command = action.read_text()
-                    action.unlink()
-                    # A fast window close can beat the polling interval. Only
-                    # consume an explicit switch on a clean exit, never a build.
-                    allowed = not exited or (client.returncode == 0 and command in ("pending", "previous"))
-                    if allowed and (not self.update or self.update.phase in ("idle", "failed", "local")):
-                        if self.update:
-                            self.update.release()
-                            self.update.detail = None
-                            self.update.show("local")
-                        self.request(command)
-                        if self.update and not self.queued:
-                            self.update = Update(self, run)
-                if exited:
-                    break
                 if self.update and not self.queued:
                     try:
                         self.update.tick(relay.issue, all(p.poll() is None for p, _ in workers))

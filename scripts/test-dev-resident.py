@@ -1,6 +1,7 @@
 """Exercise Mac Dev's real lock, control files and session loop with fake child processes."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -243,7 +244,62 @@ class Resident(unittest.TestCase):
 
         with patch.object(time, "sleep", side_effect=events()):
             self.assertEqual(self.owner.session(self.version), candidate)
+        self.assertEqual(json.loads(self.owner.record.read_text())["next"], "pending")
         self.assertEqual(self.shutdown, ["fuzukue-server", "toryo-server"])
+
+    def test_fast_close_persists_rollback_before_waiting_for_another_window(self):
+        self.session.enabled.touch()
+        previous = dict(id="c" * 32, commit="d" * 40)
+        self.owner.publish(previous=previous)
+
+        def events():
+            (self.box / "action").write_text("previous")
+            self.clients[0].returncode = 0
+            yield
+
+        with patch.object(time, "sleep", side_effect=events()):
+            self.assertEqual(self.owner.session(self.version), previous)
+        record = json.loads(self.owner.record.read_text())
+        self.assertEqual(record["next"], "previous")
+        self.assertEqual(record["current"], self.version)
+        self.assertEqual(self.shutdown, ["fuzukue-server", "toryo-server"])
+
+    def test_abnormal_close_cancels_persisted_switch(self):
+        self.session.enabled.touch()
+        candidate = dict(id="c" * 32, commit="d" * 40)
+        self.owner.publish(pending=candidate)
+
+        def events():
+            (self.box / "action").write_text("pending")
+            yield
+            self.assertEqual(json.loads(self.owner.record.read_text())["next"], "pending")
+            self.clients[0].returncode = 1
+            yield
+
+        self.play(events())
+        record = json.loads(self.owner.record.read_text())
+        self.assertIsNone(record["next"])
+        self.assertEqual(record["switch_error"], "exit")
+        self.assertEqual(record["pending"], candidate)
+
+    def test_build_on_close_is_discarded_before_reconnect(self):
+        self.session.enabled.touch()
+        self.owner.build = Mock()
+
+        def events():
+            (self.box / "action").write_text("head")
+            self.clients[0].returncode = 0
+            yield
+            self.command()
+            yield
+            self.assertEqual(len(self.clients), 2)
+            self.session.enabled.unlink()
+            self.clients[1].returncode = 0
+            yield
+            yield
+
+        self.play(events())
+        self.owner.build.assert_not_called()
 
     def test_maintenance_lock_and_stale_control_directory_are_not_sessions(self):
         with self.assertRaises(RuntimeError):
