@@ -1,16 +1,66 @@
-//! Local lifecycle controls shared by the Windows launcher and server.
+//! Local lifecycle controls shared by launchers, clients and servers.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const ENABLED: &str = "resident-server";
 const OPEN_CLIENT: &str = "open-resident-client";
 pub const PROFILE_ENV: &str = "FUZUKUE_RESIDENT_PROFILE";
 
+pub fn settings_profile() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os(PROFILE_ENV).map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::env::var_os;
+        let home = PathBuf::from(var_os("HOME")?);
+        let root = PathBuf::from(var_os(PROFILE_ENV)?);
+        let state = PathBuf::from(var_os("FUZUKUE_CLIENT_STATE_DIR")?);
+        let control = PathBuf::from(var_os("FUZUKUE_DEV_CONTROL")?);
+        mac_dev_profile(&home, &root, &state, &control).then_some(root)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_dev_profile(home: &Path, root: &Path, state: &Path, control: &Path) -> bool {
+    home.is_absolute()
+        && root == home.join(".fuzukue-dev")
+        && state == root.join("profile")
+        && control.parent() == Some(root)
+        && control
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"control-"))
+        && fs::canonicalize(control).is_ok_and(|path| path == control && path.is_dir())
+}
+
 pub fn enabled(root: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = match fs::symlink_metadata(root.join(ENABLED)) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.mode() & 0o022 != 0
+            || meta.uid() != fs::metadata(root)?.uid()
+        {
+            return Err(io::Error::other("invalid Mac Dev resident setting"));
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
     root.join(ENABLED).try_exists()
 }
 
@@ -52,6 +102,39 @@ pub fn server_lease(home: &Path) -> io::Result<File> {
         fs::TryLockError::Error(error) => error,
     })?;
     Ok(lock)
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_enabled(root: &Path, value: bool) -> io::Result<()> {
+    if settings_profile().as_deref() != Some(root) {
+        return Err(io::Error::other("invalid Mac Dev resident profile"));
+    }
+    mac_dev_setting(root, value)
+}
+
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_dev_setting(root: &Path, value: bool) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // Only the pinned Dev launcher knows how to register its login agent.
+    let launcher = root.join("fuzukue-dev");
+    let meta = fs::symlink_metadata(&launcher)?;
+    let profile = fs::symlink_metadata(root)?;
+    if !profile.is_dir()
+        || profile.mode() & 0o022 != 0
+        || !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & 0o022 != 0
+        || meta.uid() != profile.uid()
+    {
+        return Err(io::Error::other("unsafe Mac Dev launcher"));
+    }
+    let output = std::process::Command::new(launcher)
+        .args(["--resident", if value { "on" } else { "off" }])
+        .output()?;
+    if !output.status.success() || enabled(root)? != value {
+        return Err(io::Error::other("could not change Mac Dev login startup"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -143,6 +226,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mac_dev_requires_matching_supervised_profile() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let root = home.join(".fuzukue-dev");
+        let state = root.join("profile");
+        let control = root.join("control-private");
+        fs::create_dir_all(&control)?;
+        assert!(mac_dev_profile(&home, &root, &state, &control));
+        assert!(!mac_dev_profile(&home, &root, &state, &home));
+        assert!(!mac_dev_profile(&home, &root, &home, &control));
+        assert!(!mac_dev_profile(&home, &home, &state, &control));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_launcher_handles_setting_changes_and_failures() -> io::Result<()> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("space & 日本語");
+        fs::create_dir(&root)?;
+        let launcher = root.join("fuzukue-dev");
+        fs::write(
+            &launcher,
+            r#"#!/bin/sh
+set -eu
+cd "${0%/*}"
+[ "$1" = --resident ] && [ "$#" = 2 ] && [ ! -e fail ] || exit 1
+case "$2" in
+    on) : > resident-server ;;
+    off) rm -f resident-server ;;
+    *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))?;
+        mac_dev_setting(&root, true)?;
+        fs::write(root.join("fail"), b"")?;
+        assert!(mac_dev_setting(&root, false).is_err());
+        assert!(enabled(&root)?);
+        fs::remove_file(root.join("fail"))?;
+        mac_dev_setting(&root, false)?;
+        assert!(!enabled(&root)?);
+        fs::rename(&launcher, root.join("other"))?;
+        symlink("other", &launcher)?;
+        assert!(mac_dev_setting(&root, true).is_err());
+        assert!(!enabled(&root)?);
+        Ok(())
+    }
+
+    #[test]
     fn resident_mode_defaults_off_and_can_be_disabled() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         assert!(!enabled(root.path())?);
@@ -152,6 +286,18 @@ mod tests {
         save_setting(root.path(), false)?;
         save_setting(root.path(), false)?;
         assert!(!enabled(root.path())?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_dev_rejects_a_link_to_another_profiles_setting() -> io::Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        save_setting(first.path(), true)?;
+        std::os::unix::fs::symlink(first.path().join(ENABLED), second.path().join(ENABLED))?;
+        assert!(enabled(second.path()).is_err());
+        assert!(enabled(first.path())?);
         Ok(())
     }
 

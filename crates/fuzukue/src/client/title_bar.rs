@@ -47,11 +47,7 @@ impl ResidentSetting {
     fn open() -> Option<Self> {
         use fuzukue_server_protocol::resident;
 
-        let root = if cfg!(windows) {
-            std::env::var_os(resident::PROFILE_ENV).map(PathBuf::from)
-        } else {
-            None
-        };
+        let root = resident::settings_profile();
         let preview = cfg!(all(target_os = "linux", feature = "headless-shot"))
             && std::env::var_os("FUZUKUE_SHOT_XVFB").is_some();
         if root.is_none() && !preview {
@@ -68,7 +64,7 @@ impl ResidentSetting {
 
     fn toggle(&mut self, cx: &mut Context<Self>) {
         let enabled = !self.enabled;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(root) = self.root.clone() {
             self.saving = true;
             self.error = false;

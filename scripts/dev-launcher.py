@@ -56,20 +56,30 @@ def mac_bundle(launcher):
         "CFBundleExecutable": "fuzukue-dev",
         "CFBundleVersion": "1",
     })
-    script = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n".encode()
+    # LaunchServices may send subsequent opens to the existing bundle
+    # process. This entry must exit even when the supervisor stays resident.
+    command = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
+    legacy = (command + "\n").encode()
+    script = (command + " --open\n").encode()
     plist = Path("Contents/Info.plist")
     executable = Path("Contents/MacOS/fuzukue-dev")
     app.parent.mkdir(parents=True, exist_ok=True)
     if app.is_symlink():
         occupied(app)
     if app.exists():
-        for relative, content in ((plist, info), (executable, script)):
+        for relative, expected in ((plist, (info,)), (executable, (script, legacy))):
             path = app / relative
             if (not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative
-                    or path.read_bytes() != content):
+                    or path.read_bytes() not in expected):
                 occupied(app)
         if not os.access(app / executable, os.X_OK):
             occupied(app)
+        if (app / executable).read_bytes() == legacy:
+            with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+                staged = Path(tmp) / executable.name
+                staged.write_bytes(script)
+                staged.chmod(0o700)
+                staged.replace(app / executable)
     else:
         with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
             staged = Path(tmp) / app.name

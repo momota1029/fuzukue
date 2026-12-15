@@ -6,11 +6,13 @@ cd "$(dirname "$0")/.."
 python3 -I -B scripts/test-bootstrap-dev.py
 python3 -I -B scripts/test-dev-head.py
 python3 -I -B scripts/test-dev-mac.py
+python3 -I -B scripts/test-dev-resident.py
 python3 -I -B - <<'PY'
 import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess as sp
 import tempfile
 
@@ -322,7 +324,11 @@ if name == 'toryo-server':
         os.mknod(endpoint, stat.S_IFSOCK | 0o600)
     else:
         listener = socket.socket(socket.AF_UNIX)
-        listener.bind(str(endpoint))
+        os.chdir(root)
+        try:
+            listener.bind(endpoint.name)
+        except PermissionError:
+            endpoint.touch()
     print(endpoint, flush=True)
 else:
     config = tomllib.loads((root / 'server/config.toml').read_text())
@@ -340,7 +346,12 @@ for _ in range(500):
                     hashes={n: module["digest"](folder / n) for n in supervisor.names})
     good, bad = bundle(first), bundle(tip, True)
     supervisor.publish(current=good, pending=bad)
-    supervisor.run(None)
+    # Mac sandboxes can disallow bind even inside the temporary home.
+    from unittest.mock import patch
+    is_socket = Path.is_socket
+    with patch.object(Path, "is_socket", lambda path: is_socket(path) or
+                      (path == supervisor.root / "fixture.sock" and path.is_file())):
+        supervisor.run(None)
     assert (supervisor.root / "restored").exists()
     assert supervisor.state["current"] == good
     assert (supervisor.root / "shutdown").read_text().splitlines() == ["fuzukue-server", "toryo-server"] * 3
@@ -369,14 +380,22 @@ for _ in range(500):
         path.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n" + body)
         path.chmod(0o700)
 
-    stub("git", f"""
-if sys.argv[1] == "clone":
-    url = "https://github.com/contributor/fuzukue.git"
-    assert sys.argv[2:] == ["--origin", "origin", url, os.environ["CLONE_DEST"]]
-    sys.argv[1:1] = ["-c", "url." + os.environ["SEED"] + ".insteadOf=" + url]
-assert not set(sys.argv[1:]) & set("fetch merge push pull stash reset rebase".split())
-os.execv({original_git!r}, sys.argv)
+    # The remote update protocol rechecks the checkout within a short
+    # reservation. Avoid a Python interpreter startup for each Git probe.
+    (tools / "git").write_text(f"""#!/bin/sh
+set -eu
+if [ "$1" = clone ]; then
+    url=https://github.com/contributor/fuzukue.git
+    [ "$#" = 5 ] && [ "$2" = --origin ] && [ "$3" = origin ] &&
+        [ "$4" = "$url" ] && [ "$5" = "$CLONE_DEST" ] || exit 1
+    set -- -c "url.$SEED.insteadOf=$url" "$@"
+fi
+for arg do
+    case "$arg" in fetch|merge|push|pull|stash|reset|rebase) exit 1 ;; esac
+done
+exec {shlex.quote(original_git)} "$@"
 """)
+    (tools / "git").chmod(0o700)
     stub("gh", """
 args = sys.argv[1:3]
 if args == ["api", "user"]:
@@ -412,8 +431,10 @@ if os.getenv("HANDOFF"):
     with (Path.home() / "handoffs").open("a") as log:
         print(json.dumps(sys.argv), file=log)
 entry = runpy.run_path(sys.argv[0])
-if os.environ['FAKE_OS'] == 'darwin':
-    sys.platform = 'darwin'
+is_socket = Path.is_socket
+Path.is_socket = lambda path: is_socket(path) or (
+    path == Path.home() / ".fuzukue-dev/dev.sock" and path.is_file())
+sys.platform = 'darwin' if os.environ['FAKE_OS'] == 'darwin' else 'linux'
 if os.environ["FAKE_OS"] == "linux":
     os.uname = lambda: types.SimpleNamespace(release="6.12-linux", machine="x86_64")
 if os.environ['FAKE_OS'] == 'windows':
@@ -483,6 +504,7 @@ elif tool == "open":
     assert plist["CFBundleName"] == "fuzukue Dev"
     executable = path / "Contents/MacOS" / plist["CFBundleExecutable"]
     assert os.access(executable, os.X_OK) and str(launcher) in executable.read_text()
+    assert executable.read_text().endswith(" --open\n")
 elif tool == "gio":
     path = Path(os.environ["XDG_DATA_HOME"]) / "applications/fuzukue-dev.desktop"
     assert sys.argv[1:] == ["launch", str(path)]
@@ -660,7 +682,11 @@ if name == 'toryo-server':
         os.mknod(endpoint, stat.S_IFSOCK | 0o600)
     else:
         sock = socket.socket(socket.AF_UNIX)
-        sock.bind(str(endpoint))
+        os.chdir(root)
+        try:
+            sock.bind(endpoint.name)
+        except PermissionError:
+            endpoint.touch()
     print(endpoint, flush=True)
 elif name == 'fuzukue-server':
     assert args == ['serve', '--home', str(root / 'server')]
@@ -803,6 +829,14 @@ for i, arg in enumerate(sys.argv):
         for other in ["fuzukue", "fuzukue-self-update", "labo"]:
             (home / other).write_text("untouched")
         env = dict(os.environ, HOME=str(home), FAKE_OS=system, EXPECTED_TREE="local", EXPECTED_SOURCE=sync)
+        # Keep Mac tool discovery inside the fixture even on a Homebrew host.
+        local_bin = home / ".local/bin"
+        local_bin.mkdir(parents=True)
+        for tool in ("codex", "claude", "node"):
+            fake = local_bin / tool
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            fake.chmod(0o700)
+        env["PATH"] = str(local_bin) + os.pathsep + env["PATH"]
         for key in ("CI", "SSH_CONNECTION", "SSH_TTY", "MOCK_HEADLESS"):
             env.pop(key, None)
         env.update(WSL_DISTRO_NAME="Ubuntu-Fixture", XDG_DATA_HOME=str(home / "XDG Data"),
@@ -885,16 +919,11 @@ for i, arg in enumerate(sys.argv):
             record.write_text(json.dumps(state))
 
         # The desktop launch does not source a login shell.
-        local_bin = home / ".local/bin"
-        local_bin.mkdir(parents=True)
-        for tool in ("codex", "claude"):
-            fake = local_bin / tool
-            fake.write_text("#!/bin/sh\nexit 1\n")
-            fake.chmod(0o700)
         def launch():
             desktop_env = dict(env, PATH=str(tools) + os.pathsep + "/usr/bin:/bin", CHECK_LOCAL_CLI="1")
             proc = sp.run([launcher], env=desktop_env, capture_output=True, text=True, timeout=45)
-            assert proc.returncode == 0, proc.stderr + proc.stdout
+            assert proc.returncode == 0, proc.stderr + proc.stdout + "".join(
+                log.read_text() for log in root.glob("run-*/toryo.log"))
             return json.loads(record.read_text())
 
         state = launch()

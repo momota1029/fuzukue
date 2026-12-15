@@ -1,0 +1,371 @@
+"""Offline Mac Dev lifecycle with a disposable launcher, workers and HOME."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import runpy
+import shlex
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+scripts = Path(__file__).resolve().parent
+
+
+def fixture(exe, args):
+    home = Path.home()
+    root = home / ".fuzukue-dev"
+    endpoint = home / "fixture.sock"
+    if exe.name == "fuzukue-dev":
+        sys.platform = "darwin"
+        script = str(scripts / "dev-self-build.py")
+        sys.argv = [script, "--trusted-checkout", str(home / "trusted checkout"), *args]
+        # No listening socket in a sandbox. The supervisor only needs the
+        # readiness line and socket metadata. Never connect to a real service.
+        with patch.object(Path, "is_socket", lambda path: path == endpoint and path.is_file()):
+            runpy.run_path(script, run_name="__main__")
+        return
+    pid = os.getpid()
+    build = exe.parent.name[0]
+
+    def record(kind, *values):
+        with (home / "events").open("a") as stream:
+            print(kind, pid, build, *values, file=stream)
+
+    if exe.name == "fuzukue-client":
+        box = Path(os.environ["FUZUKUE_DEV_CONTROL"])
+        assert Path(os.environ["FUZUKUE_RESIDENT_PROFILE"]) == root
+        assert Path(os.environ["FUZUKUE_CLIENT_STATE_DIR"]) == root / "profile"
+        assert not (box / "connected").exists()
+        if (home / ("fail-" + build)).exists():
+            record("failed")
+            sys.exit(1)
+        (box / "connected").write_text(build * 40)
+        record("open", args[0], box.name)
+        close = home / f"close-{pid}"
+    else:
+        assert "FUZUKUE_RESIDENT_PROFILE" not in os.environ
+        stop = Path(os.environ["FUZUKUE_IDLE_SHUTDOWN_FILE"])
+        if exe.name == "toryo-server":
+            endpoint.touch()
+            print(endpoint, flush=True)
+        else:
+            print(f"listening on 127.0.0.1:{20000 + pid % 40000}", flush=True)
+        record(exe.name)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and not (home / "abort").exists():
+        if exe.name == "fuzukue-client":
+            if close.exists():
+                record("closed")
+                sys.exit(int(close.read_text()))
+        else:
+            if (home / f"crash-{pid}").exists():
+                return
+            if exe.name == "fuzukue-server" and (home / "pulse").exists():
+                (home / "pulse").unlink()
+                record("progress")
+            if stop.exists():
+                record("drain", exe.name)
+                while (home / "busy").exists() and time.monotonic() < deadline:
+                    time.sleep(.03)
+                record("stopped", exe.name)
+                return
+        time.sleep(.03)
+
+
+class Resident(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / ".fuzukue-dev"
+        self.root.mkdir(mode=0o700)
+        self.launcher = self.root / "fuzukue-dev"
+        self.log = self.home / "launcher.log"
+        self.events = self.home / "events"
+        self.events.touch()
+        self.children = []
+        self.addCleanup(self.cleanup)
+        self.env = dict(HOME=str(self.home), PATH=f"{self.home}:/usr/bin:/bin", TMPDIR=str(self.home))
+        checkout = self.home / "trusted checkout"
+        checkout.mkdir()
+        stub = (f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(Path(__file__).resolve()))}"
+                ' --fixture "$0" "$@"\n')
+        self.launcher.write_text(stub)
+        self.launcher.chmod(0o700)
+        git = self.home / "git"
+        git.write_text("""#!/bin/sh
+case "$3 $4" in
+  'remote ') echo origin;;
+  'config -z') printf 'https://github.com/fixture/fuzukue.git\\0';;
+  'remote get-url') echo https://github.com/fixture/fuzukue.git;;
+  'rev-parse --show-toplevel') echo "$2";;
+  'rev-parse --abbrev-ref') echo main;;
+  'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
+  'rev-parse --git-path') echo "$5";;
+  'symbolic-ref HEAD') echo refs/heads/main;;
+esac
+""")
+        git.chmod(0o700)
+
+        def version(build):
+            folder = self.root / (build * 32)
+            folder.mkdir()
+            hashes = {}
+            for name in ("toryo", "toryo-server", "fuzukue-server", "fuzukue-client"):
+                path = folder / name
+                path.write_text(stub)
+                path.chmod(0o700)
+                hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            return dict(id=folder.name, commit=build * 40, hashes=hashes)
+
+        self.state = self.root / "versions.json"
+        self.state.write_text(json.dumps(dict(checkout=str(checkout), platform="darwin",
+                                              current=version("a"), pending=version("b"))))
+
+    def cleanup(self):
+        (self.root / "resident-server").unlink(missing_ok=True)
+        (self.home / "busy").unlink(missing_ok=True)
+        (self.home / "abort").touch()
+        for proc in self.children:
+            try:
+                proc.wait(timeout=3)
+            except sp.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def start(self, *args):
+        with self.log.open("a") as log:
+            proc = sp.Popen([self.launcher, *args], env=self.env, cwd=self.home,
+                            stdin=sp.DEVNULL, stdout=log, stderr=log)
+        self.children.append(proc)
+        return proc
+
+    def command(self, *args):
+        self.assertEqual(self.start(*args).wait(timeout=10), 0, self.log.read_text())
+
+    def rows(self, kind):
+        return [line.split() for line in self.events.read_text().splitlines() if line.startswith(kind + " ")]
+
+    def wait(self, condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail(self.log.read_text() + self.events.read_text())
+            time.sleep(.04)
+
+    def opened(self, n):
+        self.wait(lambda: len(self.rows("open")) >= n)
+        _, pid, build, address, box = self.rows("open")[n - 1]
+        control = self.root / box
+        self.wait(lambda: json.loads((control / "status.json").read_text())["phase"] == "running")
+        return pid, build, address, control
+
+    def close(self, client, code=0):
+        tmp = self.home / "close.tmp"
+        tmp.write_text(str(code))
+        tmp.rename(self.home / ("close-" + client[0]))
+        self.wait(lambda: any(row[1] == client[0] for row in self.rows("closed")))
+        time.sleep(.4)
+
+    def test_close_reopen_and_disable_during_work(self):
+        self.command("--background")
+        self.assertFalse(self.rows("toryo-server"))
+        self.start()
+        first = self.opened(1)
+        self.command("--resident", "on")
+        busy = self.home / "busy"
+        busy.touch()
+        self.close(first)
+        (self.home / "pulse").touch()
+        self.wait(lambda: self.rows("progress"))
+        self.assertEqual(self.rows("progress")[0][1], self.rows("fuzukue-server")[0][1])
+        for _ in range(4):
+            self.start()
+        second = self.opened(2)
+        self.assertEqual(first[2:], second[2:])
+        self.command("--resident", "off")
+        time.sleep(.5)
+        self.assertFalse(self.rows("drain"))
+        self.assertEqual(len(self.rows("open")), 2)
+        for name in ("toryo-server", "fuzukue-server"):
+            self.assertEqual(len(self.rows(name)), 1)
+        self.close(second)
+        self.wait(lambda: self.rows("drain"))
+        self.assertFalse(self.rows("stopped"))
+        busy.unlink()
+        self.wait(lambda: len(self.rows("stopped")) == 2)
+        self.assertEqual([row[3] for row in self.rows("stopped")], ["fuzukue-server", "toryo-server"])
+
+    def test_login_has_no_window_and_stop_does_not_relaunch(self):
+        self.command("--resident", "on")
+        plist, = (self.home / "Library/LaunchAgents").glob("*.plist")
+        config = plistlib.loads(plist.read_bytes())
+        self.assertEqual(config["ProgramArguments"], [str(self.launcher), "--background"])
+        self.assertTrue(config["RunAtLoad"])
+        self.assertFalse(config.get("KeepAlive"))
+        owner = self.start("--background")
+        self.wait(lambda: self.rows("fuzukue-server"))
+        self.command("--background")
+        time.sleep(.5)
+        self.assertFalse(self.rows("open"))
+        self.command("--open")
+        first = self.opened(1)
+        self.close(first, code=1)
+        self.assertEqual(len(self.rows("open")), 1)
+        self.command("--open")
+        second = self.opened(2)
+        self.assertEqual(first[2], second[2])
+        self.close(second)
+        self.command("--stop")
+        self.assertEqual(owner.wait(timeout=5), 0)
+        self.assertTrue((self.root / "resident-server").is_file())
+        self.assertEqual(len(self.rows("fuzukue-server")), 1)
+        self.assertEqual(len(self.rows("open")), 2)
+
+    def test_disable_while_hidden_drains_without_window(self):
+        self.command("--resident", "on")
+        self.start("--background")
+        self.wait(lambda: self.rows("fuzukue-server"))
+        self.command("--resident", "off")
+        self.wait(lambda: len(self.rows("stopped")) == 2)
+        self.assertFalse(self.rows("open"))
+        self.assertFalse(list((self.home / "Library/LaunchAgents").glob("*.plist")))
+
+    def test_killed_supervisor_drains_orphans_before_reusing_profile(self):
+        self.command("--resident", "on")
+        owner = self.start("--background")
+        self.wait(lambda: self.rows("fuzukue-server"))
+        owner.kill()
+        owner.wait(timeout=3)
+        self.start()
+        client = self.opened(1)
+        self.assertEqual([line.split()[0] for line in self.events.read_text().splitlines()],
+                         ["toryo-server", "fuzukue-server", "drain", "stopped", "drain", "stopped",
+                          "toryo-server", "fuzukue-server", "open"])
+        self.command("--resident", "off")
+        self.close(client)
+
+    def test_dead_worker_does_not_leave_a_stale_supervisor(self):
+        self.command("--resident", "on")
+        owner = self.start()
+        self.close(self.opened(1))
+        (self.home / ("crash-" + self.rows("fuzukue-server")[0][1])).touch()
+        self.assertEqual(owner.wait(timeout=5), 0)
+        self.assertEqual(len(self.rows("stopped")), 1)
+        self.start()
+        client = self.opened(2)
+        self.assertEqual(len(self.rows("toryo-server")), 2)
+        self.assertEqual(len(self.rows("fuzukue-server")), 2)
+        self.command("--resident", "off")
+        self.close(client)
+
+    def test_scheduled_install_waits_for_gui_and_failed_candidate_restores_current(self):
+        self.command("--resident", "on")
+        state = json.loads(self.state.read_text())
+        state["next"] = "pending"
+        self.state.write_text(json.dumps(state))
+        (self.home / "fail-b").touch()
+        self.start("--background")
+        self.wait(lambda: self.rows("fuzukue-server"))
+        self.assertEqual(self.rows("fuzukue-server")[0][2], "a")
+        self.assertEqual(json.loads(self.state.read_text()), state)
+        self.command()
+        client = self.opened(1)
+        self.assertEqual(client[1], "a")
+        self.assertEqual(self.rows("failed")[0][2], "b")
+        self.assertEqual(json.loads(self.state.read_text())["current"], state["current"])
+        self.command("--resident", "off")
+        self.close(client)
+
+    def test_stop_while_draining_cancels_restart(self):
+        self.command("--resident", "on")
+        owner = self.start()
+        client = self.opened(1)
+        busy = self.home / "busy"
+        busy.touch()
+        (client[3] / "action").write_text("pending")
+        self.close(client)
+        self.wait(lambda: self.rows("drain"))
+        self.command("--stop")
+        busy.unlink()
+        self.assertEqual(owner.wait(timeout=5), 0)
+        self.assertEqual(len(self.rows("open")), 1)
+        self.assertEqual(json.loads(self.state.read_text())["current"]["commit"], "a" * 40)
+
+    def test_bundle_entry_exits_and_stop_preserves_the_open_client(self):
+        self.command("--resident", "on")
+        with patch.dict(os.environ, HOME=str(self.home)):
+            app = runpy.run_path(str(scripts / "dev-launcher.py"))["mac_bundle"](self.launcher)
+        entry = app / "Contents/MacOS/fuzukue-dev"
+        sp.run([entry], env=self.env, check=True, timeout=5)
+        first = self.opened(1)
+        self.close(first)
+        sp.run([entry], env=self.env, check=True, timeout=5)
+        second = self.opened(2)
+        self.assertEqual(first[2:], second[2:])
+        self.command("--stop")
+        time.sleep(.4)
+        self.assertFalse(self.rows("drain"))
+        self.close(second)
+        self.wait(lambda: not (self.root / "supervising").exists())
+        self.assertEqual(len(self.rows("stopped")), 2)
+
+    def test_failed_reconnect_preserves_resident_session(self):
+        self.command("--resident", "on")
+        self.start()
+        first = self.opened(1)
+        self.close(first)
+        failure = self.home / "fail-a"
+        failure.touch()
+        self.command()
+        self.wait(lambda: self.rows("failed"))
+        self.wait(lambda: json.loads((first[3] / "status.json").read_text())["phase"] == "error")
+        failure.unlink()
+        self.command()
+        second = self.opened(2)
+        self.assertEqual(first[2:], second[2:])
+        self.assertFalse(self.rows("drain"))
+        self.command("--resident", "off")
+        self.close(second)
+
+    def test_reopen_during_nonresident_drain_is_not_lost(self):
+        self.start()
+        first = self.opened(1)
+        busy = self.home / "busy"
+        busy.touch()
+        self.close(first)
+        self.wait(lambda: self.rows("drain"))
+        self.command()
+        busy.unlink()
+        second = self.opened(2)
+        self.assertEqual(len(self.rows("fuzukue-server")), 2)
+        self.close(second)
+
+    def test_explicit_promotion_and_rollback_take_priority_over_residency(self):
+        self.command("--resident", "on")
+        self.start()
+        client = self.opened(1)
+        for n, action, build in [(2, "pending", "b"), (3, "previous", "a")]:
+            box = client[3]
+            (box / "action").write_text(action)
+            self.wait(lambda: json.loads((box / "status.json").read_text())["phase"] == "close")
+            self.close(client)
+            client = self.opened(n)
+            self.assertEqual(client[1], build)
+            self.assertEqual(json.loads(self.state.read_text())["current"]["commit"], build * 40)
+        self.command("--resident", "off")
+        self.close(client)
+        self.wait(lambda: len(self.rows("stopped")) == 6)
+        self.assertEqual(len(self.rows("open")), 3)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--fixture"]:
+        fixture(Path(sys.argv[2]), sys.argv[3:])
+    else:
+        unittest.main()

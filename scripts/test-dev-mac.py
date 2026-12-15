@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
+import shlex
 import socket
 import subprocess as sp
 import sys
@@ -13,6 +15,7 @@ from unittest.mock import patch
 
 scripts = Path(__file__).resolve().parent
 dev = runpy.run_path(str(scripts / "dev-self-build.py"))
+desktop = runpy.run_path(str(scripts / "dev-launcher.py"))
 workspace = "workspace-0000000000000001"
 secret = "PRIVATE_FIXTURE_DO_NOT_PRINT"
 
@@ -21,7 +24,7 @@ class MacDev(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.bin = self.home / "node 22" / "bin"
         self.bin.mkdir(parents=True)
         # Use the interpreter running the suite, including on Macs where
@@ -36,6 +39,84 @@ class MacDev(unittest.TestCase):
         cli = self.bin / name
         cli.write_text(f"#!/bin/sh\necho '1.2.3 {secret}'\necho {secret} >&2\nexit {code}\n")
         cli.chmod(0o700)
+
+    def test_bundle_migrates_only_the_previous_exact_entry(self):
+        launcher = self.home / "user's dev" / "fuzukue-dev"
+        bundle = desktop["mac_bundle"]
+        app = bundle(launcher)
+        entry = app / "Contents/MacOS/fuzukue-dev"
+        old = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
+        entry.write_text(old + "\n")
+        self.assertEqual(bundle(launcher), app)
+        self.assertEqual(entry.read_text(), old + " --open\n")
+        self.assertTrue(os.access(entry, os.X_OK))
+        entry.write_text("other")
+        with self.assertRaises(RuntimeError):
+            bundle(launcher)
+        self.assertEqual(entry.read_text(), "other")
+
+    def resident(self):
+        root = Path.home() / ".fuzukue-dev"
+        root.mkdir(mode=0o700)
+        mac = dev["MacResident"](root)
+        mac.launcher.write_text("#!/bin/sh\nexit 1\n")
+        mac.launcher.chmod(0o700)
+        return mac
+
+    def test_login_is_opt_in_scoped_and_never_replaces_an_unrelated_file(self):
+        labels = set()
+        for name in ("Mac Dev", "開発 & '資料'"):
+            home = self.home / name
+            home.mkdir()
+            with patch.dict(os.environ, HOME=str(home)):
+                mac = self.resident()
+                agents = home / "Library/LaunchAgents"
+                self.assertFalse(mac.enabled.exists())
+                mac.configure(False)
+                self.assertFalse(agents.exists())
+                mac.configure(True)
+                mac.configure(True)
+                plist, = agents.glob("*.plist")
+                item = plistlib.loads(plist.read_bytes())
+                self.assertEqual(item["ProgramArguments"], [str(mac.launcher), "--background"])
+                self.assertEqual(plist.stem, item["Label"])
+                self.assertEqual(plist.stat().st_mode & 0o777, 0o600)
+                labels.add(item["Label"])
+                mac.configure(False)
+                self.assertFalse(plist.exists())
+                self.assertFalse(mac.enabled.exists())
+                plist.write_text("unrelated")
+                with self.assertRaises(RuntimeError):
+                    mac.configure(True)
+                self.assertEqual(plist.read_text(), "unrelated")
+                plist.unlink()
+                plist.symlink_to(mac.launcher)
+                with self.assertRaises(RuntimeError):
+                    mac.configure(True)
+                self.assertTrue(plist.is_symlink())
+                self.assertFalse(mac.enabled.exists())
+        self.assertEqual(len(labels), 2)
+
+    def test_login_registration_rolls_back_failures_in_both_directions(self):
+        mac = self.resident()
+        agents = self.home / "Library/LaunchAgents"
+        with patch.object(Path, "touch", side_effect=PermissionError), self.assertRaises(PermissionError):
+            mac.configure(True)
+        self.assertFalse(list(agents.glob("*.plist")))
+        self.assertFalse(mac.enabled.exists())
+        mac.configure(True)
+        plist, = agents.glob("*.plist")
+        unlink = Path.unlink
+
+        def fail_agent(path):
+            if path == plist:
+                raise PermissionError
+            unlink(path)
+
+        with patch.object(Path, "unlink", fail_agent), self.assertRaises(PermissionError):
+            mac.configure(False)
+        self.assertTrue(mac.enabled.exists())
+        self.assertTrue(plist.exists())
 
     def test_cli_selection_and_desktop_config(self):
         for name in ["codex", "node", "claude"]:
