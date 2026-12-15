@@ -522,6 +522,10 @@ pub enum Request {
         thread_id: String,
         client_request_id: String,
         text: String,
+        /// Opt in to MessageQueued when another turn is running. Older
+        /// clients still receive busy and never discard a pending draft.
+        #[serde(default)]
+        queue_if_busy: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_ids: Vec<String>,
     },
@@ -706,6 +710,9 @@ pub enum Request {
     },
     Cancel {
         thread_id: String,
+        /// Restrict Stop to the turn displayed when the button was clicked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_cursor: Option<u64>,
     },
 }
 
@@ -1153,6 +1160,8 @@ pub enum Response {
     DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
+    /// Stored durably. Its UserMessage and cursor follow the preceding TurnFinished.
+    MessageQueued { thread_id: String, client_request_id: String },
     ExternalEventAccepted { thread_id: String },
     Event { thread_id: String, event: Event },
     Error { code: String, message: String },

@@ -25,7 +25,7 @@ pub(crate) mod todos;
 
 mod model_roles;
 
-const SCHEMA_VERSION: u32 = 24;
+const SCHEMA_VERSION: u32 = 25;
 
 pub struct Store(Mutex<Connection>);
 
@@ -63,6 +63,7 @@ pub struct Conversation {
 pub enum Admission {
     New(u64),
     Replay(u64),
+    Queued,
     Busy,
     Conflict,
     Missing,
@@ -365,10 +366,25 @@ impl Store {
             jobs::migrate_integration_status(&tx)?;
             jobs::migrate_conflict_resolution(&tx)?;
         }
-        if version < SCHEMA_VERSION {
+        if version < 24 {
             github::migrate(&tx)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
+        if version < SCHEMA_VERSION {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS chat_followups (
+                    sequence INTEGER PRIMARY KEY,
+                    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                    request_id TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    attachments TEXT NOT NULL,
+                    UNIQUE (thread_id, request_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS chat_delivery ON chat_followups(thread_id, sequence);",
+            )?;
+        }
+        // The legacy, idempotent tab/rename initializers also write version 14.
+        // Keep the current marker on reopen so older servers cannot skip the queue.
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS runnable_workers ON worker_jobs(id)
              WHERE outcome IS NULL OR json_extract(remote, '$.integration_retry') = 1;",
@@ -817,13 +833,13 @@ impl Store {
 
     #[cfg(test)]
     pub fn admit(&self, id: &str, request: &str, text: &str) -> Result<Admission> {
-        self.admit_message(id, request, text, &[])
+        self.admit_message(id, request, text, &[], false)
     }
 
     pub fn admit_message(
-        &self, id: &str, request: &str, text: &str, attachment_ids: &[String],
+        &self, id: &str, request: &str, text: &str, attachment_ids: &[String], queue_if_busy: bool,
     ) -> Result<Admission> {
-        self.write(|tx| admit_message(tx, id, request, text, attachment_ids))
+        self.write(|tx| admit_message(tx, id, request, text, attachment_ids, queue_if_busy))
     }
 
     pub(crate) fn regenerate_reply(&self, id: &str, expected_cursor: u64) -> Result<Action> {
@@ -1058,6 +1074,12 @@ impl Store {
             for event in events {
                 append(tx, &turn.thread_id, event)?;
             }
+            // Never publish a queued UserMessage in the middle of a reply.
+            // The terminal event and the next turn commit together, so no
+            // competing post, compaction, or restart can overtake this queue.
+            if finished {
+                promote_followup(tx, &turn.thread_id)?;
+            }
             Ok(claim_title && tx.execute(
                 "UPDATE threads SET title_attempted = 1
                  WHERE id = ?1 AND title_origin = 'initial' AND title_attempted = 0",
@@ -1134,6 +1156,7 @@ impl Store {
     }
 
     /// Persist cancellation intent. A worker confirms the terminal outcome.
+    #[cfg(test)]
     pub fn cancel(&self, id: &str) -> Result<Action> {
         self.cancel_turn(id, None)
     }
@@ -1231,7 +1254,7 @@ fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
 }
 
 fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
-    admit_message(tx, id, request, text, &[])
+    admit_message(tx, id, request, text, &[], false)
 }
 
 fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &str) -> Result<ExternalEventAdmission> {
@@ -1249,6 +1272,7 @@ fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &
 
 fn admit_message(
     tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachment_ids: &[String],
+    queue_if_busy: bool,
 ) -> Result<Admission> {
     if title(tx, id)?.is_none() {
         return Ok(Admission::Missing);
@@ -1257,23 +1281,30 @@ fn admit_message(
         .query_row(
             "SELECT turns.cursor, text, COALESCE(json_extract(body, '$.attachments'), '[]')
              FROM turns JOIN events USING (thread_id, cursor)
+             WHERE thread_id = ?1 AND request_id = ?2
+             UNION ALL
+             SELECT NULL, text, attachments FROM chat_followups
              WHERE thread_id = ?1 AND request_id = ?2",
             params![id, request],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )
         .optional()?;
     if let Some((cursor, previous, attachments)) = previous {
         let attachments: Vec<Attachment> = serde_json::from_str(&attachments)?;
         let same_attachments = attachments.iter().map(|file| &file.id).eq(attachment_ids);
         return Ok(if previous == text && same_attachments {
-            Admission::Replay(cursor as u64)
+            cursor.map_or(Admission::Queued, |cursor| Admission::Replay(cursor as u64))
         } else {
             Admission::Conflict
         });
     }
-    if desk_busy(tx, id)? {
-        return Ok(Admission::Busy);
-    }
+    let queued = match active(tx, id)? {
+        // A pending question or approval must go through its own decision path.
+        Some((_, None, _)) if queue_if_busy => true,
+        Some(_) => return Ok(Admission::Busy),
+        None if compaction::running(tx, id)? => return Ok(Admission::Busy),
+        None => false,
+    };
     let mut attachments = Vec::with_capacity(attachment_ids.len());
     for attachment_id in attachment_ids {
         let Some(attachment) = attachments::get(tx, id, attachment_id, true)? else {
@@ -1284,8 +1315,30 @@ fn admit_message(
     for attachment in &attachments {
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
     }
+    if queued {
+        tx.execute(
+            "INSERT INTO chat_followups(thread_id, request_id, text, attachments)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, request, text, serde_json::to_string(&attachments)?],
+        )?;
+        return Ok(Admission::Queued);
+    }
     let cursor = create_turn(tx, id, request, request, text, attachments)?;
     Ok(Admission::New(cursor as u64))
+}
+
+fn promote_followup(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    let next = tx.query_row(
+        "DELETE FROM chat_followups WHERE sequence = (
+            SELECT sequence FROM chat_followups WHERE thread_id = ?1 ORDER BY sequence LIMIT 1
+         ) RETURNING request_id, text, attachments",
+        [id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    ).optional()?;
+    if let Some((request, text, attachments)) = next {
+        create_turn(tx, id, &request, &request, &text, serde_json::from_str(&attachments)?)?;
+    }
+    Ok(())
 }
 
 fn create_turn(
@@ -1394,6 +1447,126 @@ fn decode_event(row: rusqlite::Result<(i64, String)>) -> Result<Event> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chat_followup_order_and_duplicate_protection_survive_reopen() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("chat.sqlite3");
+        let db = Store::open(&path)?;
+        let id = db.create_with_permission("Notes", PermissionMode::Plan)?.id;
+        let other = db.create("Other")?.id;
+        db.admit(&id, "first", "Start")?;
+        // Upgrade an active pre-queue conversation.
+        db.write(|tx| {
+            tx.execute_batch("DROP TABLE chat_followups; PRAGMA user_version = 24;")?;
+            Ok(())
+        })?;
+        drop(db);
+        let db = Store::open(&path)?;
+        let post = |db: &Store, key: &str, text: &str| db.admit_message(&id, key, text, &[], true);
+        let source = "  **次**  \n\n```rs\n  let x = 1;\n```\n";
+        assert_eq!(post(&db, "second", source)?, Admission::Queued);
+        assert_eq!(post(&db, "third", "End")?, Admission::Queued);
+        assert_eq!(db.admit(&other, "second", "Independent")?, Admission::New(1));
+        drop(db);
+
+        let db = Store::open(&path)?;
+        let version = db.read(|conn| Ok(conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?))?;
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(post(&db, "second", source)?, Admission::Queued);
+        assert_eq!(post(&db, "second", "Changed")?, Admission::Conflict);
+        let work = db.open_work(&id)?;
+        assert_eq!(work["chat_followups"][0]["preview"], source);
+        assert_eq!(work["chat_followups"][1]["request_id"], "third");
+        assert_eq!(db.events_after(&id, 0)?.len(), 1);
+        let first = db.active_turn(&id)?.unwrap();
+        assert!(!db.cancel_requested(&first)?);
+        let finished = || EventBody::TurnFinished { outcome: "completed".into() };
+        db.checkpoint(&first, None, None, &[
+            EventBody::ReplyDelta { text: "First reply".into(), document_edit: None }, finished(),
+        ])?;
+        let second = db.active_turn(&id)?.unwrap();
+        assert_eq!(second.request_id, "second");
+        assert_eq!(second.permission_mode, PermissionMode::Plan);
+        assert_eq!(second.text, source);
+        assert_eq!(post(&db, "second", source)?, Admission::Replay(4));
+        assert_eq!(post(&db, "second", "Changed")?, Admission::Conflict);
+        assert!(db.checkpoint(&first, None, None, &[finished()]).is_err());
+        db.checkpoint(&second, None, None, &[finished()])?;
+        let third = db.active_turn(&id)?.unwrap();
+        assert_eq!(third.request_id, "third");
+        assert_eq!(third.cursor, 6);
+        db.checkpoint(&third, None, None, &[finished()])?;
+        assert!(db.open_work(&id)?.get("chat_followups").is_none());
+        assert_eq!(db.events_after(&id, 0)?.len(), 7);
+        assert_eq!(db.active_turns()?.len(), 1);
+        assert_eq!(db.active_turns()?[0].thread_id, other);
+        // A racing completion that committed first takes the normal admission path.
+        assert_eq!(post(&db, "fourth", "After")?, Admission::New(8));
+        Ok(())
+    }
+
+    #[test]
+    fn chat_followup_retry_racing_completion_creates_one_turn() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = Store::open(&temp.path().join("chat.sqlite3"))?;
+        let id = db.create("Chat")?.id;
+        db.admit(&id, "start", "Start")?;
+        let first = db.active_turn(&id)?.unwrap();
+        let send = || db.admit_message(&id, "next", "Follow up", &[], true);
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| -> Result<()> {
+            let submit = || {
+                barrier.wait();
+                send()
+            };
+            let original = scope.spawn(submit);
+            let retry = scope.spawn(submit);
+            barrier.wait();
+            db.checkpoint(&first, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+            for receipt in [original, retry] {
+                assert!(matches!(receipt.join().unwrap()?, Admission::Queued | Admission::New(3) | Admission::Replay(3)));
+            }
+            Ok(())
+        })?;
+        assert_eq!(send()?, Admission::Replay(3));
+        assert_eq!(db.active_turns()?.len(), 1);
+        assert_eq!(db.events_after(&id, 0)?.len(), 3);
+        assert!(db.open_work(&id)?.get("chat_followups").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn chat_followup_checks_attachments_and_waits_for_approval() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let db = Store::open(&temp.path().join("chat.sqlite3"))?;
+        let id = db.create("Files")?.id;
+        db.admit(&id, "start", "Start")?;
+        let file = Attachment {
+            id: db.new_attachment_id()?, thread_id: id.clone(), name: "notes.txt".into(),
+            media_type: "text/plain".into(), size: 4, uploaded_at: 1,
+        };
+        let files = std::slice::from_ref(&file.id);
+        let post = || db.admit_message(&id, "next", "", files, true);
+        assert_eq!(post()?, Admission::AttachmentMissing);
+        db.insert_attachment(&file)?;
+        assert_eq!(post()?, Admission::Queued);
+        assert_eq!(db.admit_message(&id, "next", "", &[], true)?, Admission::Conflict);
+        assert!(db.remove_attachment(&id, &file.id)?.is_none());
+        let turn = db.active_turn(&id)?.unwrap();
+        db.checkpoint(&turn, None, Some("approval"), &[EventBody::Approval {
+            prompt_id: "approval".into(), text: "Proceed?".into(),
+        }])?;
+        assert_eq!(post()?, Admission::Queued);
+        assert_eq!(db.admit_message(&id, "blocked", "yes", &[], true)?, Admission::Busy);
+        assert_eq!(db.get(&id)?.unwrap().pending.unwrap().id, "approval");
+        assert!(matches!(db.approve(&id, "approval", false)?, Action::Accepted(_)));
+        db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "denied".into() }])?;
+        let delivered = db.active_turn(&id)?.unwrap();
+        assert!(delivered.text.is_empty());
+        assert_eq!(delivered.attachments, [file]);
+        Ok(())
+    }
 
     #[test]
     fn title_claim_survives_restart_and_manual_rename_wins() -> Result<()> {
@@ -1719,7 +1892,7 @@ mod tests {
                 uploaded_at: 1,
             };
             db.insert_attachment(&file)?;
-            assert_eq!(db.admit_message(&thread_id, "with-file", "", &[file.id.clone()])?,
+            assert_eq!(db.admit_message(&thread_id, "with-file", "", &[file.id.clone()], false)?,
                 Admission::New(1));
             drop(db);
 

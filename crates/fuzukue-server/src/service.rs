@@ -1319,29 +1319,9 @@ impl Server {
                 thread_id,
                 client_request_id,
                 text,
+                queue_if_busy,
                 attachment_ids,
-            } => {
-                if !valid_request_id(&client_request_id) {
-                    return Ok(error("invalid_request", "A client-generated request ID is required"));
-                }
-                if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
-                    || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
-                {
-                    return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
-                }
-                match self.store.admit_message(&thread_id, &client_request_id, &text, &attachment_ids)? {
-                    Admission::New(cursor) | Admission::Replay(cursor) => {
-                        Response::Accepted { thread_id, cursor }
-                    }
-                    Admission::Busy => error("busy", "The thread already has an active turn"),
-                    Admission::Conflict => error(
-                        "conflict",
-                        "The request ID was already used for a different message",
-                    ),
-                    Admission::Missing => missing(),
-                    Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
-                }
-            }
+            } => post_message(&self.store, thread_id, client_request_id, &text, &attachment_ids, queue_if_busy)?,
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
                 self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
             }
@@ -1419,8 +1399,8 @@ impl Server {
                 self.announce_changes();
                 action_response(thread_id, action)
             }
-            Request::Cancel { thread_id } => {
-                let action = self.store.cancel(&thread_id)?;
+            Request::Cancel { thread_id, expected_cursor } => {
+                let action = self.store.cancel_turn(&thread_id, expected_cursor)?;
                 action_response(thread_id, action)
             }
             Request::Approve { thread_id, prompt_id, approved } => {
@@ -1471,7 +1451,8 @@ impl Server {
         };
         if matches!(
             response,
-            Response::Accepted { .. } | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
+            Response::Accepted { .. } | Response::MessageQueued { .. }
+                | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
         ) {
             self.announce_changes();
         }
@@ -1847,6 +1828,52 @@ impl FixtureEditorTabs {
         })
     }
 
+    /// The isolated chat shot uses real admission and promotion. Only the desk
+    /// is simulated: hold the first reply until Stop, then echo the queue.
+    pub fn chat_followup(
+        &self, request: Request,
+    ) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        let (id, response) = match request {
+            Request::PostMessage { thread_id, client_request_id, text, attachment_ids, queue_if_busy } => {
+                let response = post_message(
+                    &self.store, thread_id.clone(), client_request_id, &text, &attachment_ids, queue_if_busy,
+                )?;
+                if matches!(response, Response::Accepted { cursor: 1, .. })
+                    && self.store.events_after(&thread_id, 1)?.is_empty()
+                {
+                    let turn = self.store.active_turn(&thread_id)?.context("Missing fixture turn")?;
+                    self.store.checkpoint(&turn, None, None, &[EventBody::ReplyDelta {
+                        text: "Reading the notes…".into(), document_edit: None,
+                    }])?;
+                }
+                (thread_id, response)
+            }
+            Request::Cancel { thread_id, expected_cursor } => {
+                let Action::Accepted(cursor) = self.store.cancel_turn(&thread_id, expected_cursor)? else {
+                    return Ok((error("conflict", "Stale fixture turn"), None));
+                };
+                while let Some(turn) = self.store.active_turn(&thread_id)? {
+                    let events = if turn.cancel {
+                        vec![EventBody::TurnFinished { outcome: "cancelled".into() }]
+                    } else {
+                        vec![
+                            EventBody::ReplyDelta { text: turn.text.clone(), document_edit: None },
+                            EventBody::TurnFinished { outcome: "completed".into() },
+                        ]
+                    };
+                    self.store.checkpoint(&turn, None, None, &events)?;
+                }
+                (thread_id.clone(), Response::Accepted { thread_id, cursor })
+            }
+            _ => unreachable!("fixture chat command"),
+        };
+        Ok((response, self.store.get(&id)?))
+    }
+
+    pub fn chat_work(&self, thread: &str) -> Result<Value> {
+        self.store.open_work(thread)
+    }
+
     pub fn post_edit(
         &self,
         request: &Request,
@@ -2043,6 +2070,28 @@ impl FixtureEditorTabs {
     pub fn has_thread(&self, tab: &EditorTab, thread_id: &str) -> Result<bool> {
         self.store.editor_tab_has_thread(tab, thread_id)
     }
+}
+
+fn post_message(
+    store: &Store, thread_id: String, client_request_id: String, text: &str,
+    attachment_ids: &[String], queue_if_busy: bool,
+) -> Result<Response> {
+    if !valid_request_id(&client_request_id) {
+        return Ok(error("invalid_request", "A client-generated request ID is required"));
+    }
+    if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
+        || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
+    {
+        return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
+    }
+    Ok(match store.admit_message(&thread_id, &client_request_id, text, attachment_ids, queue_if_busy)? {
+        Admission::New(cursor) | Admission::Replay(cursor) => Response::Accepted { thread_id, cursor },
+        Admission::Queued => Response::MessageQueued { thread_id, client_request_id },
+        Admission::Busy => error("busy", "The desk is busy or waiting for a response"),
+        Admission::Conflict => error("conflict", "The request ID was already used for a different message"),
+        Admission::Missing => missing(),
+        Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
+    })
 }
 
 fn valid_request_id(id: &str) -> bool {

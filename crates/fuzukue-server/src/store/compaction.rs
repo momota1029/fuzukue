@@ -192,6 +192,8 @@ mod tests {
         };
         let second = claim(&db, &other)?;
         assert_eq!(db.admit(&id, "send", "draft")?, TurnAdmission::Busy);
+        assert_eq!(db.admit_message(&id, "queue", "draft", &[], true)?, TurnAdmission::Busy);
+        assert!(db.open_work(&id)?.get("chat_followups").is_none());
         assert_eq!(db.regenerate_reply(&id, 0)?, Action::Conflict);
         assert_eq!(db.set_permission_mode(&id, PermissionMode::Plan)?, Action::Conflict);
         assert!(db.set_conversation(&id, &session("replacement")).is_err());

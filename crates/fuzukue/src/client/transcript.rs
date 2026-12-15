@@ -59,6 +59,22 @@ pub(crate) struct Transcript {
 }
 
 impl Transcript {
+    /// Questions route through Answer. An approval can only be decided by
+    /// its explicit controls, never by submitting ordinary chat text.
+    pub(super) fn accepts_input(&self) -> bool {
+        self.pending.as_ref().is_none_or(|pending| pending.kind == PromptKind::Question)
+    }
+
+    pub(super) fn stop_request(&self, thread: &str) -> Option<fuzukue_server_protocol::Request> {
+        if !self.active {
+            return None;
+        }
+        Some(fuzukue_server_protocol::Request::Cancel {
+            thread_id: thread.into(),
+            expected_cursor: Some(self.turn_started?.0),
+        })
+    }
+
     pub(super) fn from_history_with_context(thread: &Thread, context: &[Event], locale: Locale) -> Self {
         let mut transcript = Self { locale: Some(locale), ..Self::default() };
         for event in context.iter().chain(&thread.events) {

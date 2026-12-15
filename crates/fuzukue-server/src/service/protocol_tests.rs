@@ -359,6 +359,47 @@ async fn desk_text_reaches_the_subscriber_before_turn_completion() -> Result<()>
 }
 
 #[tokio::test]
+async fn chat_followup_delivery_and_stop_are_bound_to_the_original_turn() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let id = server.store.create("Follow-ups")?.id;
+    server.store.admit(&id, "first", "Start")?;
+    let first = server.store.active_turn(&id)?.unwrap();
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let serving = Arc::clone(&server);
+    let task = tokio::spawn(async move { serving.client(input, output).await });
+    let mut io = BufReader::new(client);
+    let mut post = json!({"op":"post_message", "thread_id":id, "client_request_id":"next", "text":"Follow up"});
+    request(&mut io, post.clone()).await?;
+    assert_eq!(reply(&mut io).await?["code"], "busy");
+    post["queue_if_busy"] = true.into();
+    request(&mut io, post.clone()).await?;
+    assert_eq!(reply(&mut io).await?, json!({
+        "type":"message_queued", "thread_id":id, "client_request_id":"next"
+    }));
+    assert!(!server.store.cancel_requested(&first)?);
+    let stop = json!({"op":"cancel", "thread_id":id, "expected_cursor":1});
+    request(&mut io, stop.clone()).await?;
+    assert_eq!(reply(&mut io).await?["type"], "accepted");
+    assert!(server.store.cancel_requested(&first)?);
+    server.checkpoint(&first, None, None, &[EventBody::TurnFinished { outcome: "cancelled".into() }])?;
+    request(&mut io, stop).await?;
+    assert_eq!(reply(&mut io).await?["code"], "conflict");
+    let next = server.store.active_turn(&id)?.unwrap();
+    assert_eq!(next.request_id, "next");
+    assert!(!next.cancel);
+    request(&mut io, post).await?;
+    assert_eq!(reply(&mut io).await?["cursor"], next.cursor);
+    request(&mut io, json!({"op":"subscribe", "thread_id":id, "after":2})).await?;
+    assert_eq!(reply(&mut io).await?["event"]["type"], "turn_finished");
+    assert_eq!(reply(&mut io).await?["event"]["client_request_id"], "next");
+    drop(io);
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn protocol_replay_and_request_dedup_survive_reopening_the_server_database() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);

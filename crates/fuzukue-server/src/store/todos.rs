@@ -264,6 +264,19 @@ impl Store {
             |row| Ok(serde_json::json!({"doing": row.get::<_, i64>(0)?, "total": row.get::<_, i64>(1)?})),
         )?;
         let mut work = serde_json::json!({"todos":todo_rows,"jobs":job_rows,"desk":desk,"todo_counts":todo_counts});
+        // Transient UI state, independent of the paged event log. Reconnecting
+        // clients see the same order without replaying messages as turns.
+        let queued = conn.prepare_cached(
+            "SELECT request_id, substr(text, 1, 80), json_array_length(attachments)
+             FROM chat_followups WHERE thread_id = ?1 ORDER BY sequence",
+        )?.query_map([thread], |row| Ok(serde_json::json!({
+            "request_id": row.get::<_, String>(0)?,
+            "preview": row.get::<_, String>(1)?,
+            "files": row.get::<_, i64>(2)?,
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !queued.is_empty() {
+            work["chat_followups"] = queued.into();
+        }
         let percent: Option<u8> = conn.prepare_cached(
             "SELECT percent FROM desk_context_usage WHERE thread_id = ?1"
         )?.query_row(

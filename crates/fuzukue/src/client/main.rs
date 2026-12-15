@@ -22,6 +22,7 @@ mod appearance;
 mod client_push;
 mod developer;
 mod attachments;
+mod chat_message;
 mod chat_reply;
 #[path = "../image_render.rs"]
 mod image_render;
@@ -121,12 +122,67 @@ struct Draft {
     picking_attachments: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposerAction {
+    Stop,
+    Send { ready: bool },
+    Answer { ready: bool },
+    Sending,
+}
+
+impl ComposerAction {
+    fn resolve(
+        text: &str,
+        mut files: impl ExactSizeIterator<Item = bool>,
+        active: bool,
+        answering: bool,
+        sending: bool,
+    ) -> Self {
+        let has_text = !text.trim().is_empty();
+        let has_content = has_text || files.len() != 0;
+        // A blocked submission must never expose a destructive fallback.
+        if sending {
+            Self::Sending
+        } else if active && !has_content {
+            Self::Stop
+        } else if answering {
+            Self::Answer { ready: has_text && files.all(|ready| ready) }
+        } else {
+            Self::Send { ready: has_content && files.all(|ready| ready) }
+        }
+    }
+
+    fn can_submit(self) -> bool {
+        matches!(self, Self::Send { ready: true } | Self::Answer { ready: true })
+    }
+}
+
 struct Post {
     id: String,
     text: String,
     attachment_ids: Vec<String>,
     sending: bool,
     started: std::time::Instant,
+}
+
+impl Post {
+    fn prepare(previous: Option<&Self>, text: String, attachment_ids: Vec<String>) -> Self {
+        let id = previous
+            .filter(|post| post.text == text && post.attachment_ids == attachment_ids)
+            .map_or_else(|| format!("{:032x}", rand::random::<u128>()), |post| post.id.clone());
+        Self { id, text, attachment_ids, sending: true, started: std::time::Instant::now() }
+    }
+
+    fn request(&self, thread: &str) -> Request {
+        Request::PostMessage {
+            thread_id: thread.into(),
+            client_request_id: self.id.clone(),
+            text: self.text.clone(),
+            // Admission decides atomically even when a turn starts or finishes in transit.
+            queue_if_busy: true,
+            attachment_ids: self.attachment_ids.clone(),
+        }
+    }
 }
 
 struct Client {
@@ -554,11 +610,11 @@ impl Client {
                     }
                     let combined = document_events && documents == Some(true)
                         && stream.supports(negotiation::TAB_WORK_EVENTS) == Some(true);
-                    view.update_in(cx, |this, _, cx| {
+                    view.update_in(cx, |this, window, cx| {
                         if combined {
                             this.work_watch = None;
                         } else if this.work_watch.is_none() {
-                            this.watch_progress(cx);
+                            this.watch_progress(window, cx);
                         }
                     })?;
                     let settings = limit.take().and_then(|send| {
@@ -588,9 +644,9 @@ impl Client {
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if combined && thread_id == id => {
-                                view.update_in(cx, |this, _, cx| {
+                                view.update_in(cx, |this, window, cx| {
                                     if this.selected_opening.as_ref() == Some(&opening) {
-                                        this.set_open_work(work);
+                                        this.install_chat_work(&id, work, window, cx);
                                         cx.notify();
                                     }
                                 })?;
@@ -723,13 +779,28 @@ impl Client {
         self.display_snapshot(opening, thread, &[], window, cx);
     }
 
-    fn watch_progress(&mut self, cx: &mut Context<Self>) {
+    fn install_chat_work(
+        &mut self, id: &str, work: serde_json::Value, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        // If the receipt was lost, the authoritative queue snapshot can also
+        // confirm the post. Delivered posts are confirmed by history as usual.
+        if let Some(pending) = work["chat_followups"].as_array() {
+            if let Some(request) = self.drafts[id].post.as_ref().map(|post| post.id.clone()) {
+                if pending.iter().any(|item| item["request_id"] == request) {
+                    self.confirm_post(id, &request, window, cx);
+                }
+            }
+        }
+        self.set_open_work(work);
+    }
+
+    fn watch_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(work_id), Some(work_tab)) = (self.selected.clone(), self.selected_opening.clone()) else {
             return;
         };
         let address = self.address;
         // Older peers use a dedicated work subscription.
-        self.work_watch = Some(cx.spawn(async move |view, cx| {
+        self.work_watch = Some(cx.spawn_in(window, async move |view, cx| {
             loop {
                 let result: Result<()> = async {
                     let mut stream = wire::Connection::open(address, &Request::WatchEditorTabOpenWork {
@@ -738,9 +809,9 @@ impl Client {
                     loop {
                         match stream.receive().await? {
                             Response::OpenWork { thread_id, work } if thread_id == work_id => {
-                                view.update(cx, |this, cx| {
+                                view.update_in(cx, |this, window, cx| {
                                     if this.selected_opening.as_ref() == Some(&work_tab) {
-                                        this.set_open_work(work);
+                                        this.install_chat_work(&work_id, work, window, cx);
                                         cx.notify();
                                     }
                                 })?;
@@ -817,11 +888,20 @@ impl Client {
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
             && !self.compacting(draft)
-            && self.transcript.as_ref().is_some_and(|transcript| {
-                !transcript.active || self.pending_answer(draft).is_some()
-            })
+            && self.transcript.as_ref().is_some_and(Transcript::accepts_input)
             && !draft.action_pending
+            && !draft.picking_attachments
             && draft.post.as_ref().is_none_or(|post| !post.sending)
+    }
+
+    fn composer_action(&self, draft: &Draft, cx: &gpui_kit::App) -> ComposerAction {
+        ComposerAction::resolve(
+            draft.input.read(cx).value().as_ref(),
+            draft.attachments.pending.iter().map(|file| file.ready_attachment().is_some()),
+            self.transcript.as_ref().is_some_and(|t| t.active),
+            self.pending_answer(draft).is_some(),
+            draft.post.as_ref().is_some_and(|post| post.sending),
+        )
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -832,7 +912,12 @@ impl Client {
         if !self.can_send(draft) || composing(&draft.input, window, cx) {
             return;
         }
-        if self.pending_answer(draft).is_some() {
+        // Keyboard submit never dispatches Stop, including on an empty draft.
+        let action = self.composer_action(draft, cx);
+        if !action.can_submit() {
+            return;
+        }
+        if matches!(action, ComposerAction::Answer { .. }) {
             self.answer(window, cx);
             return;
         }
@@ -840,52 +925,42 @@ impl Client {
         let Some(attachment_ids) = draft.attachments.pending.iter()
             .map(|file| file.ready_attachment().map(|stored| stored.id.clone()))
             .collect::<Option<Vec<_>>>() else { return };
-        if text.trim().is_empty() && attachment_ids.is_empty() {
-            return;
-        }
         let draft = self.drafts.get_mut(&id).expect("selected draft");
-        let request_id = draft
-            .post
-            .as_ref()
-            .filter(|post| post.text == text && post.attachment_ids == attachment_ids)
-            .map_or_else(
-                || format!("{:032x}", rand::random::<u128>()),
-                |post| post.id.clone(),
-            );
-        draft.post = Some(Post {
-            id: request_id.clone(),
-            text: text.clone(),
-            attachment_ids: attachment_ids.clone(),
-            sending: true,
-            started: std::time::Instant::now(),
-        });
+        let post = Post::prepare(draft.post.as_ref(), text, attachment_ids);
+        let request_id = post.id.clone();
+        let request = post.request(&id);
+        draft.post = Some(post);
         draft.error = None;
         let address = self.address;
         cx.notify();
-        cx.spawn(async move |view, cx| {
-            let result = wire::command(
-                address,
-                &Request::PostMessage {
-                    thread_id: id.clone(),
-                    client_request_id: request_id.clone(),
-                    text,
-                    attachment_ids,
-                },
-            )
-            .await;
-            let _ = view.update(cx, |this, cx| {
+        cx.spawn_in(window, async move |view, cx| {
+            let result = wire::command(address, &request).await;
+            let _ = view.update_in(cx, |this, window, cx| {
                 let draft = this.drafts.get_mut(&id).expect("posted draft");
                 let Some(post) = draft.post.as_mut().filter(|post| post.id == request_id) else {
                     return;
                 };
                 match result {
+                    Ok(Response::MessageQueued { thread_id, client_request_id })
+                        if thread_id == id && client_request_id == request_id =>
+                    {
+                        // Free this composer for another follow-up. The server
+                        // owns delivery even if the tab or connection closes.
+                        this.confirm_post(&id, &request_id, window, cx);
+                    }
                     Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
                         // Keep the draft until the server's UserMessage arrives or is replayed.
                         return;
                     }
                     Ok(response @ Response::Error { .. }) => {
+                        // A definite rejection leaves the editable draft and
+                        // files intact without holding the tab open forever.
                         draft.post = None;
-                        draft.error = Some(unexpected(response).to_string());
+                        draft.error = Some(match response {
+                            Response::Error { code, .. } if code == "busy" =>
+                                this.locale.text("chat-post-busy").to_owned(),
+                            response => unexpected(response).to_string(),
+                        });
                     }
                     other => {
                         post.sending = false;
@@ -979,22 +1054,6 @@ impl Client {
                         }))
                 }).collect(),
         }
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        if !self.transcript.as_ref().is_some_and(|t| t.active) {
-            return;
-        }
-        self.action(
-            id.clone(),
-            Request::Cancel { thread_id: id },
-            None,
-            window,
-            cx,
-        );
     }
 
     fn action(
@@ -1176,7 +1235,9 @@ impl Client {
                     v_flex().gap_2().min_w_0().max_w(relative(0.82)).px_4().py_3().bg(bubble),
                     rems(0.75),
                 )
-                .when(!text.is_empty(), |bubble| bubble.child(text))
+                .when(!text.is_empty(), |bubble| bubble.child(chat_message::source(
+                    index, self.selected.as_deref().unwrap_or_default(), line.cursor, text, self.locale,
+                )))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))
                 }),
@@ -1389,35 +1450,37 @@ impl Client {
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
                 let input = draft.input.clone();
-                let answering = self.pending_answer(draft).is_some();
+                let question = self.pending_answer(draft).map(|prompt| prompt.id.clone());
+                // A tab switch or prompt transition between render and dispatch
+                // must not turn a follow-up into an answer (or vice versa).
+                let thread = id.clone();
+                let submit = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    if this.selected.as_ref() == Some(&thread)
+                        && this.pending_answer(&this.drafts[&thread]).map(|prompt| &prompt.id) == question.as_ref()
+                    {
+                        this.send(window, cx);
+                    }
+                };
+                let submit_key = submit.clone();
                 let answering_worker = self.worker_answer(draft).is_some();
-                let has_text = !input.read(cx).value().trim().is_empty();
                 let files = &draft.attachments.pending;
-                let ready = files.iter().all(|file| file.ready_attachment().is_some());
-                let enabled = self.can_send(draft) && if answering {
-                    has_text
+                let action = self.composer_action(draft, cx);
+                let stopping = action == ComposerAction::Stop;
+                let sending = action == ComposerAction::Sending;
+                let stop = self.transcript.as_ref().and_then(|t| t.stop_request(id));
+                let enabled = if stopping {
+                    stop.is_some() && self.stream_error.is_none() && !draft.action_pending
                 } else {
-                    ready && (has_text || !files.is_empty())
+                    action.can_submit() && self.can_send(draft)
                 };
-                let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let stopping = self.transcript.as_ref().is_some_and(|transcript| transcript.active)
-                    // While a question is pending, typed text answers it; an empty composer still stops the turn.
-                    && !(answering && has_text);
-                let send_disabled = if stopping {
-                    self.stream_error.is_some() || draft.action_pending
-                } else {
-                    !enabled
-                };
-                let label = if stopping {
-                    self.locale.text("chat-stop-reply")
-                } else if sending {
-                    self.locale.text("chat-sending")
-                } else if answering
-                {
-                    self.locale.text("chat-answer")
-                } else {
-                    self.locale.text("chat-send")
-                };
+                let label = self.locale.text(match action {
+                    ComposerAction::Stop => "chat-stop-reply",
+                    ComposerAction::Sending => "chat-sending",
+                    ComposerAction::Answer { .. } => "chat-answer",
+                    ComposerAction::Send { .. } if stop.is_some() => "chat-queue-message",
+                    ComposerAction::Send { .. } => "chat-send",
+                });
+                let thread = id.clone();
                 v_flex()
                     .id("chat-composer")
                     .w_full()
@@ -1448,6 +1511,7 @@ impl Client {
                                 ),
                         )
                     })
+                    .children(chat_message::queue(&self.open_work, self.locale, muted))
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
                     .child(self.chat_status_row(id, status, cx))
                     .child(
@@ -1482,7 +1546,7 @@ impl Client {
                                             if composing(&input, window, cx) {
                                                 cx.stop_propagation();
                                             } else if action.secondary && !action.shift {
-                                                this.send(window, cx);
+                                                submit_key(this, window, cx);
                                                 cx.stop_propagation();
                                             }
                                         },
@@ -1507,18 +1571,32 @@ impl Client {
                                     ),
                             )
                             .child(
-                                touch_button("send")
+                                touch_button(if stopping { "stop" } else { "send" })
                                     .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
                                     .tooltip(label)
                                     .accessibility_label(label)
                                     .primary()
-                                    .disabled(send_disabled)
-                                    .when(send_disabled, |button| button.bg(send_tint))
-                                    .on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            if stopping { this.cancel(window, cx) } else { this.send(window, cx) }
-                                        }),
-                                    ),
+                                    .disabled(!enabled)
+                                    .when(!enabled, |button| button.bg(send_tint))
+                                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                                        if !stopping {
+                                            submit(this, window, cx);
+                                            return;
+                                        }
+                                        // Ignore the second click of a just-acknowledged Send.
+                                        // Also recheck the draft and retain the rendered turn's cursor.
+                                        if event.click_count() > 1 || this.selected.as_ref() != Some(&thread) {
+                                            return;
+                                        }
+                                        let draft = &this.drafts[&thread];
+                                        if this.composer_action(draft, cx) == ComposerAction::Stop
+                                            && !composing(&draft.input, window, cx)
+                                        {
+                                            if let Some(request) = &stop {
+                                                this.action(thread.clone(), request.clone(), None, window, cx);
+                                            }
+                                        }
+                                    })),
                             ),
                     )
             }))

@@ -1159,6 +1159,22 @@ impl TextSelectionHandle {
         self.copy_with_purpose(move |_, cx| SelectionCopy::Text(callback(cx)), cx);
     }
 
+    /// For a single plain source run, Copy must never fall back to the full
+    /// source if the drag ended between paints. Use the latest endpoints.
+    pub(crate) fn copy_verbatim_run(&self, cx: &mut App) {
+        let weak = self.downgrade();
+        self.copy_with_purpose(move |_, cx| {
+            let text = weak.upgrade().and_then(|handle| {
+                let state = handle.read(cx);
+                let runs = state.runs.borrow();
+                let projection = project_ranges(state.snapshot, &runs);
+                let range = projection.ranges().first()?.as_ref()?;
+                Some(runs.first()?.text[range.clone()].to_owned())
+            });
+            SelectionCopy::Verbatim(text.unwrap_or_default())
+        }, cx);
+    }
+
     /// Installs a projection for the window selection's different consumers.
     pub(crate) fn copy_with_purpose(
         &self,

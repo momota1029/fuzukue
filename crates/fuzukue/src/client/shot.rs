@@ -1,5 +1,6 @@
 mod arrows;
 mod chat_diagrams;
+mod chat_followup;
 mod chat_links;
 mod compaction;
 mod document_rename;
@@ -99,6 +100,8 @@ pub(super) fn run(
                     runner.verify_reconnect(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CHAT_DIAGRAMS").is_some() {
                     runner.verify_chat_diagrams(cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_CHAT_FOLLOWUP").is_some() {
+                    runner.verify_chat_followup(address, cx).await
                 } else if std::env::var("FUZUKUE_SHOT_CHAT_LINKS").as_deref() == Ok("1") {
                     runner.verify_chat_links(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FOLDER_ACTIONS").as_deref() == Ok("1") {
@@ -1292,8 +1295,9 @@ impl Runner {
                     .is_some_and(|t| t.pending.is_some())
         })
         .await?;
-        // With an empty composer, the send button stops the turn even while a question is pending.
-        self.click(cx, "send")?;
+        // Clearing the answer exposes Stop in the same composer slot.
+        self.assert_visible(cx, "send", false)?;
+        self.click(cx, "stop")?;
         self.wait(cx, "cancelled job", |view| {
             view.selected.as_deref() == Some(&cancelled)
                 && view.transcript.as_ref().is_some_and(|t| !t.active && t.pending.is_none()
@@ -1640,6 +1644,7 @@ impl Runner {
         let request = Request::PostMessage {
             thread_id: thread.clone(),
             client_request_id: "copy-fixture".into(),
+            queue_if_busy: false,
             text: MARKDOWN.into(),
             attachment_ids: Vec::new(),
         };
@@ -2211,6 +2216,7 @@ async fn seed(address: SocketAddr, title: &str, text: &str) -> Result<String> {
     let request = Request::PostMessage {
         thread_id: id.clone(),
         client_request_id: "seed".into(),
+        queue_if_busy: false,
         text: text.into(),
         attachment_ids: Vec::new(),
     };

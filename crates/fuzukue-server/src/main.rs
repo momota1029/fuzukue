@@ -282,7 +282,7 @@ fn handle(s: &mut State, q: Q) -> R {
                 Q::PostMessage { thread_id, .. }
                 | Q::Answer { thread_id, .. }
                 | Q::Approve { thread_id, .. }
-                | Q::Cancel { thread_id } => thread_id,
+                | Q::Cancel { thread_id, .. } => thread_id,
                 _ => return error("unsupported", "Request requires the regular server"),
             };
             let Some(t) = s.threads.iter_mut().find(|t| &t.id == id) else {
@@ -415,8 +415,11 @@ fn handle(s: &mut State, q: Q) -> R {
                         cursor,
                     }
                 }
-                Q::Cancel { .. } => {
-                    if !t.active {
+                Q::Cancel { expected_cursor, .. } => {
+                    let active_cursor = t.events.iter().rev()
+                        .find(|event| matches!(event.body, E::UserMessage { .. } | E::WorkerEvent { .. }))
+                        .map(|event| event.cursor);
+                    if !t.active || expected_cursor.is_some_and(|cursor| Some(cursor) != active_cursor) {
                         return error("conflict", "no active turn");
                     }
                     t.pending = None;
@@ -627,16 +630,27 @@ fn client(
             tabs.close_draft_window(window_id).map_err(io::Error::other)?;
             return send(&mut stream, &R::EditorTabDraftSessionClosed);
         }
+        let chat_shot = std::env::var_os("FUZUKUE_SHOT_CHAT_FOLLOWUP").is_some();
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
             if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
                 return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
             }
-            send(&mut stream, &R::OpenWork {
-                thread_id: thread_id.clone(),
-                work: serde_json::json!({"todos": [], "jobs": []}),
-            })?;
+            let mut previous = None;
             while tabs.has_thread(tab, thread_id).map_err(io::Error::other)?
-                && !subscriber_closed(&mut stream, Duration::from_millis(100))? {}
+            {
+                if chat_shot || previous.is_none() {
+                    let work = if chat_shot {
+                        tabs.chat_work(thread_id).map_err(io::Error::other)?
+                    } else {
+                        serde_json::json!({"todos": [], "jobs": []})
+                    };
+                    if previous.as_ref() != Some(&work) {
+                        send(&mut stream, &R::OpenWork { thread_id: thread_id.clone(), work: work.clone() })?;
+                        previous = Some(work);
+                    }
+                }
+                if subscriber_closed(&mut stream, Duration::from_millis(100))? { break; }
+            }
             return Ok(());
         }
         let subscription = match &q {
@@ -700,7 +714,15 @@ fn client(
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
         let creating = matches!(q, Q::CreateThread { .. });
-        let response = if matches!(q, Q::PostDocumentEdit { .. }) {
+        let response = if chat_shot && matches!(q, Q::PostMessage { .. } | Q::Cancel { .. }) {
+            let (response, thread) = tabs.chat_followup(q).map_err(io::Error::other)?;
+            if let Some(thread) = thread {
+                let current = next.threads.iter_mut().find(|t| t.id == thread.id)
+                    .ok_or_else(|| io::Error::other("Missing chat fixture"))?;
+                *current = thread;
+            }
+            response
+        } else if matches!(q, Q::PostDocumentEdit { .. }) {
             for thread in &next.threads {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
@@ -854,6 +876,7 @@ mod tests {
             Q::PostMessage {
                 thread_id: id.into(),
                 client_request_id: key.into(),
+                queue_if_busy: false,
                 attachment_ids: Vec::new(),
                 text: text.into(),
             },
@@ -907,6 +930,7 @@ mod tests {
             &Q::PostMessage {
                 thread_id: id.clone(),
                 client_request_id: "wire-1".into(),
+                queue_if_busy: false,
                 attachment_ids: Vec::new(),
                 text: "[question]".into(),
             },
@@ -1003,7 +1027,7 @@ mod tests {
             R::Accepted { .. }
         ));
         assert!(matches!(
-            handle(&mut s, Q::Cancel { thread_id: id }),
+            handle(&mut s, Q::Cancel { thread_id: id, expected_cursor: None }),
             R::Accepted { .. }
         ));
         assert!(!s.threads[0].active);
