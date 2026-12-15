@@ -236,7 +236,7 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     } if id == &document_id && operation_id == "save-tex" && revision == &edited_revision), "{receipt:?}");
     assert_eq!(fs::read_to_string(&paper)?, edited_tex);
     assert!(matches!(server.document_request(write).await, Response::DocumentWrite {
-        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision, latest: Some(_) }, ..
     } if current_revision == edited_revision));
 
     // The Mac editor uses absolute environment paths. Preserve the document

@@ -4605,6 +4605,11 @@ mod tests {
                     runner.frame(cx)?;
                     assert!(runner.update(cx, |_, window, _| window.shot_element_bounds("card-discard"))?.is_none());
 
+                    runner.update(cx, |view, _, _| view.protocol = fuzukue_proto::EDITOR_PROTOCOL - 1)?;
+                    runner.key(cx, "Ctrl+S")?;
+                    assert!(messages.try_recv().is_err(), "legacy peer received an unchecked write");
+                    assert_eq!(buffer(cx)?, draft);
+                    runner.update(cx, |view, _, _| view.protocol = fuzukue_proto::EDITOR_PROTOCOL)?;
                     runner.key(cx, "Ctrl+S")?;
                     let ClientMsg::SaveSource { request, edit } = messages.try_recv()? else {
                         anyhow::bail!("Ctrl+S did not request a revision-aware card save");

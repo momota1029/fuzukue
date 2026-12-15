@@ -775,7 +775,7 @@ mod writing_tests {
     #[test]
     fn writing_commands_follow_the_active_editor_and_negotiation() {
         let none = WritingCapabilities::default();
-        let both = WritingCapabilities { synctex_navigation: true, citations: true };
+        let both = WritingCapabilities { synctex_navigation: true, citations: true, ..Default::default() };
         let citations = WritingCapabilities { citations: true, ..none };
         let navigation = WritingCapabilities { synctex_navigation: true, ..none };
         for source in [false, true] {

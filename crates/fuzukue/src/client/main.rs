@@ -30,6 +30,8 @@ mod connections;
 mod document_browser;
 mod document_commands;
 mod document_content;
+#[path = "../draft_copy.rs"]
+mod draft_copy;
 mod document_paths;
 mod document_rename;
 mod external;

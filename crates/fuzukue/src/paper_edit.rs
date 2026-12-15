@@ -305,6 +305,7 @@ impl Workbench {
         });
         editor.input.read(cx).focus_handle(cx).focus(window, cx);
         editor.base_hash = latest.base_hash;
+        editor.preview = None;
         editor.diff = None;
         editor.error = None;
         let id = editor.part.card.clone();
@@ -525,6 +526,7 @@ impl Workbench {
         let save = view.clone();
         let cancel = view.clone();
         let reload = view.clone();
+        let keep_copy = view.clone();
         let discard = view.clone();
         let keep = view.clone();
         let show_diff = view.clone();
@@ -658,18 +660,18 @@ impl Workbench {
                     .text_color(theme.danger)
                     .child(error.clone())
             }))
-            .when(conflict && !editor.tex, |pane| {
+            .when(conflict, |pane| {
                 pane.child(editing::conflict_banner(
                     [
-                        Button::new("reload-paper-card")
+                        Some(Button::new("reload-paper-card")
                             .ghost()
                             .xsmall()
                             .label(tr!("editor-reload"))
                             .disabled(pending)
                             .on_click(move |_, window, cx| {
                                 reload.update(cx, |this, cx| this.reload_card_edit(window, cx))
-                            }),
-                        Button::new("paper-card-diff")
+                            })),
+                        (!editor.tex).then(|| Button::new("paper-card-diff")
                             .ghost()
                             .xsmall()
                             .label(if editor.diff.is_some() {
@@ -695,8 +697,19 @@ impl Workbench {
                                         }
                                     }
                                 })
-                            }),
-                        Button::new("overwrite-paper-card")
+                            })),
+                        Some(Button::new("copy-paper-card").ghost().xsmall()
+                            .label(tr!("editor-keep-copy"))
+                            .on_click(move |_, _, cx| {
+                                keep_copy.update(cx, |this, cx| {
+                                    if let Some(editor) = &this.card_editor {
+                                        let ext = if editor.tex { "tex" } else { "md" };
+                                        let name = format!("{}.{ext}", editor.part.card);
+                                        this.keep_draft_copy(&name, editor.input.read(cx).text().to_string(), cx);
+                                    }
+                                })
+                            })),
+                        (!editor.tex).then(|| Button::new("overwrite-paper-card")
                             .ghost()
                             .xsmall()
                             .label(tr!("editor-overwrite"))
@@ -704,8 +717,8 @@ impl Workbench {
                             .on_click(move |_, window, cx| {
                                 overwrite
                                     .update(cx, |this, cx| this.save_card_edit(true, window, cx))
-                            }),
-                    ],
+                            })),
+                    ].into_iter().flatten(),
                     editor.diff.clone(),
                     cx,
                 ))

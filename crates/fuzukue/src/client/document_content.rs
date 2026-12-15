@@ -38,11 +38,38 @@ pub(super) async fn write_document(
     }).await;
     match response {
         Ok(Response::DocumentWrite { document_id, operation_id: receipt, outcome })
-            if document_id == id && receipt == operation_id => Ok(outcome),
+            if document_id == id && receipt == operation_id => {
+                // Older servers (or an older Toryo behind a new server) only
+                // return the revision. A follow-up read is for comparison only.
+                if let DocumentWriteOutcome::RevisionChanged { current_revision, latest } = outcome {
+                    let snapshot = latest.map(|text| DocumentSnapshot { text, revision: current_revision.clone() })
+                        .filter(DocumentSnapshot::is_valid);
+                    let current = match snapshot {
+                        Some(snapshot) => Some(snapshot),
+                        None => read_snapshot(address, id).await.ok(),
+                    };
+                    return Ok(match current {
+                        Some(snapshot) => DocumentWriteOutcome::RevisionChanged {
+                            current_revision: snapshot.revision, latest: Some(snapshot.text),
+                        },
+                        None => DocumentWriteOutcome::RevisionChanged { current_revision, latest: None },
+                    });
+                }
+                Ok(outcome)
+            }
         Ok(Response::Error { code, .. }) if code == "toryo_unavailable" => Err(unconfirmed()),
         Ok(response) => Err(format!("{} {}",
             locale.text("fuzukue-client-document-save-error"), unexpected(response))),
         Err(_) => Err(unconfirmed()),
+    }
+}
+
+async fn read_snapshot(address: SocketAddr, id: &str) -> Result<DocumentSnapshot> {
+    let request = Request::ReadDocument { document_id: id.into() };
+    match wire::command(address, &request).await? {
+        Response::DocumentRead { document_id, snapshot }
+            if document_id == id && snapshot.is_valid() => Ok(snapshot),
+        response => Err(read_response_error(response)),
     }
 }
 
@@ -215,12 +242,7 @@ impl DocumentFile {
     }
 
     pub async fn read_text(&self, address: SocketAddr) -> Result<DocumentSnapshot> {
-        let request = Request::ReadDocument { document_id: self.id.clone() };
-        match wire::command(address, &request).await? {
-            Response::DocumentRead { document_id, snapshot }
-                if document_id == self.id && snapshot.is_valid() => Ok(snapshot),
-            response => Err(read_response_error(response)),
-        }
+        read_snapshot(address, &self.id).await
     }
 
     /// WatchFile only sees the PDF hash. Inspect the current sidecar identity

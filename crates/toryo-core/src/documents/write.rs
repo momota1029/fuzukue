@@ -59,7 +59,11 @@ fn create_document(path: &Path, text: String) -> Result<DocumentWriteOutcome, Er
             Ok(DocumentWriteOutcome::Saved { revision: DocumentSnapshot::new(text).revision, concurrent_save: None })
         }
         Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-            Ok(DocumentWriteOutcome::RevisionChanged { current_revision: read_snapshot(&path)?.revision })
+            let current = read_snapshot(&path)?;
+            Ok(DocumentWriteOutcome::RevisionChanged {
+                current_revision: current.revision,
+                latest: Some(current.text),
+            })
         }
         Err(error) => Err(read_error(error.error)),
     }
@@ -125,6 +129,7 @@ pub(super) fn write_recoverably(
     if current.revision != expected_revision {
         return Ok(DocumentWriteOutcome::RevisionChanged {
             current_revision: current.revision,
+            latest: Some(current.text),
         });
     }
     if current.revision == updated.revision {

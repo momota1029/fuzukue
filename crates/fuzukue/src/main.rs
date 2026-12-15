@@ -13,6 +13,7 @@ mod test_app;
 mod agent_management;
 mod agent_models;
 mod appearance;
+mod draft_copy;
 mod approval_dock;
 mod notifications;
 mod card_reading;
@@ -2633,11 +2634,6 @@ impl Workbench {
                 }
             }
             ServerEvent::Saved { path } => {
-                if self.protocol < fuzukue_proto::EDITOR_PROTOCOL
-                    && self.editing.as_ref().is_some_and(|editor| editor.path == path)
-                {
-                    self.editing = None;
-                }
                 self.notice = Some(tr!("workbench-saved", path = path.to_string()).into());
             }
             ServerEvent::FileChanged { path } => {

@@ -634,14 +634,11 @@ impl Viewer {
                 {
                     return false;
                 }
-                let conflict = drafts.iter().any(|(id, input)| {
-                    files
-                        .get(id)
-                        .is_none_or(|current| current.base.revision != input.base.revision)
-                });
-                if conflict {
-                    this.notice = Some(this.locale().text("fuzukue-client-document-save-conflict").into());
-                    cx.notify();
+                for (id, draft) in &drafts {
+                    let current = files.get(id).map(|input| &input.base);
+                    if current.is_none_or(|base| base.revision != draft.base.revision) {
+                        this.child_conflict(&draft.file, current, cx);
+                    }
                 }
                 // Never replace an edited projection on a watch notification. An explicit
                 // source-mode round trip still assembles the unsaved child drafts.

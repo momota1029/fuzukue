@@ -376,8 +376,9 @@ impl Viewer {
             input.set_value(expected.clone(), window, cx);
             input
         });
-        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.hide_comparison();
                 cx.notify();
             }
         }).detach();
@@ -1165,6 +1166,9 @@ impl Render for Viewer {
                     .text_sm()
                     .child(notice.to_owned()),
             );
+        }
+        if let Some(actions) = self.conflict_actions(cx) {
+            root = root.child(actions);
         }
         let source_editor = self.source_editor(cx);
         if source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {

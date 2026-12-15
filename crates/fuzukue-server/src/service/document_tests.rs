@@ -614,8 +614,8 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
         expected_revision: base.revision.clone(), text: "stale manual".into(),
     }).await;
     assert!(matches!(stale_manual, Response::DocumentWrite {
-        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
-    } if current_revision == DocumentSnapshot::new(manual_text.into()).revision));
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision, latest: Some(latest) }, ..
+    } if latest == manual_text && current_revision == DocumentSnapshot::new(manual_text.into()).revision));
     assert_eq!(fs::read_to_string(&path)?, manual_text);
     let proposed = server.document_request(Request::PreviewDocumentEdit {
         document_id: id.clone(),
@@ -639,7 +639,7 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     };
     let stale = server.document_request(write("save-stale", base.revision)).await;
     assert!(matches!(stale, Response::DocumentWrite {
-        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision, latest: Some(_) }, ..
     } if current_revision == preview.current_revision));
     assert_eq!(fs::read_to_string(&path)?, "opening\nhuman save\nclosing\n");
 
@@ -653,7 +653,7 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     } if document_id == id && operation_id == "save-fixture" && written == revision));
     assert_eq!(fs::read_to_string(&path)?, preview.text);
     assert!(matches!(server.document_request(request).await, Response::DocumentWrite {
-        outcome: DocumentWriteOutcome::RevisionChanged { current_revision }, ..
+        outcome: DocumentWriteOutcome::RevisionChanged { current_revision, latest: Some(_) }, ..
     } if current_revision == revision));
 
     fs::remove_file(&path)?;

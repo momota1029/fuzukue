@@ -591,7 +591,7 @@ async fn serve_request(
                 core.write_document(actor, &workspace, &relative_path, &expected_revision, text)
             })
             .await
-            .map(Response::DocumentWrite),
+            .map(|outcome| Response::DocumentWrite(outcome.for_peer(writing))),
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         Request::WriteDocument { .. } => Err(Error::DocumentWriteUnavailable),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]

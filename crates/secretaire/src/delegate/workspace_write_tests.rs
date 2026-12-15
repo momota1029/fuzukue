@@ -147,6 +147,12 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     );
     assert!(result["structuredContent"]["audit_id"].is_string());
     assert_eq!(fs::read_to_string(root.join("in.txt"))?, "hello\n");
+    let mut outdated = write("in.txt", "draft\n");
+    outdated["arguments"]["base_hash"] = result["structuredContent"]["sha256"].clone();
+    fs::write(root.join("in.txt"), "external\n")?;
+    let conflict = request(true, "tools/call", outdated).await?;
+    assert_eq!(conflict["isError"], true, "{conflict}");
+    assert_eq!(fs::read_to_string(root.join("in.txt"))?, "external\n");
     assert!(
         !std::iter::from_fn(|| events.try_recv().ok())
             .any(|event| matches!(event.event, ServerEvent::ApprovalRequested { .. }))
@@ -193,10 +199,15 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     }
     // Missing parents are created, appends add to the end and large files stay editable.
     let nested = "target/job/checkout/new/deeper/note.txt";
+    let mut base = Value::Null;
     for text in ["first\n", "second\n"] {
-        let result = request(true, "tools/call", json!({"name": "fs_write", "arguments":
-            {"path": nested, "content": text, "append": true}})).await?;
+        let mut args = json!({"path": nested, "content": text, "append": true});
+        if !base.is_null() {
+            args["base_hash"] = base;
+        }
+        let result = request(true, "tools/call", json!({"name": "fs_write", "arguments":args})).await?;
         assert_eq!(result["isError"], false, "{result}");
+        base = result["structuredContent"]["sha256"].clone();
     }
     assert_eq!(fs::read_to_string(root.join(nested))?, "first\nsecond\n");
     let large = scratch.join("large.rs");
@@ -224,7 +235,9 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     assert_eq!(pending.await??["isError"], true);
     assert!(!neighbor.join("denied.txt").exists());
 
-    let pending = tokio::spawn(request(true, "tools/call", write("out.txt", "stale\n")));
+    let mut stale = write("out.txt", "stale\n");
+    stale["arguments"]["base_hash"] = audit["writes"][0]["sha256"].clone();
+    let pending = tokio::spawn(request(true, "tools/call", stale));
     let (id, _) = next_approval(&mut events).await?;
     fs::write(root.join("out.txt"), "concurrent edit\n")?;
     assert!(app.delegates.resolve_approval(&id, "accept", false)?);
@@ -286,7 +299,9 @@ async fn scoped_write_mcp_approves_only_outside_touches() -> Result<()> {
     let (_, mut queue_updates) = app.hub.pending_approvals()?;
     let first = request(true, "tools/call", write("full.txt", "written once\n")).await?;
     assert_eq!(first["isError"], false, "{first}");
-    let repeat = request(true, "tools/call", write("full.txt", "written once\n")).await?;
+    let mut retry = write("full.txt", "written once\n");
+    retry["arguments"]["base_hash"] = first["structuredContent"]["sha256"].clone();
+    let repeat = request(true, "tools/call", retry).await?;
     assert_eq!(repeat["isError"], false, "{repeat}");
     assert_eq!(fs::read_to_string(root.join("full.txt"))?, "written once\n");
     let decision = queue_updates.try_recv()?;

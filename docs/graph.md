@@ -5,8 +5,8 @@
 | ツール | 引数と返り値 |
 | --- | --- |
 | `graph_overview` | `deck?`, `depth?: 1\|2`。デッキの状態・種類別件数と章順。depth 1 は章まで（JSON 最大 6 KB）。depth 2 で章の key を chapter に渡すとカードと一行要約が掲載順に並ぶ。next_offset で続きを取得できる。 |
-| `card_read` | `card`, `part?: statement\|proof\|notes\|all`, `lines?: "a-b"`。指定部位の必要な行を返す。 |
-| `card_edit` | `card`, `part`, `old`, `new`。完全一致が一箇所なら置き換え、短い差分と周辺の文体・参照の検査結果を返す。 |
+| `card_read` | `card`, `part?: statement\|proof\|notes\|all`, `lines?: "a-b"`。指定部位の必要な行と、元ファイル全体から求めた `base_hash` を返す。`all` は対象の全ファイルを含む。 |
+| `card_edit` | `card`, `part`, `old`, `new`, `base_hash`。同じ部位を `card_read` で読んだときから版が変わらず、完全一致が一箇所なら置き換え、短い差分と周辺の文体・参照の検査結果を返す。 |
 | `graph_neighbors` | `card`, `depth?: 1..3`, `edge_types?`, `direction?: in\|out\|both`。既定は深さ 1、両方向。ノードの一行要約と型付きの辺を返す。 |
 | `graph_path` | `from`, `to`, `max_len?`。カード間の有向リンクを辿る最短経路を最大 8 本返す。既定は最大 12 辺。 |
 | `graph_search` | `query`, `kinds?`, `decks?`, `limit?`。ID・題・要約・主張を重み付けして検索する。日本語は文字の二連で照合する。 |

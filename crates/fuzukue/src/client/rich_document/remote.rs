@@ -9,6 +9,8 @@ use fuzukue_server_protocol::{
 use gpui_kit::{component::input::{Editor, EditorState}, img, ObjectFit, RenderImage, Task};
 
 use super::*;
+mod conflict;
+use conflict::Conflict;
 use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media};
 
 pub(super) struct Remote {
@@ -31,22 +33,22 @@ pub(super) struct Remote {
 }
 
 enum SaveNotice {
-    Conflict,
-    FileConflict(String),
+    Conflict(Box<Conflict>),
     Status(String),
 }
 
 impl SaveNotice {
-    fn text(&self, locale: Locale) -> &str {
+    fn text(&self) -> &str {
         match self {
-            Self::Conflict => locale.text("fuzukue-client-document-save-conflict"),
-            Self::FileConflict(message) | Self::Status(message) => message,
+            Self::Conflict(conflict) => &conflict.message,
+            Self::Status(message) => message,
         }
     }
 }
 
 fn confirmed_write(
     outcome: Result<DocumentWriteOutcome, String>,
+    file: &DocumentFile,
     text: &str,
     locale: Locale,
 ) -> Result<(String, Option<String>), SaveNotice> {
@@ -59,7 +61,10 @@ fn confirmed_write(
             });
             Ok((revision, warning))
         }
-        Ok(DocumentWriteOutcome::RevisionChanged { .. }) => Err(SaveNotice::Conflict),
+        Ok(DocumentWriteOutcome::RevisionChanged { current_revision, latest }) => {
+            let snapshot = latest.map(|text| DocumentSnapshot { text, revision: current_revision });
+            Err(SaveNotice::Conflict(Box::new(Conflict::new(file, snapshot, locale))))
+        }
         Ok(DocumentWriteOutcome::RecoveryNeeded { notice }) => Err(SaveNotice::Status(
             recovery_notice(locale, "fuzukue-client-document-recovery-needed", notice),
         )),
@@ -265,11 +270,19 @@ impl Viewer {
         }
         if remote.revision.as_deref() == Some(content.revision()) {
             remote.latest = None;
+            if matches!(&remote.save_notice, Some(SaveNotice::Conflict(conflict)) if conflict.file.id == remote.file.id) {
+                remote.save_notice = None;
+            }
             if let Some(edit) = &mut self.edit {
                 edit.conflict = None;
             }
         } else if let Content::Text(snapshot) = content {
             if dirty {
+                if let Some(SaveNotice::Conflict(conflict)) = &mut remote.save_notice {
+                    if conflict.file.id == remote.file.id {
+                        conflict.refresh(&snapshot);
+                    }
+                }
                 remote.latest = Some(snapshot);
                 self.update_block_conflict();
             } else {
@@ -353,6 +366,7 @@ impl Viewer {
     }
 
     pub(super) fn apply_latest_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_comparison();
         if self.saving()
             || self.edit.is_some()
             || self.drag.is_some()
@@ -363,7 +377,7 @@ impl Viewer {
         let Some(remote) = &mut self.remote else {
             return;
         };
-        if matches!(remote.save_notice, Some(SaveNotice::Conflict | SaveNotice::FileConflict(_))) {
+        if matches!(remote.save_notice, Some(SaveNotice::Conflict(_))) {
             remote.save_notice = None;
             cx.notify();
         }
@@ -498,11 +512,11 @@ impl Viewer {
                 remote
                     .save_notice
                     .as_ref()
-                    .map(|notice| notice.text(remote.locale)),
+                    .map(|notice| notice.text()),
                 remote
                     .latest
                     .as_ref()
-                    .filter(|_| !matches!(remote.save_notice, Some(SaveNotice::Conflict)))
+                    .filter(|_| !matches!(&remote.save_notice, Some(SaveNotice::Conflict(conflict)) if conflict.file.id == remote.file.id))
                     .map(|_| remote.locale.text("fuzukue-client-document-external-edit")),
             ]
         })
@@ -554,10 +568,10 @@ impl Viewer {
         remote.save_notice = None;
         remote.save_task = Some(cx.spawn_in(window, async move |view, cx| {
             let mut messages = Vec::new();
-            let mut conflict = false;
+            let mut conflict = None;
             for (file, expected, text) in writes {
                 let outcome = write_document(address, &file.id, expected, text.clone(), locale).await;
-                match confirmed_write(outcome, &text, locale) {
+                match confirmed_write(outcome, &file, &text, locale) {
                     Ok((revision, warning)) => {
                         // Each receipt advances only its own base. Typing during a save
                         // remains a draft against the bytes that just reached disk.
@@ -583,9 +597,14 @@ impl Viewer {
                             messages.push(warning);
                         }
                     }
+                    Err(SaveNotice::Conflict(mut changed)) => {
+                        messages.push(changed.message);
+                        changed.message = messages.join("\n");
+                        conflict = Some(changed);
+                        break;
+                    }
                     Err(notice) => {
-                        conflict = matches!(notice, SaveNotice::Conflict);
-                        messages.push(format!("{} — {}", file.locator.relative_path, notice.text(locale)));
+                        messages.push(format!("{} — {}", file.locator.relative_path, notice.text()));
                         break;
                     }
                 }
@@ -593,8 +612,8 @@ impl Viewer {
             let _ = view.update_in(cx, |this, window, cx| {
                 let remote = this.remote.as_mut().unwrap();
                 remote.save_task = None;
-                remote.save_notice = Some(if conflict {
-                    SaveNotice::FileConflict(messages.join("\n"))
+                remote.save_notice = Some(if let Some(changed) = conflict {
+                    SaveNotice::Conflict(changed)
                 } else if messages.is_empty() {
                     SaveNotice::Status(locale.text("fuzukue-client-document-saved").into())
                 } else {
@@ -666,7 +685,7 @@ impl Viewer {
         let remote = self.remote.as_mut().unwrap();
         remote.save_task = None;
         let locale = remote.locale;
-        let notice = match confirmed_write(outcome, &text, locale) {
+        let notice = match confirmed_write(outcome, &remote.file, &text, locale) {
             Ok((revision, warning)) => {
                 remote.revision = Some(revision);
                 remote.latest = None;

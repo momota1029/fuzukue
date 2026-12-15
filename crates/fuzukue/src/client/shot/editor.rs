@@ -256,7 +256,29 @@ impl Runner {
                 && viewer.shot_notice_contains("fuzukue-client-document-save-conflict")
         })
         .await?;
+        self.wait_document_button(cx, "document-compare").await?;
         self.capture(cx, "document-save-conflict.png")?;
+        self.click(cx, "document-compare")?;
+        self.wait_document_button(cx, "document-conflict-diff").await?;
+        self.capture(cx, "document-save-compare.png")?;
+        self.click(cx, "document-copy")?;
+        self.wait_editor(cx, "local copy receipt", |viewer, cx| {
+            viewer.has_unsaved_changes(cx) && viewer.shot_notice_mentions("draft-introduction-")
+        }).await?;
+        let copies = dirs::download_dir().filter(|dir| dir.is_dir()).or_else(dirs::home_dir)
+            .context("Missing isolated copy directory")?;
+        let copy = fs::read_dir(copies)?.flatten()
+            .find(|file| file.file_name().to_string_lossy().starts_with("draft-introduction-"))
+            .context("Missing local draft copy")?;
+        ensure!(fs::read_to_string(copy.path())? == format!("{saved}\nLocal draft."));
+        self.capture(cx, "document-save-copy.png")?;
+        self.click(cx, "document-reload")?;
+        self.wait_editor(cx, "reload the external revision", |viewer, cx| {
+            !viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == external
+        }).await?;
+        ensure!(!self.editor_element(cx, "document-compare")?);
+        self.key(cx, "ctrl-end")?;
+        self.paste_editor(cx, "\nDiscard me.")?;
         ensure!(
             fs::read_to_string(introduction)? == external,
             "Source save overwrote an external edit"
@@ -994,6 +1016,10 @@ impl Runner {
             "A stale draft overwrote the external child's changes"
         );
         self.wait_tex_fragment(cx, &edited).await?;
+        self.wait_document_button(cx, "document-compare").await?;
+        self.click(cx, "document-compare")?;
+        self.wait_document_button(cx, "document-conflict-diff").await?;
+        self.capture(cx, "paper-editor-child-conflict.png")?;
         self.key(cx, "ctrl-z")?;
         self.wait_tex_fragment(cx, r"\[t=42\]").await?;
         ensure!(
