@@ -206,7 +206,11 @@ enum Restart {
 impl Client {
     fn restart_protected(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         cx.windows().len() != 1 || window.has_active_dialog(cx)
-            || self.tab_busy || self.close_request.is_some() || self.list_error.is_some()
+            || self.pending_client_edits(window, cx)
+    }
+
+    pub(super) fn pending_client_edits(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.tab_busy || self.close_request.is_some() || self.list_error.is_some()
             || self.activating.is_some() || !self.pending_created_tabs.is_empty()
             || self.edit_reviews.values().any(|review| review.busy)
             || self.stream_error.is_some() || self.fetching || self.closing_tab.is_some()

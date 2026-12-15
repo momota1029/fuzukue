@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import runpy
+import shlex
 import socket
 import subprocess as sp
 import sys
@@ -36,6 +38,74 @@ class MacDev(unittest.TestCase):
         cli = self.bin / name
         cli.write_text(f"#!/bin/sh\necho '1.2.3 {secret}'\necho {secret} >&2\nexit {code}\n")
         cli.chmod(0o700)
+
+    def test_bundle_only_upgrades_the_previous_exact_finder_entry(self):
+        bundle = runpy.run_path(str(scripts / "dev-launcher.py"))["mac_bundle"]
+        launcher = self.home / "Dev & テスト" / "fuzukue-dev"
+        app = bundle(launcher)
+        executable = app / "Contents/MacOS/fuzukue-dev"
+        old = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
+        self.assertEqual(executable.read_text(), old + " --finder\n")
+        executable.write_text(old + "\n")
+        bundle(launcher)
+        self.assertEqual(executable.read_text(), old + " --finder\n")
+        self.assertTrue(os.access(executable, os.X_OK))
+        executable.write_text("custom")
+        with self.assertRaises(RuntimeError):
+            bundle(launcher)
+        self.assertEqual(executable.read_text(), "custom")
+
+    def test_login_is_independent_private_and_removable_without_launchctl(self):
+        root = self.home / "Dev & テスト"
+        root.mkdir()
+        login = dev["MacLogin"](root)
+        login.launcher.write_text("#!/bin/sh\n")
+        login.launcher.chmod(0o700)
+        marker = root / "resident-server"
+        with patch.object(sp, "Popen", side_effect=AssertionError("no launchctl")):
+            self.assertFalse(login.enabled())
+            login.configure(False)
+            marker.touch()
+            self.assertFalse(login.path.parent.exists())
+            marker.unlink()
+            login.configure(True)
+            login.configure(True)
+            self.assertFalse(marker.exists())
+            self.assertTrue(login.enabled())
+            self.assertEqual(login.path.parent, self.home / "Library/LaunchAgents")
+            self.assertEqual(login.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(plistlib.loads(login.path.read_bytes()), {
+                "Label": login.path.stem, "RunAtLoad": True,
+                "ProgramArguments": [str(login.launcher), "--login"],
+            })
+            self.assertNotEqual(dev["MacLogin"](self.home).path, login.path)
+            marker.touch()
+            login.configure(False)
+            login.configure(False)
+            self.assertFalse(login.path.exists())
+            self.assertTrue(marker.is_file())
+
+    def test_login_rejects_a_foreign_item_and_does_not_leave_partial_files(self):
+        login = dev["MacLogin"](self.home)
+        login.launcher.touch(mode=0o700)
+        with patch.object(os, "link", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                login.configure(True)
+        self.assertEqual(list(login.path.parent.iterdir()), [])
+        login.path.write_bytes(b"unrelated")
+        for state in (True, False):
+            with self.assertRaises(RuntimeError):
+                login.configure(state)
+            self.assertEqual(login.path.read_bytes(), b"unrelated")
+        login.path.unlink()
+        other = self.home / "other.plist"
+        other.write_bytes(login.content)
+        login.path.symlink_to(other)
+        for state in (True, False):
+            with self.assertRaises(RuntimeError):
+                login.configure(state)
+        self.assertTrue(login.path.is_symlink())
+        self.assertEqual(other.read_bytes(), login.content)
 
     def test_cli_selection_and_desktop_config(self):
         for name in ["codex", "node", "claude"]:

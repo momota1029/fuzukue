@@ -300,6 +300,12 @@ scripts/shot.sh examples/lab tests/shots/workshop.json
 
 `review-reports.json` はサンプル投稿を使い、論文カードの査読マーカー、投稿の指摘表、状態絞り込みから開いた指摘の詳細を撮ります。PNG は `review-card-marker.png`、`review-points.png`、`review-point.png` です。
 
+## Mac 開発版の常駐設定
+
+`FUZUKUE_SHOT_SETTINGS_ONLY=1 FUZUKUE_HARNESS_LANG=ja scripts/shot.sh --fuzukue-client <出力先>` で「全体設定」を開き、両方オフ（`resident-server-settings.png`）、常駐だけオン（`resident-server-settings-on.png`）、ログイン時の起動もオン（`resident-login-on.png`）、停止の確認（`resident-stop-confirm.png`）を撮影し、停止をキャンセルします。表示用の状態だけを切り替え、実際のプロファイルやログイン項目は変更しません。
+
+`python3 -I -B scripts/test-dev-resident.py` と `python3 -I -B scripts/test-dev-mac.py` は一時ホームで監督プロセスの動作と plist の作成・削除を検証します。Finder からの再接続やログイン時の起動は [Mac 実機での確認](install-mac.md#mac-実機での常駐の確認)を参照してください。
+
 ## Windows の常駐設定
 
 Windows の管理対象セルフアップデート版では、全体設定の「常駐する」で
