@@ -10982,7 +10982,7 @@ async fn update_result_preserves_full_allow_for_delegated_workers() -> Result<()
         let state = tempfile::tempdir()?;
         let fixture = root.join("claude-approval-matrix");
         fs::write(&fixture, include_str!("../../../tests/shots/approval-matrix-claude.py"))?;
-        fs::write(root.join("approval-matrix.json"), include_str!("../../../tests/shots/approval-matrix.json"))?;
+        fs::write(root.join("approval-matrix.json"), include_str!("../../../tests/shots/fixtures/approval-matrix.json"))?;
         fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
         let mut app = Workspace::new(root.into(), "127.0.0.1:7878".into(),
             state.path().into(), Arc::new(Hub::with_timeline(state.path())));
@@ -11049,7 +11049,7 @@ async fn allow_all_approval_matrix_claude() -> Result<()> {
     let state = tempfile::tempdir()?;
     let fixture = project.path().join("claude-approval-matrix");
     fs::write(&fixture, include_str!("../../../tests/shots/approval-matrix-claude.py"))?;
-    fs::write(project.path().join("approval-matrix.json"), include_str!("../../../tests/shots/approval-matrix.json"))?;
+    fs::write(project.path().join("approval-matrix.json"), include_str!("../../../tests/shots/fixtures/approval-matrix.json"))?;
     fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700))?;
     let mut app = Workspace::new(project.path().into(), String::new(), state.path().into(),
         Arc::new(Hub::with_timeline(state.path())));
@@ -11100,7 +11100,7 @@ async fn allow_all_approval_matrix_claude() -> Result<()> {
 pub(crate) async fn allow_all_matrix_cards(
     events: &mut tokio::sync::broadcast::Receiver<fuzukue_proto::Envelope>,
 ) -> Result<Vec<String>> {
-    let cases: Value = serde_json::from_str(include_str!("../../../tests/shots/approval-matrix.json"))?;
+    let cases: Value = serde_json::from_str(include_str!("../../../tests/shots/fixtures/approval-matrix.json"))?;
     let protected = cases["protected"].as_array().unwrap();
     let mut cards = std::collections::BTreeMap::new();
     loop {

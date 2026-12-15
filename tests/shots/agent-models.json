@@ -1,19 +1,8 @@
 {
+  "comment": "全体と会話の役割別モデル選択",
   "steps": [
-    {"action":"size","width":1440,"height":1000},
-    {"action":"locale","locale":"ja"},
-    {"action":"model_setup_fixture"},
-    {"action":"connect"},
-    {"action":"wait_element","id":"model-setup"},
-    {"action":"screenshot","name":"model-setup-ja"},
-    {"action":"click","id":"model-setup-later"},
-    {"action":"click","id":"menu-help"},
-    {"action":"click","id":"tool-settings"},
-    {"action":"click","id":"settings-agents"},
-    {"action":"wait_event","event":"agent_stats"},
-    {"action":"wait_element","id":"model-usage-settings"},
-    {"action":"screenshot","name":"model-usage-ja"},
-    {"action":"click","id":"model-setup-reopen"},
-    {"action":"wait_element","id":"model-setup"}
+    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-global-models"},
+    {"action": "screenshot", "suite": "client", "name": "chat-model-inherit-menu"},
+    {"action": "screenshot", "suite": "client", "name": "fuzukue-client-chat-settings"}
   ]
 }

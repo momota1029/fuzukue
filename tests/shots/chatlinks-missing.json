@@ -1,13 +1,7 @@
 {
+  "comment": "リンク先がない場合と未対応のリンクの通知",
   "steps": [
-    {"action": "size", "width":1280, "height":820},
-    {"action": "locale", "locale": "en"},
-    {"action": "theme", "theme": "light"},
-    {"action": "connect"},
-    {"action": "seed_chat_reply", "text": "[Open the missing file](missing.md)"},
-    {"action": "wait_element", "id": "chat-message-bubble-0"},
-    {"action": "click_chat_link", "row":0},
-    {"action": "wait_element", "id": "workspace-link-notice"},
-    {"action": "screenshot", "name": "chat-link-missing"}
+    {"action": "screenshot", "suite": "links", "name": "chat-link-unavailable"},
+    {"action": "screenshot", "suite": "links", "name": "chat-link-unsupported"}
   ]
 }

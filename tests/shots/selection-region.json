@@ -1,7 +1,6 @@
 {
+  "comment": "チャットの複数の発言をドラッグ選択してコピー",
   "steps": [
-    {"action": "size", "width": 1440, "height": 900},
-    {"action": "assert_pane_text_selection"},
-    {"action": "screenshot", "name": "selection-region"}
+    {"action": "screenshot", "suite": "markdown", "name": "chat-markdown-selection"}
   ]
 }

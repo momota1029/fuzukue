@@ -48,7 +48,7 @@ for binary in secretaire fuzukue; do
     codesign --verify "$exe"
     if [[ $binary == fuzukue ]]; then
         # Both client archives contain this same signed executable.
-        "$exe" --check-pdf-renderer "$root/crates/secretaire/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture"
+        "$exe" --check-pdf-renderer "$root/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture"
     fi
     otool -L "$exe"
     build_info=$(xcrun vtool -show-build "$exe")

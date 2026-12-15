@@ -1,18 +1,9 @@
 {
+  "comment": "ファイルメニューと Ctrl+O から階層をたどって文書を開く",
   "steps": [
-    {"action": "size", "width": 1200, "height": 820},
-    {"action": "theme", "theme": "light"},
-    {"action": "connect"},
-    {"action": "key", "key": "Ctrl+O"},
-    {"action": "wait_element", "id": "workspace-entry-experiment.rs"},
-    {"action": "type", "text": "exper"},
-    {"action": "screenshot", "name": "open-file-filter"},
-    {"action": "key", "key": "Enter"},
-    {"action": "wait_element", "id": "source-editor"},
-    {"action": "wait_element", "id": "workspace-editor-composer"},
-    {"action": "key", "key": "Ctrl+O"},
-    {"action": "type", "text": "/analpy"},
-    {"action": "wait_element", "id": "workspace-entry-analysis.py"},
-    {"action": "screenshot", "name": "open-file-search"}
+    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-roots"},
+    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-open"},
+    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-deep"},
+    {"action": "screenshot", "suite": "folder-actions", "name": "dev-file-opened"}
   ]
 }

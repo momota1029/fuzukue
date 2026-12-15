@@ -1,8 +1,7 @@
 {
+  "comment": "上キーで履歴をスクロールし、古いページを取得した後の位置を検査",
   "steps": [
-    {"action": "size", "width": 820, "height": 750},
-    {"action": "theme", "theme": "light"},
-    {"action": "assert_thread_history_paging"},
-    {"action": "screenshot", "name": "chat-history-paging"}
+    {"action": "screenshot", "suite": "client", "name": "arrows-chat-before"},
+    {"action": "screenshot", "suite": "client", "name": "arrows-chat-after"}
   ]
 }

@@ -1,7 +1,7 @@
 {
+  "comment": "上下キーによる会話履歴の移動と入力フォーカス",
   "steps": [
-    {"action": "size", "width": 820, "height": 750},
-    {"action": "assert_thread_navigation_keys"},
-    {"action": "screenshot", "name": "thread-navigation"}
+    {"action": "screenshot", "suite": "client", "name": "arrows-chat-before"},
+    {"action": "screenshot", "suite": "client", "name": "arrows-chat-after"}
   ]
 }

@@ -699,8 +699,8 @@ fn walk_outline(
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) const VALID_PDF: &[u8] = include_bytes!("../tests/fixtures/pdf-audit/valid.pdf");
-    pub(crate) const DEFECTS_PDF: &[u8] = include_bytes!("../tests/fixtures/pdf-audit/defects.pdf");
+    pub(crate) const VALID_PDF: &[u8] = include_bytes!("../../../tests/fixtures/pdf-audit/valid.pdf");
+    pub(crate) const DEFECTS_PDF: &[u8] = include_bytes!("../../../tests/fixtures/pdf-audit/defects.pdf");
 
     #[test]
     fn accepts_explicit_and_named_links_and_nested_bookmarks() -> anyhow::Result<()> {

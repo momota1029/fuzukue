@@ -1,4 +1,5 @@
 mod arrows;
+mod scenarios;
 mod chat_diagrams;
 mod chat_links;
 mod chat_markdown;
@@ -87,7 +88,9 @@ pub(super) fn run(
                     view,
                     output,
                 };
-                let result = if std::env::var_os("FUZUKUE_SHOT_TAB_PROFILE").is_some() {
+                let result = if let Ok(suite) = std::env::var("FUZUKUE_SHOT_SCENARIO") {
+                    runner.verify_scenario(&suite, address, cx).await
+                } else if std::env::var_os("FUZUKUE_SHOT_TAB_PROFILE").is_some() {
                     runner.profile_tab_switches(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_HISTORY_PROFILE").is_some() {
                     runner.profile_history(address, cx).await
@@ -541,63 +544,7 @@ impl Runner {
         self.click(cx, "save-server-connection")?;
         let saved = std::fs::read_to_string(connection_file)?;
         ensure!(saved.contains("Fixture server") && saved.contains(&address.to_string()));
-        self.click(cx, "title-main-menu")?;
-        self.click(cx, "menu-file")?;
-        self.click(cx, "open-path")?;
-        self.wait_visible(cx, "document-toryo:fixture-toryo").await?;
-        self.click(cx, "document-toryo:fixture-toryo")?;
-        let directory = std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?;
-        self.click(cx, "environment-path")?;
-        self.update(cx, |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(directory.clone())))?;
-        self.key(cx, "ctrl-v")?;
-        self.click(cx, "open-environment-path")?;
-        self.wait_visible(cx, &format!("document-entry:{directory}/AGENTS.md")).await?;
-        let hidden = format!("document-entry:{directory}/.gitignore");
-        self.assert_visible(cx, &hidden, false)?;
-        self.click(cx, "document-tree-options")?;
-        self.click(cx, "document-tree-show-hidden")?;
-        self.assert_visible(cx, &hidden, true)?;
-        self.click(cx, "document-tree-options")?;
-        self.click(cx, "document-tree-show-hidden")?;
-        self.assert_visible(cx, &hidden, false)?;
-        let notes = format!("{directory}/notes");
-        let chapter = format!("{notes}/chapter2");
-        let file = format!("{chapter}/field-notes.md");
-        self.tap(cx, &format!("document-expand:{notes}"))?;
-        self.wait_visible(cx, &format!("document-expand:{chapter}")).await?;
-        self.click(cx, &format!("document-expand:{chapter}"))?;
-        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
-        self.click(cx, &format!("document-expand:{notes}"))?;
-        self.assert_visible(cx, &format!("document-entry:{file}"), false)?;
-        self.click(cx, &format!("document-expand:{notes}"))?;
-        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
-        self.click(cx, &format!("document-entry-menu:{file}"))?;
-        self.wait_visible(cx, "document-menu-open").await?;
-        cx.update_window(self.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            let bounds = |id: &str| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
-            ensure!(bounds(&format!("document-entry:{chapter}"))?.top()
-                < bounds(&format!("document-entry:{notes}/chapter10"))?.top());
-            for id in [format!("document-expand:{chapter}"), format!("document-entry:{file}"),
-                format!("document-entry-menu:{file}"), "document-menu-reveal".into(), "document-menu-pin".into()] {
-                let size = bounds(&id)?.size;
-                ensure!(size.height >= crate::sizes::TOUCH_TARGET && size.width >= crate::sizes::TOUCH_TARGET);
-            }
-            Ok::<_, anyhow::Error>(())
-        })??;
-        self.capture(cx, "dogfood-environment-file-browser.png")?;
-        self.click(cx, "document-menu-copy-relative-path")?;
-        ensure!(self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))?
-            .as_deref() == Some("notes/chapter2/field-notes.md"));
-        self.click(cx, &format!("document-entry-menu:{file}"))?;
-        self.click(cx, "document-menu-reveal")?;
-        let start = Instant::now();
-        while self.assert_visible(cx, &format!("document-expand:{notes}"), false).is_err() {
-            ensure!(start.elapsed() < Duration::from_secs(5), "Reveal did not open the containing folder");
-            smol::Timer::after(Duration::from_millis(20)).await;
-        }
-        self.wait_visible(cx, &format!("document-entry:{file}")).await?;
-        self.key(cx, "escape")?;
+        self.verify_file_tree(cx, false).await?;
         self.click(cx, "title-settings")?;
         self.wait_visible(cx, "default-permission-mode").await?;
         self.wait_visible(cx, "active-job-limit").await?;
@@ -1433,7 +1380,7 @@ impl Runner {
             let effort = format!("global-model-{role}-effort");
             // Model choices load asynchronously and the dialog keeps its scroll
             // position, so wait until each role can be scrolled into view.
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(12);
             while let Err(error) = self.scroll_settings_to(cx, &[&model, &effort]) {
                 ensure!(std::time::Instant::now() < deadline, error);
                 smol::Timer::after(Duration::from_millis(50)).await;
@@ -1536,6 +1483,8 @@ impl Runner {
             view.selected.as_ref() == Some(&thread) && view.transcript.is_some()
         }).await?;
 
+        // Keep the remove button visible beside the error, retry and resize controls.
+        self.resize_scenario(cx, 1440., 900.).await?;
         // An oversized file stays in the composer with its failure reason.
         let oversized_dir = tempfile::tempdir()?;
         let oversized = oversized_dir.path().join("oversized.png");
@@ -1740,7 +1689,22 @@ impl Runner {
         use fuzukue_server_protocol::{ConversationBackend, ModelRole};
         self.click(cx, "chat-settings")?;
         self.wait_visible(cx, "chat-model-front-model").await?;
-        self.choose_model_option(cx, "chat-model-front-model", 3).await?;
+        // The settings frame can arrive before either provider's model catalog.
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let index = loop {
+            if let Some(index) = self.update(cx, |view, _, cx| {
+                let panel = view.chat_role_models.as_ref()?.read(cx);
+                if panel.discovering { return None; }
+                panel.settings.as_ref()?.catalog.iter().position(|model| {
+                    model.backend == ConversationBackend::Claude && model.model == "fixture-sonnet"
+                })
+            })? {
+                break index + 1; // The first entry inherits the global setting.
+            }
+            ensure!(Instant::now() < deadline, "Missing fixture-sonnet in role settings");
+            smol::Timer::after(Duration::from_millis(20)).await;
+        };
+        self.choose_model_option(cx, "chat-model-front-model", index).await?;
         self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("low")).await?;
         self.choose_model_option(cx, "chat-model-front-effort", 2).await?;
         self.wait_role_model(cx, Some(thread), "front", "fixture-sonnet", Some("high")).await?;

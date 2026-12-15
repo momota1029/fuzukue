@@ -3,8 +3,8 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: scripts/shot.sh [--workspace <second-project-dir>] [--git | --workshop] <project-dir> <scenario.json> [out-dir]" >&2
-    echo "       scripts/shot.sh --url ws://host:port/ws <scenario.json> [out-dir]" >&2
+    echo "usage: scripts/shot.sh [--scenario | <project-dir>] <scenario.json> [out-dir]" >&2
+    echo "       scripts/shot.sh --all [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
@@ -21,9 +21,7 @@ usage() {
 }
 
 [[ $# -ge 1 ]] || usage
-project=
-second_project=
-mode=fixture
+root=$(cd "$(dirname "$0")/.." && pwd)
 check_deps=false
 attachment_address=
 latency_fixture=false
@@ -31,149 +29,60 @@ tabs_fixture=false
 editor_fixture=false
 rename_fixture=false
 restart_fixture=false
-git_fixture=false
-auto_review=0
-review_shot=
 reader_corpus=
-workshop_fixture=false
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --check-deps)
-            [[ $# -eq 1 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            check_deps=true
-            shift
-            break
-            ;;
-        --fuzukue-client-attachments)
-            [[ $# -ge 2 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            attachment_address=$2
-            shift 2
-            break
-            ;;
-        --fuzukue-client-rename|--fuzukue-client-folder-actions)
-            if [[ $1 == --fuzukue-client-folder-actions ]]; then export FUZUKUE_SHOT_FOLDER_ACTIONS=1; fi
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            rename_fixture=true
-            shift
-            break
-            ;;
-        --fuzukue-client-restart)
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            restart_fixture=true
-            shift
-            break
-            ;;
-        --fuzukue-client-editor)
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            editor_fixture=true
-            shift
-            break
-            ;;
-        --fuzukue-client-latency)
-            mode=fuzukue-client
-            latency_fixture=true
-            shift
-            break
-            ;;
-        --fuzukue-client-tabs)
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=fuzukue-client
-            tabs_fixture=true
-            shift
-            break
-            ;;
-        --rich-document-reader-corpus)
-            [[ $# -ge 2 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            reader_corpus=$(realpath -e -- "$2")
-            [[ -d $reader_corpus ]] || usage
-            mode=rich-document
-            shift 2
-            break
-            ;;
-        --rich-document-reader)
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=rich-document
-            reader_fixture=true
-            shift
-            break
-            ;;
-        --fuzukue-client | --rich-document)
-            [[ $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-            mode=${1#--}
-            shift
-            break
-            ;;
-        --workspace)
-            [[ $# -ge 4 && -z $second_project ]] || usage
-            second_project=$(realpath -e -- "$2")
-            [[ -d $second_project ]] || usage
-            shift 2
-            ;;
-        --git)
-            [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false ]] || usage
-            git_fixture=true
-            shift
-            ;;
-        --workshop)
-            [[ $# -ge 3 && $workshop_fixture == false && $git_fixture == false ]] || usage
-            workshop_fixture=true
-            shift
-            ;;
-        *) break ;;
-    esac
-done
-if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
-    [[ $# -le 1 ]] || usage
-    stem=$mode
-    if [[ ${reader_fixture:-false} == true || -n $reader_corpus ]]; then stem=rich-document-reader; fi
-    if [[ $latency_fixture == true ]]; then stem=fuzukue-client-latency; fi
-    if [[ $tabs_fixture == true ]]; then stem=fuzukue-client-tabs; fi
-    if [[ $editor_fixture == true ]]; then stem=fuzukue-client-editor; fi
-    if [[ $rename_fixture == true ]]; then stem=fuzukue-client-rename; fi
-    if [[ ${FUZUKUE_SHOT_FOLDER_ACTIONS:-} == 1 ]]; then stem=fuzukue-client-folder-actions; fi
-    if [[ $restart_fixture == true ]]; then stem=fuzukue-client-restart; fi
-else
-    if [[ ${1:-} == --url ]]; then
-        [[ $# -ge 3 && $git_fixture == false && $workshop_fixture == false && -z $second_project ]] || usage
-        url=$2
-        mode=read-only
-        shift 2
-    else
+mode=fuzukue-client
+scenario_args=()
+stem=${1#--}
+case $1 in
+    --all)
+        [[ $# -le 2 ]] || usage
+        scenario_args=("" "$@")
+        ;;
+    --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
+    --fuzukue-client) ;;
+    --fuzukue-client-attachments)
         [[ $# -ge 2 ]] || usage
-        project=$(realpath -e -- "$1")
-        [[ -d $project ]] || usage
+        attachment_address=$2
         shift
-    fi
-    [[ $# -ge 1 && $# -le 2 ]] || usage
-    scenario=$(realpath -e -- "$1")
-    [[ -f $scenario ]] || usage
-    stem=${scenario##*/}
-    shift
-fi
+        ;;
+    --fuzukue-client-rename|--fuzukue-client-folder-actions)
+        if [[ $1 == --fuzukue-client-folder-actions ]]; then export FUZUKUE_SHOT_FOLDER_ACTIONS=1; fi
+        rename_fixture=true
+        ;;
+    --fuzukue-client-restart) restart_fixture=true ;;
+    --fuzukue-client-editor) editor_fixture=true ;;
+    --fuzukue-client-latency) latency_fixture=true ;;
+    --fuzukue-client-tabs) tabs_fixture=true ;;
+    --rich-document-reader-corpus)
+        [[ $# -ge 2 ]] || usage
+        reader_corpus=$(realpath -e -- "$2")
+        [[ -d $reader_corpus ]] || usage
+        mode=rich-document
+        stem=rich-document-reader
+        shift
+        ;;
+    --rich-document-reader) mode=rich-document; reader_fixture=true ;;
+    --rich-document) mode=rich-document ;;
+    *)
+        # Older callers pass a project before the JSON. Only use it to
+        # protect the checkout from writes. Each suite owns its inputs.
+        project=
+        if [[ $1 == --scenario ]]; then
+            shift
+        elif [[ -d $1 ]]; then
+            project=$(realpath -e -- "$1")
+            shift
+        fi
+        [[ $# -ge 1 && $# -le 2 && -f $1 ]] || usage
+        scenario_args=("$project" "$@")
+        ;;
+esac
+shift
+[[ $# -le 1 ]] || usage
 temp_root=$(realpath -m -- "${TMPDIR:-/tmp}")
 out=$(realpath -m -- "${1:-$temp_root/lab-shots/${stem%.json}}")
-for source in "$project" "$second_project"; do
-    [[ -n $source ]] || continue
-    if [[ $out == "$source" || $out == "${source%/}/"* ]]; then
-        echo "Choose an output directory outside the original project." >&2
-        exit 2
-    fi
-    if [[ $temp_root == "$source" || $temp_root == "${source%/}/"* ]]; then
-        echo "The project directory must not contain the temporary workspace $temp_root." >&2
-        exit 2
-    fi
-done
-
-root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root"
 source "$root/scripts/compat-env.sh"
 fuzukue_legacy_env FUZUKUE_HARNESS_LANG FUZUKUE_SHOT_VK_DRIVER
-source "$root/scripts/shot-fixture.sh"
 [[ $(uname -s) == Linux ]] || { echo "shot.sh requires Linux." >&2; exit 2; }
 command -v python3 >/dev/null || { echo "Missing dependency: python3" >&2; exit 2; }
 # Check before creating files or building. Linux Xvfb uses an abstract Unix socket.
@@ -183,7 +92,7 @@ import socket
 import sys
 
 try:
-    if sys.argv[1] in ("fixture", "fuzukue-client"):
+    if sys.argv[1] == "fuzukue-client":
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -194,9 +103,14 @@ except PermissionError:
     print("headless capture needs loopback sockets; this environment forbids them", file=sys.stderr)
     sys.exit(77)
 PYTHON
-for program in cargo cc setsid xvfb-run Xvfb xauth xdpyinfo import; do
+for program in cargo cc setsid xvfb-run Xvfb xauth xdpyinfo import identify; do
     command -v "$program" >/dev/null || { echo "Missing dependency: $program" >&2; exit 2; }
 done
+
+if (( ${#scenario_args[@]} )); then
+    exec python3 "$root/scripts/shot-scenario.py" "${scenario_args[@]}"
+fi
+cd "$root"
 
 # Use a separate temporary home and state. Discard local build caches and make
 # sure symlinks in the copy cannot point to the original checkout.
@@ -255,45 +169,6 @@ copy_fixture() {
         fi
     done < <(find "$destination_root" -type l -print0)
 }
-
-if [[ $mode == fixture ]]; then
-    copy_fixture "$project" "$run/home/project"
-    if [[ -n $second_project ]]; then
-        copy_fixture "$second_project" "$run/home/workspace-other"
-    fi
-    prepare_shot_git_fixture "$run" "$root" "$scenario" "$git_fixture" "$workshop_fixture"
-    cp "$root/tests/shots/"{claude,codex} "$run/bin/"
-    cp "$root/tests/shots/fixtures/question-card.json" "$run/bin/question-card-input.json"
-    cp "$root/tests/shots/fixtures/"{xml-components,ui-kit}.md "$run/bin/"
-    # The change history keeps a shadow git repository in the server state.
-    git_program=$(command -v git) || { echo "Missing dependency: git" >&2; exit 2; }
-    [[ -e $run/bin/git ]] || ln -s "$git_program" "$run/bin/git"
-    if shot_scenario_uses "$scenario" measure_source_cards || shot_scenario_uses "$scenario" wait_source_card; then
-        env -i PATH="$run/bin" HOME="$run/home" GIT_CONFIG_NOSYSTEM=1 \
-            git -C "$run/home/project" init -q
-    fi
-    if [[ $stem == source-cards.json && ! -e $run/home/project/main.pdf ]]; then
-        cp "$root/crates/secretaire/tests/fixtures/pdf-audit/valid.pdf" "$run/home/project/main.pdf"
-    fi
-    ln -s "$(command -v python3)" "$run/bin/python3"
-    if python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("auto_review") is not True)' "$scenario"; then
-        auto_review=1
-        review_shot=1
-    fi
-    if shot_scenario_uses "$scenario" build_paper || shot_scenario_uses "$scenario" wait_tex_build; then
-        for program in latexmk uplatex dvipdfmx pdflatex pdfinfo kpsewhich; do
-            executable=$(command -v "$program") || { echo "Missing PDF build dependency: $program" >&2; exit 2; }
-            ln -s "$executable" "$run/bin/$program"
-        done
-    fi
-    if shot_scenario_uses "$scenario" click_pdf_card; then
-        executable=$(command -v pdfinfo) || { echo "Missing PDF navigation dependency: pdfinfo" >&2; exit 2; }
-        [[ -e $run/bin/pdfinfo ]] || ln -s "$executable" "$run/bin/pdfinfo"
-        if executable=$(command -v synctex); then
-            ln -s "$executable" "$run/bin/synctex"
-        fi
-    fi
-fi
 
 # Minimal Linux installs may ship the runtime sonames without the development
 # packages' unversioned linker names. Supply aliases only for this invocation.
@@ -360,35 +235,12 @@ reading_font = "IPAexMincho"
 code_font = "DejaVu Sans Mono"
 SETTINGS
 
-target_directory() {
-    local destination
-    destination=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$1" |
-        python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-    destination=$(realpath -m "$destination")
-    if [[ -n $project && ( $destination == "$project" || $destination == "$project/"* ) ]] ||
-        [[ -n $second_project && ( $destination == "$second_project" || $destination == "$second_project/"* ) ]]; then
-        destination=$run/build
-    fi
-    printf '%s\n' "$destination"
-}
-client_manifest=$root/crates/fuzukue/Cargo.toml
-client_bin=fuzukue
-client_features=headless-shot
-if [[ $mode == fuzukue-client || $mode == rich-document ]]; then
-    client_bin=fuzukue-client
-    client_features+=,fuzukue-client
-    client_target=$(cd "$root" && bash scripts/worker-cargo.sh --target-path)
-    export FUZUKUE_WORKER_TARGET_DIR="$client_target"
-    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-        bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$client_manifest" \
-            --features "$client_features" --bin "$client_bin" >&2
-else
-    client_target=$(target_directory "$client_manifest")
-    RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-        cargo build --locked --manifest-path "$client_manifest" --target-dir "$client_target" \
-            --features "$client_features" --bin "$client_bin" >&2
-fi
-client=$client_target/debug/$client_bin
+client_target=$(bash scripts/worker-cargo.sh --target-path)
+export FUZUKUE_WORKER_TARGET_DIR="$client_target"
+RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+    bash scripts/worker-cargo.sh build --locked --manifest-path "$root/crates/fuzukue/Cargo.toml" \
+        --features headless-shot,fuzukue-client --bin fuzukue-client >&2
+client=$client_target/debug/fuzukue-client
 # Another Toryo job can replace the shared client while we build the fixture server.
 if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
     pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
@@ -396,28 +248,7 @@ if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target =
     client=$pinned_client
 fi
 
-if [[ $mode == fixture ]]; then
-    server_manifest=$root/Cargo.toml
-    server_target=$(target_directory "$server_manifest")
-    cargo build --locked --manifest-path "$server_manifest" --target-dir "$server_target" -p secretaire >&2
-    server_bin=$server_target/debug/secretaire
-    if [[ $stem == workspace-requests.json ]]; then
-        FUZUKUE_SHOT_FIXTURE_TOKEN=$(env -i PATH="$run/bin" HOME="$run/home" TMPDIR="$run/tmp" \
-            XDG_CONFIG_HOME="$run/config" XDG_STATE_HOME="$run/state" \
-            "$server_bin" device add screenshot --project "$run/home/project")
-    fi
-    # The server's PATH contains the fixture CLIs and, for build_paper, the selected TeX tools.
-    launcher=(setsid)
-    # The MCP runner owns the entire process group, including the fixture server.
-    if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then launcher=(); fi
-    "${launcher[@]}" env -i PATH="$run/bin" HOME="$run/home" TMPDIR="$run/tmp" LANG=C.UTF-8 \
-        XDG_CONFIG_HOME="$run/config" XDG_STATE_HOME="$run/state" \
-        FUZUKUE_HARNESS_LANG="${FUZUKUE_HARNESS_LANG:-en}" FUZUKUE_ADDR=127.0.0.1:0 FUZUKUE_AUTO_REVIEW="$auto_review" FUZUKUE_AUTO_BUILD=0 FUZUKUE_APPROVALS=ask FUZUKUE_CODEX_SHOT=1 FUZUKUE_REVIEW_SHOT="$review_shot" \
-        RUST_LOG=secretaire=info NO_COLOR=1 \
-        "$server_bin" "$run/home/project" >"$run/server.log" 2>&1 &
-    server=$!
-    if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
-elif [[ $mode == fuzukue-client && -n $attachment_address ]]; then
+if [[ -n $attachment_address ]]; then
     address=$attachment_address
 elif [[ $latency_fixture == true ]]; then
     bash "$root/scripts/worker-cargo.sh" build --locked -p fuzukue-server >&2
@@ -522,9 +353,6 @@ if [[ -n $server ]]; then
         sleep 0.1
     done
     [[ -n $address ]] || { echo "Fixture server did not start." >&2; exit 1; }
-    url=ws://$address/ws
-else
-    export FUZUKUE_SHOT_TOKEN
 fi
 
 # No user's DISPLAY or Wayland socket is used.
@@ -536,7 +364,6 @@ fi
     export FONTCONFIG_FILE="$run/fonts.conf" VK_DRIVER_FILES="$icd" LANG=C.UTF-8 LC_ALL=C.UTF-8
     unset LABO_SELECT LABO_AUTOPROMPT LABO_ISSUE LABO_PAPER LABO_READ LABO_PDF LABO_THEME
     export FUZUKUE_SHOT_XVFB=1 FUZUKUE_SHOT_SETTINGS="$run/settings.toml"
-    export FUZUKUE_SHOT_FIXTURE_TOKEN="${FUZUKUE_SHOT_FIXTURE_TOKEN:-}"
     if [[ $mode == fuzukue-client ]]; then
         capture+=(sh -c 'python3 "$1" || exit 1; shift; exec "$@"' shot-display
             "$root/tests/shots/x11-client-decorations.py")
@@ -573,7 +400,7 @@ fi
         "${capture[@]}" --headless-shot "$out" "$address" --document-rename --document "$run/document/source.md"
         "${capture[@]}" --headless-shot "$out" "$address" --document-rename-restart --document "$run/document/renamed.md"
         exit
-    elif [[ $mode == fuzukue-client ]]; then
+    else
         case ${FUZUKUE_HARNESS_LANG:-en} in
             en|ja) export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en} ;;
             *) echo "Client capture expects FUZUKUE_HARNESS_LANG=en or ja" >&2; exit 2 ;;
@@ -609,8 +436,6 @@ PY
                 capture+=(--document "$selection_root/introduction.md")
             fi
         fi
-    else
-        capture+=(--headless-shot "$scenario" "$out" "$url" "$mode")
     fi
     if [[ -n ${FUZUKUE_SHOT_CLIENT_LOG:-} ]]; then
         "${capture[@]}" >"$FUZUKUE_SHOT_CLIENT_LOG" 2>&1

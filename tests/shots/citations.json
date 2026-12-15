@@ -1,0 +1,13 @@
+{
+  "comment": "引用の検索、挿入、診断、箇所一覧、文献とジャンプ",
+  "steps": [
+    {"action": "screenshot", "suite": "citations", "name": "citation-picker", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-inserted", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-diagnostics", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-sudare", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-counts", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-locations", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-literature", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-jump", "locale": "ja"}
+  ]
+}

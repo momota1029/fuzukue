@@ -42,7 +42,7 @@ links:
 - 「手順と道具」に挙がったローカルスキルは、有効化すると付属ファイルごと `.fuzukue/handoff-skills/skills/` に置き、ワークスペースのルール層から作業役に渡す。既存のルール層で利用できるスキルは有効と表示する。
 - 「記録から引き継ぎを作る」には Claude Code の記録パスか Codex のスレッド ID を入れる。読み取り専用の作業役に会話の末尾と Git の状態、worktree、最近のコミットを渡し、サーバーが返された下書きを引き継ぎノートとして保存する。新しいノートは同じ一覧から引き継げる。
 
-撮影シナリオは [handoff.json](../../tests/shots/handoff.json)。`scripts/shot.sh examples/lab tests/shots/handoff.json` で一覧とチェックリストを開く。
+旧版の `handoff` では一覧とチェックリストを撮影した。[撮影対象の変更](../../docs/headless-scenarios.md)
 
 ## 残っている課題
 

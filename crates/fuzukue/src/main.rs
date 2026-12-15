@@ -4047,7 +4047,7 @@ mod pdf_renderer_tests {
 
     #[test]
     fn pdf_renderer_smoke() {
-        let pdf = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/valid.pdf");
+        let pdf = include_bytes!("../../../tests/fixtures/pdf-audit/valid.pdf");
         check_pdf_renderer(pdf.to_vec()).unwrap();
         assert!(check_pdf_renderer(b"not a PDF".to_vec()).is_err());
     }
@@ -4055,7 +4055,7 @@ mod pdf_renderer_tests {
     #[test]
     fn pdf_renderer_adobe_japan1() {
         // One Japanese-only page per substitute family. No Latin marks can mask missing glyphs.
-        let pdf = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture");
+        let pdf = include_bytes!("../../../tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture");
         let result = check_pdf_renderer(pdf.to_vec());
         if option_env!("FUZUKUE_PDF_FONT_DIR").is_some() {
             result.unwrap();

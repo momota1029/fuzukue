@@ -53,48 +53,16 @@ fn executable(path: &Path) {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn workshop_shot_auto_configures_the_server_without_flags() -> Result<()> {
+async fn workshop_reads_the_fixture_issue_without_flags() -> Result<()> {
     let root = TestDir::new();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let home = root.path().join("home");
     let project = home.join("project");
     let bin = root.path().join("bin");
-    std::fs::create_dir_all(&project)?;
+    root.write("home/project/README.md", "# Workshop fixture\n");
     std::fs::create_dir(&bin)?;
-    // Exercise the runner's actual preparation without invoking Git writes or opening a socket.
-    let fake_bin = root.path().join("fake-bin");
-    root.write(
-        "fake-bin/git",
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$2/fixture-git.log\"\n",
-    );
-    executable(&fake_bin.join("git"));
-    let path = std::env::join_paths(std::iter::once(fake_bin).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    )))?;
-    let setup = tokio::process::Command::new("bash")
-        .arg("-ec")
-        .arg(
-            r#"
-source "$1"
-prepare_shot_git_fixture "$2" "$3" "$4" false false
-"#,
-        )
-        .arg("shot-fixture")
-        .arg(repo.join("scripts/shot-fixture.sh"))
-        .arg(root.path())
-        .arg(&repo)
-        .arg(repo.join("tests/shots/workshop.json"))
-        .env("PATH", path)
-        .output()
-        .await?;
-    ensure!(
-        setup.status.success(),
-        "{}",
-        String::from_utf8_lossy(&setup.stderr)
-    );
-    let git_commands = std::fs::read_to_string(project.join("fixture-git.log"))?;
-    assert!(git_commands.contains("init -q -b main"));
-    assert!(git_commands.contains("remote add origin https://github.com/example-owner/lab.git"));
+    std::fs::copy(repo.join("tests/shots/gh"), bin.join("gh"))?;
+    executable(&bin.join("gh"));
 
     init(&project, "example-owner/lab");
     let mut registry = App::new(

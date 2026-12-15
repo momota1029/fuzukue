@@ -108,50 +108,17 @@ fn fixture_map_matches_repository_scenarios() -> Result<()> {
         .canonicalize()?;
     let list = inventory(&root)?;
     let scenarios = list["scenarios"].as_array().unwrap();
-    for (name, mode, fixture) in [
-        ("sidebar", "fixture", "examples/lab"),
-        (
-            "card-markdown",
-            "fixture",
-            "tests/shots/fixtures/card-markdown",
-        ),
-        (
-            "paper-comment",
-            "fixture",
-            "tests/shots/fixtures/paper-comment",
-        ),
-        ("github-report", "fixture", "examples/lab"),
-        ("right-pane-resize", "fixture", "examples/lab"),
-        ("thread-switch", "fixture", "examples/lab"),
-        ("safe-close", "fixture", "examples/lab"),
-        ("slash-commands", "fixture", "examples/lab"),
-        ("editor", "fixture", "tests/shots/fixtures/editor"),
-        ("open-file", "fixture", "tests/shots/fixtures/editor"),
-        ("extensions", "fixture", "examples/extensions"),
-        ("lsp", "fixture", "tests/shots/fixtures/lsp"),
-        ("tests", "fixture", "tests/shots/fixtures/tests"),
-        ("git", "git", "examples/lab"),
-        ("title-bar", "git", "examples/lab"),
-        ("branch-review", "git", "examples/lab"),
-        ("lean-statement-review", "git", "examples/lab"),
-        ("workshop", "workshop", "examples/lab"),
-        ("issue-threads", "workshop", "examples/lab"),
-    ] {
-        let scenario = scenarios
-            .iter()
-            .find(|scenario| scenario["name"] == name)
-            .unwrap();
-        assert_eq!(scenario["mode"], mode, "{name}");
-        assert_eq!(scenario["project"], fixture, "{name}");
-        assert!(
-            !scenario["description"].as_str().unwrap().is_empty(),
-            "{name}"
-        );
+    for name in ["chat", "sidebar", "github-report", "file-browser-tree", "self-update"] {
+        assert!(scenarios.iter().any(|scenario| scenario["name"] == name), "{name}");
     }
-    assert!(scenarios
-        .iter()
-        .any(|scenario| scenario["name"] == "workspaces"
-            && scenario["second_project"] == "examples/code-pilot"));
+    for scenario in scenarios {
+        let name = scenario["name"].as_str().unwrap();
+        assert_eq!(scenario["mode"], "fixture", "{name}");
+        assert!(!scenario["names"].as_array().unwrap().is_empty(), "{name}");
+        assert!(!scenario["description"].as_str().unwrap().is_empty(), "{name}");
+        assert!(scenario["second_project"].is_null(), "{name}");
+        fixture_path(&root, scenario["project"].as_str().unwrap())?;
+    }
     let url: Scenario = serde_json::from_value(json!({
         "mode": "url",
         "steps": [{"action":"connect"}, {"action":"screenshot","name":"readonly"}]

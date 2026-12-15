@@ -19,4 +19,4 @@ links:
 - 「差し戻す」は修正点を入力して紐づいた Issue にコメントする。
 - 会話では `list_branches` と `branch_diff` で確認する。受付は対象と片づけの選択を利用者に確認し、承認後にだけ `merge_branch` に `confirm: true` を渡す。
 
-撮影用のシナリオは [branch-review.json](../../tests/shots/branch-review.json)。フィクスチャに `main` と `work/issue-1` の作業ツリーを作り、差分と取り込みの確認画面を開く。
+旧版の `branch-review` では `main` と `work/issue-1` の作業ツリーを使って差分と取り込みの確認画面を撮影した。[撮影対象の変更](../../docs/headless-scenarios.md)

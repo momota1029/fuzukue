@@ -163,11 +163,10 @@ XML のタグ名と属性名は小文字で、属性値は一重または二重�
 
 ````sh
 scripts/shot.sh examples/lab tests/shots/xml-components.json
-scripts/shot.sh examples/lab tests/shots/ui-kit.json
 scripts/shot.sh examples/lab tests/shots/reply-flowchart.json
 ````
 
-新しい例の PNG は既定で `$TMPDIR/lab-shots/ui-kit/ui-kit-dark.png` と `ui-kit-light.png` に出力されます（`TMPDIR` を設定していない場合は `/tmp`）。[ヘッドレス撮影](headless.md)に依存関係とソケットの条件を記載しています。
+現行クライアントの撮影では、チャット内の図を受信中と描画後に確認します。既定の出力先は `${TMPDIR:-/tmp}/lab-shots/xml-components/` の `chat-diagram-streaming-ja.png` と `chat-diagram-ja.png` です。[ヘッドレス撮影](headless.md)に依存関係とソケットの条件を記載しています。
 
 ````sh
 cargo test --locked -p fuzukue-view -p fuzukue-proto -p fuzukue-i18n

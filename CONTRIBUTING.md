@@ -58,7 +58,7 @@ cargo test --locked --manifest-path crates/fuzukue/Cargo.toml
 For Linux desktop UI checks, see the [headless verification guide](docs/headless.md) for Xvfb setup. To run the chat scenario:
 
 ```sh
-scripts/shot.sh examples/lab tests/shots/chat.json
+scripts/shot.sh tests/shots/chat.json
 ```
 
 To check Android protocol compatibility and bundled third-party notices, run these commands from the repository root. The notices check requires JDK 21. See the [Android guide](android/README.md) for unit tests.

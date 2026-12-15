@@ -930,10 +930,15 @@ impl Runner {
             })?,
             "Selecting already open TeX collapsed the formula"
         );
-        let replacement = "x+y=2";
+        let replacement = match std::env::var("FUZUKUE_SHOT_FORMULA").as_deref() {
+            Ok("japanese") => r"\frac{\text{分子の説明}}{2}",
+            Ok("matrix") => r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
+            _ => "x+y=2",
+        };
         let edited = before.replace(PAPER_FORMULA, replacement);
         let saved = PAPER_SECTION.replace(&before, &edited);
         self.paste_editor(cx, replacement)?;
+        self.capture(cx, "paper-editor-replacement.png")?;
         self.key(cx, "ctrl-z")?;
         ensure!(
             self.update(cx, |_, _, cx| !paper.read(cx).has_unsaved_changes(cx))?,

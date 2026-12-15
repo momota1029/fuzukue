@@ -989,14 +989,7 @@ mod tests {
 
     #[test]
     fn transcript_replay_paints_only_at_the_restored_position() {
-        let scenario: Scenario = serde_json::from_str(include_str!(
-            "../../../../tests/shots/chat-replay-load.json"
-        ))
-        .unwrap();
-        let [step, Step::Screenshot { .. }]: [Step; 2] = scenario.steps.try_into().ok().unwrap() else {
-            panic!("expected a replay assertion followed by a screenshot");
-        };
-        run_scenario(step, |_, _| {});
+        run_scenario(Step::AssertChatReplayLoad, |_, _| {});
     }
 
     fn run_scenario(

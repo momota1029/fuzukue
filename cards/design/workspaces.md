@@ -7,7 +7,7 @@ links:
   - {to: threads-to-research, rel: refines}
   - {to: thread-attachments, rel: see}
   - {to: workspace-tabs, rel: see}
-files: [crates/secretaire/src/workspaces.rs, crates/fuzukue/src/workspaces.rs, tests/shots/workspaces.json]
+files: [crates/secretaire/src/workspaces.rs, crates/fuzukue/src/workspaces.rs]
 ---
 
 > 現在のスレッドが上，下には他のワークスペースのタブが置いてあり，それぞれが開くようになっていると操作しやすい

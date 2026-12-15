@@ -314,7 +314,7 @@ fn ui_kit_lays_out_nested_components_and_toggles_details() {
 #[test]
 fn flowchart_streams_and_lays_out_branches_at_narrow_width() {
     let scenario: Scenario =
-        serde_json::from_str(include_str!("../../../../tests/shots/reply-flowchart.json")).unwrap();
+        serde_json::from_str(include_str!("test_data/reply-flowchart.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -359,7 +359,7 @@ fn flowchart_streams_and_lays_out_branches_at_narrow_width() {
 fn reply_interactions_update_one_editable_draft_and_send_once() {
     const PREFIX: char = '\u{524d}';
     let scenario: Scenario =
-        serde_json::from_str(include_str!("../../../../tests/shots/reply-interactions.json")).unwrap();
+        serde_json::from_str(include_str!("test_data/reply-interactions.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);

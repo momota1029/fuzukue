@@ -41,7 +41,7 @@ gpui-kit 0.10.0 の検索パネルの置換ボタンや、部品既定のダイ�
 
 ```sh
 scripts/shot.sh examples/lab tests/shots/i18n-en.json /tmp/lab-shots/i18n-en
-scripts/shot.sh examples/lab tests/shots/sidebar.json /tmp/lab-shots/i18n-ja-sidebar
+FUZUKUE_HARNESS_LANG=ja scripts/shot.sh examples/lab tests/shots/sidebar.json /tmp/lab-shots/i18n-ja-sidebar
 ```
 
 シナリオの `{"action":"locale","locale":"en"}` は設定ファイルを編集せず、開いているウィンドウの言語を変更する。最初の接続からサーバー側の文言も英語にするには `connect` の前に置く。

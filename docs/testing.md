@@ -8,8 +8,10 @@
 
 ```sh
 cargo test --workspace --no-fail-fast -- --show-output
-cargo test --manifest-path crates/fuzukue/Cargo.toml --workspace --no-fail-fast -- --show-output
+RUST_FONTCONFIG_DLOPEN=1 cargo test --locked --manifest-path crates/fuzukue/Cargo.toml --workspace --features fuzukue-client --no-fail-fast -- --show-output
 ```
+
+Git の情報を持たない作業コピーでは、再起動テスト用に `FUZUKUE_CLIENT_BUILD_ID` に元のコミット ID（小文字の 40 桁）を設定します。
 
 サービスのシェルから実行する場合は、テスト用のシェルで `FUZUKUE_SERVICE`、`FUZUKUE_SELF_UPDATE_READY`、`FUZUKUE_SELF_UPDATE_SOURCE` と、設定されていれば対応する旧 `LABO_*` 変数を解除します。再起動後の再開を検証するテストは、これらの変数を継承しても、該当する変数を外した子プロセスで検証を続けます。
 
@@ -23,4 +25,4 @@ cargo test --manifest-path crates/fuzukue/Cargo.toml --workspace --no-fail-fast 
 - ローカル HTTP を使うテストでは、`127.0.0.1` の空きポートで TCP リスナーを開ける必要があります。
 - テストが必要な実行ファイルや TeX 形式ファイルの不足、またはループバックの利用制限を検出した場合、`SKIPPED: <テスト名>: <理由>` を出力して終了します。`--show-output` で表示できます。実行時のスキップは Rust の集計では `passed` に含まれます。前提確認後のビルド、通信、アサーションの失敗はテストの失敗として報告されます。
 
-`ignored` と表示されるテストは、個別のツールチェーン、外部フィクスチャ、長時間実行などを必要とします。対象の `#[ignore = "..."]` にある前提を用意し、対象名を指定して `-- --ignored --show-output` を付けます。テストが内部で起動する子プロセス用のエントリもあるため、必要な対象だけを選びます。画面の撮影手順は [Linux で Workbench の画面を確認する](headless.md) を参照してください。
+`ignored` と表示されるテストは、個別のツールチェーン、外部フィクスチャ、長時間実行などを必要とします。対象の `#[ignore = "..."]` にある前提を用意し、対象名を指定して `-- --ignored --show-output` を付けます。テストが内部で起動する子プロセス用のエントリもあるため、必要な対象だけを選びます。画面の撮影手順は [Linux で fuzukue-client の画面を確認する](headless.md) を参照してください。

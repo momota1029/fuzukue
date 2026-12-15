@@ -1,16 +1,7 @@
 {
+  "comment": "サーバーのツリーで入れ子のフォルダーを展開し、幅を変更",
   "steps": [
-    {"action":"size","width":1280,"height":960},
-    {"action":"theme","theme":"light"},
-    {"action":"locale","locale":"ja"},
-    {"action":"connect"},
-    {"action":"key","key":"Ctrl+O"},
-    {"action":"wait_element","id":"workspace-entry-papers"},
-    {"action":"click","id":"workspace-entry-papers"},
-    {"action":"wait_element","id":"workspace-entry-papers/levy-families"},
-    {"action":"screenshot","name":"file-browser-tree-wide"},
-    {"action":"size","width":640,"height":960},
-    {"action":"wait_element","id":"workspace-entry-papers/levy-families"},
-    {"action":"screenshot","name":"file-browser-tree-narrow"}
+    {"action": "screenshot", "suite": "tree", "name": "file-browser-tree-wide", "locale": "ja"},
+    {"action": "screenshot", "suite": "tree", "name": "file-browser-tree-narrow", "locale": "ja"}
   ]
 }

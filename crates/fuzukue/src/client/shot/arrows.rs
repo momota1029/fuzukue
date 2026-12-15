@@ -131,7 +131,10 @@ impl Runner {
         self.arrow(cx, "up", false)?;
         ensure!(self.update(cx, |view, _, _| !view.scroll.is_following_tail())?);
 
-        let anchor = self.update(cx, |view, _, cx| {
+        // The clicked history row leaves the viewport when we jump to the top.
+        // Keep the repeated key on a focus target that survives virtualization.
+        let anchor = self.update(cx, |view, window, cx| {
+            input.read(cx).focus_handle(cx).focus(window, cx);
             view.scroll.scroll_to(ListOffset { item_ix: 0, offset_in_item: line });
             cx.notify();
             view.transcript.as_ref().unwrap().lines[0].cursor

@@ -997,7 +997,7 @@ fn sidebar_hits_are_contiguous_through_nested_and_collapsed_rows() {
 
 #[test]
 fn wrapped_thread_controls_reserve_only_the_last_line_without_changing_row_height() {
-    let scenario: Scenario = serde_json::from_str(include_str!("../../../../tests/shots/sidebar-materials-layout.json")).unwrap();
+    let scenario: Scenario = serde_json::from_str(include_str!("test_data/sidebar-materials-layout.json")).unwrap();
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);

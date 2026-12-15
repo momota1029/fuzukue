@@ -1,8 +1,7 @@
 {
+  "comment": "5,000 行の会話で末尾追従と履歴閲覧中の位置を検査",
   "steps": [
-    {"action": "size", "width": 820, "height": 750},
-    {"action": "theme", "theme": "light"},
-    {"action": "assert_transcript_scroll_growth"},
-    {"action": "screenshot", "name": "chat-scroll-growth"}
+    {"action": "screenshot", "suite": "history", "name": "conversation-5000-tail"},
+    {"action": "screenshot", "suite": "history", "name": "conversation-5000-earlier"}
   ]
 }

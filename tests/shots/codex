@@ -284,7 +284,7 @@ for line in sys.stdin:
             if not config.get("ephemeral"):
                 assert params["sandboxPolicy"] == {"type": "dangerFullAccess"}
                 assert params["approvalPolicy"] == "untrusted"
-            cases = json.loads(Path(__file__).with_name("approval-matrix.json").read_text())
+            cases = json.loads(Path(__file__).parent.joinpath("fixtures", "approval-matrix.json").read_text())
             matrix = {"thread": thread_id, "turn": turn_id, "accept": len(cases["local"]) + 1,
                       "decline": len(cases["protected"]), "protected": len(cases["protected"])}
             for group, expected in (("protected", "decline"), ("local", "accept")):

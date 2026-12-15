@@ -161,10 +161,6 @@ impl Runner {
 #[cfg(test)]
 #[test]
 fn drag_stays_in_the_pane_where_selection_started() {
-    let scenario: Scenario = serde_json::from_str(include_str!(
-        "../../../../tests/shots/selection-region.json"
-    ))
-    .unwrap();
     let (result, completed) = std::sync::mpsc::channel();
     crate::test_app::headless()
         .with_assets(gpui_kit::assets::Assets)
@@ -181,15 +177,7 @@ fn drag_stays_in_the_pane_where_selection_started() {
                     read_only: false,
                     seen: HashMap::new(),
                 };
-                let outcome = async {
-                    for step in scenario.steps {
-                        if !matches!(step, Step::Screenshot { .. }) {
-                            runner.step(step, cx).await?;
-                        }
-                    }
-                    Ok::<_, anyhow::Error>(())
-                }
-                .await;
+                let outcome = runner.step(Step::AssertPaneTextSelection, cx).await;
                 result.send(outcome).unwrap();
                 cx.update(|cx| cx.quit());
             })

@@ -1,19 +1,6 @@
 {
+  "comment": "サーバーのファイル一覧でファイル操作メニューを表示",
   "steps": [
-    {"action": "size", "width": 1440, "height": 900},
-    {"action": "locale", "locale": "en"},
-    {"action": "theme", "theme": "light"},
-    {"action": "connect"},
-    {"action": "click", "id": "title-bar-search"},
-    {"action": "type", "text": "file: experiment.rs"},
-    {"action": "key", "key": "Enter"},
-    {"action": "wait_element", "id": "source-editor"},
-    {"action": "click", "id": "file-header-menu"},
-    {"action": "screenshot", "name": "file-menu-light"},
-    {"action": "key", "key": "Escape"},
-    {"action": "locale", "locale": "ja"},
-    {"action": "theme", "theme": "dark"},
-    {"action": "click", "id": "file-header-menu"},
-    {"action": "screenshot", "name": "file-menu-dark"}
+    {"action": "screenshot", "suite": "tree", "name": "dogfood-environment-file-browser"}
   ]
 }

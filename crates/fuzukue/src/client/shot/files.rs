@@ -208,6 +208,9 @@ impl Runner {
             !view.fetching && !view.tab_busy
         })
         .await?;
+        // Leave room for the listing and preview in both panes, including
+        // the column headers after changing the fonts below.
+        self.resize_scenario(cx, 1280., 900.).await?;
         self.capture_font_settings(cx)?;
         let folder =
             std::env::var("FUZUKUE_SHOT_FILES_DIR").context("Missing Files fixture directory")?;
@@ -291,9 +294,14 @@ impl Runner {
         self.click(cx, "files-right-root-0")?;
         self.wait_visible(cx, &right_folder).await?;
         self.tap(cx, &right_folder)?;
-        self.wait_visible(cx, "files-right-row-field-notes2.txt")
-            .await?;
-        self.tap(cx, "files-right-row-field-notes2.txt")?;
+        // Open a different file so the two panes must keep separate previews.
+        let right_file = "files-right-row-field-notes10.txt";
+        self.wait_visible(cx, right_file).await?;
+        self.capture(cx, "files-right-listing.png")?;
+        // GPUI delivers a synthetic tap as a mouse click on X11. Open the
+        // selection explicitly instead of relying on a double tap across lists.
+        self.tap(cx, right_file)?;
+        self.key(cx, "enter")?;
         self.wait_visible(cx, "files-right-preview-text")
             .await
             .context("Opening a file from the right Files pane listing")?;

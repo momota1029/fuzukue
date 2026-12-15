@@ -367,7 +367,7 @@ fn reverse_synctex_prefers_the_source_even_with_a_card_mapping() {
             install_tex_deck(view, cx);
             view.open_pdf(pdf.into(), Some(window), cx);
             let style = view.appearance.pdf_style.clone();
-            let bytes = include_bytes!("../../secretaire/tests/fixtures/pdf-audit/valid.pdf").to_vec();
+            let bytes = include_bytes!("../../../tests/fixtures/pdf-audit/valid.pdf").to_vec();
             let pdf_view = cx.new(|cx| gpui_pdf::PdfView::from_bytes(
                 pdf.into(), bytes, std::rc::Rc::new(move || style.get()), std::rc::Rc::new(|| 1.0), cx,
             ));

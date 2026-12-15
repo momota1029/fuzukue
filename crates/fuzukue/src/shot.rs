@@ -2748,7 +2748,7 @@ mod tests {
                     runner.update(cx, |view, _, _| {
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                     })?;
-                    let scenario: Scenario = serde_json::from_str(include_str!("../../../tests/shots/table-colors.json"))?;
+                    let scenario: Scenario = serde_json::from_str(include_str!("shot/test_data/table-colors.json"))?;
                     for step in scenario.steps {
                         let Step::Screenshot { name } = step else {
                             runner.step(step, cx).await?;
@@ -2820,7 +2820,7 @@ mod tests {
                         view.appearance.isolate_shot_settings(settings.path().join("settings.toml"));
                     })?;
                     let scenario: Scenario = serde_json::from_str(include_str!(
-                        "../../../tests/shots/theme-presets-expanded.json"
+                        "shot/test_data/theme-presets-expanded.json"
                     ))?;
                     let mut captures = std::collections::HashSet::new();
                     for step in scenario.steps {
@@ -2849,69 +2849,6 @@ mod tests {
             }).detach();
         });
         completed.recv().unwrap().unwrap();
-    }
-
-    #[test]
-    fn checked_in_scenarios_are_valid_json_steps() {
-        for scenario in [
-            include_str!("../../../tests/shots/chat.json"),
-            include_str!("../../../tests/shots/chat-live.json"),
-            include_str!("../../../tests/shots/tool-image.json"),
-            include_str!("../../../tests/shots/table-colors.json"),
-            include_str!("../../../tests/shots/thread-switch.json"),
-            include_str!("../../../tests/shots/trash.json"),
-            include_str!("../../../tests/shots/rewrite.json"),
-            include_str!("../../../tests/shots/agents.json"),
-            include_str!("../../../tests/shots/tiers.json"),
-            include_str!("../../../tests/shots/skills.json"),
-            include_str!("../../../tests/shots/planner.json"),
-            include_str!("../../../tests/shots/composer.json"),
-            include_str!("../../../tests/shots/composer-markdown.json"),
-            include_str!("../../../tests/shots/composer-assist.json"),
-            include_str!("../../../tests/shots/clipboard-attachment.json"),
-            include_str!("../../../tests/shots/client-screenshot.json"),
-            include_str!("../../../tests/shots/github-report.json"),
-            include_str!("../../../tests/shots/deck-overview.json"),
-            include_str!("../../../tests/shots/sidebar.json"),
-            include_str!("../../../tests/shots/title-bar.json"),
-            include_str!("../../../tests/shots/safe-close.json"),
-            include_str!("../../../tests/shots/distribution.json"),
-            include_str!("../../../tests/shots/self-update.json"),
-            include_str!("../../../tests/shots/library.json"),
-            include_str!("../../../tests/shots/exploration.json"),
-            include_str!("../../../tests/shots/extensions.json"),
-            include_str!("../../../tests/shots/memos.json"),
-            include_str!("../../../tests/shots/review-reports.json"),
-            include_str!("../../../tests/shots/review-findings.json"),
-            include_str!("../../../tests/shots/ledger.json"),
-            include_str!("../../../tests/shots/workspaces.json"),
-            include_str!("../../../tests/shots/paper.json"),
-            include_str!("../../../tests/shots/open-paper.json"),
-            include_str!("../../../tests/shots/card-edit.json"),
-            include_str!("../../../tests/shots/change-history.json"),
-            include_str!("../../../tests/shots/branch-review.json"),
-            include_str!("../../../tests/shots/literate-lean.json"),
-            include_str!("../../../tests/shots/lean-statement-review.json"),
-            include_str!("../../../tests/shots/issue-threads.json"),
-            include_str!("../../../tests/shots/handoff.json"),
-            include_str!("../../../tests/shots/editor.json"),
-            include_str!("../../../tests/shots/lsp.json"),
-            include_str!("../../../tests/shots/i18n-en.json"),
-            include_str!("../../../tests/shots/math-select.json"),
-            include_str!("../../../tests/shots/math-quote.json"),
-            include_str!("../../../tests/shots/pdf-popup.json"),
-            include_str!("../../../tests/shots/thread-menu.json"),
-            include_str!("../../../tests/shots/codex-partner.json"),
-            include_str!("../../../tests/shots/git.json"),
-            include_str!("../../../tests/shots/roles.json"),
-            include_str!("../../../tests/shots/routing.json"),
-            include_str!("../../../tests/shots/review-agents.json"),
-            include_str!("../../../tests/shots/consistency-review.json"),
-            include_str!("../../../tests/shots/workshop.json"),
-        ] {
-            let scenario: Scenario = serde_json::from_str(scenario).unwrap();
-            assert!(!scenario.steps.is_empty());
-        }
     }
 
     #[test]
@@ -5533,7 +5470,7 @@ mod tests {
                         })?;
                         runner.frame(cx)?;
                         let scenario: Scenario = serde_json::from_str(
-                            include_str!("../../../tests/shots/composer-assist.json"),
+                            include_str!("shot/test_data/composer-assist.json"),
                         )?;
                         for step in scenario.steps.into_iter().filter(|step| matches!(
                             step, Step::Click { .. } | Step::Type { .. }
@@ -6384,7 +6321,7 @@ mod tests {
 
     #[test]
     fn goal_tooltip_wraps_and_clears_the_composer() {
-        let scenario: Scenario = serde_json::from_str(include_str!("../../../tests/shots/tooltip.json")).unwrap();
+        let scenario: Scenario = serde_json::from_str(include_str!("shot/test_data/tooltip.json")).unwrap();
         let (result, completed) = std::sync::mpsc::channel();
         crate::test_app::headless().with_assets(gpui_kit::assets::Assets).run(move |cx| {
             gpui_kit::init(cx);

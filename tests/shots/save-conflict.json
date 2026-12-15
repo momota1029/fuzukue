@@ -1,26 +1,9 @@
 {
+  "comment": "原稿と子ファイルの外部変更、差分と下書きコピーを確認",
   "steps": [
-    {"action":"size","width":1280,"height":800},
-    {"action":"theme","theme":"light"},
-    {"action":"connect"},
-    {"action":"seed_math_editor","text":"\\documentclass{article}\n\\begin{document}\nOne observation.\n\\end{document}\n"},
-    {"action":"key","key":"Ctrl+Home"},
-    {"action":"key","key":"Down"},
-    {"action":"key","key":"Down"},
-    {"action":"type","text":"My local edit. "},
-    {"action":"key","key":"Ctrl+s"},
-    {"action":"wait_element","id":"editor-conflict"},
-    {"action":"click","id":"source-view-diff"},
-    {"action":"wait_element","id":"source-conflict-diff"},
-    {"action":"screenshot","name":"source-save-conflict"},
-    {"action":"click","id":"source-reload"},
-    {"action":"seed_math_editor","text":"# Observation\n\nOne observation.\n","card":true},
-    {"action":"key","key":"Ctrl+End"},
-    {"action":"type","text":"My local edit."},
-    {"action":"key","key":"Ctrl+s"},
-    {"action":"wait_element","id":"editor-conflict"},
-    {"action":"click","id":"card-editor-view-diff"},
-    {"action":"wait_element","id":"source-conflict-diff"},
-    {"action":"screenshot","name":"card-save-conflict"}
+    {"action": "screenshot", "suite": "editor", "name": "document-save-conflict"},
+    {"action": "screenshot", "suite": "editor", "name": "document-save-compare"},
+    {"action": "screenshot", "suite": "editor", "name": "document-save-copy"},
+    {"action": "screenshot", "suite": "editor", "name": "paper-editor-child-conflict"}
   ]
 }

@@ -371,7 +371,7 @@ mod tests {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
 
-    const SYNCTEX: &str = include_str!("../../tests/fixtures/pdf-audit/paper.synctex");
+    const SYNCTEX: &str = include_str!("../../../../tests/fixtures/pdf-audit/paper.synctex");
 
     #[tokio::test]
     async fn missing_tool_is_incomplete_even_with_a_readable_sidecar() -> Result<()> {
