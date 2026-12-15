@@ -24,6 +24,24 @@ pub enum AgentCall {
         approval_workspace: Option<crate::WorkspaceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::Mode>,
+        /// Also consider an already open, unapproved directory. The result
+        /// still requires a separate policy check for this job.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        for_job: bool,
+    },
+    // Only accepted on the authenticated owner channel. Observing an input
+    // never authorizes a subsequent ordinary submission.
+    ObserveDirectoryJob {
+        directory: crate::DirectoryJobPolicy,
+    },
+    SubmitDirectoryJob {
+        request: RequestId,
+        input: AgentRequest,
+        directory: crate::DirectoryJobPolicy,
+    },
+    StartDirectoryJob {
+        job: JobId,
+        directory: crate::DirectoryJobPolicy,
     },
     Capabilities {
         runtime: crate::AgentRuntime,
@@ -206,11 +224,22 @@ pub(super) async fn serve(
         AgentCall::SetWorkspaceSlots { workspace, include_directories, slots } => session
             .call(move |core, actor| core.resize_workspaces(actor, workspace.as_ref(), include_directories, slots))
             .await.map(|()| Response::WorkspaceSlotsSet),
-        AgentCall::OpenDirectory { path, allow_network, approval_workspace, mode } => session
+        AgentCall::OpenDirectory { path, allow_network, approval_workspace, mode, for_job } => session
             .call(move |core, actor| core.open_directory_for_mode(
-                actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref(), mode,
+                actor, std::path::Path::new(&path), allow_network, approval_workspace.as_ref(), mode, for_job,
             ))
             .await.map(Response::WorkspaceInfo),
+        AgentCall::ObserveDirectoryJob { directory } => session
+            .call(move |core, actor| {
+                core.observe_directory(actor, &directory.policy.workspace, Some(&directory))
+            }).await.map(|(version, _)| Response::Version(version)),
+        AgentCall::SubmitDirectoryJob { request, input, directory } => session
+            .call(move |core, actor| core.submit_configured_agent(
+                actor, &request, input, Default::default(), None, None, None, None, Some(directory),
+            )).await.map(Response::Accepted),
+        AgentCall::StartDirectoryJob { job, directory } => session
+            .call(move |core, actor| core.start_directory_job(actor, &job, &directory))
+            .await.map(|()| Response::DirectoryJobStarted),
         AgentCall::Capabilities { runtime, provider } => Ok(Response::AgentCapabilities(
             crate::agent_capabilities(runtime, provider),
         )),
@@ -375,7 +404,7 @@ pub(super) async fn serve(
             .await
             .map(Response::Accepted),
         AgentCall::Develop { request, input, test, skills } => session.call(move |core, actor| {
-            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None, None)
+            core.submit_configured_agent(actor, &request, input, skills, None, Some(test), None, None, None)
         }).await.map(Response::Accepted),
         AgentCall::SubmitScoped { request, input, connection } => session
             .submit_agent_scoped(request, input, connection)

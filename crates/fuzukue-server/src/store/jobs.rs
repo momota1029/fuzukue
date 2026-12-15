@@ -595,6 +595,39 @@ impl Store {
         ).optional()?))
     }
 
+    pub(crate) fn directory_permission(
+        &self, job: &WorkerJob,
+    ) -> Result<Option<(fuzukue_server_protocol::PermissionMode, i64)>> {
+        self.read(|conn| directory_permission(conn, job))
+    }
+
+    /// Commit the prepared request and its audit entry together. A denial,
+    /// cancellation or mode change while taking the snapshot wins the race.
+    pub(crate) fn checkpoint_directory_job(
+        &self, job: &WorkerJob, generation: i64, remote: &str, audit: EventBody,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            if directory_permission(tx, job)? != Some((fuzukue_server_protocol::PermissionMode::AllowAll, generation)) {
+                return Ok(false);
+            }
+            if tx.execute(
+                "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND remote IS NULL AND outcome IS NULL",
+                params![job.id, remote],
+            )? != 1 {
+                return Ok(false);
+            }
+            let open = tx.prepare(
+                "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0
+                 AND id LIKE 'directory-%' RETURNING id",
+            )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for prompt_id in open {
+                append(tx, &job.thread_id, &EventBody::PromptClosed { prompt_id })?;
+            }
+            append(tx, &job.thread_id, &audit)?;
+            Ok(true)
+        })
+    }
+
     pub(crate) fn worker_permission(
         &self, job: &WorkerJob, card: &str,
     ) -> Result<(fuzukue_server_protocol::PermissionMode, i64, bool)> {
@@ -824,6 +857,27 @@ fn record_document_creation(
         },
     })?;
     Ok(())
+}
+
+// A declined folder cancels this job even if a later generation, policy
+// change or another job's owner approval would produce a different card.
+fn directory_permission(
+    conn: &Connection, job: &WorkerJob,
+) -> Result<Option<(fuzukue_server_protocol::PermissionMode, i64)>> {
+    let live: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_jobs j JOIN turns t ON t.thread_id = j.thread_id
+         WHERE j.id = ?1 AND j.thread_id = ?2 AND t.cursor = ?3 AND t.cancel_cursor IS NULL
+           AND j.cancelled = 0 AND j.outcome IS NULL AND NOT EXISTS (
+            SELECT 1 FROM worker_prompts p JOIN events e ON json_extract(e.body, '$.prompt_id') = p.id
+            WHERE p.job_id = j.id AND p.id LIKE 'directory-%' AND e.thread_id = j.thread_id
+              AND json_extract(e.body, '$.type') = 'approval_decided'
+              AND json_extract(e.body, '$.approved') = 0))",
+        params![job.id, job.thread_id, job.origin], |row| row.get(0),
+    )?;
+    if !live {
+        return Ok(None);
+    }
+    Ok(Some((super::permission_mode(conn, &job.thread_id)?, permission_generation(conn, &job.thread_id)?)))
 }
 
 fn permission_generation(conn: &Connection, thread: &str) -> Result<i64> {
@@ -1656,6 +1710,57 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_auto_approval_is_atomic_and_preserves_denial() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(&dir.path().join("db"))?;
+    for scenario in ["resume", "denied", "cancelled"] {
+        let thread = db.create_with_permission(scenario, PermissionMode::Confirm)?.id;
+        db.admit(&thread, "request", "Work in the folder")?;
+        let turn = db.active_turn(&thread)?.unwrap();
+        db.delegate(&thread, "project", &serde_json::json!({"instruction":"Work"}), 1)?;
+        let job = db.active_workers()?.into_iter().find(|j| j.thread_id == thread).unwrap();
+        let card = format!("directory-Writable-{scenario}");
+        db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
+            job_id: job.id.clone(), kind: PromptKind::Approval, approval_choices: None,
+            prompt_id: card.clone(), text: "Review".into(),
+        }])?;
+        if scenario == "denied" {
+            assert!(matches!(db.approve(&thread, &card, false)?, Action::Accepted(_)));
+        }
+        if scenario == "cancelled" {
+            db.cancel_worker(&thread, &job.id)?;
+        }
+        db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        let commit = |generation| db.checkpoint_directory_job(&job, generation, "{}", EventBody::AutoApproved {
+            prompt_id: Some(format!("auto-{card}")), text: "One offline job".into(),
+        });
+        assert!(!commit(db.worker_permission(&job, "")?.1)?);
+        db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        let old = db.worker_permission(&job, "")?.1;
+        db.set_permission_mode(&thread, PermissionMode::AcceptEdits)?;
+        db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        assert!(!commit(old)?);
+        let generation = db.worker_permission(&job, "")?.1;
+        assert_eq!(commit(generation)?, scenario == "resume");
+        assert!(!commit(generation)?);
+        if scenario == "resume" {
+            assert_eq!(db.pending_directory_card(&job.id)?, None);
+            assert_eq!(db.approve(&thread, &card, true)?, Action::Conflict);
+            assert!(db.prompt_decision(&turn, &card)?.is_none());
+        } else {
+            assert_eq!(db.directory_permission(&job)?, None);
+        }
+        assert_eq!(db.get(&thread)?.unwrap().events.iter()
+            .filter(|event| matches!(event.body, EventBody::AutoApproved { .. })).count(),
+            usize::from(scenario == "resume"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

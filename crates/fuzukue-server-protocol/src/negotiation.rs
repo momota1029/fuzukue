@@ -31,6 +31,8 @@ pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 pub const TAB_WORK_EVENTS: &str = "tab_work_events";
 /// The host can select a per-directory policy for a particular worker mode.
 pub const DIRECTORY_MODE: &str = "directory_mode";
+/// A local owner can submit one offline agent job without a workspace grant.
+pub const DIRECTORY_JOB: &str = "directory_job";
 pub const FILE_STREAM: &str = "file_stream";
 /// Additive on the Dev relay, independent of the Workbench protocol number.
 pub const CREATE_FILE_PROTOCOL: &str = "create_file_v1";

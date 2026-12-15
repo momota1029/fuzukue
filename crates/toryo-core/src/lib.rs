@@ -1,8 +1,8 @@
 //! Toryo server core for workspace and command management.
 //!
 //! Commands use pinned Git working-tree inputs. Linux requires a working sandbox.
-//! Windows and macOS require explicit workspace approval when the selected runner
-//! offers weaker isolation.
+//! Weak isolation requires owner review, with a job-scoped exception for local
+//! offline Mac directory jobs authorized by the server.
 
 mod agent;
 mod attachments;
@@ -360,7 +360,10 @@ impl ToryoCore {
             let runtime = core.inner.lock()?;
             runtime.state.workspaces.values().filter(|entry| {
                 entry.per_request && entry.workspace.state == WorkspaceState::Closed
-                    && runtime.state.jobs.values().any(|job| job.job.ws == entry.workspace.id && job.job.state == JobState::Queued)
+                    && runtime.state.jobs.values().any(|job| {
+                        job.job.ws == entry.workspace.id && job.job.state == JobState::Queued
+                            && job.agent.as_ref().is_none_or(|agent| agent.directory_job.is_none())
+                    })
             }).map(|entry| (entry.owner.clone(), entry.workspace.id.clone())).collect::<Vec<_>>()
         };
         for (owner, workspace) in waiting {

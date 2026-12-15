@@ -248,6 +248,12 @@ pub(crate) async fn run_worker(server: &Server, job: &WorkerJob, pause: watch::R
     }
     let outcome = run_worker_job(server, job, pause).await;
     match outcome {
+        // Older peers fall back to review during selection. Once the job is
+        // checkpointed, a downgraded peer cannot safely resume the decision.
+        Err(error) if error.downcast_ref::<crate::bridge::MissingCapability>()
+            .is_some_and(|missing| missing.0 == fuzukue_server_protocol::negotiation::DIRECTORY_JOB) => {
+            complete(server, job, "failed", &format!("{error:#}"), None, None, None)
+        }
         Err(error) if error.downcast_ref::<RemoteError>().is_some() && !retry(&error) => {
             complete(server, job, "failed", &format!("{error:#}"), None, None, None)
         }
@@ -264,6 +270,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
         if server.store.worker_cancelled(&job.id)? {
             return complete(server, job, "cancelled", "", None, None, None);
         }
+        let mut automatic = None;
         let prepared = if job.resolves_job.is_some() {
             let source = server.store.conflict_source(job)?;
             if source["integration"]["status"] == "integrated" {
@@ -275,11 +282,18 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 Ok(route) => route,
                 Err(error) => return complete(server, job, "failed", &error.to_string(), None, None, None),
             };
+            let mut observed = None;
             if let Some(path) = &spec.working_directory {
                 let workspace = match directory::select_working_directory(
-                    server, job, &turn, &route, path, pause.clone(),
+                    server, job, &turn, &route, path, spec.test.is_none(), pause.clone(),
                 ).await? {
                     directory::Selection::Ready(id) => id,
+                    directory::Selection::Automatic(decision, snapshot) => {
+                        let id = decision.scope.policy.workspace.0.clone();
+                        automatic = Some(decision);
+                        observed = Some(snapshot);
+                        id
+                    }
                     directory::Selection::Invalid(reason) => return complete(
                         server, job, "failed", reason, None, None, None,
                     ),
@@ -303,12 +317,34 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             if let Some(test) = &spec.test {
                 route.test = Some(test.clone());
             }
-            let snapshot = observe(&route, &route.project_workspace).await?;
+            let snapshot = match observed {
+                Some(snapshot) => snapshot,
+                None => observe(&route, &route.project_workspace).await?,
+            };
             prepare(server, &turn, &spec, &route, snapshot, &job.id, None)
         };
         match prepared {
-            Ok(remote) => {
-                save(server, job, &remote, &[])?;
+            Ok(mut remote) => {
+                remote.directory = automatic;
+                if let Some(decision) = &remote.directory {
+                    if *pause.borrow() {
+                        return Ok(());
+                    }
+                    if serde_json::to_vec(&remote.submission(false))?.len() >= 1024 * 1024 - 4096 {
+                        return complete(server, job, "failed",
+                            "The prepared directory job exceeds Toryo's 1 MiB request limit", None, None, None);
+                    }
+                    if !server.store.checkpoint_directory_job(
+                        job, decision.generation, &serde_json::to_string(&remote)?, decision.audit(job),
+                    )? {
+                        // Reload the live job before selecting again.
+                        server.notify_jobs();
+                        return Ok(());
+                    }
+                    server.announce_changes();
+                } else {
+                    save(server, job, &remote, &[])?;
+                }
                 remote
             }
             Err(error) => return complete(server, job, "failed", &format!("{error:#}"), None, None, None),
@@ -318,16 +354,29 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
         .settings
         .host(&remote.host)
         .with_context(|| format!("Waiting for the original Toryo host {}", remote.host))?;
+    if let Some(decision) = &remote.directory {
+        if !decision.matches(&turn, &route, spec.working_directory.as_deref())
+            || remote.test.is_some() || spec.test.is_some()
+            || remote.request != job.id || decision.scope.request.0 != job.id
+            || remote.input["workspace"] != decision.scope.policy.workspace.0
+        {
+            return complete(server, job, "failed", "Local directory job route changed.", None, None, None);
+        }
+    }
     if remote.job.is_none() {
-        let cancelled = server.store.worker_cancelled(&job.id)?;
-        let receipt = if cancelled {
+        if !remote.submission_cancelled(&server.store, job)? && job.resolves_job.is_none() {
+            transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
+        }
+        if *pause.borrow() && remote.directory.is_some() {
+            return Ok(());
+        }
+        // On restart or after a transfer, fence any obsolete request using
+        // the same request ID. Reconcile a lost receipt without resubmitting.
+        let receipt = if remote.submission_cancelled(&server.store, job)? {
             route
                 .agent(remote.submission(true), "agent_submission")
                 .await?
         } else {
-            if job.resolves_job.is_none() {
-                transfer::stage(server, &turn.attachments, &route, &remote.input).await?;
-            }
             route.agent(remote.submission(false), "accepted").await?
         };
         if receipt.is_null() {
@@ -350,6 +399,21 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
     }
     let remote_id = remote.job.clone().context("Missing Toryo job")?;
     let result_link = Some((&route.host[..], &remote_id[..]));
+    if let Some(decision) = remote.directory.as_ref().filter(|_| !remote.started) {
+        if *pause.borrow() {
+            return Ok(());
+        }
+        if !decision.current(&server.store, job)? {
+            cancel_remote(&route, &remote.request, &remote_id).await?;
+        } else if let Err(error) = route.agent(json!({
+            "op":"start_directory_job", "job":remote_id, "directory":decision.scope,
+        }), "directory_job_started").await {
+            if error.is::<RemoteError>() && !retry(&error) {
+                cancel_remote(&route, &remote.request, &remote_id).await?;
+            }
+            return Err(error);
+        }
+    }
     if remote.integration.is_some() {
         return integrate(server, job, &mut remote, &route, &remote_id).await;
     }
@@ -784,6 +848,16 @@ fn requires_test(configured: bool, changed: &Value) -> bool {
     configured && changed != false
 }
 
+async fn cancel_remote(route: &Toryo, request: &str, remote_id: &str) -> Result<()> {
+    let result = route.agent(json!({
+        "op":"cancel","request":format!("{request}-cancel"),"job":remote_id,
+    }), "accepted").await;
+    if let Err(error) = result {
+        if !is_closed(&error) { return Err(error); }
+    }
+    Ok(())
+}
+
 async fn follow(
     server: &Server,
     turn: &Turn,
@@ -838,13 +912,8 @@ async fn follow(
                         status_read.set(poll_reports(Duration::from_secs(2)));
                     }
                     _ = tick.tick(), if !cancellation_sent => {
-                        if server.store.worker_cancelled(&job.id)? {
-                            let result = route.agent(json!({
-                                "op":"cancel","request":format!("{}-cancel", remote.request),"job":remote_id,
-                            }), "accepted").await;
-                            if let Err(error) = result {
-                                if !is_closed(&error) { return Err(error); }
-                            }
+                        if remote.submission_cancelled(&server.store, job)? {
+                            cancel_remote(route, &remote.request, remote_id).await?;
                             cancellation_sent = true;
                             continue;
                         }
@@ -1042,6 +1111,8 @@ struct Remote {
     host: String,
     request: String,
     input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<directory::Automatic>,
     job: Option<String>,
     after: Option<u64>,
     #[serde(default)]
@@ -1258,6 +1329,7 @@ fn prepare(
     );
     Ok(Remote {
         host: route.host.clone(),
+        directory: None,
         request: request.to_owned(),
         input,
         job: None,
@@ -1355,6 +1427,13 @@ async fn reconcile_resolution(
 }
 
 impl Remote {
+    fn submission_cancelled(&self, store: &crate::store::Store, job: &WorkerJob) -> Result<bool> {
+        match &self.directory {
+            Some(decision) if !self.started => Ok(!decision.current(store, job)?),
+            _ => store.worker_cancelled(&job.id),
+        }
+    }
+
     fn submission(&self, cancel_pending: bool) -> Value {
         let op = match (cancel_pending, self.test.is_some()) {
             (false, false) => "submit",
@@ -1368,6 +1447,9 @@ impl Remote {
         }
         if cancel_pending {
             call["cancel_pending"] = json!(true);
+        } else if let Some(decision) = &self.directory {
+            call["op"] = json!("submit_directory_job");
+            call["directory"] = json!(decision.scope);
         }
         call
     }

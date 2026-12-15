@@ -18,11 +18,41 @@ impl Inner {
         workspace: &WorkspaceEntry,
         adapter: AgentAdapter,
         mode: Mode,
+        directory: Option<&DirectoryJobPolicy>,
     ) -> Result<(), Error> {
+        if let Some(directory) = directory {
+            return self.validate_directory_job(workspace, mode, directory);
+        }
         // The command runner's policy does not establish a sandbox for Claude Code.
-        // Claude's native permission mode applies within its own process.
-        if adapter == AgentAdapter::Codex && !self.workspace_execution(workspace, mode).allows() {
+        // An open directory for a scoped job cannot confer rights on another agent.
+        let scoped_directory = cfg!(target_os = "macos") && workspace.per_request
+            && workspace.approvals.is_empty() && self.runner.name() == "macos-seatbelt";
+        if (adapter == AgentAdapter::Codex || scoped_directory)
+            && !self.workspace_execution(workspace, mode).allows() {
             return Err(self.sandbox_unavailable());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_directory_job(
+        &self, entry: &WorkspaceEntry, mode: Mode, directory: &DirectoryJobPolicy,
+    ) -> Result<(), Error> {
+        let current = self.workspace_execution(entry, mode);
+        if !entry.per_request || !current.approval_required
+            || !current.policy.supports_directory_job() || current.policy != directory.policy
+        {
+            return Err(self.sandbox_unavailable());
+        }
+        if entry.review_required || entry.approvals.iter().any(|p| p.mode == mode && p != &current.policy) {
+            return Err(Error::WorkspaceApprovalRequired(entry.workspace.id.clone()));
+        }
+        // Resolve the original spelling too. A symlink can change without
+        // changing the identity of the previously resolved root.
+        let (root, identity) = git::identify_directory(std::path::Path::new(&directory.path))?;
+        if root != entry.workspace.root || root != std::path::Path::new(&directory.root)
+            || identity != entry.identity
+        {
+            return Err(Error::InvalidRoot);
         }
         Ok(())
     }
@@ -163,6 +193,15 @@ impl Inner {
 }
 
 impl ExecutionPolicy {
+    /// The local Mac copy runner is the only reviewed offline exception.
+    pub fn supports_directory_job(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.runner == "macos-seatbelt" && self.backend == "copy" && self.revision == 1
+            && self.mode == Mode::Writable && !self.allow_network && !self.allow_local_connections
+            && self.capabilities.separate_working_tree && self.capabilities.network_isolation
+            && self.unavailable.is_none()
+    }
+
     pub(crate) fn record_process_tree_result(&mut self, end: JobEnd) {
         if self
             .controls

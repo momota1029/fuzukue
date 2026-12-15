@@ -1,20 +1,64 @@
-//! Owner review happens before the worker has a remote job or a snapshot.
-//! The native command auto-approval rules must never answer this card.
+//! Directory review precedes submission. Only a human answer may create
+//! reusable owner consent. Local AllowAll decisions travel with one job.
 use super::{text_field, worker_writable, Event, RemoteError, Server, Toryo, Turn, WorkerJob};
 use anyhow::Result;
-use fuzukue_server_protocol::{PermissionMode, PromptKind};
+use fuzukue_server_protocol::{EnvironmentConnection, PermissionMode, PromptKind};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use toryo_core::{
-    ControlStatus, ExecutionPolicy, Mode, Workspace, WorkspaceExecution, WorkspaceState,
+    ControlStatus, DirectoryJobPolicy, ExecutionPolicy, Mode, Workspace, WorkspaceExecution, WorkspaceState,
 };
 
 pub(super) enum Selection {
     Ready(String),
+    Automatic(Automatic, String),
     Invalid(&'static str),
     Declined,
     Paused,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Automatic {
+    pub scope: DirectoryJobPolicy,
+    pub generation: i64,
+    audit_id: String,
+}
+
+fn local_user_job(turn: &Turn, route: &Toryo) -> bool {
+    turn.source() == "user"
+        && worker_writable(route.writable, turn.permission_mode)
+        && !route.allow_network
+        && matches!(route.connection, Some(EnvironmentConnection::ThisPc { .. }))
+        && cfg!(target_os = "macos")
+}
+
+fn eligible(turn: &Turn, route: &Toryo, policy: &ExecutionPolicy) -> bool {
+    local_user_job(turn, route)
+        && route.project_workspace != policy.workspace.0
+        && policy.supports_directory_job()
+}
+
+impl Automatic {
+    pub fn matches(&self, turn: &Turn, route: &Toryo, path: Option<&str>) -> bool {
+        eligible(turn, route, &self.scope.policy) && path == Some(self.scope.path.as_str())
+    }
+
+    pub fn current(&self, store: &crate::store::Store, job: &WorkerJob) -> Result<bool> {
+        Ok(store.directory_permission(job)? == Some((PermissionMode::AllowAll, self.generation)))
+    }
+
+    pub fn audit(&self, job: &WorkerJob) -> Event {
+        let policy = &self.scope.policy;
+        Event::AutoApproved {
+            prompt_id: Some(self.audit_id.clone()),
+            text: format!(
+                "Toryo · 全て許可 · この仕事のみ {} · {:?} · Writable · IP 通信・ループバック不可 · {} / {} / {} / {} v{}",
+                job.id, self.scope.root, policy.workspace.0, policy.host, policy.backend, policy.runner, policy.revision,
+            ),
+        }
+    }
 }
 
 pub(super) async fn open(route: &Toryo, call: &Value) -> Result<String> {
@@ -47,6 +91,7 @@ pub(super) async fn select_working_directory(
     turn: &Turn,
     route: &Toryo,
     path: &str,
+    ordinary_submission: bool,
     mut pause: watch::Receiver<bool>,
 ) -> Result<Selection> {
     let writable = worker_writable(route.writable, turn.permission_mode);
@@ -56,9 +101,28 @@ pub(super) async fn select_working_directory(
         Mode::ReadOnly
     };
     let network = writable && route.allow_network;
+    if *pause.borrow() {
+        return Ok(Selection::Paused);
+    }
+    let Some((permission, _)) = server.store.directory_permission(job)? else {
+        return Ok(Selection::Declined);
+    };
     let call = open_request(route, path, turn.permission_mode);
-    let id = match open(route, &call).await {
-        Ok(workspace) => return Ok(Selection::Ready(workspace)),
+    // A develop request can run a configured test again during integration,
+    // after the agent job ends. That still needs the workspace review.
+    let for_job = ordinary_submission && permission == PermissionMode::AllowAll && local_user_job(turn, route);
+    let selected = if for_job {
+        let mut scoped = call.clone();
+        scoped["for_job"] = json!(true);
+        match route.agent(scoped, "workspace_info").await {
+            Err(error) if error.is::<crate::bridge::MissingCapability>() => open(route, &call).await,
+            result => result.and_then(|workspace| Ok(text_field(&workspace, "id")?.to_owned())),
+        }
+    } else {
+        open(route, &call).await
+    };
+    let id = match selected {
+        Ok(workspace) => return ready(server, job, workspace, writable),
         Err(error) => match error
             .downcast_ref::<RemoteError>()
             .and_then(|e| e.0["WorkspaceApprovalRequired"].as_str())
@@ -110,7 +174,10 @@ pub(super) async fn select_working_directory(
         ));
     }
     if !execution.approved {
-        if workspace.state != WorkspaceState::Closed {
+        let mut automatic = ordinary_submission && eligible(turn, route, &policy);
+        if workspace.state != WorkspaceState::Closed
+            && !(workspace.state == WorkspaceState::Open && automatic)
+        {
             return Ok(Selection::Invalid(
                 "Close this workspace before reviewing it",
             ));
@@ -128,14 +195,13 @@ pub(super) async fn select_working_directory(
         ))?);
         let mut changes = server.subscribe_changes();
         let mut prior = server.store.pending_directory_card(&job.id)?;
-        let request = loop {
+        let (request, reviewed_generation) = loop {
             if *pause.borrow() {
                 return Ok(Selection::Paused);
             }
-            if server.store.worker_cancelled(&job.id)? {
+            let Some((current, generation)) = server.store.directory_permission(job)? else {
                 return Ok(Selection::Declined);
-            }
-            let (current, generation, _) = server.store.worker_permission(job, "")?;
+            };
             if writable && current == PermissionMode::Plan {
                 return Ok(Selection::Declined);
             }
@@ -147,7 +213,47 @@ pub(super) async fn select_working_directory(
                 if !server.store.worker_permission(job, &card)?.2 {
                     continue;
                 }
-                break card;
+                break (card, generation);
+            }
+            if automatic && current == PermissionMode::AllowAll {
+                let scope = DirectoryJobPolicy {
+                    request: job.id.as_str().into(),
+                    path: path.into(), root: folder.into(), policy: policy.clone(),
+                };
+                // Toryo verifies the owner, both paths and the exact live
+                // policy under its snapshot lock. This saves no grant.
+                match route.agent(json!({
+                    "op":"observe_directory_job", "directory":scope,
+                }), "version").await {
+                    Ok(version) => {
+                        if version["ws"] != id {
+                            return Ok(Selection::Invalid("Unexpected directory snapshot"));
+                        }
+                        if *pause.borrow() {
+                            return Ok(Selection::Paused);
+                        }
+                        if server.store.directory_permission(job)? != Some((current, generation)) {
+                            continue;
+                        }
+                        let decision = Automatic { scope, generation, audit_id: format!("auto-{card}") };
+                        return Ok(Selection::Automatic(decision, text_field(&version, "id")?.into()));
+                    }
+                    Err(error) if error.is::<crate::bridge::MissingCapability>()
+                        || error.downcast_ref::<RemoteError>().is_some_and(|e| {
+                            e.0["WorkspaceApprovalRequired"] == id
+                        }) => {
+                        // Older Toryo or an explicit owner revocation.
+                        automatic = false;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if workspace.state == WorkspaceState::Open {
+                // A downgrade during selection needs the ordinary closed
+                // workspace. Leave any other running jobs undisturbed.
+                server.notify_jobs();
+                return Ok(Selection::Paused);
             }
             if prior.as_ref() != Some(&card) {
                 let mut events = Vec::new();
@@ -180,8 +286,15 @@ pub(super) async fn select_working_directory(
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => (),
             }
         };
-        if server.store.worker_cancelled(&job.id)? {
+        if *pause.borrow() {
+            return Ok(Selection::Paused);
+        }
+        let Some((_, current_generation)) = server.store.directory_permission(job)? else {
             return Ok(Selection::Declined);
+        };
+        if reviewed_generation != current_generation {
+            server.notify_jobs();
+            return Ok(Selection::Paused);
         }
         // Toryo rechecks the pinned directory, exact reviewed policy and owner.
         route.command(json!({
@@ -195,7 +308,20 @@ pub(super) async fn select_working_directory(
             "The selected directory changed during approval",
         ));
     }
-    Ok(Selection::Ready(opened))
+    ready(server, job, opened, writable)
+}
+
+fn ready(server: &Server, job: &WorkerJob, workspace: String, writable: bool) -> Result<Selection> {
+    // Another job may have approved the folder while this one was paused.
+    if let Some(prompt_id) = server.store.pending_directory_card(&job.id)? {
+        server.store.checkpoint_worker(job, None, &[Event::PromptClosed { prompt_id }])?;
+        server.announce_changes();
+    }
+    match server.store.directory_permission(job)? {
+        None => Ok(Selection::Declined),
+        Some((PermissionMode::Plan, _)) if writable => Ok(Selection::Declined),
+        _ => Ok(Selection::Ready(workspace)),
+    }
 }
 
 fn review_text(folder: &str, policy: &ExecutionPolicy) -> String {
@@ -232,9 +358,9 @@ fn review_text(folder: &str, policy: &ExecutionPolicy) -> String {
     )
 }
 
-#[test]
-fn mac_review_matches_the_headless_fixture() {
-    let policy = ExecutionPolicy {
+#[cfg(test)]
+fn mac_policy() -> ExecutionPolicy {
+    ExecutionPolicy {
         workspace: "workspace-0000000000000001".into(),
         host: "macos-aarch64:mac:501".into(),
         backend: "copy".into(),
@@ -243,12 +369,109 @@ fn mac_review_matches_the_headless_fixture() {
         mode: Mode::Writable,
         allow_network: false,
         allow_local_connections: false,
-        capabilities: Default::default(),
+        capabilities: toryo_core::IsolationCapabilities {
+            separate_working_tree: true, network_isolation: true, ..Default::default()
+        },
         controls: Vec::new(),
         unavailable: None,
-    };
+    }
+}
+
+#[test]
+fn mac_review_matches_the_headless_fixture() {
+    let policy = mac_policy();
     assert_eq!(
         review_text("/Users/reader/原稿", &policy),
         include_str!("../../../../tests/shots/mac-directory-review.txt").trim()
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn offline_directory_job_requires_a_direct_local_turn_and_current_generation() -> Result<()> {
+    use crate::store::Store;
+
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("db");
+    let db = Store::open(&path)?;
+    let thread = db.create_with_permission("Local", PermissionMode::AllowAll)?.id;
+    db.admit(&thread, "request", "Work here")?;
+    let mut turn = db.active_turn(&thread)?.unwrap();
+    db.delegate(&thread, "developer", &json!({"instruction":"Work"}), 1)?;
+    let job = db.active_workers()?.pop().unwrap();
+    let mut route: Toryo = toml::from_str(
+        "host = 'developer'\nowner_key_file = 'key'\nproject_model = 'ordinary'\nwritable = true\n\
+         [connection]\nkind = 'this_pc'\nendpoint = '/local/socket'",
+    )?;
+    let policy = mac_policy();
+    assert!(eligible(&turn, &route, &policy));
+    for source in ["worker:event", "scheduled:job", "external:event"] {
+        turn.request_id = source.into();
+        assert!(!eligible(&turn, &route, &policy));
+    }
+    turn.request_id = "request".into();
+    for change in [
+        |p: &mut ExecutionPolicy| p.allow_network = true,
+        |p: &mut ExecutionPolicy| p.allow_local_connections = true,
+        |p: &mut ExecutionPolicy| p.mode = Mode::ReadOnly,
+        |p: &mut ExecutionPolicy| p.runner = "unknown".into(),
+        |p: &mut ExecutionPolicy| p.backend = "other".into(),
+        |p: &mut ExecutionPolicy| p.revision += 1,
+        |p: &mut ExecutionPolicy| p.unavailable = Some("probe failed".into()),
+    ] {
+        let mut changed = policy.clone();
+        change(&mut changed);
+        assert!(!eligible(&turn, &route, &changed));
+    }
+    route.writable = false;
+    assert!(!eligible(&turn, &route, &policy));
+    route.writable = true;
+    route.allow_network = true;
+    assert!(!eligible(&turn, &route, &policy));
+    route.allow_network = false;
+    route.connection = Some(EnvironmentConnection::Address {
+        address: "remote".into(), socket: "/remote/socket".into(),
+    });
+    assert!(!eligible(&turn, &route, &policy));
+    route.connection = Some(EnvironmentConnection::Wsl {
+        distro: "distro".into(), user: "user".into(), socket: "/wsl/socket".into(),
+    });
+    assert!(!eligible(&turn, &route, &policy));
+    route.connection = None;
+    assert!(!eligible(&turn, &route, &policy));
+
+    let decision = Automatic {
+        scope: DirectoryJobPolicy {
+            request: job.id.as_str().into(), path: "/folder".into(), root: "/folder".into(), policy,
+        },
+        generation: db.directory_permission(&job)?.unwrap().1, audit_id: "auto-directory".into(),
+    };
+    let remote: super::Remote = serde_json::from_value(json!({
+        "host":"developer", "request":job.id, "input":{
+            "workspace":decision.scope.policy.workspace, "snapshot":"snapshot",
+            "adapter":"codex", "model":"ordinary", "instruction":"Work",
+            "permissions":{"mode":"Writable","allow_network":false}
+        },
+        "job":null, "after":null, "output":"", "directory":decision,
+    }))?;
+    assert!(db.checkpoint_directory_job(
+        &job, decision.generation, &serde_json::to_string(&remote)?, decision.audit(&job),
+    )?);
+    db.checkpoint(&turn, None, None, &[Event::TurnFinished { outcome: "completed".into() }])?;
+    drop(db);
+    let db = Store::open(&path)?;
+    let job = db.active_workers()?.pop().unwrap();
+    let remote: super::Remote = serde_json::from_str(job.remote.as_deref().unwrap())?;
+    assert!(!remote.submission_cancelled(&db, &job)?);
+    assert!(matches!(serde_json::from_value(remote.submission(false))?,
+        toryo_core::local::AgentCall::SubmitDirectoryJob { directory, .. } if directory == decision.scope));
+    let mut development = remote.submission(false);
+    development["test"] = json!({"argv":["test"], "timeout":1000});
+    assert!(serde_json::from_value::<toryo_core::local::AgentCall>(development).is_err());
+    db.set_permission_mode(&thread, PermissionMode::Confirm)?;
+    db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+    assert!(remote.submission_cancelled(&db, &job)?);
+    assert_eq!(remote.submission(true)["op"], "reconcile_submission");
+    assert!(remote.submission(true).get("directory").is_none());
+    Ok(())
 }

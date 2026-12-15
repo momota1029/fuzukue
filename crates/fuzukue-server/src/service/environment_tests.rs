@@ -354,6 +354,33 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Result<()> {
+    // A network opt-in exercises the real approval path even on Linux.
+    directory_review_fixture(Arc::new(FixtureRunner), true).await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn offline_allow_all_runs_a_fresh_directory_job_without_owner_consent() -> Result<()> {
+    struct OfflineMac;
+    impl toryo_core::Runner for OfflineMac {
+        fn name(&self) -> &'static str { "macos-seatbelt" }
+
+        fn isolation(&self) -> toryo_core::IsolationCapabilities {
+            toryo_core::IsolationCapabilities {
+                read_only_enforcement: true, network_isolation: true,
+                process_group_termination: true, ..Default::default()
+            }
+        }
+
+        fn run(&self, _: toryo_core::RunContext<'_>) -> toryo_core::RunOutcome {
+            panic!("Only the fixture agent should run");
+        }
+    }
+    directory_review_fixture(Arc::new(OfflineMac), false).await
+}
+
+#[cfg(unix)]
+async fn directory_review_fixture(runner: Arc<dyn toryo_core::Runner>, network: bool) -> Result<()> {
     use crate::store::Action;
     use fuzukue_server_protocol::{EventBody, PermissionMode, PromptKind};
     use std::os::unix::fs::PermissionsExt;
@@ -368,27 +395,58 @@ async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Resu
     fs::write(&executable, include_str!("../../../toryo-core/tests/lifecycle/codex_fixture.py"))?;
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
     let core = ToryoCore::with_codex_adapter(
-        home.join("toryo"), Arc::new(CopyBackend), Arc::new(FixtureRunner), Retention::default(),
+        home.join("toryo"), Arc::new(CopyBackend), runner, Retention::default(),
         toryo_core::CodexAdapter::new(executable),
     )?;
     let actor = ActorId("fixture".into());
     let mut toryo = LocalServer::bind(core.clone(), actor.clone())?;
     fs::write(home.join("owner-key"), toryo.enable_agent_access()?)?;
-    // A network opt-in exercises the real approval path even on Linux.
     fs::write(home.join("config.toml"), format!(
-        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'fixture-os'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nwritable = true\nallow_network = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'developer'\nowner_key_file = 'owner-key'\nproject_workspace = 'workspace-default'\nproject_model = 'ordinary'\nwritable = true\nallow_network = {network}\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
         toryo.socket_path().to_str().unwrap(),
     ))?;
     let mut server = fixture(home)?;
     server.settings = crate::settings::Settings::load_with_routes(home, None)?;
     let serving = tokio::spawn(toryo.serve());
+    if !network {
+        let thread = server.store.create_with_permission("Local", PermissionMode::AllowAll)?.id;
+        server.store.admit(&thread, "fresh", "Use the folder")?;
+        crate::jobs::tools::call(&server, &thread, "delegate", json!({
+            "workspace":"developer", "working_directory":project, "instruction":"check environment fixture",
+        }), None)?;
+        let job = server.store.active_workers()?.pop().unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(Duration::from_secs(30), crate::jobs::run_worker(&server, &job, rx)).await??;
+        let events = server.store.get(&thread)?.unwrap().events;
+        assert!(!events.iter().any(|e| matches!(&e.body,
+            EventBody::WorkerPrompt { prompt_id, .. } if prompt_id.starts_with("directory-"))));
+        assert_eq!(events.iter().filter(|e| matches!(&e.body, EventBody::AutoApproved { text, .. }
+            if text.contains(&job.id) && text.contains("new folder") && text.contains("macos-seatbelt"))).count(), 1);
+        for expected in ["running", "completed"] {
+            assert!(events.iter().any(|e| matches!(&e.body, EventBody::WorkerStatus { status, .. }
+                if status == expected)), "{events:?}");
+        }
+        assert!(!project.join("candidate.txt").exists());
+        let ws = core.list_workspaces(&actor, toryo_core::PageArgs {
+            after: None, limit: 10.try_into()?,
+        })?.items.pop().unwrap();
+        for mode in [toryo_core::Mode::Writable, toryo_core::Mode::ReadOnly] {
+            assert!(!core.workspace_execution(&actor, &ws.id, mode)?.approved);
+        }
+    }
     for approve in [false, true] {
         let thread = server.store.create("Folder review")?.id;
         server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
         server.store.admit(&thread, "request", "Use the folder")?;
         let queued = crate::jobs::tools::call(&server, &thread, "delegate", json!({
-            "workspace":"fixture-os", "working_directory":project, "instruction":"check environment fixture",
+            "workspace":"developer", "working_directory":project, "instruction":"check environment fixture",
         }), None)?;
+        if !network {
+            let turn = server.store.active_turn(&thread)?.unwrap();
+            server.store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+            let mode = if approve { PermissionMode::Confirm } else { PermissionMode::AcceptEdits };
+            assert!(matches!(server.store.set_permission_mode(&thread, mode)?, Action::Accepted(_)));
+        }
         let job = server.store.active_workers()?.pop().unwrap();
         assert_eq!(queued["job_id"], job.id);
         let (pause, rx) = tokio::sync::watch::channel(false);

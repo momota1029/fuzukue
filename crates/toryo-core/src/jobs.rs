@@ -25,8 +25,20 @@ impl ToryoCore {
     pub fn observe_workspace_with_limits(
         &self, actor: &ActorId, workspace: &WorkspaceId,
     ) -> Result<(Version, crate::DocumentPreflight), Error> {
+        self.observe_directory(actor, workspace, None)
+    }
+
+    pub(crate) fn observe_directory(
+        &self, actor: &ActorId, workspace: &WorkspaceId, directory: Option<&DirectoryJobPolicy>,
+    ) -> Result<(Version, crate::DocumentPreflight), Error> {
         let mut runtime = self.inner.lock()?;
         let entry = runtime.state.workspace(actor, workspace)?;
+        if let Some(scope) = directory {
+            if !matches!(entry.workspace.state, WorkspaceState::Closed | WorkspaceState::Open) {
+                return Err(Error::WorkspaceBusy);
+            }
+            self.inner.validate_directory_job(entry, Mode::Writable, scope)?;
+        }
         #[cfg(not(windows))]
         let capture = {
             let staging = self.inner.store.observe()?;
@@ -713,7 +725,15 @@ impl Inner {
                 .agent
                 .as_ref()
                 .map_or(entry.command.mode, agent::AgentEntry::mode);
-            let policy = if entry.agent.is_some() {
+            let policy = if let Some(agent) = &entry.agent {
+                if let Some(scope) = &agent.directory_job {
+                    if !agent.directory_ready {
+                        continue;
+                    }
+                    if self.validate_directory_job(workspace, mode, scope).is_err() {
+                        return Some(Next::Changed(job.id.clone()));
+                    }
+                }
                 self.workspace_execution(workspace, mode).policy
             } else {
                 let Some(policy) = self.command_policy(workspace, mode, &job.placement) else {

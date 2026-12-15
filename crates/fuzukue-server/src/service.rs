@@ -46,7 +46,7 @@ mod dev_relay;
 
 #[cfg(test)]
 mod document_tests;
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod environment_tests;
 #[cfg(test)]
 mod protocol_tests;

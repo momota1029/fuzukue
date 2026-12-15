@@ -4,7 +4,7 @@ use crate::settings::Toryo;
 use anyhow::{ensure, Context, Result};
 use fuzukue_server_protocol::negotiation::{
     Hello, HelloAck, CONFLICT_RESOLUTION, DURABLE_REPLAY, FILE_STREAM, INCOMPATIBLE_VERSION,
-    DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
+    DIRECTORY_JOB, DIRECTORY_MODE, INTEGRATION_QUEUE, INTEGRATION_RETRY, UPDATE_REQUIRED, SYNCTEX_NAVIGATION, CITATIONS,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -106,7 +106,7 @@ impl Session {
         if let Some(peer) = greeting.hello {
             let offer = Hello::local(&[
                 DURABLE_REPLAY, INTEGRATION_QUEUE, INTEGRATION_RETRY, CONFLICT_RESOLUTION,
-                FILE_STREAM, DIRECTORY_MODE,
+                FILE_STREAM, DIRECTORY_MODE, DIRECTORY_JOB,
             ]).with_writing();
             let hello = toryo_core::local::Request::Hello {
                 offer: offer.clone(),
@@ -249,7 +249,7 @@ impl Toryo {
         // Snapshotting the selected folder can outlast a connection deadline.
         let copies_tree = matches!(
             call["op"].as_str(),
-            Some("observe_workspace" | "submit" | "develop")
+            Some("observe_workspace" | "submit" | "develop" | "observe_directory_job" | "submit_directory_job")
         );
         let mut session = timeout(DEADLINE, self.connect(scope, call))
             .await
@@ -303,7 +303,9 @@ impl Toryo {
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let required_capability = match call["op"].as_str() {
+            Some("open_directory") if call.get("for_job").is_some() => Some(DIRECTORY_JOB),
             Some("open_directory") if call.get("mode").is_some() => Some(DIRECTORY_MODE),
+            Some("observe_directory_job" | "submit_directory_job" | "start_directory_job") => Some(DIRECTORY_JOB),
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),
             Some("retry_integration") => Some(INTEGRATION_RETRY),
             Some("prepare_conflict_resolution" | "reconcile_conflict_resolution") => Some(CONFLICT_RESOLUTION),

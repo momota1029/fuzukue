@@ -304,6 +304,11 @@ impl AgentOutcome {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AgentEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) directory_job: Option<DirectoryJobPolicy>,
+    /// A queued job needs a fresh server check after a Toryo restart.
+    #[serde(skip)]
+    pub(crate) directory_ready: bool,
     #[serde(default)]
     pub(crate) shared_test: Option<TestSpec>,
     #[serde(default)]
@@ -339,6 +344,8 @@ impl AgentEntry {
                 permissions: request.permissions,
             },
             request,
+            directory_job: None,
+            directory_ready: false,
             selection: None,
             model,
             codex_thread_id: None,
@@ -395,6 +402,7 @@ impl AgentEntry {
     }
 
     pub(crate) fn finish(&mut self, end: JobEnd) {
+        self.directory_job = None;
         let reason = format!("job ended with {end:?}");
         if let Some((command, permissions)) = self.active.take() {
             self.complete(AgentCommandResult {
@@ -589,7 +597,7 @@ impl ToryoCore {
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
-        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None)
+        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None, None)
     }
 
     /// Replace the embedding host's named model configuration.
@@ -636,7 +644,7 @@ impl ToryoCore {
         };
         input.model = selection.model.clone();
         self.submit_configured_agent(
-            actor, request, input, skills, connection, None, None, Some(selection),
+            actor, request, input, skills, connection, None, None, Some(selection), None,
         )
     }
 
@@ -650,7 +658,15 @@ impl ToryoCore {
         test: Option<TestSpec>,
         repair: Option<(&str, &CommitId)>,
         selection: Option<AgentModel>,
+        directory_job: Option<DirectoryJobPolicy>,
     ) -> Result<Receipt<Job>, Error> {
+        if let Some(scope) = &directory_job {
+            if test.is_some() || request != &scope.request || input.permissions.mode != Mode::Writable
+                || input.permissions.allow_network || input.workspace != scope.policy.workspace
+            {
+                return Err(Error::InvalidInput);
+            }
+        }
         if let Some(test) = &test {
             test.validate()?;
             if input.mcp_tools.is_some() || connection.is_some() {
@@ -720,6 +736,7 @@ impl ToryoCore {
         }
         match workspace.workspace.state {
             WorkspaceState::Open => {}
+            WorkspaceState::Closed if directory_job.is_some() => {}
             WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
             _ => return Err(Error::WorkspaceClosed),
         }
@@ -731,7 +748,7 @@ impl ToryoCore {
             };
             return Err(Error::AgentSettings(format!("{runtime} jobs require a separate working tree")));
         }
-        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode)?;
+        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode, directory_job.as_ref())?;
         let (staging, directory, version) = if let Some((id, commit)) = repair {
             let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
             if item.workspace != input.workspace
@@ -789,7 +806,7 @@ impl ToryoCore {
                 },
                 skills,
                 mcp: Default::default(),
-                agent: Some(AgentEntry { shared_test: test, selection, ..AgentEntry::new(input, model) }),
+                agent: Some(AgentEntry { directory_job, shared_test: test, selection, ..AgentEntry::new(input, model) }),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -818,6 +835,33 @@ impl ToryoCore {
         }
         self.inner.schedule_dispatch();
         Ok(receipt.job())
+    }
+
+    /// The server checkpoints the accepted job ID and checks permission again
+    /// after catalog lookup and input pinning, before allowing dispatch.
+    pub(crate) fn start_directory_job(
+        &self, actor: &ActorId, job: &JobId, scope: &DirectoryJobPolicy,
+    ) -> Result<(), Error> {
+        {
+            let runtime = self.inner.lock()?;
+            let entry = runtime.state.job(actor, job)?;
+            if entry.job.state != JobState::Queued {
+                return Ok(());
+            }
+            if agent(entry)?.directory_job.as_ref() != Some(scope) {
+                return Err(Error::RequestConflict);
+            }
+        }
+        self.open_job_directory(actor, &scope.policy.workspace, Some(scope))?;
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        if entry.job.state == JobState::Queued {
+            let workspace = runtime.state.workspace(actor, &entry.job.ws)?;
+            self.inner.validate_directory_job(workspace, Mode::Writable, scope)?;
+            agent_mut(&mut runtime.state, job).directory_ready = true;
+            self.inner.schedule_dispatch();
+        }
+        Ok(())
     }
 
     /// Look up the original scoped submission without its transient MCP credentials.
@@ -952,7 +996,7 @@ impl ToryoCore {
         if current.request.plan && (permissions.mode != Mode::ReadOnly || permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode)?;
+        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode, current.directory_job.as_ref())?;
         let updated = AgentPermissionRevision {
             revision: current.permissions.revision + 1,
             permissions,
@@ -1166,7 +1210,7 @@ impl AgentRun<'_> {
             let grant = saved.permissions;
             let denied = allowed(&workspace.workspace, grant.permissions)
                 .and_then(|()| self.inner.agent_execution(
-                    &workspace, saved.request.adapter, grant.permissions.mode,
+                    &workspace, saved.request.adapter, grant.permissions.mode, saved.directory_job.as_ref(),
                 ))
                 .err()
                 .map(|error| error.to_string());

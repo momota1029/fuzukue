@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 mod launch;
+#[cfg(test)]
+mod directory_tests;
 pub(crate) use launch::stop_agent_group;
 
 const BASE: &str = include_str!("macos/seatbelt_base_policy.sbpl");
