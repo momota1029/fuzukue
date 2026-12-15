@@ -599,13 +599,28 @@ impl Runner {
         self.wait_visible(cx, "default-permission-mode").await?;
         self.wait_visible(cx, "active-job-limit").await?;
         self.wait_visible(cx, "workspace-slots").await?;
-        self.wait_visible(cx, "global-model-front-model").await?;
         self.wait_visible(cx, "resident-server").await?;
         self.capture(cx, "resident-server-settings.png")?;
         self.click(cx, "resident-server")?;
         self.capture(cx, "resident-server-settings-on.png")?;
+        if std::env::var_os("FUZUKUE_SHOT_SETTINGS_ONLY").is_some() {
+            self.click(cx, "resident-login")?;
+            self.capture(cx, "resident-login-on.png")?;
+            self.click(cx, "resident-login")?;
+            self.click(cx, "resident-stop")?;
+            self.wait_visible(cx, "resident-stop-confirm").await?;
+            self.capture(cx, "resident-stop-confirm.png")?;
+            self.click(cx, "resident-stop-cancel")?;
+            self.wait_visible(cx, "resident-stop").await?;
+        }
         self.click(cx, "resident-server")?;
         self.capture(cx, "dogfood-chat-defaults.png")?;
+        // The Mac login and stop controls can push the model row below the fold.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = self.scroll_settings_to(cx, &["global-model-front-model"]) {
+            ensure!(Instant::now() < deadline, error);
+            smol::Timer::after(Duration::from_millis(50)).await;
+        }
         let scroll_to_sounds = |cx: &mut AsyncApp| -> Result<()> { cx.update_window(self.handle, |_, window, cx| -> Result<()> {
             window.draw(cx).clear(cx);
             let position = window

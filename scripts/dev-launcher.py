@@ -56,19 +56,30 @@ def mac_bundle(launcher):
         "CFBundleExecutable": "fuzukue-dev",
         "CFBundleVersion": "1",
     })
-    script = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}\n".encode()
+    entry = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
+    script = (entry + " --finder\n").encode()
     plist = Path("Contents/Info.plist")
     executable = Path("Contents/MacOS/fuzukue-dev")
     app.parent.mkdir(parents=True, exist_ok=True)
     if app.is_symlink():
         occupied(app)
     if app.exists():
-        for relative, content in ((plist, info), (executable, script)):
+        for relative in (plist, executable):
             path = app / relative
-            if (not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative
-                    or path.read_bytes() != content):
+            if not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative:
                 occupied(app)
-        if not os.access(app / executable, os.X_OK):
+        path = app / executable
+        if (app / plist).read_bytes() != info or not os.access(path, os.X_OK):
+            occupied(app)
+        current = path.read_bytes()
+        if current == (entry + "\n").encode():
+            # Only migrate our exact old entry for this profile.
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                staged = Path(tmp) / path.name
+                staged.write_bytes(script)
+                staged.chmod(0o700)
+                staged.replace(path)
+        elif current != script:
             occupied(app)
     else:
         with tempfile.TemporaryDirectory(dir=app.parent) as tmp:

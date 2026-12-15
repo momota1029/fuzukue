@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import runpy
 import shlex
@@ -41,6 +42,83 @@ def digest(path):
 
 def output(*args, **kw):
     return sp.check_output(args, text=True, **kw).rstrip("\n")
+
+
+class MacLogin:
+    """A RunAtLoad job for the next login. Never load or unload the running session."""
+
+    def __init__(self, root):
+        self.root = root
+        self.launcher = root / "fuzukue-dev"
+        profile = hashlib.sha256(os.fsencode(root)).hexdigest()
+        label = f"com.fuzukue.developer.login.{profile}"
+        self.path = Path.home() / "Library/LaunchAgents" / (label + ".plist")
+        self.content = plistlib.dumps(dict(Label=label, RunAtLoad=True,
+                                          ProgramArguments=[str(self.launcher), "--login"]))
+
+    def enabled(self):
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return False
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and info.st_size == len(self.content) and self.path.read_bytes() == self.content,
+                f"Unrecognized Dev login item: {self.path}")
+        return True
+
+    def configure(self, enabled):
+        with (self.root / "resident-settings.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if self.enabled() == enabled:
+                return
+            if not enabled:
+                self.path.unlink()
+                return
+            require(self.launcher.is_file() and not self.launcher.is_symlink()
+                    and os.access(self.launcher, os.X_OK), "Missing installed Dev launcher")
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=self.path.parent) as staged:
+                staged.write(self.content)
+                staged.flush()
+                os.link(staged.name, self.path)  # Never replace an existing login item.
+
+
+class ProfileBusy(RuntimeError):
+    pass
+
+
+class MacSession:
+    """Only the profile lock owner can launch clients or drain its workers."""
+
+    def __init__(self, root, box):
+        self.enabled = root / "resident-server"
+        self.reopen = box / "open-resident-client"
+        self.stop = box / "stop-resident"
+
+    @staticmethod
+    def request(root, *, stop=False):
+        # The lock advertises a per-supervisor mailbox, never a PID or endpoint.
+        # A request for an old session cannot reach a new one or an installer.
+        name = (root / "lock").read_text()
+        require(re.fullmatch(r"control-[a-z0-9_]+", name), "Dev profile is busy")
+        box = root / name
+        require(box.is_dir() and not box.is_symlink(), "Dev session is no longer available")
+        session = MacSession(root, box)
+        (session.stop if stop else session.reopen).touch()
+
+    def wait_for_client(self, workers):
+        # The server continues processing jobs (including approvals) while
+        # draining. A new interactive launch can resume that same session.
+        server, drain = workers[-1]
+        while all(proc.poll() is None for proc, _ in workers):
+            if self.reopen.is_file():
+                self.reopen.unlink()
+                drain.unlink(missing_ok=True)
+                return server.poll() is None
+            if not drain.exists() and (self.stop.is_file() or not self.enabled.is_file()):
+                drain.touch()
+            time.sleep(.25)
+        return False
 
 
 def mac_tools():
@@ -501,7 +579,10 @@ class Developer:
             try:
                 fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise RuntimeError("Close the developer edition and wait for active jobs to finish")
+                self.lock.close()
+                raise ProfileBusy("Close the developer edition and wait for active jobs to finish")
+            if self.platform == "darwin":
+                self.lock.truncate(0)
         self.record = root / "versions.json"
         self.state = json.loads(self.record.read_text()) if self.record.exists() else {}
         require(self.state.get("checkout", str(checkout)) == str(checkout), "Different trusted checkout")
@@ -818,7 +899,7 @@ class Developer:
         except Exception as error:
             self.status("error", str(error))
 
-    def session(self, version):
+    def session(self, version, *, background=False):
         self.step = ""
         folder = self.verify(version)
         instance = None
@@ -910,17 +991,28 @@ class Developer:
                 target = wait(handoff_ready)
             exe = folder / self.client
             env.update(FUZUKUE_DEV_CONTROL=str(box), FUZUKUE_CLIENT_STATE_DIR=str(self.desktop / "profile"))
+            resident = MacSession(self.root, box) if mac else None
+            if resident:
+                env.update(FUZUKUE_RESIDENT_PROFILE=str(self.root),
+                           FUZUKUE_DEV_LOGIN_PLIST=str(MacLogin(self.root).path))
             if self.windows:
                 exe = self.windows_copy(version, exe)
                 env.update(WSLENV="FUZUKUE_DEV_CONTROL/pw:FUZUKUE_CLIENT_STATE_DIR/pw")
             self.status("starting", version["commit"])
-            client = sp.Popen([exe, address], env=env, cwd=exe.parent)
 
-            def connected():
-                require(client.poll() is None, "Client exited before connecting")
+            def open_client():
+                nonlocal client
                 marker = box / "connected"
-                return marker.exists() and marker.read_text() == version["commit"]
-            wait(connected)
+                marker.unlink(missing_ok=True)
+                client = sp.Popen([exe, address], env=env, cwd=exe.parent)
+
+                def connected():
+                    require(client.poll() is None, "Client exited before connecting")
+                    return marker.exists() and marker.read_text() == version["commit"]
+                wait(connected)
+
+            if not background:
+                open_client()
             if instance:
                 tool = self.windows_copy(version, folder / RELAY)
                 self.verify(version)
@@ -928,7 +1020,8 @@ class Developer:
                 require(self.transition[0] == version and instance, "Wrong Dev promotion")
                 require(digest(exe) == version["hashes"][self.client] and
                         digest(tool) == version["hashes"][RELAY], "Dev copies changed")
-            self.promote(version)
+            if not background:
+                self.promote(version)
             if instance:
                 hashes = {tool: version["hashes"][RELAY]}
                 if self.launcher:
@@ -947,7 +1040,27 @@ class Developer:
             except Exception as error:
                 self.status("error", str(error))
             action = box / "action"
-            while client.poll() is None:
+            while True:
+                if client is None or client.poll() is not None:
+                    if not resident:
+                        break
+                    if self.queued and not resident.stop.is_file():
+                        return self.queued if client.returncode == 0 else None
+                    self.queued = None
+                    if not resident.wait_for_client(workers):
+                        return None
+                    resuming = resident.stop.is_file()
+                    try:
+                        self.verify(version)
+                        open_client()
+                        if resuming:
+                            resident.stop.unlink(missing_ok=True)
+                    except (OSError, RuntimeError) as error:
+                        # A failed UI launch must not end a healthy resident job.
+                        print("Could not reconnect Dev:", error, file=sys.stderr)
+                    continue
+                if resident:
+                    resident.reopen.unlink(missing_ok=True)
                 if action.exists() and action.stat().st_size and not self.queued:
                     command = action.read_text()
                     action.unlink()
@@ -986,7 +1099,16 @@ class Developer:
                 worker.wait()
             key.unlink(missing_ok=True)
 
-    def run(self, choice):
+    def run(self, choice, *, login=False):
+        background = False
+        if self.platform == "darwin":
+            if login:
+                # A new or rolled-back build needs a real interactive handshake.
+                if self.state.get("next") or not self.state.get("current"):
+                    return
+                background = MacSession(self.root, self.box).enabled.is_file()
+            self.lock.write(self.box.name)
+            self.lock.flush()
         if not choice and not self.state.get("current") and not self.state.get("pending"):
             self.build()
         choice = choice or self.state.get("next")
@@ -994,7 +1116,8 @@ class Developer:
         require(version, "No such developer build")
         while version:
             try:
-                version = self.session(version)
+                version = self.session(version, background=background)
+                background = False
             except Exception as error:
                 current = self.state.get("current")
                 if not current or current == version:
@@ -1139,6 +1262,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trusted-checkout", required=True, type=Path)
     parser.add_argument("--start", choices=["current", "previous", "pending"])
+    mac = parser.add_mutually_exclusive_group()
+    mac.add_argument("--finder", action="store_true", help=argparse.SUPPRESS)
+    mac.add_argument("--login", action="store_true", help=argparse.SUPPRESS)
+    mac.add_argument("--start-at-login", choices=["on", "off", "status"],
+                     help="Add, remove or inspect the Mac Dev login item")
+    mac.add_argument("--stop", action="store_true", help="Stop Mac Dev after closing the window and finishing jobs")
     export = parser.add_mutually_exclusive_group()
     export.add_argument("--export-zno-update", action="store_true",
                         help="Export only the promoted update-capable Windows Dev executable")
@@ -1151,6 +1280,10 @@ def main():
     parser.add_argument("--no-launch", action="store_true", help="Register the shortcut without opening the app")
     parser.add_argument("--rollback", action="store_true")
     args = parser.parse_args()
+    maintenance = (args.install or args.start or args.prepare_zno_client or args.export_zno_update
+                   or args.revoke_workspace is not None or args.windows_wsl2)
+    if (args.finder or args.login or args.start_at_login or args.stop) and (sys.platform != "darwin" or maintenance):
+        parser.error("Use Mac Dev session controls separately with the installed Mac launcher")
     if args.revoke_workspace is not None:
         if (sys.platform != "darwin" or args.install or args.start or args.prepare_zno_client
                 or args.export_zno_update or not re.fullmatch(r"workspace-[0-9a-f]{16}", args.revoke_workspace)):
@@ -1165,8 +1298,30 @@ def main():
             del os.environ[name]
     os.environ.update(GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0",
                       GIT_NO_LAZY_FETCH="1")
-    require(shutil.which("git"), "Install Git and add it to PATH")
     root = Path.home() / ".fuzukue-dev"
+    if args.finder or args.login or args.start_at_login or args.stop:
+        require(root.resolve() == root and root.is_dir(), "Missing Dev profile")
+        login = MacLogin(root)
+        if args.start_at_login:
+            if args.start_at_login != "status":
+                login.configure(args.start_at_login == "on")
+            print("on" if login.enabled() else "off", login.path)
+            return
+        if args.finder:
+            # LaunchServices must see the bundle entry exit so a later Dock
+            # click starts it again, even while the supervisor has no window.
+            with (root / "launcher.log").open("ab") as log:
+                sp.Popen([login.launcher], stdin=sp.DEVNULL, stdout=log, stderr=log,
+                         cwd=root, start_new_session=True)
+            return
+        if args.stop:
+            print("Stop Dev after closing the window and finishing jobs? [yes/N] ", end="", flush=True)
+            if sys.stdin.readline().strip() == "yes":
+                MacSession.request(root, stop=True)
+            return
+        if not login.enabled():
+            return
+    require(shutil.which("git"), "Install Git and add it to PATH")
     desktop = root
     require(sys.platform in ("darwin", "linux"), "Use macOS, Linux or WSL2")
     kernel = os.uname().release.lower()
@@ -1181,7 +1336,14 @@ def main():
                        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $env:LOCALAPPDATA").strip()
         require(re.match(r"^[A-Za-z]:\\", local), "Expected a local Windows profile")
         desktop = Path(output("wslpath", "-u", local)) / "fuzukue-dev"
-    dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
+    try:
+        dev = Developer(args.trusted_checkout, root, desktop, dry_run=args.dry_run)
+    except ProfileBusy:
+        if sys.platform != "darwin" or maintenance:
+            raise
+        if not args.login:
+            MacSession.request(root)
+        return
     after_install = None
     try:
         if args.revoke_workspace:
@@ -1195,7 +1357,7 @@ def main():
         elif args.install:
             after_install = dev.install(args.rollback, args.dry_run, args.no_launch)
         else:
-            dev.run(args.start)
+            dev.run(args.start, login=args.login)
     finally:
         if not args.dry_run:
             shutil.rmtree(dev.box)
