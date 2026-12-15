@@ -824,7 +824,7 @@ impl RoleModels {
                             .min_h(crate::sizes::ROW_HEIGHT)
                             .child(label.clone())
                             .when_some(hint, |row, hint| {
-                                row.flex_grow(1.).tooltip(move |window, cx| {
+                                row.flex_grow_1().tooltip(move |window, cx| {
                                     Tooltip::new(hint).max_w(px(280.)).build(window, cx)
                                 })
                             })

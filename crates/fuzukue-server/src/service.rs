@@ -985,7 +985,7 @@ impl Server {
                     send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
-                    | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
+                    | Request::WriteDocument { .. } | Request::WriteDocumentAtLocation { .. } | Request::RenameDocument { .. })) => {
                     send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request @ (Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
@@ -1069,6 +1069,14 @@ impl Server {
         }
         if edit.is_some_and(|context| !context.is_valid()) {
             return Ok(error("invalid_document_edit", "Invalid base revision, text, or selection"));
+        }
+        if let DocumentRoute::Passage { title, .. } = route {
+            if edit.is_some() || title.trim().is_empty() || title.len() > 256
+                || title.chars().any(char::is_control)
+                || text.len() > fuzukue_server_protocol::MAX_DOCUMENT_PASSAGE_REQUEST_BYTES
+            {
+                return Ok(error("invalid_request", "Invalid passage request"));
+            }
         }
         Ok(document_response(
             self.store.post_document_instruction(
@@ -1235,6 +1243,12 @@ impl Server {
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
+            Request::AddLiteratureReviewTodos { thread_id, items } => {
+                match self.store.add_literature_review_todos(&thread_id, &items)? {
+                    Some(created) => Response::LiteratureReviewTodosAdded { thread_id, created },
+                    None => missing(),
+                }
+            }
             Request::GetChatDefaults => Response::ChatDefaults {
                 settings: self.settings.chat_defaults(),
             },
@@ -1445,7 +1459,7 @@ impl Server {
             | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadDocumentRange { .. }
-            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. } | Request::WriteDocumentAtLocation { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
             | Request::RenameDocument { .. }
@@ -1476,6 +1490,7 @@ impl Server {
             response,
             Response::Accepted { .. } | Response::MessageQueued { .. }
                 | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
+                | Response::LiteratureReviewTodosAdded { created: 1.., .. }
         ) {
             self.announce_changes();
         }
@@ -1933,6 +1948,26 @@ impl FixtureEditorTabs {
         Ok((Response::Accepted { thread_id, cursor }, thread))
     }
 
+    pub fn post_passage(&self, request: &Request) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        let Request::PostDocumentInstruction { document_id, client_request_id, route, text } = request else {
+            unreachable!("fixture passage request");
+        };
+        let result = self.store.post_document_instruction(
+            document_id, client_request_id, route, text, None, PermissionMode::Plan,
+        )?;
+        let DocumentOutcome::Accepted((thread_id, cursor)) = result else {
+            return Ok((document_response(result, |_| unreachable!()), None));
+        };
+        if let Some(turn) = self.store.active_turn(&thread_id)?.filter(|turn| u64::try_from(turn.cursor) == Ok(cursor)) {
+            self.store.checkpoint(&turn, None, None, &[
+                EventBody::ReplyDelta { text: "Fixture passage response".into(), document_edit: None },
+                EventBody::TurnFinished { outcome: "completed".into() },
+            ])?;
+        }
+        let thread = self.store.get(&thread_id)?;
+        Ok((Response::Accepted { thread_id, cursor }, thread))
+    }
+
     pub fn dispatch(&self, request: &Request) -> Result<Option<Response>> {
         use document_edits::{migrate_listed_document, parent_folder, registered_entries, valid_migration};
         const TORYO: &str = "fixture-toryo";
@@ -2035,6 +2070,17 @@ impl FixtureEditorTabs {
                 },
                 None => missing_document(),
             },
+            #[cfg(any(target_os = "linux", windows))]
+            Request::WriteDocumentAtLocation { document_id, locator, operation_id, expected_revision, text } => {
+                if !self.store.document(document_id)?.is_some_and(|document| &document.locator == locator) {
+                    error("document_moved", "The document location changed")
+                } else {
+                    return self.dispatch(&Request::WriteDocument {
+                        document_id: document_id.clone(), operation_id: operation_id.clone(),
+                        expected_revision: expected_revision.clone(), text: text.clone(),
+                    });
+                }
+            }
             #[cfg(any(target_os = "linux", windows))]
             Request::WriteDocument { document_id, operation_id, expected_revision, text } =>
                 match self.document_file(document_id)? {
@@ -2150,6 +2196,7 @@ fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) ->
         DocumentOutcome::MissingDocument => missing_document(),
         DocumentOutcome::MissingThread => missing(),
         DocumentOutcome::ParentChanged => error("parent_changed", "Reload the document's conversation"),
+        DocumentOutcome::LocationChanged => error("document_moved", "The document location changed"),
         DocumentOutcome::RequestConflict => error("conflict", "The request ID was already used for a different document action"),
         DocumentOutcome::RenamePending => document_renames::rename_pending(),
         DocumentOutcome::Busy => error("busy", "The thread already has an active turn"),

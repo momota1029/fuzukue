@@ -479,6 +479,11 @@ The north ridge survey is complete.
         printf 'Pending observations
 ' > "$notes/field-notes10.txt"
     fi
+    legacy_fixture_roots=$tabs_fixture
+    if [[ -n $fixture_documents && ${FUZUKUE_SHOT_LITERATURE:-} == 1 ]]; then
+        legacy_fixture_roots=true
+        python3 -I -B "$root/scripts/test-literature-index.py" --shot-fixture "$fixture_documents/Lantern"
+    fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
     fi
@@ -504,7 +509,7 @@ PYTHON
     fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
-        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
+        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$legacy_fixture_roots" \
         FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!

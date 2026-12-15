@@ -232,6 +232,51 @@ async fn hello(
 }
 
 #[tokio::test]
+async fn literature_review_todos_are_atomic_idempotent_and_thread_scoped() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let target = server.store.create("Review target")?.id;
+    let other = server.store.create("Other conversation")?.id;
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let mut client = BufReader::new(client);
+    let exercise = async {
+        let item = json!({"key": "a".repeat(64), "text": "Review lit:reader"});
+        let request_frame = json!({
+            "op": "add_literature_review_todos", "thread_id": target, "items": [item],
+        });
+        let mut invalid = request_frame.clone();
+        invalid["items"].as_array_mut().unwrap().push(json!({"key": "invalid", "text": "Other"}));
+        request(&mut client, invalid).await?;
+        assert_eq!(reply(&mut client).await?["type"], "error");
+        assert!(server.store.todo_list(&target, true)?.is_empty());
+
+        let mut missing = request_frame.clone();
+        missing["thread_id"] = json!("unknown");
+        request(&mut client, missing).await?;
+        assert_eq!(reply(&mut client).await?["type"], "error");
+
+        for count in [1, 0] {
+            request(&mut client, request_frame.clone()).await?;
+            let result = reply(&mut client).await?;
+            assert_eq!(result["type"], "literature_review_todos_added");
+            assert_eq!(result["thread_id"], target);
+            assert_eq!(result["created"], count);
+        }
+        let todos = server.store.todo_list(&target, true)?;
+        assert_eq!(todos.len(), 1);
+        assert_eq!(todos[0].text, "Review lit:reader");
+        assert!(server.store.todo_list(&other, true)?.is_empty());
+        assert!(server.store.active_turn(&target)?.is_none());
+        assert!(server.store.get(&target)?.unwrap().events.is_empty());
+        drop(client);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(server.client(input, output), exercise)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn writing_queries_require_negotiation_before_document_resolution() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = fixture(home.path())?;

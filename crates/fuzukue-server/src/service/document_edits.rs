@@ -147,17 +147,19 @@ impl Server {
                     ),
                 }
             }
-            Request::WriteDocument {
-                document_id,
-                operation_id,
-                expected_revision,
-                text,
-            } => {
+            request @ (Request::WriteDocument { .. } | Request::WriteDocumentAtLocation { .. }) => {
+                let (document_id, locator, operation_id, expected_revision, text) = match request {
+                    Request::WriteDocument { document_id, operation_id, expected_revision, text } =>
+                        (document_id, None, operation_id, expected_revision, text),
+                    Request::WriteDocumentAtLocation { document_id, locator, operation_id, expected_revision, text } =>
+                        (document_id, Some(locator), operation_id, expected_revision, text),
+                    _ => unreachable!(),
+                };
                 if !valid_request_id(&operation_id) || !valid_document_text(&text) {
                     return error("invalid_document_edit", "Invalid document save ID or text");
                 }
                 match self
-                    .write_document(&document_id, expected_revision, text)
+                    .write_document(&document_id, locator.as_ref(), expected_revision, text)
                     .await
                 {
                     Ok(outcome) => Response::DocumentWrite {
@@ -425,11 +427,18 @@ impl Server {
     async fn write_document(
         &self,
         id: &str,
+        expected_locator: Option<&DocumentLocator>,
         expected_revision: String,
         text: String,
     ) -> Result<DocumentWriteOutcome, Response> {
         let _paths = self.document_paths.read().await;
         let (locator, route) = self.document_route(id)?;
+        if expected_locator.is_some_and(|expected| expected != &locator) {
+            return Err(error("document_moved", "The document location changed"));
+        }
+        if expected_locator.is_some() && !route.writable {
+            return Err(error("forbidden", "The document's environment is read-only"));
+        }
         let outcome = route
             .command(
                 json!({

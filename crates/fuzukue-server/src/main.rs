@@ -729,12 +729,17 @@ fn client(
                 *current = thread;
             }
             response
-        } else if matches!(q, Q::PostDocumentEdit { .. }) {
+        } else if matches!(q, Q::PostDocumentEdit { .. } | Q::PostDocumentInstruction {
+            route: fuzukue_server_protocol::DocumentRoute::Passage { .. }, ..
+        }) {
             for thread in &next.threads {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
-            let (response, thread) = tabs.post_edit(&q, next.chat_defaults.default_permission_mode)
-                .map_err(io::Error::other)?;
+            let (response, thread) = if matches!(q, Q::PostDocumentEdit { .. }) {
+                tabs.post_edit(&q, next.chat_defaults.default_permission_mode)
+            } else {
+                tabs.post_passage(&q)
+            }.map_err(io::Error::other)?;
             if let Some(thread) = thread {
                 if let Some(existing) = next.threads.iter_mut().find(|existing| existing.id == thread.id) {
                     *existing = thread;

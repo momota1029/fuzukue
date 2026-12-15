@@ -83,6 +83,9 @@ pub async fn run_desk(server: &Arc<Server>, mut turn: Turn) -> Result<()> {
     if let Some((document, edit, request_id)) = server.store.turn_document_edit(&turn)? {
         return document_edits::run(server, &turn, &document, &edit, request_id).await;
     }
+    if server.store.is_passage_turn(&turn)? {
+        return document_edits::run_passage(server, &turn).await;
+    }
     let result = desk_reply(server, &mut turn).await;
     if server.store.cancel_requested(&turn)? {
         return finish_desk(server, &turn, "cancelled", Vec::new());

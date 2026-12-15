@@ -1,6 +1,7 @@
 //! Persistent, thread-scoped work items.
 use super::Store;
 use anyhow::{ensure, Result};
+use fuzukue_server_protocol::{LiteratureReviewTodo, MAX_LITERATURE_REVIEW_TODOS};
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::Value;
@@ -28,6 +29,17 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         );
         CREATE INDEX open_thread_todos ON thread_todos(thread_id, id) WHERE state != 'done';
         PRAGMA user_version = 10;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn init_literature_reviews(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS literature_review_todos (
+            thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            PRIMARY KEY(thread_id, key)
+        );",
     )?;
     Ok(())
 }
@@ -324,6 +336,49 @@ impl Store {
         let conn = self.0.lock().unwrap();
         conn.execute("INSERT INTO thread_todos(thread_id,text) VALUES (?1,?2)", params![thread,text.trim()])?;
         Ok(conn.last_insert_rowid())
+    }
+
+    pub(crate) fn add_literature_review_todos(
+        &self,
+        thread: &str,
+        items: &[LiteratureReviewTodo],
+    ) -> Result<Option<usize>> {
+        ensure!((1..=MAX_LITERATURE_REVIEW_TODOS).contains(&items.len()), "Invalid review batch size");
+        let mut keys = std::collections::HashSet::new();
+        for item in items {
+            ensure!(
+                item.key.len() == 64 && item.key.bytes().all(|b| b.is_ascii_hexdigit())
+                    && keys.insert(item.key.to_ascii_lowercase())
+                    && !item.text.trim().is_empty() && item.text.len() <= 4096
+                    && !item.text.chars().any(char::is_control),
+                "Invalid review TODO"
+            );
+        }
+        self.write(|tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM threads WHERE id = ?1)",
+                [thread],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(None);
+            }
+            let mut created = 0;
+            for item in items {
+                if tx.execute(
+                    "INSERT INTO literature_review_todos(thread_id,key) VALUES (?1,lower(?2))
+                     ON CONFLICT(thread_id,key) DO NOTHING",
+                    params![thread, item.key],
+                )? == 1 {
+                    tx.execute(
+                        "INSERT INTO thread_todos(thread_id,text) VALUES (?1,?2)",
+                        params![thread, item.text.trim()],
+                    )?;
+                    created += 1;
+                }
+            }
+            Ok(Some(created))
+        })
     }
 
     pub(crate) fn todo_edit(&self, thread: &str, id: i64, text: &str) -> Result<()> {

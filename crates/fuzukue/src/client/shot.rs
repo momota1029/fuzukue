@@ -8,6 +8,7 @@ mod editor;
 mod files;
 mod github;
 mod history_profile;
+mod literature;
 mod restart;
 mod sidebar_resize;
 mod tabs;
@@ -106,6 +107,8 @@ pub(super) fn run(
                     runner.verify_chat_links(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FOLDER_ACTIONS").as_deref() == Ok("1") {
                     runner.verify_folder_actions(cx).await
+                } else if std::env::var("FUZUKUE_SHOT_LITERATURE").as_deref() == Ok("1") {
+                    runner.verify_literature(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FILES").as_deref() == Ok("1") {
                     runner.verify_files(cx).await
                 } else if let Some(fixture) = memo_restart {

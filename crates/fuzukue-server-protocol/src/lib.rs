@@ -191,12 +191,16 @@ pub enum DocumentParentExpectation {
     Thread { thread_id: String },
 }
 
+pub const MAX_DOCUMENT_PASSAGE_REQUEST_BYTES: usize = 128 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DocumentRoute {
     Parent { expected_parent: DocumentParentExpectation },
     /// An instruction from an existing conversation leaves the document's parent alone.
     Thread { thread_id: String },
+    /// Start a new, isolated passage conversation without changing the document parent.
+    Passage { locator: DocumentLocator, title: String },
 }
 
 /// Stable identity of a tab across close, restore, and restart.
@@ -406,6 +410,7 @@ pub enum Request {
     Hello { #[serde(flatten)] offer: negotiation::Hello },
     UpdateStatus,
     ListThreads,
+    AddLiteratureReviewTodos { thread_id: String, items: Vec<LiteratureReviewTodo> },
     /// The durable open tab set, in display order.
     ListEditorTabs,
     /// Dedicated connection for one draft-capable editor window.
@@ -646,6 +651,14 @@ pub enum Request {
     /// Save the confirmed text at the expected revision on a supported Toryo host.
     WriteDocument {
         document_id: DocumentId,
+        operation_id: String,
+        expected_revision: String,
+        text: String,
+    },
+    /// Save only while both the registered location and content revision match.
+    WriteDocumentAtLocation {
+        document_id: DocumentId,
+        locator: DocumentLocator,
         operation_id: String,
         expected_revision: String,
         text: String,
@@ -1060,6 +1073,14 @@ pub enum EventBody {
     },
 }
 
+pub const MAX_LITERATURE_REVIEW_TODOS: usize = 24;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiteratureReviewTodo {
+    pub key: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
@@ -1127,6 +1148,7 @@ pub enum Response {
     CursorExpired { code: String, thread: Thread, cursor: u64 },
     ChatModels { front: String, workers: Vec<WorkerModel> },
     Threads { threads: Vec<ThreadSummary> },
+    LiteratureReviewTodosAdded { thread_id: String, created: usize },
     EditorTabs {
         tabs: Vec<EditorTab>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

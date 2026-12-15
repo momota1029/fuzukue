@@ -284,6 +284,7 @@ impl Store {
         tabs::init_inactivity(&tx)?;
         document_renames::migrate(&tx)?;
         todos::init_worker_links(&tx)?;
+        todos::init_literature_reviews(&tx)?;
         if version < 15 {
             // Earlier servers would see a draft's worker job as queued.
             jobs::migrate_drafts(&tx)?;
