@@ -14,7 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     SudaRe, Theme,
     math::{Formula, GlyphFonts},
-    projection::{Part, PartKind, TextStyle},
+    projection::{Block, Part, PartKind, TextStyle},
 };
 
 const BODY_SIZE: f32 = 18.;
@@ -250,7 +250,7 @@ struct Fragment {
 }
 
 enum Content {
-    Text { line: ShapedLine, source: bool },
+    Text { line: ShapedLine, source: bool, atomic: bool },
     Math { formula: Formula, spans: MathSpans },
 }
 
@@ -293,7 +293,7 @@ impl Row {
         for fragment in &self.fragments {
             let local = x - fragment.x;
             let (width, _, _) = fragment.content.metrics();
-            if local > width {
+            if local > width || width == px(0.) {
                 continue;
             }
             return match &fragment.content {
@@ -307,6 +307,20 @@ impl Row {
                         spans.outside(side)
                     } else {
                         spans.inside(side)
+                    }
+                }
+                Content::Text { atomic: true, .. } => {
+                    // Only the edges of generated text have source coordinates.
+                    if local < width / 2. {
+                        SourcePoint::new(
+                            fragment.span.start,
+                            if extend { Affinity::Before } else { Affinity::After },
+                        )
+                    } else {
+                        SourcePoint::new(
+                            fragment.span.end,
+                            if extend { Affinity::After } else { Affinity::Before },
+                        )
                     }
                 }
                 Content::Text { line, .. } => {
@@ -337,6 +351,13 @@ impl Row {
 impl Fragment {
     fn x_for(&self, byte: usize) -> Pixels {
         match &self.content {
+            Content::Text { atomic: true, line, .. } => {
+                if byte <= self.span.start {
+                    px(0.)
+                } else {
+                    line.width
+                }
+            }
             Content::Text { line, .. } => {
                 let offset = byte.clamp(self.span.start, self.span.end) - self.span.start;
                 line.x_for_index(offset)
@@ -364,23 +385,33 @@ impl DocumentLayout {
         };
         let mut fonts = GlyphFonts::default();
         for part in parts {
-            if part.block || flow.block_end && !part.text.starts_with(['\r', '\n']) {
+            let hidden = matches!(&part.kind, PartKind::Replacement { value, .. } if value.is_empty());
+            if matches!(part.block, Block::Start | Block::Whole)
+                || flow.block_end && !hidden && !part.text.starts_with(['\r', '\n'])
+            {
                 flow.break_block(part.span.start);
             }
             match &part.kind {
                 PartKind::Text(style) => flow.text(part.span.start, &part.text, *style, window),
+                PartKind::Replacement { value, style } => {
+                    let mut shaped = shape(value, *style, theme, window);
+                    if let Content::Text { atomic, .. } = &mut shaped {
+                        *atomic = true;
+                    }
+                    flow.push(part.span, shaped);
+                }
                 PartKind::Math { spans, body } => {
-                    if let Some(formula) =
-                        Formula::new(body, BODY_SIZE, theme.formula_ink, part.block, window, &mut fonts)
-                    {
-                        flow.push(
-                            part.span,
-                            Content::Math {
-                                formula,
-                                spans: *spans,
-                            },
-                        );
-                        if part.block {
+                    if let Some(formula) = Formula::with_width(
+                        body,
+                        BODY_SIZE,
+                        theme.formula_ink,
+                        part.block == Block::Whole,
+                        wrap.then_some(width),
+                        window,
+                        &mut fonts,
+                    ) {
+                        flow.push(part.span, Content::Math { formula, spans: *spans });
+                        if part.block == Block::Whole {
                             let remaining = width - flow.row().width;
                             flow.row().x = remaining.max(px(0.)) / 2.;
                         }
@@ -389,7 +420,7 @@ impl DocumentLayout {
                     }
                 }
             }
-            flow.block_end = part.block;
+            flow.block_end = matches!(part.block, Block::End | Block::Whole) || hidden && flow.block_end;
         }
 
         let mut height = px(0.);
@@ -450,7 +481,7 @@ impl DocumentLayout {
         let fragment = row.fragments.iter().find(|fragment| {
             let (width, _, _) = fragment.content.metrics();
             let x = row.x + fragment.x;
-            x <= position.x && position.x <= x + width
+            width > px(0.) && x <= position.x && position.x <= x + width
         })?;
         Some((row.point_at(position.x, false), fragment.span))
     }
@@ -485,6 +516,16 @@ impl DocumentLayout {
             point(start_x.min(end_x), row.top),
             size((end_x - start_x).abs().max(px(1.)), row.height()),
         )
+    }
+
+    pub(crate) fn replacement_at(&self, byte: usize) -> Option<SourceRange> {
+        let row = &self.rows[self.row_for_point(SourcePoint::new(byte, Affinity::After))];
+        row.fragments.iter().find_map(|fragment| {
+            (fragment.span.start <= byte
+                && byte < fragment.span.end
+                && matches!(fragment.content, Content::Text { atomic: true, .. }))
+            .then_some(fragment.span)
+        })
     }
 
     pub(crate) fn has_formula(&self, span: SourceRange) -> bool {
@@ -526,7 +567,7 @@ impl DocumentLayout {
                 let end = selected.end.min(fragment.span.end);
                 if start < end {
                     let (left, right) = match fragment.content {
-                        Content::Math { .. } => (px(0.), width),
+                        Content::Math { .. } | Content::Text { atomic: true, .. } => (px(0.), width),
                         _ => (fragment.x_for(start), fragment.x_for(end)),
                     };
                     window.paint_quad(fill(
@@ -673,6 +714,14 @@ fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content
     let mut face = window.text_style().font();
     let (font_size, color) = match style {
         TextStyle::Prose => (BODY_SIZE, theme.text),
+        TextStyle::Bold => {
+            face.weight = gpui_kit::FontWeight::BOLD;
+            (BODY_SIZE, theme.text)
+        }
+        TextStyle::Italic => {
+            face.style = gpui_kit::FontStyle::Italic;
+            (BODY_SIZE, theme.text)
+        }
         TextStyle::Source => {
             face = font("monospace");
             (16., theme.source_text)
@@ -702,5 +751,6 @@ fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content
     Content::Text {
         line,
         source: style == TextStyle::Source,
+        atomic: false,
     }
 }

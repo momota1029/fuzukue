@@ -66,11 +66,13 @@ impl SelectableMath {
                 n.kind,
                 sudare_core::NodeKind::Math(
                     sudare_core::MathKind::Brackets | sudare_core::MathKind::DisplayDollar
+                    | sudare_core::MathKind::Environment { .. }
                 ) | sudare_core::NodeKind::Opaque(sudare_core::OpaqueReason::UnknownEnvironment)
             )
         });
         self.formula_display = self.display || display_block.is_some();
         self.formula_range = display_block
+            .filter(|n| !matches!(n.kind, sudare_core::NodeKind::Math(sudare_core::MathKind::Environment { .. })))
             .and_then(|n| n.math_spans())
             .map_or(range, |s| s.body);
         self.root = if self.backend == MathBackend::InHouse {

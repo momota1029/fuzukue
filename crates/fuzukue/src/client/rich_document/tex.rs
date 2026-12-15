@@ -120,12 +120,29 @@ impl Manuscript {
         SourceRange::new(start, finish)
     }
 
-    // Expand a literal opening \maketitle, with hits going to the
-    // corresponding arguments in the preamble, never to synthetic TeX.
+    // Expand a literal \maketitle at the start or after a leading abstract.
+    // Hits go to the preamble arguments, never to synthetic TeX.
     fn with_title(&self, visible: Range<usize>) -> Option<Self> {
         let body = &self.text[visible.clone()];
-        let command = scan::tokens(body).next()?;
-        if command.start != 0 || &body[command.clone()] != r"\maketitle" {
+        let mut tokens = scan::tokens(body);
+        let mut command = tokens.next()?;
+        if command.start == 0
+            && &body[command.clone()] == r"\begin"
+            && scan::argument(body, command.end, '{', '}')?.0 == "abstract"
+        {
+            let close = tokens.find(|t| {
+                &body[t.clone()] == r"\end"
+                    && matches!(scan::argument(body, t.end, '{', '}'), Some(("abstract", _)))
+            })?;
+            let next = scan::whitespace(body, scan::argument(body, close.end, '{', '}')?.1);
+            command = tokens.find(|token| token.start >= next)?;
+            if command.start != next {
+                return None;
+            }
+        } else if command.start != 0 {
+            return None;
+        }
+        if &body[command.clone()] != r"\maketitle" {
             return None;
         }
         let mut title = None;
@@ -146,12 +163,14 @@ impl Manuscript {
                 r"\author" if depth == 0 => &mut author,
                 _ => continue,
             };
-            if let Some((text, end)) = scan::argument(preamble, token.end, '{', '}') {
+            let start = scan::optional(preamble, token.end);
+            if let Some((text, end)) = scan::argument(preamble, start, '{', '}') {
                 *field = Some(end - 1 - text.len()..end - 1);
             }
         }
         let mut display = Self::default();
         display.text.push_str(preamble);
+        display.append_mapped(self, visible.start..visible.start + command.start);
         display.text.push_str(r"\section*{");
         display.append_mapped(self, title?);
         display.text.push('}');
@@ -854,6 +873,32 @@ mod tests {
         assert!(map.owner(SourceRange::new(start, end), TYPE).is_none());
         let synthetic = replacement(&display, r"\section*{", "");
         assert!(map.owner(synthetic.range, TYPE).is_none());
+    }
+
+    #[test]
+    fn title_after_abstract_and_nested_display_keep_their_file_owners() {
+        let mut root = String::from(concat!(
+            r"\title[Short]{Full title}\begin{document}\begin{abstract}Before\end{abstract}",
+            "\n\\maketitle\n\\input{first}\\end{document}"
+        ));
+        let mut leaf = String::from(r"\begin{proof}\begin{equation}a=b\end{equation}\end{proof}");
+        let (mut display, mut map) =
+            assemble(&root, &[("first", r"\include{second}"), ("second", &leaf)]);
+        assert!(display.contains("\\end{abstract}\n\\section*{Full title}"));
+        for (needle, value, id) in
+            [("Before", "概要", None), ("Full title", "題", None), ("a=b", "a=c", Some("second"))]
+        {
+            let edit = replacement(&display, needle, value);
+            let index = map.owner(edit.range, TYPE).unwrap();
+            assert_eq!(map.segments[index].origin.as_deref(), id);
+            let source = if id.is_some() { &mut leaf } else { &mut root };
+            map.replace(&display, &edit, TYPE, index, source).unwrap();
+            edit.apply_to(&mut display).unwrap();
+        }
+        assert!(root.contains(r"\title[Short]{題}"));
+        assert!(root.contains(r"\begin{abstract}概要\end{abstract}"));
+        assert!(root.contains(r"\maketitle"));
+        assert!(leaf.contains(r"\begin{equation}a=c\end{equation}"));
     }
 
     #[test]

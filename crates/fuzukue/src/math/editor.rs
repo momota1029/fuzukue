@@ -983,7 +983,7 @@ fn collect_with_definitions(
     }
     for node in nodes {
         let display = match node.kind {
-            NodeKind::Math(kind) => matches!(kind, MathKind::Brackets | MathKind::DisplayDollar),
+            NodeKind::Math(kind) => matches!(kind, MathKind::Brackets | MathKind::DisplayDollar | MathKind::Environment { .. }),
             NodeKind::Opaque(OpaqueReason::UnknownEnvironment) => {
                 let Some(source) = node.span.slice(snapshot.source()) else {
                     continue;
@@ -1074,7 +1074,9 @@ fn typeset(
 }
 
 fn parse_formula(snapshot: &Snapshot, node: &Node, prelude: &str) -> Option<sudare_math::Node> {
-    if let Some(spans) = node.math_spans() {
+    if let Some(spans) = node.math_spans().filter(|_| {
+        !matches!(node.kind, NodeKind::Math(MathKind::Environment { .. }))
+    }) {
         parse_range_with(snapshot, spans.body, prelude).ok()
     } else {
         parse_document_node_with(snapshot, node, prelude).ok()

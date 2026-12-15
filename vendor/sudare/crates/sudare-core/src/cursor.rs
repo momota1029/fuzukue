@@ -180,9 +180,16 @@ impl Node {
             return None;
         };
         let width = kind.delimiter_len();
+        let body = if let crate::MathKind::Environment { close, .. } = kind {
+            let start = self.span.start.checked_add(width)?;
+            let end = self.span.end.checked_sub(close)?;
+            (start <= end).then_some(SourceRange::new(start, end))?
+        } else {
+            delimited_body(self.span, width)?
+        };
         Some(MathSpans {
             whole: self.span,
-            body: delimited_body(self.span, width)?,
+            body,
         })
     }
 

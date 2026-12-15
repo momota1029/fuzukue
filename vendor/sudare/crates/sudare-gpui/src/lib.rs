@@ -91,7 +91,7 @@ pub struct SudaRe {
     read_only: bool,
     accept_edit: Option<AcceptEdit>,
     // Only confirmed gestures populate this. A selection never opens a manuscript node.
-    open_formula: Option<SourceRange>,
+    open_span: Option<SourceRange>,
     press: Option<Press>,
     desired_x: Option<Pixels>,
 }
@@ -122,7 +122,7 @@ impl SudaRe {
             visible_range: None,
             read_only: false,
             accept_edit: None,
-            open_formula: None,
+            open_span: None,
             press: None,
             desired_x: None,
         }
@@ -146,6 +146,7 @@ impl SudaRe {
         // heading (including a generated title). Home and initial input belong
         // in the title, never in its hidden command prefix.
         let mut range = range;
+        let mut caret = range.start;
         if let Some(title) = view
             .buffer
             .snapshot()
@@ -155,10 +156,15 @@ impl SudaRe {
             .and_then(|node| node.heading_title())
             .filter(|title| title.end <= range.end)
         {
-            range.start = title.start;
+            caret = title.start;
+            // A numbered heading now paints its prefix as the section number.
+            // A generated title still has no editable bytes before the title.
+            if view.source()[range.start..title.start].contains('*') {
+                range.start = title.start;
+            }
         }
         view.visible_range = Some(range);
-        view.selection = collapsed(SourcePoint::new(range.start, Affinity::After));
+        view.selection = collapsed(SourcePoint::new(caret, Affinity::After));
         view.read_only = true;
         view
     }
@@ -179,7 +185,9 @@ impl SudaRe {
     }
 
     pub fn active_formula(&self) -> Option<SourceRange> {
-        self.open_formula
+        self.open_span.filter(|span| {
+            self.projection_snapshot().math_at(span.start).is_some_and(|n| n.span == *span)
+        })
     }
 
     pub fn is_composing(&self) -> bool {
@@ -257,7 +265,7 @@ impl SudaRe {
         self.selection = collapsed(SourcePoint::new(0, Affinity::Before));
         self.geometry = None;
         self.press = None;
-        self.open_formula = None;
+        self.open_span = None;
         if self.visible_range.is_some() {
             self.visible_range = Some(SourceRange::new(0, self.source().len()));
         }
@@ -291,18 +299,12 @@ impl SudaRe {
             range.end = range.end.saturating_add_signed(delta);
         }
         self.refresh_deck();
-        self.open_formula = self.open_formula.and_then(|span| {
+        self.open_span = self.open_span.and_then(|span| {
             if event.range.start < span.start || event.range.end > span.end {
                 return None;
             }
             let end = span.end.saturating_add_signed(delta);
-            self.projection_snapshot()
-                .nodes()
-                .iter()
-                .find(|node| {
-                    node.span.start == span.start && node.span.end == end && node.math_spans().is_some()
-                })
-                .map(|node| node.span)
+            (span.start < end).then_some(SourceRange::new(span.start, end))
         });
         self.press = None;
         self.invalidate_layout();
@@ -342,7 +344,7 @@ impl SudaRe {
     }
 
     fn close_formula(&mut self, cx: &mut Context<Self>) {
-        if let Some(span) = self.open_formula.take() {
+        if let Some(span) = self.open_span.take() {
             let at = self.selection.head.byte;
             if self.selection.anchor.byte == at && span.start < at && at < span.end {
                 self.selection = collapsed(SourcePoint::new(span.end, Affinity::After));
@@ -392,23 +394,26 @@ impl SudaRe {
                 }
             }
         }
-        if self.visible_range.is_some() && selection.head.byte == selection.anchor.byte {
+        if self.mode == ViewMode::Mixed && self.visible_range.is_some() && selection.head.byte == selection.anchor.byte {
             // An undo or a platform selection can leave the caret in the
             // interior of a closed formula. Never type into invisible TeX.
             let at = selection.head.byte;
-            let nodes = self.projection_snapshot().nodes();
-            if let Some(node) = nodes.get(nodes.partition_point(|node| node.span.end <= at))
+            if let Some(node) = self.projection_snapshot().math_at(at)
                 && node.span.start < at
-                && Some(node.span) != self.open_formula
+                && Some(node.span) != self.open_span
                 && node.math_has_supported_syntax()
                 && self
                     .painted_layout()
                     .is_none_or(|layout| layout.has_formula(node.span))
             {
                 selection = collapsed(clamp(SourcePoint::new(node.span.end, Affinity::After)));
+            } else if let Some(span) = self.painted_layout().and_then(|layout| layout.replacement_at(at))
+                && span.start < at && Some(span) != self.open_span
+            {
+                selection = collapsed(clamp(SourcePoint::new(span.end, Affinity::After)));
             }
         }
-        if self.open_formula.is_some_and(|span| {
+        if self.open_span.is_some_and(|span| {
             selection.range().start < span.start
                 || selection.range().end > span.end
                 || (selection.anchor.byte == selection.head.byte
@@ -460,15 +465,22 @@ impl SudaRe {
         }
 
         let formula_entry = self.layout_for_navigation(window).and_then(|layout| {
-            self.projection_snapshot().nodes().iter().find_map(|node| {
-                let next = projection::math_step(
-                    node,
-                    self.selection,
-                    forward,
-                    extend || self.visible_range.is_some(),
-                )?;
-                layout.has_formula(node.span).then_some(next)
-            })
+            let byte = self.selection.head.byte.checked_sub(usize::from(!forward))?;
+            if self.visible_range.is_some() && let Some(span) = layout.replacement_at(byte) {
+                return Some(if forward {
+                    SourcePoint::new(span.end, Affinity::After)
+                } else {
+                    SourcePoint::new(span.start, Affinity::Before)
+                });
+            }
+            let node = self.projection_snapshot().math_at(byte)?;
+            let next = projection::math_step(
+                node,
+                self.selection,
+                forward,
+                extend || self.visible_range.is_some(),
+            )?;
+            layout.has_formula(node.span).then_some(next)
         });
         let point = formula_entry.unwrap_or_else(|| self.adjacent(self.selection.head, forward));
         self.set_head(point, extend, cx);
@@ -490,11 +502,19 @@ impl SudaRe {
                 previous = Some(span.end);
             }
         }
-        if self.visible_range.is_some() {
-            if let Some(node) = self.projection_snapshot().nodes().iter().find(|node| {
+        if self.visible_range.is_some() && self.mode == ViewMode::Mixed {
+            let Some(byte) = from.byte.checked_sub(usize::from(!forward)) else { return from };
+            if let Some(span) = self.painted_layout().and_then(|layout| layout.replacement_at(byte)) {
+                return if forward {
+                    SourcePoint::new(span.end, Affinity::After)
+                } else {
+                    SourcePoint::new(span.start, Affinity::Before)
+                };
+            }
+            if let Some(node) = self.projection_snapshot().math_at(byte).filter(|node| {
                 (if forward { node.span.start } else { node.span.end }) == from.byte
                     && node.math_has_supported_syntax()
-                    && Some(node.span) != self.open_formula
+                    && Some(node.span) != self.open_span
                     && self
                         .painted_layout()
                         .is_none_or(|layout| layout.has_formula(node.span))
@@ -625,7 +645,7 @@ impl SudaRe {
             }
         } else if !modifiers.alt && !modifiers.control && !modifiers.platform {
             match key {
-                "escape" if self.open_formula.is_some() => self.close_formula(cx),
+                "escape" if self.open_span.is_some() => self.close_formula(cx),
                 "left" => self.move_horizontally(false, extend, window, cx),
                 "right" => self.move_horizontally(true, extend, window, cx),
                 "up" => self.move_vertically(false, extend, window, cx),
@@ -678,7 +698,8 @@ impl SudaRe {
         {
             self.source_at(event.position).filter(|(_, span)| {
                 self.painted_layout()
-                    .is_some_and(|layout| layout.has_formula(*span))
+                    .is_some_and(|layout| layout.has_formula(*span)
+                        || layout.replacement_at(span.start) == Some(*span))
             })
         } else {
             None
@@ -739,7 +760,7 @@ impl SudaRe {
                     .source_at(event.position)
                     .is_some_and(|hit| hit == (inside, span)))
         {
-            self.open_formula = Some(span);
+            self.open_span = Some(span);
             self.invalidate_layout();
             self.set_head(inside, false, cx);
             window.notify_text_input_changed(&self.focus);
@@ -888,7 +909,7 @@ impl SudaRe {
                 self.projection_snapshot(),
                 mixed,
                 self.options.math_preview,
-                |span| Some(span) == self.open_formula,
+                |span| Some(span) == self.open_span,
             );
             projection::clip(&mut parts, self.source(), range);
             parts

@@ -1922,7 +1922,7 @@ pub fn parse_document_node_with(
                 vec![row],
             ))
         }
-        NodeKind::Opaque(OpaqueReason::UnknownEnvironment) => {
+        NodeKind::Math(MathKind::Environment { .. }) | NodeKind::Opaque(OpaqueReason::UnknownEnvironment) => {
             let parsed = parse_range_with(snapshot, block.span, prelude)?;
             let valid = {
                 let mut children = parsed.semantic_children();

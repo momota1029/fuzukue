@@ -62,6 +62,7 @@ pub enum NodeKind {
     Trivia,
     Group,
     Heading(HeadingLevel),
+    Environment,
     Math(MathKind),
     Command(CommandId),
     MacroDefinition,
@@ -84,12 +85,14 @@ pub enum MathKind {
     DisplayDollar,
     Parentheses,
     Brackets,
+    Environment { open: usize, close: usize },
 }
 
 impl MathKind {
-    /// Both delimiters in each supported form have the same byte length.
+    /// Length of the opening delimiter. Environment closers can be shorter.
     pub fn delimiter_len(self) -> usize {
         match self {
+            Self::Environment { open, .. } => open,
             Self::InlineDollar => 1,
             Self::DisplayDollar | Self::Parentheses | Self::Brackets => 2,
         }
@@ -98,6 +101,12 @@ impl MathKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandId {
+    Begin,
+    End,
+    Declaration,
+    Reference,
+    Item,
+    MathMetadata,
     TextFormatting,
     TextSymbol,
     Fraction,
