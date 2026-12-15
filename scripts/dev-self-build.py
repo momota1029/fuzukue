@@ -797,10 +797,14 @@ class Developer:
         self.remote = self.sync_remote()
         require(self.branch != "HEAD" and self.git("symbolic-ref", "HEAD") == "refs/heads/" + self.branch,
                 "Detached HEAD / ブランチに切り替えてください")
-        for flag in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
-                     "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer", "index.lock"):
-            path = self.repo / self.git("rev-parse", "--git-path", flag)
-            require(not path.exists(), f"Git operation in progress / 操作中: {flag}")
+        # Ask Git once so linked worktrees still use their own operation markers.
+        flags = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+                 "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer", "index.lock")
+        args = [arg for flag in flags for arg in ("--git-path", flag)]
+        paths = self.git("rev-parse", *args).split("\n")
+        require(len(paths) == len(flags) and all(paths), "Unexpected Git operation paths")
+        for flag, path in zip(flags, paths, strict=True):
+            require(not (self.repo / path).exists(), f"Git operation in progress / 操作中: {flag}")
         require(not self.git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"),
                 "Dirty checkout / 変更や未追跡ファイルを整理してください")
         return self.branch, self.head, self.source
@@ -873,7 +877,10 @@ class Developer:
                        *(["--features", "fuzukue-server/dev-relay"] if self.windows else [])], cwd=src, env=env)
         for name in SERVICES:
             shutil.copy2(src / "dev-target/release" / name, dest / name)
-        shutil.rmtree(src / "dev-target")
+        # Native builds share this export's target so Cargo can reuse compatible
+        # dependencies. The entire export is discarded at the end of build().
+        if self.windows:
+            shutil.rmtree(src / "dev-target")
         self.status("client", sha)
         if self.windows:
             src = native

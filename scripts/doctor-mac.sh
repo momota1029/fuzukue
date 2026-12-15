@@ -46,8 +46,11 @@ def quarantine(name, path):
         status = "n/a"
     else:
         try:
-            status = "yes" if "com.apple.quarantine" in os.listxattr(path) else "no"
-        except OSError:
+            # macOS Python lacks os.listxattr. List only names, never values.
+            names = subprocess.check_output(["/usr/bin/xattr", path], timeout=5,
+                                            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            status = "yes" if b"com.apple.quarantine" in names.splitlines() else "no"
+        except (OSError, subprocess.SubprocessError):
             status = "unknown"
     print(name, "quarantine=" + status)
 

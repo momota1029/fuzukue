@@ -106,7 +106,13 @@ case "$3 $4" in
   'rev-parse --show-toplevel') echo "$2";;
   'rev-parse --abbrev-ref') echo main;;
   'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
-  'rev-parse --git-path') echo "$5";;
+  'rev-parse --git-path')
+    shift 3
+    while [ "$#" -gt 0 ]; do
+      [ "$1" = --git-path ] && [ "$#" -ge 2 ] || exit 1
+      printf '%s\\n' "$2"
+      shift 2
+    done;;
   'symbolic-ref HEAD') echo refs/heads/main;;
 esac
 """)

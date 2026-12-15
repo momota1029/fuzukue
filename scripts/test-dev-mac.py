@@ -187,6 +187,23 @@ class MacDev(unittest.TestCase):
             self.assertNotIn(forbidden, result.stdout + result.stderr)
         return result.stdout
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS extended attributes")
+    def test_doctor_checks_quarantine_and_continues_with_an_installed_dev(self):
+        for tool in ("node", "rustc", "cargo", "codex", "claude", "git"):
+            self.stub(tool)
+        app = self.home / "Applications/fuzukue Dev.app"
+        app.mkdir(parents=True)
+        root = self.home / ".fuzukue-dev"
+        root.mkdir(mode=0o700)
+        (root / "fuzukue-dev").touch()
+        sp.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", f"0081;00000000;{secret};", app],
+               check=True)
+        report = self.doctor()
+        self.assertIn("Dev.app quarantine=yes", report)
+        self.assertIn("launcher quarantine=no", report)
+        self.assertIn("Toryo socket=not configured", report)
+        self.assertIn(b"com.apple.quarantine", sp.check_output(["/usr/bin/xattr", app]).splitlines())
+
     def test_doctor_never_displays_private_data(self):
         for tool in ("node", "rustc", "cargo", "codex", "claude", "git"):
             self.stub(tool)
