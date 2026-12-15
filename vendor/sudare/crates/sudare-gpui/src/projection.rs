@@ -1,3 +1,6 @@
+mod manuscript;
+pub(crate) use manuscript::manuscript;
+
 use crate::input::Composition;
 use sudare_core::{
     Affinity, HeadingLevel, MathKind, MathSpans, Node, NodeKind, Selection, Side, Snapshot,
@@ -8,21 +11,37 @@ use sudare_core::{
 pub(crate) enum TextStyle {
     Prose,
     Source,
+    Theorem,
+    Missing,
     Heading(HeadingLevel),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Block {
+    Inline,
+    Start,
+    End,
+    Both,
+}
+
+#[derive(Clone)]
 pub(crate) struct Part {
     pub span: SourceRange,
     pub text: String,
     pub kind: PartKind,
-    pub block: bool,
+    pub block: Block,
 }
 
+#[derive(Clone)]
 pub(crate) enum PartKind {
+    // A single hit target, regardless of the length of its displayed text.
+    Generated(TextStyle),
     Text(TextStyle),
     Math {
         spans: MathSpans,
         body: String,
+        number: Option<String>,
+        align: Option<usize>,
     },
 }
 
@@ -72,41 +91,47 @@ pub(crate) fn project(
     }
 
     for node in snapshot.nodes() {
-        let opened = open(node.span);
-        match node.kind {
-            NodeKind::Heading(level) if !opened => {
-                let title = node.heading_title().unwrap_or(node.span);
-                push_text(&mut parts, source, title, TextStyle::Heading(level), true);
-            }
-            NodeKind::Heading(_) => {
-                push_text(&mut parts, source, node.span, TextStyle::Source, true);
-            }
-            NodeKind::Math(kind) => {
-                let display = matches!(kind, MathKind::DisplayDollar | MathKind::Brackets);
-                if math_preview && !opened
-                    && let Some(spans) = node.math_spans()
-                    && let Some(input) = snapshot.formula_input(node.span.start)
-                {
-                    parts.push(Part {
-                        span: node.span,
-                        text: node.span.slice(source).unwrap().to_owned(),
-                        kind: PartKind::Math {
-                            spans,
-                            body: input.into_latex().into_owned(),
-                        },
-                        block: display,
-                    });
-                    continue;
-                }
-                push_text(&mut parts, source, node.span, TextStyle::Source, display);
-            }
-            NodeKind::Text | NodeKind::Trivia => {
-                push_text(&mut parts, source, node.span, TextStyle::Prose, false);
-            }
-            _ => push_text(&mut parts, source, node.span, TextStyle::Source, false),
-        }
+        project_node(&mut parts, snapshot, node, math_preview, open(node.span));
     }
     parts
+}
+
+fn project_node(parts: &mut Vec<Part>, snapshot: &Snapshot, node: &Node, math_preview: bool, opened: bool) {
+    let source = snapshot.source();
+    match node.kind {
+        NodeKind::Heading(level) if !opened => {
+            let title = node.heading_title().unwrap_or(node.span);
+            push_text(parts, source, title, TextStyle::Heading(level), true);
+        }
+        NodeKind::Heading(_) => {
+            push_text(parts, source, node.span, TextStyle::Source, true);
+        }
+        NodeKind::Math(kind) => {
+            let display = matches!(kind, MathKind::DisplayDollar | MathKind::Brackets);
+            if math_preview && !opened
+                && let Some(spans) = node.math_spans()
+                && let Some(input) = snapshot.formula_input(node.span.start)
+            {
+                parts.push(Part {
+                    span: node.span,
+                    text: node.span.slice(source).unwrap().to_owned(),
+                    kind: PartKind::Math {
+                        spans,
+                        body: input.into_latex().into_owned(),
+                        number: None,
+                        align: None,
+                    },
+                    block: if display { Block::Both } else { Block::Inline },
+                });
+                return;
+            }
+            push_text(parts, source, node.span, TextStyle::Source, display);
+        }
+        NodeKind::Text | NodeKind::Trivia => {
+            push_text(parts, source, node.span, TextStyle::Prose, false);
+        }
+        _ => push_text(parts, source, node.span, TextStyle::Source, false),
+    }
 }
 
 // Keep host coordinates when the preview hides the preamble and document delimiters.
@@ -114,6 +139,13 @@ pub(crate) fn clip(parts: &mut Vec<Part>, source: &str, visible: SourceRange) {
     parts.retain_mut(|part| {
         let start = part.span.start.max(visible.start);
         let end = part.span.end.min(visible.end);
+        // The topmost heading can start exactly at the editable title.
+        if part.span.end == visible.start && matches!(part.kind, PartKind::Generated(TextStyle::Heading(_)))
+            && part.block == Block::Start
+        {
+            part.span.start = visible.start;
+            return true;
+        }
         if start >= end {
             return false;
         }
@@ -172,7 +204,7 @@ pub(crate) fn splice(parts: &mut Vec<Part>, mark: &Composition, affinity: Affini
             span: mark.visible_range,
             text: replacement.to_owned(),
             kind: PartKind::Text(TextStyle::Prose),
-            block: false,
+            block: Block::Inline,
         });
     }
 }
@@ -187,7 +219,7 @@ fn push_text(
     let text = span.slice(source).unwrap();
     if !block {
         if let Some(previous) = parts.last_mut() {
-            if !previous.block
+            if previous.block == Block::Inline
                 && previous.span.end == span.start
                 && matches!(previous.kind, PartKind::Text(previous_style) if previous_style == style)
             {
@@ -197,7 +229,7 @@ fn push_text(
             }
         }
     }
-    parts.push(Part { span, text: text.to_owned(), kind: PartKind::Text(style), block });
+    parts.push(Part { span, text: text.to_owned(), kind: PartKind::Text(style), block: if block { Block::Both } else { Block::Inline } });
 }
 
 pub(crate) fn open_formula_body(

@@ -791,6 +791,63 @@ mod manuscript_tests {
     }
 
     #[gpui::test]
+    fn projected_references_and_align_rows_retain_their_source(cx: &mut TestAppContext) {
+        let source = concat!(
+            "\\section{節}\nSee \\eqref{long:名前}.\n",
+            "\\begin{align}a&=b\\\\c&=d\\label{long:名前}\\end{align}"
+        );
+        let reference = r"\eqref{long:名前}";
+        let row = r"c&=d\label{long:名前}\end{align}";
+        let span_of = |needle: &str| {
+            let at = source.find(needle).unwrap();
+            SourceRange::new(at, at + needle.len())
+        };
+        cx.open_window(size(px(480.), px(280.)), |window, cx| {
+            let view = SudaRe::manuscript(
+                source.into(),
+                SourceRange::new(0, source.len()),
+                SudaReOptions::default(),
+                |_, _, _, _| true,
+                cx,
+            );
+            window.focus(&view.focus, cx);
+            view
+        }).update(cx, |view, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
+            view.geometry = Some(Geometry {
+                bounds, layout: Some(Rc::new(view.measure(bounds.size.width, window))),
+            });
+            for span in [span_of(reference), span_of(row), span_of("節")] {
+                let center = view.source_bounds(span).unwrap().center();
+                assert_eq!(view.source_at(center).unwrap().1, span);
+            }
+            let first = view.display_parts();
+            assert_eq!(first[0].text.trim(), "1");
+            assert!(first.iter().any(|p| p.text == "(2)" && p.span == span_of(reference)));
+            let start = span_of(reference).start;
+            view.set_head(SourcePoint::new(start, Affinity::After), false, cx);
+            view.move_horizontally(true, true, window, cx);
+            assert_eq!(view.selection.range().slice(view.source()), Some(reference));
+            let rect = view.source_bounds(span_of(row)).unwrap();
+            let position = point(rect.left() + rect.size.width / 4., rect.center().y);
+            view.mouse_down(&MouseDownEvent { position, click_count: 1, ..Default::default() }, window, cx);
+            view.mouse_up(&MouseUpEvent { position, click_count: 1, ..Default::default() }, window, cx);
+            assert_eq!(view.active_formula(), Some(span_of(row)));
+            let edit = SourceRange::new(span_of(row).start + 1, span_of(row).start + 1);
+            view.replace_range(edit, "^2".into(), cx).unwrap();
+            assert_eq!(view.active_formula().unwrap().slice(view.source()), Some(r"c^2&=d\label{long:名前}\end{align}"));
+            view.history(false, cx);
+            assert_eq!(view.source(), source);
+            view.close_formula(cx);
+            let before = span_of(r"\\").start;
+            view.replace_range(SourceRange::new(before, before), r"\notag".into(), cx).unwrap();
+            assert!(view.display_parts().iter().any(|p| p.text == "(1)" && p.span == span_of(reference)));
+            view.history(false, cx);
+            assert!(view.display_parts().iter().any(|p| p.text == "(2)" && p.span == span_of(reference)));
+        }).unwrap();
+    }
+
+    #[gpui::test]
     fn confirmed_click_keeps_tex_editable_through_ime_selection_and_history(cx: &mut TestAppContext) {
         manuscript(cx)
             .update(cx, |view, window, cx| {

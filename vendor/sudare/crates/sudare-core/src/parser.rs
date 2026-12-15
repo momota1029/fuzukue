@@ -1025,6 +1025,7 @@ pub(crate) fn command_spec(name: &str, math: bool) -> Option<CommandSpec> {
     use NodeKind::{Command, Heading};
 
     let (kind, arguments): (_, &[_]) = match name {
+        "\\chapter" if !math => (Heading(Chapter), &[Star, Optional, Required]),
         "\\section" if !math => (Heading(Section), &[Star, Optional, Required]),
         "\\subsection" if !math => (Heading(Subsection), &[Star, Optional, Required]),
         "\\subsubsection" if !math => (Heading(Subsubsection), &[Star, Optional, Required]),
