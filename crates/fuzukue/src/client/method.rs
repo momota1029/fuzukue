@@ -1,5 +1,6 @@
-//! Read-only workspace navigation over native Method editions and Literature exports.
+//! Workspace navigation over native Method editions and Literature exports.
 mod model;
+mod run_action;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +55,7 @@ struct Card {
     description: String,
     stage: Option<String>,
     runs: Vec<(String, Result<RecordedRun>)>,
+    run_id: Option<String>,
 }
 
 enum Content {
@@ -84,6 +86,7 @@ pub(super) struct Method {
     links_task: Option<Task<()>>,
     action: Option<Task<()>>,
     notice: Option<String>,
+    run_preview: Option<(DocumentFile, PathBuf, run_action::Preview)>,
 }
 
 impl Client {
@@ -158,6 +161,7 @@ impl Method {
             links_task: None,
             action: None,
             notice: None,
+            run_preview: None,
         };
         view.reload(cx);
         view
@@ -173,6 +177,7 @@ impl Method {
         self.graph_task = None;
         self.links_task = None;
         self.notice = None;
+        self.run_preview = None;
         let (address, file) = (self.address, self.file.clone());
         self.task = Some(cx.spawn(async move |view, cx| {
             let loaded = timed(load(address, &file)).await;
@@ -299,6 +304,91 @@ impl Method {
         self.file.locator.root_id == ENVIRONMENT_DOCUMENT_ROOT
             && self.address.ip().is_loopback()
             && super::remote_enrollment::configured().is_none()
+    }
+
+    fn run_permitted(&self, cx: &Context<Self>) -> bool {
+        self.local_reader_available() && self.client.upgrade().is_some_and(|client| {
+            let client = client.read(cx);
+            client.method_source().as_ref() == Some(&self.file)
+                && client.transcript.as_ref().is_some_and(|transcript| {
+                    transcript.permission_mode != fuzukue_server_protocol::PermissionMode::Plan
+                })
+        })
+    }
+
+    fn prepare_run(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.action.is_some() { return; }
+        if !self.run_permitted(cx) || !card_id(&id) {
+            self.notice = Some("Method execution permission is unknown or denied.".into());
+            cx.notify();
+            return;
+        }
+        self.run_preview = None;
+        let Some(Source::Method(root)) = Source::of(&self.file.locator.relative_path) else { return; };
+        let config = at(&self.file.locator, join(root, "harness.toml"));
+        let (address, file) = (self.address, self.file.clone());
+        self.action = Some(cx.spawn(async move |view, cx| {
+            let result = async {
+                let root = timed(local_root(address, config)).await?;
+                let plan = smol::unblock({ let root = root.clone(); let id = id.clone(); move || run_action::preview(&root, &id) }).await?;
+                Ok::<_, anyhow::Error>((root, plan))
+            }.await;
+            let _ = view.update(cx, |this, cx| {
+                this.action = None;
+                this.notice = match result {
+                    Ok((root, plan)) if this.file == file && this.run_permitted(cx)
+                        && matches!(&this.content, Some(Ok(Content::Card(card))) if card.run_id.as_deref() == Some(id.as_str())) => {
+                        this.run_preview = Some((file, root, plan));
+                        None
+                    }
+                    Ok(_) => Some("Method selection or permission changed; prepare again.".into()),
+                    Err(error) => Some(format!("{error:#}")),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn confirm_run(&mut self, cx: &mut Context<Self>) {
+        if self.action.is_some() { return; }
+        if !self.run_permitted(cx) {
+            self.run_preview = None;
+            self.notice = Some("Method execution permission changed; nothing ran.".into());
+            cx.notify();
+            return;
+        }
+        let selected_id = match &self.content { Some(Ok(Content::Card(card))) => card.run_id.as_deref(), _ => None };
+        let Some((file, root, plan)) = run_action::consume_if_current(&mut self.run_preview, |(file, _, plan)| {
+            file == &self.file && selected_id == Some(plan.id.as_str())
+        }) else {
+            self.notice = Some("Method selection changed; prepare again.".into());
+            cx.notify();
+            return;
+        };
+        self.notice = Some(label(self.locale, "Running selected Method card…", "選択した実行カードを実行中…").into());
+        self.action = Some(cx.spawn(async move |view, cx| {
+            let allowed = view.update(cx, |this, cx| {
+                this.file == file && this.run_permitted(cx)
+                    && matches!(&this.content, Some(Ok(Content::Card(card))) if card.run_id.as_deref() == Some(plan.id.as_str()))
+            }).unwrap_or(false);
+            if !allowed {
+                let _ = view.update(cx, |this, cx| {
+                    this.action = None;
+                    this.notice = Some("Method selection or permission changed; nothing ran.".into());
+                    cx.notify();
+                });
+                return;
+            }
+            let result = smol::unblock(move || run_action::execute(&root, &plan)).await;
+            let _ = view.update(cx, |this, cx| {
+                this.action = None;
+                this.reload(cx);
+                this.notice = Some(match result { Ok(message) => message, Err(error) => format!("{error:#}") });
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 }
 
@@ -507,6 +597,27 @@ impl Method {
                             this.open_document(config.clone(), window, cx);
                         })),
                 );
+            }
+        }
+        if let Some(id) = &card.run_id {
+            if self.local_reader_available() {
+                let id = id.clone();
+                panel = panel.child(touch_button("method-prepare-run").ghost()
+                    .label(label(l, "Prepare selected run", "選択した実行を準備"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.prepare_run(id.clone(), cx))));
+                if let Some((file, _, plan)) = &self.run_preview {
+                    if file == &self.file && plan.id == card.id {
+                        panel = panel.child(v_flex().gap_1()
+                            .child(div().child(format!("ID: {}", plan.id)))
+                            .child(div().child(format!("argv: {}", serde_json::to_string(&plan.argv).unwrap_or_default())))
+                            .child(div().child(format!("cwd: {}", plan.cwd))))
+                            .child(touch_button("method-confirm-run").primary()
+                                .label(label(l, "Confirm and run once", "確認して一度だけ実行"))
+                                .on_click(cx.listener(|this, _, _, cx| this.confirm_run(cx))));
+                    }
+                }
+            } else {
+                panel = panel.child(label(l, "Running requires a local file and known execution permission.", "実行にはローカルのファイルと確認済みの実行権限が必要です。"));
             }
         }
         if !card.runs.is_empty() {
@@ -793,6 +904,7 @@ async fn load(address: SocketAddr, file: &DocumentFile) -> Result<Content> {
         description: body.trim().chars().take(800).collect(),
         stage,
         runs,
+        run_id: (is_method && meta["kind"].as_str() == Some("run") && card_id(id)).then(|| id.to_owned()),
     }))
 }
 

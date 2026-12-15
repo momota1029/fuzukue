@@ -348,7 +348,7 @@ impl Desk {
             // tools ran. A recovered checkpoint must never resubmit that input.
             server.checkpoint(turn, turn.work.as_ref(), None, &[])?;
             connection
-                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers, allow_steering)
+                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers, allow_steering, allow_steering)
                 .await
         }
         .await;
@@ -398,7 +398,7 @@ impl Desk {
             attachments: Vec::new(), request_id: turn.request_id.clone(), work: None,
             cancel: false, permission_mode: PermissionMode::Plan,
         };
-        let result = connection.turn(&opened.conversation, input.to_owned(), server, &read_only_turn, None, false).await;
+        let result = connection.turn(&opened.conversation, input.to_owned(), server, &read_only_turn, None, false, false).await;
         connection.disconnect(opened.conversation.id).await;
         result
     }

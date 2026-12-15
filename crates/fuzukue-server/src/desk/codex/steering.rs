@@ -53,6 +53,10 @@ impl<'a> Steering<'a> {
         self.enabled = false;
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        self.attempt.is_some()
+    }
+
     pub(super) async fn ready(steering: &mut Option<&mut Self>) -> Ready {
         let Some(steering) = steering else {
             return pending().await;

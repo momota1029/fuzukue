@@ -109,8 +109,13 @@ The Rust Harness reads `harness.toml`, `src/*.md`, `pool/claims/*.md`,
 and `pool/reviews.yaml`. Use `[project].title` for the index title and
 `[schema].subject` for the subject field used by item facets. Cards carry
 front matter with IDs that match their filenames. Source metadata supplies
-depth, license and terms. Claim search histories use explicit `searches` and
-local search references. A corpus containing only sources or records opens
+depth, license and terms. Source depth uses a nonempty `depth` value first,
+then `records` for type `database`, `list` or `own` or nonempty `coverage`,
+and `bib` otherwise. The same depth appears in source and nested record details.
+Claim search histories use explicit `searches` and local search references.
+When `ids_file` is present, trimmed nonempty lines determine `hits`, and lines
+with a `decisions` key determine `screened`. Other search layouts use explicit
+metadata counts. A corpus containing only sources or records opens
 as an atlas.
 
 Native navigation reads the map dictionary in `diagram/maps.yaml`, each

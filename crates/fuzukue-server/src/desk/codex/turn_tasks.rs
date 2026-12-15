@@ -66,12 +66,29 @@ pub(super) fn public_frame(method: &str, params: &Value) -> Option<Value> {
         "item/completed"
             if item["type"] == "mcpToolCall" && item["server"] == super::super::memory::NAME =>
         {
-            json!({"item":{"type":"mcpToolCall", "server":item["server"], "tool":item["tool"]}})
+            json!({"item":{"id":item["id"], "type":"mcpToolCall", "server":item["server"], "tool":item["tool"]}})
+        }
+        // Only the identity and lifecycle reach the desk. Tool arguments and
+        // output remain behind the existing app-server trust boundary.
+        "item/started" | "item/completed"
+            if matches!(item["type"].as_str(), Some("mcpToolCall" | "dynamicToolCall")) => {
+            let Some(id) = item["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 128) else {
+                return Some(json!({"method":"error", "params":{
+                    "threadId":thread, "turnId":turn,
+                    "error":{"message":"Untrackable Codex tool lifecycle"},
+                }}));
+            };
+            json!({"item":{"id":id,"type":item["type"]}})
         }
         "item/started" | "item/completed" if activity(&item["type"]).is_some() => {
-            let id = item["id"]
+            let Some(id) = item["id"]
                 .as_str()
-                .filter(|id| !id.is_empty() && id.len() <= 128)?;
+                .filter(|id| !id.is_empty() && id.len() <= 128) else {
+                return Some(json!({"method":"error", "params":{
+                    "threadId":thread, "turnId":turn,
+                    "error":{"message":"Untrackable Codex tool lifecycle"},
+                }}));
+            };
             json!({"item":{"id":id, "type":item["type"]}})
         }
         _ => return None,

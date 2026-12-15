@@ -12,6 +12,7 @@ mode = Path("mode").read_text()
 thread, turn = "backend-thread", "backend-turn"
 scope = {"threadId": thread, "turnId": turn}
 steers = []
+starts = 0
 
 def emit(**frame):
     print(json.dumps(frame), flush=True)
@@ -35,7 +36,20 @@ for line in sys.stdin:
         emit(id=request, result={})
     elif method == "turn/start":
         assert params["threadId"] == thread
+        starts += 1
+        if mode.startswith("recover-"):
+            if starts == 2:
+                assert params["input"] == [{"type":"text", "text": "Continue the interrupted work in this conversation. Check what already completed before taking any action; do not repeat tools or changes. Report the result or a blocking uncertainty.", "text_elements":[]}]
+                emit(id=request, result={"turn": {"id": turn, "status": "inProgress"}})
+                answer("Reconciled")
+                continue
+            assert starts == 1
         emit(id=request, result={"turn": {"id": turn, "status": "inProgress"}})
+        if mode.startswith("recover-"):
+            if mode == "recover-tool":
+                emit(method="item/started", params=dict(scope, item={"id":"pending","type":"mcpToolCall"}))
+            emit(method="item/agentMessage/delta", params=dict(scope, itemId="draft", delta="Ready"))
+            continue
         if mode == "success":
             emit(method="turn/plan/updated", params=dict(scope, explanation="PRIVATE-PROMPT", plan=[
                 {"step": "Check the examples", "status": "inProgress", "extra": "PRIVATE-ANALYSIS"},
@@ -86,9 +100,15 @@ for line in sys.stdin:
         if (mode == "success" and len(steers) == 2) or mode.startswith("wrong-") or mode == "ack-only":
             answer("Using " + steers[-1][1])
     elif method == "turn/interrupt":
-        assert mode == "cancel" and params == scope
+        assert (mode == "cancel" or mode.startswith("recover-")) and params == scope
+        if mode == "recover-drain":
+            emit(method="item/started", params=dict(scope, item={"id":"in-flight","type":"mcpToolCall"}))
+        if mode == "recover-approval":
+            emit(id="late-approval", method="item/commandExecution/requestApproval",
+                 params=dict(scope, command="late command"))
         emit(id=request, result={})
-        answer(None, "interrupted")
+        answer("Racing success" if mode == "recover-race" else None,
+               "failed" if mode == "recover-failed" else "completed" if mode == "recover-race" else "interrupted")
     elif request == "approval":
         assert mode == "approval" and frame["result"]["decision"] == "decline"
         answer("Approval declined")
@@ -153,6 +173,7 @@ impl Fixture {
                     &server,
                     &turn,
                     Some(&BTreeMap::new()),
+                    true,
                     true,
                 )
                 .await
@@ -229,6 +250,51 @@ fn conversation() -> Conversation {
 
 async fn reply(task: JoinHandle<Result<Option<String>>>) -> Result<Option<String>> {
     timeout(Duration::from_secs(5), task).await??
+}
+
+#[tokio::test]
+async fn idle_recovery_sends_one_cue_only_after_confirmed_interrupt() -> Result<()> {
+    for (mode, worker, changed, expected, methods) in [
+        ("recover-interrupted", false, false, Some("Reconciled"), vec!["turn/start", "turn/interrupt", "turn/start"]),
+        ("recover-interrupted", true, false, Some("Reconciled"), vec!["turn/start", "turn/interrupt", "turn/start"]),
+        ("recover-interrupted", false, true, None, vec!["turn/start", "turn/interrupt"]),
+        ("recover-race", false, false, Some("Racing success"), vec!["turn/start", "turn/interrupt"]),
+        ("recover-failed", false, false, None, vec!["turn/start", "turn/interrupt"]),
+        ("recover-drain", false, false, None, vec!["turn/start", "turn/interrupt"]),
+        ("recover-approval", false, false, None, vec!["turn/start", "turn/interrupt"]),
+        ("recover-tool", false, false, None, vec!["turn/start", "turn/interrupt"]),
+    ] {
+        let f = Fixture::new(mode).await?;
+        if worker {
+            f.finish("completed")?;
+            f.server.store.admit(&f.id, "worker:receipt", "Verify worker result")?;
+            assert_eq!(f.server.store.active_turn(&f.id)?.context("missing worker turn")?.source(), "worker_event");
+        }
+        let task = f.start();
+        f.wait_for(|event| matches!(event, EventBody::ReplyPreview { .. })).await?;
+        tokio::time::pause();
+        if changed {
+            let mut changed_conversation = conversation();
+            changed_conversation.model = Some("other-model".into());
+            f.server.store.set_conversation(&f.id, &changed_conversation)?;
+        }
+        if mode == "recover-tool" {
+            tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+            assert!(!task.is_finished());
+            tokio::time::advance(ACTIVE_WORK_TIMEOUT - TURN_TIMEOUT).await;
+        } else {
+            tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+        }
+        tokio::time::resume();
+        let result = reply(task).await;
+        if let Some(expected) = expected {
+            assert_eq!(result?.as_deref(), Some(expected));
+        } else {
+            assert!(result.is_err(), "{mode} unexpectedly resumed: {result:?}");
+        }
+        f.check_requests(&methods).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
