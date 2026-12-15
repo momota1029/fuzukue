@@ -119,6 +119,10 @@ pub(crate) struct JobStatus {
     status: String,
     prompts: Vec<WorkerPrompt>,
     integration: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    followups: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -198,7 +202,54 @@ pub(crate) fn worker_title(instruction: &str) -> Option<String> {
     instruction.trim().lines().next().map(|line| line.trim().to_owned())
 }
 
+fn active_job_count(conn: &Connection, thread: &str) -> Result<u32> {
+    Ok(conn.query_row(
+        "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL",
+        [thread], |row| row.get(0),
+    )?)
+}
+
+// A cancellation request does not release its slot until the job terminates.
+const JOB_STATE: &str = "CASE
+    WHEN job.outcome IS NOT NULL THEN job.outcome
+    WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
+    WHEN job.cancelled THEN 'cancelling'
+    WHEN EXISTS (SELECT 1 FROM worker_prompts WHERE job_id = job.id AND NOT closed AND kind = 'approval') THEN 'approval'
+    WHEN EXISTS (SELECT 1 FROM worker_prompts WHERE job_id = job.id AND NOT closed AND kind = 'question') THEN 'question'
+    WHEN json_extract(job.remote, '$.started') = 1 OR json_extract(job.remote, '$.overview.queued') = 0 THEN 'running'
+    ELSE 'queued' END";
+
 impl Store {
+    pub(crate) fn dispatch_context(&self, thread: &str, defaults: &fuzukue_server_protocol::ChatDefaults) -> Result<Value> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT job.id, job.workspace, {JOB_STATE},
+                        json_extract(job.spec, '$.closes'), json_extract(job.spec, '$.refs')
+                 FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+                 WHERE job.thread_id = ?1 AND job.outcome IS NULL ORDER BY job.rowid"
+            ))?;
+            let mut rows = stmt.query([thread])?;
+            let mut jobs = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut job = serde_json::json!({
+                    "id":row.get::<_, String>(0)?, "workspace":row.get::<_, String>(1)?,
+                    "state":row.get::<_, String>(2)?,
+                });
+                for (index, field) in [(3, "closes"), (4, "refs")] {
+                    if let Some(ids) = row.get::<_, Option<String>>(index)? {
+                        job[field] = serde_json::from_str(&ids)?;
+                    }
+                }
+                jobs.push(job);
+            }
+            Ok(serde_json::json!({
+                "thread_queue_free": defaults.max_active_jobs_per_thread.saturating_sub(jobs.len() as u32),
+                "workspace_concurrency_limit": defaults.toryo_slots_per_workspace,
+                "jobs": jobs,
+            }))
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn delegate(
         &self,
@@ -210,6 +261,7 @@ impl Store {
         self.delegate_with_start(thread, workspace, spec, limit, true, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn delegate_with_start(
         &self,
         thread: &str,
@@ -219,8 +271,23 @@ impl Store {
         start: bool,
         model: Option<String>,
     ) -> Result<(String, bool)> {
+        let turn = self.active_turn(thread)?.context("No active desk turn")?;
+        self.delegate_for_turn(&turn, workspace, spec, limit, start, model)
+    }
+
+    pub(crate) fn delegate_for_turn(
+        &self,
+        turn: &Turn,
+        workspace: &str,
+        spec: &Value,
+        limit: u32,
+        start: bool,
+        model: Option<String>,
+    ) -> Result<(String, bool)> {
+        let thread = &turn.thread_id;
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
+            ensure!(origin == turn.cursor, "The desk turn changed before the job could be queued");
             let encoded_spec = serde_json::to_string(spec)?;
             if let Some((id, is_draft)) = tx.query_row(
                 "SELECT id, EXISTS(SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id) FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
@@ -229,11 +296,11 @@ impl Store {
                 ensure!(is_draft != start, "An identical job was already registered with a different start mode");
                 return Ok((id, false));
             }
-            let count: u32 = tx.query_row(
-                "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL",
-                [thread], |row| row.get(0),
-            )?;
-            ensure!(count < limit, "This thread has reached its limit of {limit} active jobs");
+            ensure!(active_job_count(tx, thread)? < limit, "This thread has reached its limit of {limit} active jobs");
+            todos::check_ready_to_close(tx, thread, spec)?;
+            if start && turn.source() == "worker_event" {
+                todos::check_continuation(tx, turn, spec)?;
+            }
             let id: String = tx.query_row(
                 "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
                  VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
@@ -255,13 +322,13 @@ impl Store {
 
     pub(crate) fn worker_status(&self, thread: &str, id: Option<&str>) -> Result<Vec<JobStatus>> {
         self.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, workspace, json_extract(spec, '$.instruction'),
-                        coalesce(outcome, CASE WHEN EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL) THEN 'draft' WHEN cancelled THEN 'cancelling'
-                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END), json_extract(remote, '$.integration')
-                 FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
-                 ORDER BY rowid DESC",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT job.id, job.workspace, json_extract(job.spec, '$.instruction'),
+                        {JOB_STATE}, json_extract(job.remote, '$.integration')
+                 FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+                 WHERE job.thread_id = ?1 AND (?2 IS NULL OR job.id = ?2)
+                 ORDER BY job.rowid DESC"
+            ))?;
             let mut prompts = conn.prepare(
                 "SELECT id, kind, text FROM worker_prompts WHERE job_id = ?1 AND closed = 0 ORDER BY rowid",
             )?;
@@ -273,7 +340,31 @@ impl Store {
                 let prompts = prompts.query_map([&job_id], |row| {
                     Ok(WorkerPrompt { prompt_id: row.get(0)?, kind: row.get(1)?, text: row.get(2)? })
                 })?.collect::<rusqlite::Result<_>>()?;
-                Ok(JobStatus { job_id, workspace, instruction, status, prompts,
+                // A targeted lookup can recover the completion report even after
+                // compaction. Do not repeat the entire history in list_jobs.
+                let handoff = if id.is_some() {
+                    let notice = conn.query_row(
+                        "SELECT text FROM external_events WHERE thread_id = ?1 AND event_key = ?2 AND worker",
+                        params![thread, format!("\0worker:{job_id}")], |row| row.get::<_, String>(0),
+                    ).optional()?;
+                    notice.as_deref().map(serde_json::from_str).transpose()?
+                } else {
+                    None
+                };
+                let followups = if id.is_some() {
+                    conn.query_row(
+                        "SELECT (SELECT count(*) FROM worker_messages WHERE job_id = job.id AND sent = 0),
+                            coalesce(json_array_length(job.remote, '$.pending_instructions'), 0),
+                            coalesce(json_array_length(job.remote, '$.undelivered_instructions'), 0)
+                         FROM worker_jobs job WHERE job.id = ?1 AND job.outcome IS NULL
+                            AND EXISTS(SELECT 1 FROM worker_messages WHERE job_id = job.id)",
+                        [&job_id], |row| Ok(serde_json::json!({
+                            "unsent": row.get::<_, i64>(0)?, "pending": row.get::<_, i64>(1)?,
+                            "undelivered": row.get::<_, i64>(2)?,
+                        })),
+                    ).optional()?
+                } else { None };
+                Ok(JobStatus { job_id, workspace, instruction, status, prompts, handoff, followups,
                     integration: integration.as_deref().map(integration_view).transpose()?,
                 })
             }).collect()
@@ -386,7 +477,7 @@ impl Store {
             }
             notify(
                 tx, job, &format!("integration-retry-{retry_cursor}"), &format!("integration_{status}"),
-                reason, None, &[], checkpoint["reported_outcome"].as_str(),
+                reason, None, &[], checkpoint["reported_outcome"].as_str(), None,
             )
         })
     }
@@ -453,6 +544,7 @@ impl Store {
             ).context("No active draft with that ID in this thread")?;
             ensure!(tx.execute("UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL", params![origin, id])? == 1, "Job is not a draft");
             let spec: Value = serde_json::from_str(&spec)?;
+            todos::check_ready_to_close(tx, thread, &spec)?;
             todos::link_worker(tx, thread, id, &spec)?;
             append(tx, thread, &EventBody::WorkerStatus {
                 job_id: id.to_owned(), workspace, status: "queued".into(),
@@ -483,7 +575,9 @@ impl Store {
                 )?, "No active job with that ID in this thread");
             }
             Ok(())
-        })
+        })?;
+        let _ = self.3.send(id.to_owned());
+        Ok(())
     }
 
     pub(crate) fn worker_cancelled(&self, id: &str) -> Result<bool> {
@@ -496,20 +590,29 @@ impl Store {
         })
     }
 
+    pub(crate) fn subscribe_worker_controls(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.3.subscribe()
+    }
+
     pub(crate) fn message_worker(&self, thread: &str, id: &str, text: &str) -> Result<()> {
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
             ensure!(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0)",
+                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0
+                    AND NOT coalesce(json_extract(remote, '$.input_closed'), 0)
+                    AND json_extract(remote, '$.integration') IS NULL
+                    AND json_extract(remote, '$.publication_report') IS NULL)",
                 params![thread, id], |row| row.get::<_, bool>(0),
-            )?, "No active job with that ID in this thread");
+            )?, "No job accepting instructions with that ID in this thread");
             tx.execute(
                 "INSERT INTO worker_messages(job_id, origin, text) VALUES (?1, ?2, ?3)
                  ON CONFLICT(job_id, origin, text) DO NOTHING",
                 params![id, origin, text],
             )?;
             Ok(())
-        })
+        })?;
+        let _ = self.3.send(id.to_owned());
+        Ok(())
     }
 
     pub(crate) fn next_worker_message(&self, id: &str) -> Result<Option<(i64, String)>> {
@@ -519,9 +622,14 @@ impl Store {
         ).optional()?))
     }
 
-    pub(crate) fn worker_message_sent(&self, id: i64) -> Result<()> {
+    // Commit transport acceptance and the input ID together. A restart before
+    // this transaction reuses the same request key, never a second instruction.
+    pub(crate) fn worker_message_sent(&self, job: &WorkerJob, id: i64, remote: &str) -> Result<()> {
         self.write(|tx| {
-            tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1", [id])?;
+            ensure!(tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1 AND job_id = ?2 AND sent = 0",
+                params![id, job.id])? == 1, "Unexpected worker message receipt");
+            ensure!(tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND outcome IS NULL",
+                params![job.id, remote])? == 1, "Worker job already finished");
             Ok(())
         })
     }
@@ -569,7 +677,7 @@ impl Store {
                         append(tx, &job.thread_id, event)?;
 
                         if job.resolves_job.is_none() {
-                            notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
+                            notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None, None)?;
                         }
                     }
                     EventBody::PromptClosed { prompt_id } => {
@@ -702,13 +810,35 @@ impl Store {
                 evidence.push_str("\n");
                 evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
             }
-            let has_worker_result = reported_outcome.is_some_and(|outcome| outcome != "unreported")
-                || snapshot.is_some()
-                || remote.as_ref().is_some_and(|checkpoint| {
-                    checkpoint["has_saved_worker_output"] == true
-                });
-            let may_close_todos = !user_cancelled
-                && (!matches!(status, "failed" | "interrupted") || has_worker_result);
+            let unsent: i64 = tx.query_row(
+                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
+                [&job.id], |row| row.get(0),
+            )?;
+            let count = |key: &str| remote.as_ref()
+                .and_then(|value| value[key].as_array()).map_or(0, Vec::len);
+            let pending = count("pending_instructions");
+            let undelivered = count("undelivered_instructions");
+            let followups = (unsent != 0 || pending != 0 || undelivered != 0).then(|| {
+                serde_json::json!({"unsent":unsent, "pending":pending, "undelivered":undelivered})
+            });
+            let mut text = report.to_owned();
+            if followups.is_some() {
+                let warning = format!(
+                    "Follow-up delivery incomplete (unsent: {unsent}, pending: {pending}, undelivered: {undelivered}). Review before closing linked TODOs."
+                );
+                evidence.push_str(&format!("\n{warning}"));
+                text.push_str(&format!("\n\n{warning}"));
+            }
+            // Integration can fail after successful implementation. A blocked
+            // worker or a saved partial artifact is not evidence of fulfillment.
+            let successful_result = match reported_outcome {
+                Some("succeeded" | "no_change") => true,
+                Some(_) => false,
+                None => status == "completed" || snapshot.is_some(), // legacy checkpoints
+            };
+            let current = !user_cancelled && !matches!(status, "cancelled" | "interrupted")
+                && followups.is_none() && !outcome.is_some_and(|o| o.kind == AgentOutcome::Blocked);
+            let may_close_todos = current && successful_result;
             let completed_todos = todos::finish_worker_links(tx, &job.id, may_close_todos, &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
@@ -739,19 +869,10 @@ impl Store {
                 title: spec["instruction"].as_str().and_then(|instruction| job.title(instruction)),
                 model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
             })?;
-            let unsent: i64 = tx.query_row(
-                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
-                [&job.id], |row| row.get(0),
-            )?;
-            let mut text = if unsent == 0 {
-                report.to_owned()
-            } else {
-                format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
-            };
             if reported_outcome.is_none() {
                 text.push_str("\n\nWorker outcome: unreported. The worker did not report an outcome.");
             }
-            if (!user_cancelled && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
+            if (current && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
                 || (job.resolves_job.is_some() && status == "cancelled")
             {
                 return Ok(true);
@@ -768,7 +889,7 @@ impl Store {
             }
             notify(
                 tx, job, &job.id, status, &text, None, &completed_todos,
-                Some(reported_outcome.unwrap_or("unreported")),
+                Some(reported_outcome.unwrap_or("unreported")), followups,
             )?;
             Ok(true)
         })
@@ -971,6 +1092,7 @@ fn notify(
     prompt_id: Option<String>,
     completed_todo_ids: &[i64],
     worker_outcome: Option<&str>,
+    followups: Option<Value>,
 ) -> Result<()> {
     let mut event = serde_json::to_value(EventBody::WorkerEvent {
         job_id: job.id.clone(),
@@ -983,6 +1105,17 @@ fn notify(
     }
     if let Some(outcome) = worker_outcome {
         event["worker_outcome"] = Value::from(outcome);
+    }
+    if let Some(counts) = followups {
+        event["followups"] = counts;
+    }
+    if key == job.id {
+        let spec: Value = serde_json::from_str(&job.spec)?;
+        for field in ["closes", "refs"] {
+            if let Some(ids) = spec.get(field) {
+                event[field] = ids.clone();
+            }
+        }
     }
     let text = serde_json::to_string(&event)?;
     tx.execute(
@@ -1008,6 +1141,79 @@ mod tests {
             )?;
             Ok(serde_json::from_str(&text)?)
         })
+    }
+
+    #[test]
+    fn changed_spec_keeps_old_output_for_review_and_draft_start_rechecks_eligibility() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Review")?.id;
+        db.admit(&thread, "request", "Work")?;
+        let changed = db.todo_add(&thread, "Changed")?;
+        let same = db.todo_add(&thread, "Same")?;
+        let draft = db.todo_add(&thread, "Draft")?;
+        let spec = json!({"instruction":"Test the parser", "closes":[changed, same]});
+        let (id, _) = db.delegate(&thread, "fixture", &spec, 2)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.todo_spec(&thread, changed, "New requirement", false)?;
+        db.todo_spec(&thread, same, "", false)?;
+        db.finish_worker(&job, "completed", "Test passed at first revision", None, None, None)?;
+        let notice = completion_notification(&db, &thread, &id)?;
+        assert_eq!(notice["completed_todo_ids"], json!([same]));
+        assert_eq!(notice["closes"], json!([changed, same]));
+        assert_eq!(db.worker_status(&thread, Some(&id))?[0].handoff.as_ref(), Some(&notice));
+        assert!(db.worker_status(&thread, None)?[0].handoff.is_none());
+        let todos = db.todo_list(&thread, false)?;
+        assert_eq!(todos[0].state, "todo");
+        assert!(todos[0].evidence.as_deref().unwrap().contains("first revision"));
+        let (draft_job, _) = db.delegate_with_start(&thread, "fixture",
+            &json!({"instruction":"Draft", "closes":[draft]}), 2, false, None)?;
+        db.todo_spec(&thread, draft, "Need a decision", true)?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        assert!(db.start_draft(&thread, &draft_job, origin).is_err());
+        assert!(db.draft_spec(&thread, &draft_job).is_ok());
+        assert!(db.active_workers()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn notification_cannot_requeue_its_own_work_but_direct_steering_can_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Retry")?.id;
+        db.admit(&thread, "request", "Start the ready items")?;
+        let previous = db.active_turn(&thread)?.unwrap();
+        let todo = db.todo_add(&thread, "Retry")?;
+        let next = db.todo_add(&thread, "Independent work")?;
+        let retry = json!({"instruction":"Retry", "closes":[todo]});
+        db.delegate(&thread, "fixture", &json!({"instruction":"First", "closes":[todo]}), 3)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.checkpoint(&previous, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        assert!(db.finish_worker(&job, "failed", "Environment unavailable", None, None, None)?);
+        assert!(!db.finish_worker(&job, "failed", "Repeated notice", None, None, None)?);
+        assert!(db.admit_external_events()?);
+        let turn = db.active_turn(&thread)?.unwrap();
+        assert!(db.delegate_for_turn(&previous, "fixture", &retry, 3, true, None).is_err());
+        assert!(db.delegate(&thread, "fixture", &retry, 3).is_err());
+        assert!(db.delegate(&thread, "fixture", &json!({"refs":[todo]}), 3).is_err());
+        let independent = json!({"instruction":"Next", "closes":[next]});
+        for status in ["cancelled", "integration_stopped", "integration_integrated", "needs_approval", "needs_answer"] {
+            let mut notice = db.active_turn(&thread)?.unwrap();
+            notice.text = json!({"job_id":job.id, "status":status}).to_string();
+            assert!(db.delegate_for_turn(&notice, "fixture", &independent, 3, true, None).is_err());
+        }
+        assert!(db.delegate(&thread, "fixture", &independent, 3)?.1);
+        db.set_conversation(&thread, &crate::store::Conversation {
+            id:"backend".into(), runtime:"codex".into(), model_provider:None,
+            model:Some("fixture".into()), effort:None, fast:false,
+        })?;
+        assert_eq!(db.admit_message(&thread, "steer", "Retry now", &[], true)?, Admission::Queued);
+        assert!(db.claim_steer(&turn, "backend", "current")?.is_some());
+        assert!(db.delegate(&thread, "fixture", &retry, 3).is_err());
+        db.resolve_steer(&turn, "backend", "current", "steer", true)?;
+        assert!(db.delegate(&thread, "fixture", &retry, 3)?.1);
+        assert_eq!(db.active_workers()?.len(), 2);
+        Ok(())
     }
 
     #[test]
@@ -1351,7 +1557,9 @@ mod tests {
         let first_spec = json!({"instruction":"first", "closes":[todo, todo], "refs":[related]});
         let (first, _) = db.delegate(&thread, "project", &first_spec, 2)?;
         assert_eq!(db.delegate(&thread, "project", &first_spec, 2)?, (first.clone(), false));
-        let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[todo]}), 2)?;
+        let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second"}), 2)?;
+        // Existing databases can contain multiple closing links from before the queue-time guard.
+        db.write(|tx| todos::link_worker(tx, &thread, &second, &json!({"closes":[todo]})))?;
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
         let workers = db.active_workers()?;
         let first_job = workers.iter().find(|job| job.id == first).unwrap();
@@ -1386,7 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_closes_ignore_outcome_and_can_be_reopened() -> Result<()> {
+    fn completed_closes_can_be_reopened_but_blocked_results_remain_open() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
@@ -1398,6 +1606,11 @@ mod tests {
             let job = db.active_workers()?.pop().unwrap();
             let outcome = kind.map(|kind| WorkerOutcome { kind, snapshot: None });
             db.finish_worker(&job, "completed", "Result for the desk to review", None, None, outcome.as_ref())?;
+            if kind == Some(AgentOutcome::Blocked) {
+                assert!(db.todo_list(&thread, false)?.iter().any(|item| item.id == todo));
+                assert!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none());
+                continue;
+            }
             assert!(db.todo_list(&thread, false)?.iter().all(|item| item.id != todo));
             assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
 
@@ -1491,7 +1704,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_jobs_with_worker_results_close_todos_with_evidence() -> Result<()> {
+    fn integration_failure_keeps_implementation_evidence_but_partial_outputs_stay_open() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
@@ -1509,12 +1722,14 @@ mod tests {
             db.finish_worker(&job, "failed", "Job finished with an error", None, None, None)?;
             let todos = db.todo_list(&thread, true)?;
             let item = todos.iter().find(|item| item.id == todo).unwrap();
-            assert_eq!(item.state, "done");
+            let delivered = checkpoint["reported_outcome"] == "succeeded";
+            assert_eq!(item.state, if delivered { "done" } else { "todo" });
             let evidence = item.evidence.as_deref().unwrap();
             for detail in [job_id.as_str(), "failed", "Job finished with an error"] {
                 assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
             }
-            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
+            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"],
+                if delivered { json!([todo]) } else { Value::Null });
         }
         Ok(())
     }
@@ -1528,7 +1743,8 @@ mod tests {
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
         for (status, user_cancelled, expected) in [
             ("failed", false, "done"),
-            ("cancelled", false, "done"),
+            ("cancelled", false, "todo"),
+            ("interrupted", false, "todo"),
             ("cancelled", true, "todo"),
         ] {
             let id = db.todo_add(&thread, status)?;
@@ -1542,7 +1758,7 @@ mod tests {
             let todo = todos.iter().find(|todo| todo.id == id).unwrap();
             assert_eq!(todo.state, expected);
             assert!(todo.evidence.as_deref().unwrap().contains(status));
-            assert_eq!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none(), user_cancelled);
+            assert_eq!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none(), expected != "done");
         }
 
         let manual = db.todo_add(&thread, "Manual decision")?;

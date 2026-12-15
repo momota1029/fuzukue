@@ -72,6 +72,65 @@ pub(super) fn migrate_derived_state(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_ready_to_close(tx: &Transaction<'_>, thread: &str, spec: &Value) -> Result<()> {
+    let Some(closes) = spec.get("closes") else { return Ok(()) };
+    let ids: Vec<i64> = serde_json::from_value(closes.clone())?;
+    let mut ready = tx.prepare_cached(
+        "SELECT EXISTS (
+            SELECT 1 FROM thread_todos todo
+            WHERE todo.thread_id = ?1 AND todo.id = ?2 AND todo.state = 'todo' AND NOT todo.waiting
+            AND NOT EXISTS (
+                SELECT 1 FROM todo_worker_jobs link JOIN worker_jobs job ON job.id = link.job_id
+                WHERE link.todo_id = todo.id AND job.outcome IS NULL
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM worker_job_drafts draft JOIN worker_jobs job ON job.id = draft.job_id
+                WHERE job.thread_id = todo.thread_id AND job.outcome IS NULL AND draft.start_origin IS NULL
+                AND (EXISTS (SELECT 1 FROM json_each(job.spec, '$.closes') WHERE value = todo.id)
+                     OR EXISTS (SELECT 1 FROM json_each(job.spec, '$.refs') WHERE value = todo.id))
+            )
+        )",
+    )?;
+    for id in ids {
+        ensure!(ready.query_row(params![thread, id], |row| row.get::<_, bool>(0))?,
+            "TODO {id} is unavailable, waiting, closed, or already linked to unfinished work");
+    }
+    Ok(())
+}
+
+// Completion is a signal to reconsider other authorized work. It does not
+// authorize retrying the job that just stopped, even with a new instruction.
+pub(super) fn check_continuation(tx: &Transaction<'_>, turn: &super::Turn, spec: &Value) -> Result<()> {
+    let linked = ["closes", "refs"].into_iter()
+        .flat_map(|field| spec[field].as_array().into_iter().flatten())
+        .filter_map(Value::as_i64).collect::<Vec<_>>();
+    let steered: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM chat_steers steer JOIN events event
+           ON event.thread_id = steer.thread_id AND event.cursor = steer.event_cursor
+         WHERE steer.thread_id = ?1 AND steer.turn_cursor = ?2
+           AND json_extract(event.body, '$.steering.confirmed') = 1)",
+        params![turn.thread_id, turn.cursor], |row| row.get(0),
+    )?;
+    if steered {
+        return Ok(());
+    }
+    let event: Value = serde_json::from_str(&turn.text)?;
+    ensure!(event["status"] != "cancelled", "A cancellation is not authorization to start new work");
+    if linked.is_empty() {
+        return Ok(());
+    }
+    ensure!(matches!(event["status"].as_str(), Some("completed" | "failed" | "interrupted"))
+        && event["prompt_id"].is_null(), "This notification cannot start TODO work");
+    let mut duplicate = tx.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM todo_worker_jobs WHERE job_id = ?1 AND todo_id = ?2)"
+    )?;
+    for id in linked {
+        ensure!(!duplicate.query_row(params![event["job_id"].as_str(), id], |row| row.get::<_, bool>(0))?,
+            "Do not retry TODO {id} from its own worker notification");
+    }
+    Ok(())
+}
+
 pub(super) fn link_worker(
     tx: &Transaction<'_>,
     thread: &str,
@@ -86,6 +145,10 @@ pub(super) fn link_worker(
             None => continue,
         };
         for id in ids {
+            ensure!(!tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_todos WHERE thread_id = ?1 AND id = ?2 AND waiting)",
+                params![thread, id], |row| row.get::<_, bool>(0),
+            )?, "TODO {id} is waiting for the user");
             tx.execute(
                 "UPDATE todo_worker_jobs SET eligible = 0 WHERE todo_id = ?2 AND eligible
                  AND EXISTS (SELECT 1 FROM thread_todos WHERE thread_id = ?1 AND id = ?2 AND state = 'done')",
@@ -433,9 +496,22 @@ impl Store {
 
     pub(crate) fn todo_spec(&self, thread: &str, id: i64, spec: &str, waiting: bool) -> Result<()> {
         ensure!(spec.len() <= 4096, "Specification must be at most 4096 bytes");
-        let conn = self.0.lock().unwrap();
-        ensure!(conn.execute("UPDATE thread_todos SET spec=?3,waiting=?4 WHERE thread_id=?1 AND id=?2", params![thread,id,spec.trim(),waiting])? == 1, "Unknown TODO in this thread");
-        Ok(())
+        self.write(|tx| {
+            // A result against the old requirements must not complete a changed
+            // item. Keep its link and evidence for independent desk review.
+            tx.execute(
+                "UPDATE todo_worker_jobs SET closes = 0 WHERE todo_id = ?2 AND closes
+                 AND EXISTS (SELECT 1 FROM thread_todos WHERE thread_id = ?1 AND id = ?2
+                             AND (spec != ?3 OR waiting != ?4))
+                 AND EXISTS (SELECT 1 FROM worker_jobs WHERE id = job_id AND outcome IS NULL)",
+                params![thread, id, spec.trim(), waiting],
+            )?;
+            ensure!(tx.execute(
+                "UPDATE thread_todos SET spec=?3,waiting=?4 WHERE thread_id=?1 AND id=?2",
+                params![thread, id, spec.trim(), waiting],
+            )? == 1, "Unknown TODO in this thread");
+            Ok(())
+        })
     }
 
     pub(crate) fn todo_remove(&self, thread: &str, id: i64) -> Result<()> {

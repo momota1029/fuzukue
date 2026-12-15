@@ -116,7 +116,7 @@ def codex_fixture():
             expected_tools = {
                 "memory_save", "memory_list", "memory_read", "memory_update",
                 "memory_delete", "memory_condense", "memory_restore", "memo_read", "memo_search",
-                "delegate", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
+                "delegate", "delegate_batch", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
                 "answer_worker", "cancel_job", "push", "retry_integration",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",

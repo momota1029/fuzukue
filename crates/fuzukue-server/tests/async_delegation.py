@@ -68,7 +68,10 @@ def bridge(root):
         if op == "input":
             value = call["input"]
             if value["type"] == "instruction":
+                assert value.get("steer") is True
                 (root / f"{task}-follow-up").write_text(value["text"])
+                emit("agent_input", {"accepted": {"job": job, "input": 2}})
+                return
             elif value["type"] == "answer":
                 db.execute("UPDATE jobs SET response = ? WHERE id = ?", (value["answers"]["option"][0], job))
                 db.commit()
@@ -144,6 +147,12 @@ def bridge(root):
                 return
         if response:
             event(type="question_closed", question=1)
+        if (root / f"{task}-follow-up").exists():
+            event(type="input", input=2, delivery={"state": "undelivered" if cancelled else "delivered"})
+        if task == "WAIT_BETA" and cancelled:
+            event(type="native", method="item/completed",
+                  details={"item": {"type": "commandExecution", "aggregatedOutput": "x" * (1024 * 1024)}})
+            event(type="state", state="Cancelled")
         if not cancelled:
             report = f"{task}_COMPLETE" if response is None else f"Selected {response}"
             event(type="native", method="item/completed",
@@ -337,6 +346,7 @@ timeout = 10000
                 spec, saved = db.execute("SELECT spec, remote FROM worker_jobs WHERE id = ?", (alpha,)).fetchone()
                 assert "fast" not in json.loads(spec)
                 assert json.loads(saved)["input"]["fast"] is True
+                assert json.loads(saved)["pending_instructions"] == [2]
                 spec, = db.execute("SELECT spec FROM worker_jobs WHERE id = ?", (beta,)).fetchone()
                 assert json.loads(spec)["fast"] is True
         (gate / "WAIT_ALPHA-release").touch()
@@ -348,6 +358,7 @@ timeout = 10000
         assert [(e["job_id"], e["status"]) for e in notifications] == [(beta, "cancelled"), (alpha, "completed")]
         event = next(e for e in notifications if e["job_id"] == alpha)
         assert "WAIT_ALPHA_COMPLETE" in event["text"]
+        assert sum(e.get("text") == f"Worker {alpha} · follow-up 2 · delivered" for e in events) == 1
         assert any(e["type"] == "reply_delta" for e in events[event["cursor"]:])
         result = request(address, op="get_result", thread_id=thread, result_id=alpha)["result"]
         assert result["job"]["job"] == alpha

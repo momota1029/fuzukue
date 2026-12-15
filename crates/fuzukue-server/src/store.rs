@@ -26,6 +26,7 @@ pub(crate) mod todos;
 mod model_roles;
 mod steering;
 mod turn_tasks;
+mod worker_control;
 
 const SCHEMA_VERSION: u32 = 26;
 
@@ -33,6 +34,7 @@ pub struct Store(
     Mutex<Connection>,
     tokio::sync::broadcast::Sender<String>,
     Mutex<std::collections::HashMap<String, turn_tasks::ActiveTasks>>,
+    tokio::sync::broadcast::Sender<String>,
 );
 
 #[derive(Debug, Default, PartialEq)]
@@ -403,7 +405,8 @@ impl Store {
         )?;
         compaction::init(&tx)?;
         tx.commit()?;
-        Ok(Self(Mutex::new(conn), tokio::sync::broadcast::channel(64).0, Mutex::default()))
+        Ok(Self(Mutex::new(conn), tokio::sync::broadcast::channel(64).0, Mutex::default(),
+            tokio::sync::broadcast::channel(64).0))
     }
 
     pub(crate) fn running_work_aliases(&self) -> Result<Vec<(String, String, String)>> {
@@ -869,7 +872,13 @@ impl Store {
     pub fn admit_message(
         &self, id: &str, request: &str, text: &str, attachment_ids: &[String], queue_if_busy: bool,
     ) -> Result<Admission> {
-        let admission = self.write(|tx| admit_message(tx, id, request, text, attachment_ids, queue_if_busy))?;
+        let mut stopped = Vec::new();
+        let admission = self.write(|tx| {
+            admit_message(tx, id, request, text, attachment_ids, queue_if_busy, Some(&mut stopped))
+        })?;
+        for job in stopped {
+            let _ = self.3.send(job);
+        }
         if admission == Admission::Queued {
             let _ = self.1.send(id.to_owned());
         }
@@ -1297,7 +1306,7 @@ fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
 }
 
 fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
-    admit_message(tx, id, request, text, &[], false)
+    admit_message(tx, id, request, text, &[], false, None)
 }
 
 fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &str) -> Result<ExternalEventAdmission> {
@@ -1315,7 +1324,7 @@ fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &
 
 fn admit_message(
     tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachment_ids: &[String],
-    queue_if_busy: bool,
+    queue_if_busy: bool, direct_post: Option<&mut Vec<String>>,
 ) -> Result<Admission> {
     if title(tx, id)?.is_none() {
         return Ok(Admission::Missing);
@@ -1364,6 +1373,13 @@ fn admit_message(
     }
     for attachment in &attachments {
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
+    }
+    // Only a fresh direct chat post may stop a worker. Never parse a replay,
+    // attachment, schedule, forwarded message or a worker's own report as a command.
+    if let Some(stopped) = direct_post.filter(|_| attachments.is_empty()) {
+        if let Some(todo) = worker_control::stop_target(text) {
+            *stopped = worker_control::stop_todo(tx, id, todo)?;
+        }
     }
     if let Some((cursor, steerable)) = queued {
         tx.execute(
