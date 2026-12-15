@@ -112,7 +112,8 @@ else:
 #[tokio::test]
 async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     let fixture_dir = tempfile::tempdir()?;
-    let root = fixture_dir.path();
+    let canonical_root = fixture_dir.path().canonicalize()?;
+    let root = canonical_root.as_path();
     let management = root.join("toryo");
     let project = root.join("arbitrary folder");
     fs::create_dir(&project)?;
@@ -347,6 +348,102 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
         assert!(matches!(instance.document_request(list.clone()).await, Response::FileEntries { .. }));
     }
 
+    serving.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn literature_environment_listing_and_reads_stay_on_the_owning_host() -> Result<()> {
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let shelf = root.join("研究 資料");
+    let card_dir = shelf.join("Lantern/pool/claims");
+    let generation = "a".repeat(32);
+    let detail_dir = shelf.join(format!("Lantern.literature-{generation}/0"));
+    fs::create_dir_all(&detail_dir)?;
+    fs::create_dir_all(&card_dir)?;
+    let index = shelf.join("Lantern.fuzukue-literature.json");
+    let detail = detail_dir.join("0.json");
+    let card = card_dir.join("図書.md");
+    let index_text = json!({
+        "format":"fuzukue-literature", "version":1, "generation":generation, "title":"Lantern",
+        "entries":[{"id":"reader","kind":"claim","title":"Reader","class":"gap"}],
+    }).to_string();
+    let detail_text = json!({
+        "id":"reader","kind":"claim","card":"pool/claims/図書.md","body":"雨の日",
+        "groups":{"supports":[],"against":[],"null":[],"context":[]},
+    }).to_string();
+    fs::write(&index, &index_text)?;
+    fs::write(&detail, &detail_text)?;
+    fs::write(&card, "雨の日")?;
+    let outside = root.join("outside.md");
+    fs::write(&outside, "synthetic outside file")?;
+    symlink(&outside, shelf.join("Alias.fuzukue-literature.json"))?;
+
+    let mut toryo = LocalServer::bind(
+        ToryoCore::with_components(root.join("toryo"), Arc::new(CopyBackend),
+            Arc::new(toryo_core::ProcessRunner), Retention::default())?,
+        ActorId("fixture".into()),
+    ).context("Bind the synthetic Toryo command socket")?;
+    fs::write(root.join("owner-key"), toryo.enable_agent_access()?)?;
+    let endpoints = root.join("endpoints.toml");
+    fs::write(&endpoints, format!(
+        "[[toryo]]\nhost = 'fixture-mac'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        toryo.socket_path().to_str().context("UTF-8 socket")?,
+    ))?;
+    let home = root.join("app");
+    fs::create_dir(&home)?;
+    fs::write(home.join("config.toml"), "[models]\nfront = 'fixture'\n")?;
+    let mut server = super::document_tests::fixture(&home)?;
+    server.settings = crate::settings::Settings::load_with_routes(&home, Some(&endpoints))?;
+    let serving = tokio::spawn(toryo.serve());
+
+    let list = |path: &Path| Request::ListEnvironmentFiles {
+        toryo_id: "fixture-mac".into(), path: path.to_str().unwrap().into(),
+    };
+    let Response::FileEntries { entries, .. } = server.document_request(list(&shelf)).await
+        else { anyhow::bail!("Could not list the environment folder"); };
+    assert!(!entries.iter().any(|entry| entry.name.starts_with("Alias")));
+    let index_entry = entries.iter().find(|entry| entry.relative_path == index.to_str().unwrap())
+        .context("Manifest missing from Files")?;
+    let get = |id: String| server.dispatch(Request::GetDocument { document_id: id });
+    let Response::Document { document: index_doc } = get(index_entry.document_id.clone().unwrap())?
+        else { anyhow::bail!("Could not open the manifest document"); };
+    let mut documents = vec![(index_doc, index_text)];
+    for (path, content) in [(&detail, detail_text), (&card, "雨の日".into())] {
+        let Response::FileEntries { entries, .. } = server.document_request(list(path)).await
+            else { anyhow::bail!("Could not resolve literature reference"); };
+        let [entry] = entries.as_slice() else { anyhow::bail!("Expected one exact file"); };
+        let Response::Document { document } = get(entry.document_id.clone().unwrap())?
+            else { anyhow::bail!("Missing registered reference"); };
+        assert_eq!(document.locator.relative_path, path.to_str().unwrap());
+        documents.push((document, content));
+    }
+    for (document, text) in &documents {
+        assert_eq!(document.locator.toryo_id, "fixture-mac");
+        assert_eq!(document.locator.root_id, ENVIRONMENT_DOCUMENT_ROOT);
+        assert!(matches!(server.document_request(Request::ReadDocumentRange {
+            document_id: document.id.clone(), expected_locator: Some(document.locator.clone()),
+            offset: 0, length: 4096, revision: None,
+        }).await, Response::DocumentRangeRead { chunk, .. } if &chunk.text == text));
+    }
+    let (card_doc, _) = documents.last().unwrap();
+    let range = |locator| Request::ReadDocumentRange {
+        document_id: card_doc.id.clone(), expected_locator: Some(locator),
+        offset: 0, length: 4096, revision: None,
+    };
+    let mut wrong_host = card_doc.locator.clone();
+    wrong_host.toryo_id = "other-mac".into();
+    assert!(matches!(server.document_request(range(wrong_host)).await,
+        Response::Error { code, .. } if code == "document_moved"));
+    fs::rename(&card_dir, root.join("moved-claims"))?;
+    symlink(root.join("moved-claims"), &card_dir)?;
+    assert!(matches!(server.document_request(list(&card)).await, Response::Error { .. }));
+    assert!(matches!(server.document_request(range(card_doc.locator.clone())).await,
+        Response::Error { code, .. } if code == "forbidden"));
     serving.abort();
     Ok(())
 }

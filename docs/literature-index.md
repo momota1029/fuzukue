@@ -1,9 +1,8 @@
 # Offline literature in Fuzukue Dev
 
 Run the exporter on the Toryo host with an operator-selected, trusted local
-Python module. Both the corpus and the generated files need to be visible in the
-same authorized Toryo workspace. Give the corpus a directory of its own, such as
-`Lantern`, directly under the authorized workspace or a subfolder.
+Python module. Both the corpus and the generated files need to be visible on
+that Toryo host. Give the corpus a directory of its own, such as `Lantern`.
 
 ```sh
 /usr/bin/python3 -I -B scripts/export-literature-index.py \
@@ -15,10 +14,18 @@ you have audited for local reads and offline operation. The exporter calls
 `Project`, `classify`, `review_state` and `closure` from that file.
 The application reads the resulting JSON through Toryo.
 
-Open **File → Files**, choose the **Workspace** route, and go to the corpus's
-parent folder. Open the entry marked **Literature** (its file name ends in
-`.fuzukue-literature.json`) with a double-click or Enter. The index opens in a
-document tab. Search with space-separated words, including Japanese substrings.
+On Mac, open **File → Files**, select the Mac Toryo **Environment**, and enter
+the absolute path to the corpus's parent directory in **Folder path**.
+Press Enter or click **Go**, then open the entry marked **Literature** (the
+`.fuzukue-literature.json` file) with a double-click or Enter. The parent may
+be outside the configured Git project. Use the actual directory path on the
+Mac, with each component spelled as it appears on disk. Directory names can
+contain spaces and Japanese characters. The manifest, generation and
+references need ordinary paths without symlinks.
+An index inside the configured project can also be opened via **Workspace**
+using its relative location.
+
+The index opens in a document tab. Search with space-separated words, including Japanese substrings.
 Choose Claims, Gaps, Sources or Records. Click a classification or review
 status to filter, and click it again to clear that filter. Select a claim to
 compare its four evidence groups. The open buttons use the right-hand pane to
@@ -42,8 +49,8 @@ file only.
 After changing authoritative Markdown, YAML or TOML, run the same export
 command and press **Refresh** in the literature tab. The exporter checks the
 authoritative text inputs before replacing the manifest. The output lives beside
-the corpus. Keep the manifest and its generation together in the authorized
-workspace. Older generation directories can be removed once no open tabs still
+the corpus. Keep the manifest and its generation beside the corpus on the
+selected host. Older generation directories can be removed once no open tabs still
 use them. Keep generated files out of synchronization and publication.
 
 ## Index format

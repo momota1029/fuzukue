@@ -1,0 +1,158 @@
+//! Opt-in, local desk timing. The `last` token count is one reported model
+//! invocation, never a reconstructed turn total.
+use serde_json::{json, Value};
+use std::{fs, path::{Path, PathBuf}, sync::Mutex, time::Instant};
+
+const LIMIT: usize = 64;
+const MAX_BYTES: u64 = 64 * 1024;
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(super) struct TurnMeasurement {
+    path: PathBuf,
+    started: Instant,
+    first_response_ms: Option<u64>,
+    last_input_tokens: Option<u64>,
+    last_cached_input_tokens: Option<u64>,
+    last_output_tokens: Option<u64>,
+}
+
+impl TurnMeasurement {
+    pub(super) fn new(home: &Path) -> Option<Self> {
+        fuzukue_server_protocol::trace_ms().then(|| Self::at(home.join("diagnostics/codex-desk-turns.json")))
+    }
+
+    fn at(path: PathBuf) -> Self {
+        Self { path, started: Instant::now(), first_response_ms: None,
+            last_input_tokens: None, last_cached_input_tokens: None, last_output_tokens: None }
+    }
+
+    pub(super) fn observe(&mut self, frame: &Value, turn: &str) {
+        let params = &frame["params"];
+        // An untagged update may belong to a different turn on this thread.
+        if params["turnId"] != turn { return; }
+        match frame["method"].as_str() {
+            Some("item/agentMessage/delta") if params["delta"].as_str().is_some_and(|s| !s.is_empty()) => {
+                if self.first_response_ms.is_none() { self.first_response_ms = Some(self.elapsed_ms()); }
+            }
+            Some("item/completed") if params["item"]["type"] == "agentMessage" => {
+                if self.first_response_ms.is_none() { self.first_response_ms = Some(self.elapsed_ms()); }
+            }
+            Some("thread/tokenUsage/updated") => {
+                let last = &params["tokenUsage"]["last"];
+                // Replace only when a new complete last-invocation report arrives.
+                if let (Some(input), Some(output)) = (last["inputTokens"].as_u64(), last["outputTokens"].as_u64()) {
+                    self.last_input_tokens = Some(input);
+                    self.last_output_tokens = Some(output);
+                    self.last_cached_input_tokens = last["cachedInputTokens"].as_u64();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 { self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64 }
+
+    fn record(&self) -> Value {
+        json!({"wall_ms":self.elapsed_ms(), "first_response_ms":self.first_response_ms,
+            "first_response_scope":"turn/start request to first nonempty agent message delta or completed agent message",
+            "usage_scope": if self.last_input_tokens.is_some() { "last_reported_invocation" } else { "unknown" },
+            "last_input_tokens":self.last_input_tokens,
+            "last_cached_input_tokens":self.last_cached_input_tokens,
+            "last_output_tokens":self.last_output_tokens})
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let _guard = FILE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut rows: Vec<Value> = fs::metadata(&self.path).ok().filter(|m| m.len() <= MAX_BYTES)
+            .and_then(|_| fs::read(&self.path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
+            .unwrap_or_default().into_iter().filter_map(|row| {
+                let wall = row["wall_ms"].as_u64()?;
+                Some(json!({"wall_ms":wall,
+                    "first_response_ms":row["first_response_ms"].as_u64(),
+                    "first_response_scope":"turn/start request to first nonempty agent message delta or completed agent message",
+                    "usage_scope": if row["usage_scope"] == "last_reported_invocation" { "last_reported_invocation" } else { "unknown" },
+                    "last_input_tokens":row["last_input_tokens"].as_u64(),
+                    "last_cached_input_tokens":row["last_cached_input_tokens"].as_u64(),
+                    "last_output_tokens":row["last_output_tokens"].as_u64()}))
+            }).collect();
+        rows.truncate(LIMIT - 1);
+        rows.insert(0, self.record());
+        let bytes = serde_json::to_vec(&rows).map_err(std::io::Error::other)?;
+        if let Some(parent) = self.path.parent() { fs::create_dir_all(parent)?; }
+        let tmp = self.path.with_extension("json.tmp");
+        fs::write(&tmp, bytes)?;
+        fs::rename(tmp, &self.path)
+    }
+}
+
+impl Drop for TurnMeasurement {
+    fn drop(&mut self) { let _ = self.save(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn multiple_updates_keep_only_last_reported_invocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = TurnMeasurement::at(dir.path().join("records.json"));
+        for (turn, input, output) in [("other", 999, 999), ("current", 12, 4), ("current", 7, 2)] {
+            m.observe(&json!({"method":"thread/tokenUsage/updated","params":{"turnId":turn,
+                "tokenUsage":{"total":{"inputTokens":1000},"last":{"inputTokens":input,"outputTokens":output,"cachedInputTokens":3}}}}), "current");
+        }
+        let row = m.record();
+        assert_eq!(row["last_input_tokens"], 7);
+        assert_eq!(row["last_output_tokens"], 2);
+        assert_eq!(row["last_cached_input_tokens"], 3);
+        assert!(row.get("total_tokens").is_none());
+    }
+
+    #[test]
+    fn missing_and_unattributed_usage_stays_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = TurnMeasurement::at(dir.path().join("records.json"));
+        m.observe(&json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"last":{"inputTokens":50,"outputTokens":2}}}}), "current");
+        m.observe(&json!({"method":"thread/tokenUsage/updated","params":{"turnId":"current","tokenUsage":{"last":{"inputTokens":50}}}}), "current");
+        assert_eq!(m.record()["usage_scope"], "unknown");
+    }
+
+    #[test]
+    fn first_response_ignores_other_turn_and_empty_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = TurnMeasurement::at(dir.path().join("records.json"));
+        m.started = Instant::now() - std::time::Duration::from_millis(20);
+        m.observe(&json!({"method":"item/agentMessage/delta","params":{"turnId":"other","delta":"hello"}}), "current");
+        m.observe(&json!({"method":"item/agentMessage/delta","params":{"turnId":"current","delta":""}}), "current");
+        assert!(m.first_response_ms.is_none());
+        m.observe(&json!({"method":"item/completed","params":{"turnId":"current","item":{"type":"agentMessage"}}}), "current");
+        assert!(m.first_response_ms.is_some());
+        assert!(m.first_response_ms.unwrap() >= 20);
+        assert!(m.record()["wall_ms"].as_u64().unwrap() >= m.first_response_ms.unwrap());
+    }
+
+    #[test]
+    fn bounded_numeric_records_contain_no_identifiers_or_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        for _ in 0..70 {
+            let mut m = TurnMeasurement::at(path.clone());
+            m.observe(&json!({"method":"item/agentMessage/delta","params":{"turnId":"private-id","delta":"private text"}}), "private-id");
+        }
+        let bytes = fs::read(path).unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(rows.len(), LIMIT);
+        assert!(!String::from_utf8(bytes).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn preexisting_extra_fields_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        fs::write(&path, br#"[{"wall_ms":2,"private":"secret"}]"#).unwrap();
+        drop(TurnMeasurement::at(path.clone()));
+        assert!(!fs::read_to_string(path).unwrap().contains("secret"));
+    }
+}

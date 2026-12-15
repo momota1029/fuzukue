@@ -708,10 +708,6 @@ impl Literature {
         self.navigation.reading_notice = None;
         self.navigation.reading_task = Some(cx.spawn_in(window, async move |view, cx| {
             let result = timely(async {
-                ensure!(
-                    resolve(address, file.locator.clone()).await? == file,
-                    "Index moved"
-                );
                 let (location, current) = manifest(address, &file).await?;
                 ensure!(current.generation == generation, "Index changed");
                 let passage = if let Some(selection) = selection {
@@ -722,7 +718,7 @@ impl Literature {
                 };
                 let mut text = format!(
                     "{}\n{} · {}\n",
-                    current.title, file.locator.relative_path, generation
+                    current.title, location.display_path(&file.locator), generation
                 );
                 for (section, entries) in parts {
                     if let Some(section) = &section {

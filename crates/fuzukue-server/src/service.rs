@@ -2053,7 +2053,7 @@ impl FixtureEditorTabs {
                     }),
                 None => missing_document(),
             },
-            Request::ReadDocumentRange { document_id, offset, length, revision } => match self.document_file(document_id)? {
+            Request::ReadDocumentRange { document_id, offset, length, revision, .. } => match self.document_file(document_id)? {
                 Some((files, path)) => match files.core.read_document_range(
                     &files.actor, &files.workspace, &path, *offset, *length, revision.as_deref(),
                 ) {

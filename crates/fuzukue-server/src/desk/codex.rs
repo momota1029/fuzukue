@@ -17,6 +17,8 @@ use tokio::{
 use toryo_core::{CodexApproval, CodexTransport};
 
 pub const RUNTIME: &str = "codex";
+#[path = "codex_measurement.rs"]
+mod measurement;
 
 pub(super) async fn models(home: &Path) -> Result<super::ModelList> {
     let mut rpc = CodexTransport::start_resident(&executable(), home).map_err(anyhow::Error::msg)?;
@@ -555,10 +557,10 @@ impl Connection {
         if let Some(effort) = &conversation.effort {
             params["effort"] = json!(effort);
         }
+        let mut usage = ContextUsage::measured(&server.home);
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
-        let mut usage = ContextUsage::default();
         let result = follow(&mut events, thread, turn, conversation.fast, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
         if let Ok(output) = result {
             // Failed and interrupted are terminal. Never turn them into empty
@@ -717,9 +719,20 @@ fn approval_policy(mode: PermissionMode) -> Value {
 struct ContextUsage {
     tokens: Option<u64>,
     window: Option<u64>,
+    measurement: Option<measurement::TurnMeasurement>,
 }
 
 impl ContextUsage {
+    fn measured(home: &Path) -> Self {
+        Self { measurement: measurement::TurnMeasurement::new(home), ..Self::default() }
+    }
+
+    fn measure_event(&mut self, frame: &Value, turn: &str) {
+        if let Some(measurement) = &mut self.measurement {
+            measurement.observe(frame, turn);
+        }
+    }
+
     fn observe(&mut self, update: &Value) {
         let last = &update["last"];
         let tokens = last["totalTokens"].as_u64().or_else(|| {
@@ -809,6 +822,7 @@ async fn follow(
         if params["threadId"] != thread {
             continue;
         }
+        usage.measure_event(&frame, turn);
         match frame["method"].as_str() {
             Some("model/rerouted") if fast && (params["turnId"].is_null() || params["turnId"] == turn) => {
                 // The original model's Fast acknowledgement no longer applies.

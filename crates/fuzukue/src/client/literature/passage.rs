@@ -100,18 +100,22 @@ impl Passage {
                 .count()
                 + 1
         };
-        serde_json::json!({
+        let mut data = serde_json::json!({
             "reference_id": self.reference,
             "claim_id": self.entry,
             "document_id": self.file.id,
-            "document": self.file.locator,
             "revision": self.base.revision,
             "start_byte": self.range.start,
             "end_byte_exclusive": self.range.end,
             "start_line": line(self.range.start),
             "end_line": line(self.range.end - 1),
             "passage": &self.base.text[self.range.clone()],
-        })
+        });
+        // The actual locator remains in the request's routing metadata.
+        if self.file.locator.root_id != ENVIRONMENT_DOCUMENT_ROOT {
+            data["document"] = serde_json::json!(self.file.locator);
+        }
+        data
     }
 
     pub(super) fn replacement(&self, text: &str) -> Option<String> {
@@ -158,10 +162,6 @@ impl Selection {
         address: SocketAddr,
         index_file: &DocumentFile,
     ) -> Result<Passage> {
-        ensure!(
-            resolve(address, index_file.locator.clone()).await? == *index_file,
-            "Index moved"
-        );
         let (location, manifest) = manifest(address, index_file).await?;
         ensure!(
             manifest.generation == self.generation
@@ -190,6 +190,9 @@ impl Selection {
         );
         let file = resolve(address, self.card.clone()).await?;
         let base = file.read_bounded_text(address, DETAIL_LIMIT).await?;
+        if file.locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+            revalidate(address, &file).await?;
+        }
         Passage::new(file, base, &self.entry, &self.body, self.range.clone())
     }
 }
@@ -276,6 +279,19 @@ mod tests {
             passage.draft_message(locale, Purpose::Research, ""),
             passage.draft_message(locale, Purpose::Review, "")
         );
+    }
+
+    #[test]
+    fn literature_environment_passage_keeps_host_path_out_of_message() {
+        let mut passage = passage();
+        passage.file.locator.root_id = ENVIRONMENT_DOCUMENT_ROOT.into();
+        passage.file.locator.relative_path = "/fixture/Private Shelf/Lantern/pool/claims/library.md".into();
+        let data = passage.reference_data();
+        assert_eq!(data["document_id"], "fixture-doc");
+        assert_eq!(data["passage"], "雨の日");
+        assert!(data.get("document").is_none());
+        let message = passage.draft_message(fuzukue_i18n::Locale::JAPANESE, Purpose::Review, "");
+        assert!(!message.contains("/fixture/Private Shelf"));
     }
 
     #[test]

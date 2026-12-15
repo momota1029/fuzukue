@@ -191,7 +191,7 @@ pub(super) fn excerpt(
         line(
             &mut text,
             locale.text("literature-open-claim"),
-            &card.relative_path,
+            location.display_path(&card),
         );
     }
     line(
@@ -259,14 +259,14 @@ fn source_text(text: &mut String, locale: Locale, location: &Location, source: &
         .as_deref()
         .and_then(|path| location.reference(path, Target::Source))
     {
-        line(text, locale.text("literature-sources"), &card.relative_path);
+        line(text, locale.text("literature-sources"), location.display_path(&card));
     }
     for original in &source.originals {
         if let Some(path) = location.reference(original, Target::Original) {
             line(
                 text,
                 locale.text("literature-open-original"),
-                &path.relative_path,
+                location.display_path(&path),
             );
         }
     }
@@ -307,7 +307,7 @@ fn record_text(text: &mut String, locale: Locale, location: &Location, record: R
         .as_deref()
         .and_then(|path| location.reference(path, Target::Record))
     {
-        line(text, locale.text("literature-records"), &path.relative_path);
+        line(text, locale.text("literature-records"), location.display_path(&path));
     }
     if let Some(source) = &record.source_info {
         source_text(text, locale, location, source);

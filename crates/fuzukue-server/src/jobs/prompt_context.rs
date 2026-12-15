@@ -1,19 +1,91 @@
 //! Only the model-facing copy is compacted. UI, MCP and store schemas stay intact.
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 pub(super) fn compact(input: &mut Value) {
-    let index = &mut input["memory_index"];
-    if let Some(fields) = common_fields(
-        &mut index["items"],
-        json!({"parent_id":null, "archived":false, "has_children":false}),
-    ) {
-        index["common_item_fields"] = fields;
+    if let Some(index) = input.get_mut("memory_index") {
+        if let Some(fields) = common_fields(
+            &mut index["items"],
+            json!({"parent_id":null, "archived":false, "has_children":false}),
+        ) {
+            index["common_item_fields"] = fields;
+        }
     }
     if let Some(fields) = common_fields(
         &mut input["open_todos"],
         json!({"evidence":null, "spec":"", "waiting":false}),
     ) {
         input["open_todo_common_fields"] = fields;
+    }
+    share_todo_text(input);
+    share_role_values(input, "automatic_worker_models", "automatic_worker_models_shared");
+    share_role_values(input, "automatic_worker_fast", "automatic_worker_fast_shared");
+}
+
+// Each reference replaces exactly one original string field. Only publish a
+// block when the entire serialized request becomes smaller.
+fn share_todo_text(input: &mut Value) {
+    let mut counts = BTreeMap::<String, usize>::new();
+    if let Some(rows) = input["open_todos"].as_array() {
+        for row in rows {
+            for field in ["spec", "evidence"] {
+                if let Some(value) = row.get(field).and_then(Value::as_str) {
+                    if !value.is_empty() {
+                        *counts.entry(value.to_owned()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    for (value, count) in counts {
+        if count < 2 { continue; }
+        let mut candidate = input.clone();
+        let blocks = candidate.as_object_mut().unwrap()
+            .entry("open_todo_text_blocks").or_insert_with(|| json!([]));
+        let index = blocks.as_array().unwrap().len();
+        blocks.as_array_mut().unwrap().push(json!(value));
+        for row in candidate["open_todos"].as_array_mut().unwrap() {
+            for field in ["spec", "evidence"] {
+                if row.get(field).and_then(Value::as_str) == Some(value.as_str()) {
+                    let object = row.as_object_mut().unwrap();
+                    object.remove(field);
+                    object.insert(format!("{field}_ref"), json!(index));
+                }
+            }
+        }
+        if candidate.to_string().len() < input.to_string().len() {
+            *input = candidate;
+        }
+    }
+}
+
+// A group applies its exact value to every named role. Roles not in a group
+// remain in the original map, so unequal and sparse capability maps survive.
+fn share_role_values(input: &mut Value, key: &str, shared_key: &str) {
+    let Some(map) = input.get(key).and_then(Value::as_object) else { return; };
+    let mut groups: Vec<(Value, Vec<String>)> = Vec::new();
+    for (role, value) in map {
+        if let Some((_, roles)) = groups.iter_mut().find(|(item, _)| item == value) {
+            roles.push(role.clone());
+        } else {
+            groups.push((value.clone(), vec![role.clone()]));
+        }
+    }
+    for (value, roles) in groups {
+        if roles.len() < 2 { continue; }
+        let mut candidate = input.clone();
+        for role in &roles {
+            candidate[key].as_object_mut().unwrap().remove(role);
+        }
+        candidate.as_object_mut().unwrap().entry(shared_key)
+            .or_insert_with(|| json!([])).as_array_mut().unwrap()
+            .push(json!({"roles":roles,"value":value}));
+        if candidate[key].as_object().is_some_and(Map::is_empty) {
+            candidate.as_object_mut().unwrap().remove(key);
+        }
+        if candidate.to_string().len() < input.to_string().len() {
+            *input = candidate;
+        }
     }
 }
 
@@ -44,6 +116,81 @@ fn common_fields(rows: &mut Value, candidates: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn expand(mut input: Value) -> Value {
+        if let Some(common) = input.as_object_mut().unwrap().remove("open_todo_common_fields") {
+            for row in input["open_todos"].as_array_mut().unwrap() {
+                row.as_object_mut().unwrap().extend(common.as_object().unwrap().clone());
+            }
+        }
+        if let Some(blocks) = input.as_object_mut().unwrap().remove("open_todo_text_blocks") {
+            for row in input["open_todos"].as_array_mut().unwrap() {
+                for field in ["spec", "evidence"] {
+                    if let Some(index) = row.as_object_mut().unwrap().remove(&format!("{field}_ref")) {
+                        row[field] = blocks[index.as_u64().unwrap() as usize].clone();
+                    }
+                }
+            }
+        }
+        for (key, shared) in [
+            ("automatic_worker_models", "automatic_worker_models_shared"),
+            ("automatic_worker_fast", "automatic_worker_fast_shared"),
+        ] {
+            if let Some(groups) = input.as_object_mut().unwrap().remove(shared) {
+                for group in groups.as_array().unwrap() {
+                    for role in group["roles"].as_array().unwrap() {
+                        input[key][role.as_str().unwrap()] = group["value"].clone();
+                    }
+                }
+            }
+        }
+        input
+    }
+
+    #[test]
+    fn repeated_capabilities_and_evidence_save_real_serialized_bytes() {
+        let models: Map<String, Value> = (0..9).map(|n| (
+            format!("model-{n}"), json!(["low", "medium", "high"])
+        )).collect();
+        let evidence = "Verified exact behavior across the agreed scenarios. ".repeat(90);
+        let todos: Vec<_> = (0..12).map(|n| json!({
+            "id":n,"text":format!("Task {n}"),"state":"todo",
+            "spec":format!("Unique specification {n}"),"waiting":false,
+            "evidence":evidence,
+        })).collect();
+        let old = json!({
+            "open_todos":todos,
+            "automatic_worker_models":{"light":models,"heavy":models,"bulk":models},
+            "automatic_worker_fast":{"light":["model-1","model-2"],"heavy":["model-1","model-2"],"bulk":["model-1","model-2"]}
+        });
+        let mut new = old.clone();
+        compact(&mut new);
+        assert_eq!(expand(new.clone()), old);
+        let baseline = old.to_string().len();
+        let result = new.to_string().len();
+        println!("realistic_prompt_bytes baseline={baseline} result={result}");
+        assert!(result < baseline);
+        assert!(new.get("automatic_worker_models_shared").is_some());
+        assert!(new.get("automatic_worker_fast_shared").is_some());
+        assert!(new.get("open_todo_text_blocks").is_some());
+    }
+
+    #[test]
+    fn unequal_sparse_and_short_values_remain_exact() {
+        let old = json!({
+            "open_todos":[
+                {"id":1,"spec":"short","evidence":"short","state":"todo"},
+                {"id":2,"spec":"other","evidence":null,"state":"doing"},
+                {"id":3,"spec":"short","state":"todo"}
+            ],
+            "automatic_worker_models":{"light":{"a":["low"]},"heavy":{"b":["high"]}},
+            "automatic_worker_fast":{"light":["a"]}
+        });
+        let mut new = old.clone();
+        compact(&mut new);
+        assert_eq!(expand(new.clone()), old);
+        assert_eq!(new, old);
+    }
 
     #[test]
     fn prompt_rows_round_trip_without_losing_variations() {

@@ -64,6 +64,16 @@ async fn literature_write_refuses_moved_and_read_only_targets() -> Result<()> {
     wrong.relative_path = "claims/other.md".into();
     let moved = server.document_request(request(wrong)).await;
     assert!(matches!(moved, Response::Error { code, .. } if code == "document_moved"));
+    let range = server.document_request(Request::ReadDocumentRange {
+        document_id: document.id.clone(),
+        expected_locator: Some(fuzukue_server_protocol::DocumentLocator {
+            toryo_id: "another-host".into(), ..document.locator.clone()
+        }),
+        offset: 0,
+        length: 4096,
+        revision: None,
+    }).await;
+    assert!(matches!(range, Response::Error { code, .. } if code == "document_moved"));
     let read_only = server.document_request(request(document.locator.clone())).await;
     assert!(matches!(read_only, Response::Error { code, .. } if code == "forbidden"));
     Ok(())
@@ -804,6 +814,7 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     fs::write(root.join("note.txt"), &manuscript)?;
     let range = |offset, revision| Request::ReadDocumentRange {
         document_id: note.clone(), offset, length: fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES, revision,
+        expected_locator: None,
     };
     let Response::DocumentRangeRead { chunk, .. } = server.document_request(range(0, None)).await
         else { anyhow::bail!("first text range failed") };

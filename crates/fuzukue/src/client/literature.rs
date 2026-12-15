@@ -4,6 +4,8 @@ mod passage;
 mod reading;
 mod view;
 #[cfg(all(test, unix))]
+mod transport_tests;
+#[cfg(all(test, unix))]
 mod smoke;
 
 use std::{collections::HashSet, future::Future, net::SocketAddr, time::Duration};
@@ -34,7 +36,7 @@ fn relative(path: &str) -> bool {
                 && !part.starts_with('.')
                 && !part.ends_with([' ', '.'])
                 && !part.contains(['\\', ':', '?', '#', '%', '<', '>', '"', '|', '*'])
-                && !part.chars().any(|c| c < ' ')
+                && !part.chars().any(char::is_control)
         })
 }
 
@@ -47,10 +49,14 @@ struct Location {
 impl Location {
     fn new(locator: &DocumentLocator) -> Result<Self> {
         let path = &locator.relative_path;
-        ensure!(
-            locator.root_id != ENVIRONMENT_DOCUMENT_ROOT && relative(path),
-            "Workspace required"
-        );
+        if locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+            ensure!(
+                path.strip_prefix('/').is_some_and(|path| relative(path) && path.contains('/')),
+                "A canonical Unix path in an environment folder is required"
+            );
+        } else {
+            ensure!(relative(path), "A workspace-relative path is required");
+        }
         let (base, name) = path
             .rsplit_once('/')
             .map_or(("", path.as_str()), |parts| parts);
@@ -74,6 +80,15 @@ impl Location {
         DocumentLocator {
             relative_path,
             ..self.locator.clone()
+        }
+    }
+
+    fn display_path<'a>(&self, locator: &'a DocumentLocator) -> &'a str {
+        if self.locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+            locator.relative_path.strip_prefix(&self.base)
+                .and_then(|path| path.strip_prefix('/')).unwrap_or_default()
+        } else {
+            &locator.relative_path
         }
     }
 
@@ -371,9 +386,13 @@ fn matches_query(text: &str, query: &str) -> bool {
 
 async fn manifest(address: SocketAddr, file: &DocumentFile) -> Result<(Location, Manifest)> {
     let location = Location::new(&file.locator)?;
+    ensure!(resolve(address, file.locator.clone()).await? == *file, "Index moved");
     let data = file
         .read_bounded_text(address, MAX_DOCUMENT_VIEW_BYTES)
         .await?;
+    if file.locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+        revalidate(address, file).await?;
+    }
     Ok((location, Manifest::parse(&data.text)?))
 }
 
@@ -385,12 +404,20 @@ async fn detail(
 ) -> Result<Detail> {
     let file = resolve(address, locator).await?;
     let data = file.read_bounded_text(address, DETAIL_LIMIT).await?;
+    if file.locator.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+        revalidate(address, &file).await?;
+    }
     Detail::parse(&data.text, id, kind)
 }
 
 async fn resolve(address: SocketAddr, locator: DocumentLocator) -> Result<DocumentFile> {
     let file = DocumentFile::resolve(address, locator).await?;
-    // ListFiles routes by host. Check the registered workspace against the manifest.
+    revalidate(address, &file).await?;
+    Ok(file)
+}
+
+async fn revalidate(address: SocketAddr, file: &DocumentFile) -> Result<()> {
+    // The listing routes by host. Check the entire registered locator before using the ID.
     let response = super::wire::command(
         address,
         &Request::GetDocument {
@@ -401,9 +428,9 @@ async fn resolve(address: SocketAddr, locator: DocumentLocator) -> Result<Docume
     ensure!(
         matches!(response, Response::Document { document }
         if document.id == file.id && document.locator == file.locator),
-        "Workspace changed"
+        "Document location changed"
     );
-    Ok(file)
+    Ok(())
 }
 
 async fn timely<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
@@ -458,6 +485,42 @@ mod tests {
             ..root
         })
         .is_err());
+    }
+
+    #[test]
+    fn literature_environment_paths_stay_under_the_selected_parent() {
+        let mut locator = DocumentLocator {
+            toryo_id: "mac-fixture".into(),
+            root_id: ENVIRONMENT_DOCUMENT_ROOT.into(),
+            relative_path: "/fixture/研究 資料/Lantern Library.fuzukue-literature.json".into(),
+        };
+        let location = Location::new(&locator).unwrap();
+        let reference = location.reference("src/図書.md", Target::Source).unwrap();
+        assert_eq!(reference.toryo_id, locator.toryo_id);
+        assert_eq!(reference.root_id, locator.root_id);
+        assert_eq!(reference.relative_path, "/fixture/研究 資料/Lantern Library/src/図書.md");
+        assert_eq!(location.display_path(&reference), "Lantern Library/src/図書.md");
+        for (path, kind) in [
+            ("方法 Notes/pool/図書.md", evidence::KindLabel::Method),
+            ("原稿 Notes/cards/章/図書.md", evidence::KindLabel::Writing),
+        ] {
+            let card = location.imported(path, kind).unwrap();
+            assert_eq!(card.relative_path, format!("/fixture/研究 資料/{path}"));
+            assert!(location.imported(&format!("../{path}"), kind).is_none());
+            assert!(location.imported(&format!("/{path}"), kind).is_none());
+        }
+        for path in [
+            "fixture/Library", "/Library", "//host/share/Library", "C:/Library",
+            r"\\host\share\Library", "/fixture//Library", "/fixture/./Library",
+            "/fixture/../Library", "/fixture/%2e%2e/Library", "/fixture/.hidden/Library",
+            "/fixture/C:/Library", "/fixture/\u{0000}Library",
+        ] {
+            locator.relative_path = format!("{path}{SUFFIX}");
+            assert!(Location::new(&locator).is_err(), "{path:?}");
+        }
+        locator.root_id = "workspace".into();
+        locator.relative_path = format!("/fixture/Library{SUFFIX}");
+        assert!(Location::new(&locator).is_err());
     }
 
     #[test]

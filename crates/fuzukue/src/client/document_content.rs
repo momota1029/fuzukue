@@ -154,7 +154,7 @@ impl DocumentFile {
             .find_map(|entry| {
                 let matches_path = entry.relative_path == locator.relative_path
                     || (windows_path && entry.relative_path.eq_ignore_ascii_case(&locator.relative_path));
-                matches_path.then_some(entry.document_id).flatten()
+                (matches_path && !entry.is_directory).then_some(entry.document_id).flatten()
                     .map(|id| (id, entry.relative_path))
             })
             .with_context(|| locator.relative_path.clone())?;
@@ -199,14 +199,14 @@ impl DocumentFile {
 
     // Keep read_text strict for editable TeX inputs. Only the viewer assembles ranges.
     async fn read_view_text(&self, address: SocketAddr, locale: Locale) -> Result<DocumentSnapshot> {
-        self.read_ranges(address, MAX_DOCUMENT_VIEW_BYTES, locale.text("fuzukue-client-document-invalid-chunk")).await
+        self.read_ranges(address, MAX_DOCUMENT_VIEW_BYTES, locale.text("fuzukue-client-document-invalid-chunk"), None).await
     }
 
     pub(super) async fn read_bounded_text(&self, address: SocketAddr, limit: usize) -> Result<DocumentSnapshot> {
-        self.read_ranges(address, limit, "Invalid or oversized literature index file").await
+        self.read_ranges(address, limit, "Invalid or oversized literature index file", Some(&self.locator)).await
     }
 
-    async fn read_ranges(&self, address: SocketAddr, limit: usize, invalid: &str) -> Result<DocumentSnapshot> {
+    async fn read_ranges(&self, address: SocketAddr, limit: usize, invalid: &str, expected_locator: Option<&DocumentLocator>) -> Result<DocumentSnapshot> {
         use fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES;
         let mut connection = wire::Connection::connect(address).await?;
         let mut text = String::new();
@@ -216,6 +216,7 @@ impl DocumentFile {
             let offset = text.len();
             let response = connection.exchange(&Request::ReadDocumentRange {
                 document_id: self.id.clone(), offset, length: DOCUMENT_CHUNK_BYTES,
+                expected_locator: expected_locator.cloned(),
                 revision: revision.clone(),
             }).await?;
             let chunk = match response {

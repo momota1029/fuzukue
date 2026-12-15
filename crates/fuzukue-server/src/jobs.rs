@@ -139,6 +139,7 @@ pub(crate) fn front_instructions(cwd: &std::path::Path) -> Result<String> {
     developer.push_str("\n\n");
     developer.push_str(desk::memory::INSTRUCTIONS);
     developer.push_str("\n\nKeep the current thread's TODO list up to date with actionable work mentioned by the user. Check open_todos to avoid duplicates. TODO text in todo_add and todo_edit is a short title; put details in the spec using todo_set_spec. Human-only checks or decisions belong in chat, not the list. Normally delegate actionable TODO work directly and link the job using closes. Use refs for related work that does not fulfill the TODO. Doing is derived from queued, running, and approval-waiting linked jobs. Let job completion update linked TODOs and preserve any manual state changes. For work you verify independently, use todo_set_state with concise evidence. Pick the next actionable item on a user turn or worker completion; ask about blocked decisions in chat and continue other work. Do not invent continuation events or loop without a user turn or job completion. Remove items only at the user's explicit request.");
+    developer.push_str("\nIn compact input, open_todo_text_blocks is a zero-based array of exact strings. An open_todos row's spec_ref or evidence_ref means its spec or evidence is the string at that index; an inline field retains its usual value. open_todo_common_fields applies to every open_todos row, and memory_index.common_item_fields applies to every memory item. automatic_worker_models_shared and automatic_worker_fast_shared contain groups with roles and value; each listed role has that exact capability value. Combine these with any roles still listed inline under automatic_worker_models or automatic_worker_fast before choosing model, effort, or fast. Missing roles have no automatic capability.");
     developer.push_str(r#"
 
 Respect the user's configured rules, the selected permission mode and the scope of the request. Proceed with requested routine local work, including edits, small features, tests and delegation, without asking for verbal approval. Resolve ordinary defaults yourself. Ask one focused question only for a consequential unresolved choice the user must make or missing authorization for a destructive or outward action such as publishing, pushing or deploying. Use the native approval card when available. Never duplicate it with a chat confirmation or treat chat as a substitute. Never expose credentials.
@@ -217,7 +218,6 @@ async fn desk_reply(server: &Server, turn: &mut Turn) -> Result<Option<String>> 
     input["memory_index"] =
         serde_json::to_value(server.store.memory_index(&scopes, memory_query)?)?;
     input["open_todos"] = serde_json::to_value(server.store.todo_list(&turn.thread_id, false)?)?;
-    prompt_context::compact(&mut input);
     input["request_source"] = json!(turn.source());
     input["permission_mode"] = json!(turn.permission_mode);
     input["environments"] = json!(server.settings.desk_environment_names().await);
@@ -230,6 +230,7 @@ async fn desk_reply(server: &Server, turn: &mut Turn) -> Result<Option<String>> 
     if fast.as_object().is_some_and(|roles| !roles.is_empty()) {
         input["automatic_worker_fast"] = fast;
     }
+    prompt_context::compact(&mut input);
     server
         .desk
         .reply(

@@ -591,6 +591,8 @@ pub enum Request {
     /// UTF-8 byte offsets. A continuation must name the first chunk's revision.
     ReadDocumentRange {
         document_id: DocumentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_locator: Option<DocumentLocator>,
         offset: usize,
         length: usize,
         revision: Option<String>,
