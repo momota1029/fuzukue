@@ -33,7 +33,22 @@ Linux では Bubblewrap の起動ゲートを開いた後、単調時計でコ�
 | Lean | 各 Lake プロジェクトの `.lake` |
 | LaTeX | 実行ディレクトリの `.toryo-latex`。`latexmk` と主要 TeX エンジンを直接起動するときは出力先のオプションを補います。スクリプトから起動するときは `TORYO_LATEX_OUTPUT_DIR` を使えます。明示の出力先が指定されていればその指定を優先します。 |
 
-Linux の設定済みテストでは、ワークスペースごとに `build-cache` に保持する Cargo の依存キャッシュを `/cargo-home`、ビルド先を `/build/target` にマウントします。`CARGO_TARGET_DIR` と `CARGO_BUILD_BUILD_DIR` はこのビルド先を指します。リリース用のキャッシュは別に管理します。再利用できる成果物は Cargo が判定し、複製したローカルクレートは再ビルドされることがあります。rustup の既存ツールチェーンを使う場合は、サーバーの起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を設定します。オフラインで外部クレートを使うプロジェクトには、依存パッケージを用意したキャッシュまたは vendoring が必要です。
+### Linux の設定済みテストで Cargo を使う
+
+Bubblewrap 内の `PATH` はサーバーの `PATH` を継承しません。サーバーの起動環境に `TORYO_RUST_TOOLCHAIN` があれば、その Rust sysroot を優先します。未設定で rustup が利用できる場合は、サーバーの `CARGO_HOME`（既定は `~/.cargo`）の `bin/rustup` と `RUSTUP_HOME`（既定は `~/.rustup`）の `toolchains`、`settings.toml` を読み取り専用でマウントします。`cargo`、`rustc`、`rustdoc` はサンドボックス内で rustup を通して起動し、プロジェクトの `rust-toolchain.toml` などに従ってインストール済みのツールチェーンを選びます。必要なバージョンはあらかじめサーバーの実行ユーザーで用意してください。
+
+`CARGO_HOME` はサンドボックス内では `/cargo-home` です。通常はワークスペースごとの `build-cache` にある Cargo ホームを使います。ネットワークを許可していない設定済みテストでこのディレクトリが空の場合、次のどちらかに該当するとサーバーの依存キャッシュを利用します。
+
+- テストコマンドが `cargo` を直接起動する。
+- テストの実行ディレクトリに通常ファイルの `Cargo.toml` がある。スクリプト経由で Cargo を呼ぶ場合も対象です。
+
+この場合は一時的な Cargo ホームにサーバーの `registry` と `git/db` だけを読み取り専用でマウントします。Cargo の設定ファイル、認証ファイル、既存の Git チェックアウトは引き継ぎません。依存パッケージが不足する場合は、キャッシュを事前に用意するか vendoring を利用してください。
+
+`CARGO_TARGET_DIR` と `CARGO_BUILD_BUILD_DIR` はワークスペースごとに書き込める `/build/target` を指します。リリース用のキャッシュは別に管理します。再利用できる成果物は Cargo が判定し、複製したローカルクレートは再ビルドされることがあります。
+
+コマンドが見つからない場合は、テスト結果の `stderr` にコマンド名とサンドボックス内の `PATH` が残ります。`cargo` が見つからない場合は、サーバーの rustup の配置を確認するか、起動環境で `TORYO_RUST_TOOLCHAIN="$(rustc --print sysroot)"` を指定します。
+
+### 共有ビルドの設定
 
 管理ディレクトリに `build-copies.toml` を置き、サーバーを再起動すると設定が反映されます。以下は既定値です。
 

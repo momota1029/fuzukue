@@ -1,3 +1,4 @@
+mod rust;
 mod seccomp;
 
 use crate::runner::{exit_code, stop_child, wait};
@@ -17,6 +18,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const SYSTEM_PATH: &str = "/usr/bin:/bin";
 
 const BUILD_RUNTIME: &[&str] = &["/etc/alternatives", "/usr/include", "/usr/libexec"];
 
@@ -136,15 +138,15 @@ impl Runner for LinuxSandboxRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None, None, &[], &mut StartupTrace::default())
+        self.execute(context, None, None, false, &mut StartupTrace::default())
     }
 
     fn run_shared(&self, context: RunContext<'_>, cache: &Path) -> RunOutcome {
-        self.execute(context, Some(cache), None, &[], &mut StartupTrace::default())
+        self.execute(context, Some(cache), None, false, &mut StartupTrace::default())
     }
 
     fn run_cached(&self, context: RunContext<'_>, output: &Path, target: &Path) -> RunOutcome {
-        self.execute(context, Some(output), Some(target), &[], &mut StartupTrace::default())
+        self.execute(context, Some(output), Some(target), false, &mut StartupTrace::default())
     }
 
     fn run_configured_test(
@@ -163,12 +165,12 @@ impl Runner for LinuxSandboxRunner {
         target: &Path,
     ) -> (RunOutcome, Option<Duration>) {
         let mut trace = StartupTrace::default();
-        let outcome = self.execute(context, Some(output), Some(target), TEST_RUNTIME, &mut trace);
+        let outcome = self.execute(context, Some(output), Some(target), true, &mut trace);
         (outcome, trace.command_elapsed)
     }
 
     fn run_worker(&self, context: RunContext<'_>, target: &Path) -> RunOutcome {
-        self.execute(context, None, Some(target), &[], &mut StartupTrace::default())
+        self.execute(context, None, Some(target), false, &mut StartupTrace::default())
     }
 }
 
@@ -178,7 +180,7 @@ impl LinuxSandboxRunner {
         context: RunContext<'_>,
         cache: Option<&Path>,
         target: Option<&Path>,
-        extra_runtime: &[&str],
+        configured_test: bool,
         trace: &mut StartupTrace,
     ) -> RunOutcome {
         if context.stop.reason().is_some() {
@@ -201,35 +203,27 @@ impl LinuxSandboxRunner {
             Mode::Writable => "--bind",
         };
         let mut command = sandbox(program, context.allow_network);
+        let mut path = SYSTEM_PATH.to_owned();
         if let Some(cache) = cache {
-            for path in BUILD_RUNTIME.iter().chain(extra_runtime) {
-                command.args(["--ro-bind-try", path, path]);
+            let extra_runtime = if configured_test { TEST_RUNTIME } else { &[] };
+            for directory in BUILD_RUNTIME.iter().chain(extra_runtime) {
+                command.args(["--ro-bind-try", directory, directory]);
             }
-            if let Some(toolchain) = std::env::var_os("TORYO_RUST_TOOLCHAIN") {
-                command
-                    .arg("--ro-bind")
-                    .arg(toolchain)
-                    .arg("/opt/rust")
-                    .args(["--setenv", "PATH", "/opt/rust/bin:/usr/bin:/bin"]);
+            if rust::mount_toolchain(&mut command, configured_test) {
+                path.insert_str(0, "/opt/rust/bin:");
             }
             if let Some(toolchain) = std::env::var_os("TORYO_LEAN_TOOLCHAIN") {
                 command.arg("--ro-bind").arg(toolchain).arg("/opt/lean");
-                let path = if std::env::var_os("TORYO_RUST_TOOLCHAIN").is_some() {
-                    "/opt/lean/bin:/opt/rust/bin:/usr/bin:/bin"
-                } else {
-                    "/opt/lean/bin:/usr/bin:/bin"
-                };
-                command.args(["--setenv", "PATH", path]);
+                path.insert_str(0, "/opt/lean/bin:");
             }
+            command.args(["--setenv", "PATH", &path]);
             command.arg("--bind").arg(cache).arg("/build");
             if let Some(target) = target {
                 command.arg("--bind").arg(target).arg("/build/target");
             }
             if context.command.placement == crate::Placement::ReleaseBuild {
                 // Never seed a release build from worker-writable registry sources.
-                let cargo = std::env::var_os("CARGO_HOME").map(PathBuf::from)
-                    .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")));
-                if let Some(cargo) = cargo {
+                if let Some(cargo) = rust::cargo_home() {
                     let home = Path::new("/tmp/cargo-home");
                     command.arg("--dir").arg(home);
                     for directory in ["registry", "git"] {
@@ -238,9 +232,13 @@ impl LinuxSandboxRunner {
                     }
                     command.args(["--setenv", "CARGO_HOME"]).arg(home);
                 }
-            } else if let Ok(cargo) = std::fs::read_link(cache.join("cargo-home")) {
-                command.arg("--bind").arg(cargo).arg("/cargo-home")
-                    .args(["--setenv", "CARGO_HOME", "/cargo-home"]);
+            } else {
+                let workspace = fs::read_link(cache.join("cargo-home")).ok();
+                rust::mount_cargo_home(
+                    &mut command,
+                    workspace.as_deref(),
+                    configured_test && !context.allow_network && rust::uses_cargo(&context),
+                );
             }
             command.args(["--setenv", "XDG_CACHE_HOME", "/build/cache"]);
         }
@@ -285,13 +283,43 @@ impl LinuxSandboxRunner {
                 command.arg("--ro-bind-try").arg(path).arg(path);
             }
         }
-        run_sandbox(
+        let outcome = run_sandbox(
             command,
             context.command.argv.iter().map(String::as_str),
             context.stop,
             context.command_timeout(),
             trace,
-        )
+        );
+        if configured_test && outcome == RunOutcome::Exit(1) {
+            if let Some(program) = context.command.argv.first() {
+                explain_missing_command(context.stderr, program, &path);
+            }
+        }
+        outcome
+    }
+}
+
+// Let execvp resolve the command inside the actual mount namespace, including
+// workspace scripts and their interpreters. Preserve Bubblewrap's original error.
+fn explain_missing_command(stderr: &Path, program: &str, path: &str) {
+    let Ok(mut log) = File::options().read(true).append(true).open(stderr) else {
+        return;
+    };
+    let expected = format!("bwrap: execvp {program}: No such file or directory\n");
+    let mut first_line = vec![0; expected.len()];
+    if log.read_exact(&mut first_line).is_err() || first_line != expected.as_bytes() {
+        return;
+    }
+    let _ = writeln!(
+        log,
+        "Configured test command {program:?} or its interpreter was not found in the Linux sandbox. Sandbox PATH: {path}."
+    );
+    if matches!(program, "cargo" | "rustc" | "rustdoc") {
+        let _ = writeln!(
+            log,
+            "Install rustup and the required toolchain for the Toryo server account \
+             or set TORYO_RUST_TOOLCHAIN to a Rust sysroot."
+        );
     }
 }
 
@@ -313,15 +341,194 @@ fn probe(program: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[test]
-fn only_configured_tests_see_read_only_headless_data() {
+fn test_runner() -> Option<LinuxSandboxRunner> {
     let runner = LinuxSandboxRunner::default();
     if let Some(reason) = runner.unavailable() {
-        assert!(std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(), "{reason}");
-        eprintln!("Skipping headless mount check: {reason}");
+        assert!(
+            std::env::var_os("TORYO_REQUIRE_BUBBLEWRAP").is_none(),
+            "{reason}"
+        );
+        eprintln!("Skipping sandbox check: {reason}");
+        return None;
+    }
+    Some(runner)
+}
+
+#[cfg(test)]
+fn run_build_fixture(
+    runner: &LinuxSandboxRunner,
+    root: &Path,
+    argv: Vec<String>,
+    configured: bool,
+) -> (RunOutcome, String) {
+    let work = root.join("work");
+    let output = root.join("output");
+    let target = root.join("target");
+    let cargo = root.join("cargo");
+    for path in [&work, &output, &target, &cargo] {
+        fs::create_dir_all(path).unwrap();
+    }
+    std::os::unix::fs::symlink(cargo, output.join("cargo-home")).unwrap();
+    let context = RunContext {
+        job: &"job".into(),
+        input: &crate::Version {
+            id: "snapshot".into(),
+            ws: "workspace".into(),
+            document_limits: None,
+            source: crate::Source::Registered,
+            base_commit: None,
+            excluded_inputs: Vec::new(),
+            expires_at: crate::Time(0),
+        },
+        command: &crate::Command {
+            argv,
+            cwd: ".".into(),
+            mode: Mode::Writable,
+            placement: crate::Placement::SharedBuild,
+            timeout: 30_000,
+        },
+        skills: &crate::SkillSnapshot::default(),
+        mcp: &crate::McpSnapshot::default(),
+        allow_network: false,
+        allow_local_connections: false,
+        working_tree: &work,
+        cwd: &work,
+        scratch: &root.join("scratch"),
+        interruption: None,
+        stdout: &root.join("stdout"),
+        stderr: &root.join("stderr"),
+        stop: &StopToken::default(),
+    };
+    let outcome = if configured {
+        let (outcome, elapsed) = runner.run_configured_test_timed(context, &output, &target);
+        assert!(
+            elapsed.is_some(),
+            "the configured command must have started"
+        );
+        outcome
+    } else {
+        runner.run_cached(context, &output, &target)
+    };
+    let stderr = fs::read_to_string(root.join("stderr")).unwrap();
+    (outcome, stderr)
+}
+
+#[cfg(test)]
+#[test]
+fn configured_test_runs_locked_cargo_with_a_writable_target() {
+    let Some(runner) = test_runner() else { return };
+    if std::env::var_os("TORYO_RUST_TOOLCHAIN").is_none()
+        && std::env::var_os("RUSTUP_HOME").is_none()
+        && rust::Rustup::installed().is_none()
+        && !Path::new("/usr/bin/cargo").is_file()
+    {
+        eprintln!("Skipping Cargo check without a system or rustup installation");
         return;
     }
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    fs::create_dir_all(work.join("src")).unwrap();
+    let package = "name = \"sandbox-probe\"\nversion = \"0.1.0\"\n";
+    fs::write(
+        work.join("Cargo.toml"),
+        format!("[package]\n{package}edition = \"2021\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        work.join("Cargo.lock"),
+        format!("version = 3\n\n[[package]]\n{package}"),
+    )
+    .unwrap();
+    fs::write(
+        work.join("src/lib.rs"),
+        r#"
+        #[test]
+        fn cargo_paths() {
+            assert_eq!(env!("CARGO_HOME"), "/cargo-home");
+            assert_eq!(env!("CARGO_TARGET_DIR"), "/build/target");
+            assert_eq!(env!("CARGO_BUILD_BUILD_DIR"), "/build/target");
+            std::fs::write("/build/target/test-ran", "ok").unwrap();
+        }
+    "#,
+    )
+    .unwrap();
+    let argv = ["cargo", "test", "--locked", "-p", "sandbox-probe"].map(str::to_owned);
+    let (outcome, stderr) = run_build_fixture(&runner, temp.path(), argv.into(), true);
+    let stdout = fs::read_to_string(temp.path().join("stdout")).unwrap();
+    assert_eq!(outcome, RunOutcome::Exit(0), "{stderr}\n{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+    assert!(temp.path().join("target/test-ran").is_file());
+    assert!(!work.join("target").exists());
+}
 
+#[cfg(test)]
+#[test]
+fn offline_cargo_fallback_keeps_host_caches_read_only_and_respects_workspace_data() {
+    let Some(runner) = test_runner() else { return };
+    let script = r#"
+import os, sys
+from pathlib import Path
+home = Path(os.environ["CARGO_HOME"])
+assert home == Path("/cargo-home")
+assert (home / "seeded").exists() == (sys.argv[1] == "seeded")
+for name in ["bin", "config.toml", "credentials.toml", "git/checkouts"]:
+    assert not (home / name).exists(), name
+for name in sys.argv[2:]:
+    if sys.argv[1] == "cold":
+        assert os.statvfs(home / name).f_flag & os.ST_RDONLY, name
+    else:
+        assert not (home / name).exists(), name
+if "RUSTUP_HOME" in os.environ:
+    for name in ["toolchains", "settings.toml"]:
+        assert os.statvfs(Path(os.environ["RUSTUP_HOME"]) / name).f_flag & os.ST_RDONLY
+(home / "metadata").touch()
+"#;
+    for kind in ["cold", "seeded", "unrelated"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        if kind != "unrelated" {
+            fs::create_dir(root.join("work")).unwrap();
+            fs::write(root.join("work/Cargo.toml"), "[workspace]").unwrap();
+        }
+        if kind == "seeded" {
+            fs::create_dir(root.join("cargo")).unwrap();
+            fs::write(root.join("cargo/seeded"), "cached").unwrap();
+        }
+        let mut argv = ["/usr/bin/python3", "-I", "-S", "-c", script, kind]
+            .map(str::to_owned)
+            .to_vec();
+        if let Some(home) = rust::cargo_home() {
+            for name in ["registry", "git/db"] {
+                if fs::symlink_metadata(home.join(name)).is_ok_and(|meta| meta.is_dir()) {
+                    argv.push(name.into());
+                }
+            }
+        }
+        let (outcome, stderr) = run_build_fixture(&runner, root, argv, true);
+        assert_eq!(outcome, RunOutcome::Exit(0), "{kind}: {stderr}");
+        assert_eq!(root.join("cargo/metadata").exists(), kind != "cold");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_test_reports_the_missing_program_and_sandbox_path() {
+    let Some(runner) = test_runner() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    let program = "toryo-missing-test-command";
+    let (outcome, stderr) = run_build_fixture(&runner, temp.path(), vec![program.into()], true);
+    assert_eq!(outcome, RunOutcome::Exit(1));
+    assert!(
+        stderr.contains(program) && stderr.contains("not found"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(SYSTEM_PATH), "{stderr}");
+}
+
+#[cfg(test)]
+#[test]
+fn only_configured_tests_see_read_only_headless_data() {
+    let Some(runner) = test_runner() else { return };
     // Test hosts may have only a subset of the capture packages installed.
     let files = [
         "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
@@ -334,13 +541,6 @@ fn only_configured_tests_see_read_only_headless_data() {
     ];
     for configured in [false, true] {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let work = root.join("work");
-        let output = root.join("output");
-        let target = root.join("target");
-        for path in [&work, &output, &target] {
-            fs::create_dir(path).unwrap();
-        }
         let script = r#"
 import os, sys
 assert not os.path.exists('/usr/share/doc')
@@ -357,44 +557,7 @@ for path in sys.argv[2:]:
             .chain(files.into_iter().filter(|path| Path::new(path).is_file()))
             .map(str::to_owned)
             .collect();
-        let context = RunContext {
-            job: &"job".into(),
-            input: &crate::Version {
-                id: "snapshot".into(),
-                ws: "workspace".into(),
-                document_limits: None,
-                source: crate::Source::Registered,
-                base_commit: None,
-                excluded_inputs: Vec::new(),
-                expires_at: crate::Time(0),
-            },
-            command: &crate::Command {
-                argv,
-                cwd: ".".into(),
-                mode: Mode::Writable,
-                placement: crate::Placement::SharedBuild,
-                timeout: 10_000,
-            },
-            skills: &crate::SkillSnapshot::default(),
-            mcp: &crate::McpSnapshot::default(),
-            allow_network: false,
-            allow_local_connections: false,
-            working_tree: &work,
-            cwd: &work,
-            scratch: &root.join("scratch"),
-            interruption: None,
-            stdout: &root.join("stdout"),
-            stderr: &root.join("stderr"),
-            stop: &StopToken::default(),
-        };
-        let outcome = if configured {
-            let (outcome, elapsed) = runner.run_configured_test_timed(context, &output, &target);
-            assert!(elapsed.is_some(), "the configured command must have started");
-            outcome
-        } else {
-            runner.run_cached(context, &output, &target)
-        };
-        let stderr = fs::read_to_string(root.join("stderr")).unwrap();
+        let (outcome, stderr) = run_build_fixture(&runner, temp.path(), argv, configured);
         assert_eq!(outcome, RunOutcome::Exit(0), "{kind}: {stderr}");
     }
 }
@@ -495,7 +658,7 @@ fn sandbox(program: &Path, allow_network: bool) -> Command {
         "/tmp",
         "--setenv",
         "PATH",
-        "/usr/bin:/bin",
+        SYSTEM_PATH,
     ]);
     command
 }
@@ -508,6 +671,7 @@ pub(crate) fn overlaps_runtime(path: &Path) -> bool {
         .map(PathBuf::from)
         .chain(std::env::var_os("TORYO_RUST_TOOLCHAIN").map(PathBuf::from))
         .chain(std::env::var_os("TORYO_LEAN_TOOLCHAIN").map(PathBuf::from))
+        .chain(rust::runtime_paths())
         .any(|directory| {
             directory
                 .canonicalize()

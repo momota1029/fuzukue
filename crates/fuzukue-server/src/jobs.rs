@@ -1368,6 +1368,19 @@ impl TestOutcome {
 
     fn from_report(report: toryo_core::BuildReport, completed: bool) -> Self {
         if !report.passed {
+            // Only relay fixed diagnostics. Test stderr can contain arbitrary project data.
+            if report.outcome == "Exit(1)" {
+                if let Some(program) = report.stderr.lines().next()
+                    .and_then(|line| line.strip_prefix("bwrap: execvp "))
+                    .and_then(|line| line.strip_suffix(": No such file or directory"))
+                {
+                    let reason = match program {
+                        "cargo" => "cargo was not found in the Linux sandbox. Check the Toryo server's rustup installation or TORYO_RUST_TOOLCHAIN",
+                        _ => "the configured program or its interpreter was not found in the Linux sandbox",
+                    };
+                    return Self::Failed(format!("Exit(1), {reason}"));
+                }
+            }
             if report.outcome == "TimedOut" {
                 if let Some(timing) = report.timing {
                     let command = timing.command_ms
@@ -2120,6 +2133,23 @@ mod tests {
         let reply = TestOutcome::failure_reply(outcome.as_ref()).unwrap();
         assert!(reply.contains("command limit 600 ms, command ran for 607 ms"));
         assert!(reply.contains("queue 100 ms, source copy 9400 ms, total 10271 ms"));
+        Ok(())
+    }
+
+    #[test]
+    fn configured_test_explains_a_missing_sandbox_command_without_relaying_stderr() -> Result<()> {
+        for program in ["cargo", "private-command"] {
+            let mut item = test_item("failed", false, "Exit(1)");
+            let text = &mut item["result"]["content"][0]["text"];
+            let mut report: Value = serde_json::from_str(text.as_str().unwrap())?;
+            report["stderr"] = json!(format!("bwrap: execvp {program}: No such file or directory\nprivate-output"));
+            *text = json!(report.to_string());
+            let outcome = TestOutcome::from_item(&item);
+            let reply = TestOutcome::failure_reply(outcome.as_ref()).unwrap();
+            assert!(reply.contains("not found in the Linux sandbox"));
+            assert_eq!(reply.contains("TORYO_RUST_TOOLCHAIN"), program == "cargo");
+            assert!(!reply.contains("private"));
+        }
         Ok(())
     }
 
