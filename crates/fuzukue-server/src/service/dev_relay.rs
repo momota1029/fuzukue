@@ -116,6 +116,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dev_relay_shutdown_defers_only_failed_attempts_until_next_start() -> Result<()> {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let home = tempfile::tempdir()?;
+        let bridge = home.path().join("bridge");
+        let key = home.path().join("owner");
+        fs::write(&key, "fixture")?;
+        // The Toryo bridge closes without a complete response, as on HNO3.
+        fs::write(
+            &bridge,
+            "#!/bin/sh\necho '{\"type\":\"authenticated\"}'\nread request\n",
+        )?;
+        fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+        let mut server = super::super::document_tests::fixture(home.path())?;
+        server.settings = toml::from_str(&format!(
+            "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'developer'\nbridge = {bridge:?}\nsocket = 'fixture'\nowner_key_file = {key:?}\nproject_workspace = 'fixture'\nproject_model = 'fixture'\n"
+        ))?;
+        let server = Arc::new(server);
+        let store = &server.store;
+        let thread = store.create("Restart")?.id;
+        store.admit(&thread, "request", "Delegate")?;
+        let spec = json!({"instruction":"work"});
+        store.delegate(&thread, "fixture", &spec, 2)?;
+        let job = store.active_workers()?.pop().unwrap();
+        let checkpoint = json!({
+            "host":"developer", "request":job.id, "input":{"workspace":"fixture"},
+            "job":"agent-existing", "after":1, "output":"",
+        })
+        .to_string();
+        store.checkpoint_worker(&job, Some(&checkpoint), &[])?;
+
+        let mut attempts = WorkerAttempts::default();
+        let (pause, _) = watch::channel(false);
+        let shutdown = home.path().join("fuzukue-server.idle");
+        for draining in [false, true] {
+            attempts.start(&server, store.active_workers()?.pop().unwrap(), &pause);
+            if draining {
+                fs::write(&shutdown, "")?;
+            }
+            assert!(!attempts.drained(store, false)?);
+            let (id, retry) = timeout(Duration::from_secs(10), attempts.tasks.join_next())
+                .await?
+                .unwrap()?;
+            assert!(retry);
+            attempts.finished(&id, retry, Some(&shutdown));
+            assert_eq!(attempts.drained(store, false)?, draining);
+            assert_eq!(
+                store
+                    .pending_work(&HashSet::new(), &attempts.claimed)?
+                    .workers,
+                !draining
+            );
+        }
+        // A fresh process resumes the original receipt. Other queued jobs
+        // still prevent this one from draining.
+        let fresh = WorkerAttempts::default();
+        assert!(!fresh.drained(store, false)?);
+        assert_eq!(
+            store.active_workers()?[0].remote.as_ref(),
+            Some(&checkpoint)
+        );
+        store.delegate(&thread, "fixture", &json!({"instruction":"more work"}), 2)?;
+        assert!(!attempts.drained(store, false)?);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn dev_relay_handoff_rejects_wrong_server_secret_identity_and_plaintext() -> Result<()> {
         let root = tempfile::tempdir()?;
         let (_, device, _) = dev::fixture(root.path())?;

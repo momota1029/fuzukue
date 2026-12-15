@@ -155,6 +155,47 @@ struct NativeService<'a> {
     check_workers: &'a (dyn Fn() -> Result<()> + Sync),
 }
 
+#[derive(Default)]
+struct WorkerAttempts {
+    tasks: JoinSet<(String, bool)>,
+    // During Dev shutdown a failed attempt keeps its claim until exit. Its
+    // checkpoint remains runnable in the next process, without a retry loop
+    // keeping this process alive after the user has closed the window.
+    claimed: HashSet<String>,
+}
+
+impl WorkerAttempts {
+    fn start(&mut self, server: &Arc<Server>, job: crate::store::WorkerJob, pause: &watch::Sender<bool>) {
+        if !self.claimed.insert(job.id.clone()) {
+            return;
+        }
+        let server = Arc::clone(server);
+        let pause = pause.subscribe();
+        self.tasks.spawn(async move {
+            if let Err(error) = jobs::run_worker(&server, &job, pause).await {
+                eprintln!("fuzukue-server worker {}: {error:#}", job.id);
+                sleep(Duration::from_secs(3)).await;
+                return (job.id, true);
+            }
+            (job.id, false)
+        });
+    }
+
+    fn finished(&mut self, id: &str, retry: bool, dev_shutdown: Option<&Path>) {
+        if retry && dev_shutdown.is_some_and(Path::is_file) {
+            eprintln!("fuzukue-server worker {id}: deferring retry until Dev restarts");
+        } else {
+            self.claimed.remove(id);
+        }
+    }
+
+    fn drained(&self, store: &Store, paused: bool) -> Result<bool> {
+        // Only deferred attempts can still have claims once every task joined.
+        Ok(self.tasks.is_empty()
+            && (paused || store.active_workers()?.iter().all(|job| self.claimed.contains(&job.id))))
+    }
+}
+
 fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<'_>>) -> Result<()> {
     let store = Store::open(&home.join("conversations.sqlite3"))?;
     store.recover_compactions()?;
@@ -328,13 +369,17 @@ impl Server {
         let listener =
             TcpListener::bind((self.settings.listen_address, self.settings.port)).await?;
         eprintln!("fuzukue-server listening on {}", listener.local_addr()?);
-        #[cfg(all(feature = "dev-relay", target_os = "linux"))]
-        let dev_probe = std::env::var_os("FUZUKUE_DEV_IDLE").map(PathBuf::from);
+        let dev_probe = if native.is_none() && cfg!(all(feature = "dev-relay", target_os = "linux")) {
+            std::env::var_os("FUZUKUE_DEV_IDLE").map(PathBuf::from)
+        } else {
+            None
+        };
         let idle_hint = std::env::var_os("FUZUKUE_V2_IDLE").map(PathBuf::from);
         let idle_file = match native {
             Some(native) => Some(native.root.join("native-drain")),
             None => std::env::var_os("FUZUKUE_IDLE_SHUTDOWN_FILE").map(PathBuf::from),
         };
+        let dev_shutdown = dev_probe.as_ref().and(idle_file.as_deref());
         let requests = Arc::new(RwLock::new(false));
         let operator = match native {
             Some(native) => Some(operator::Operator::local(native.root.to_owned())),
@@ -396,11 +441,10 @@ impl Server {
         });
         let mut jobs = JoinSet::new();
         let mut running = HashSet::new();
-        let mut workers = JoinSet::new();
+        let mut workers = WorkerAttempts::default();
         let (pause_workers, _) = watch::channel(false);
         let keep_toryo = native.is_none() && operator.is_some()
             && std::env::var_os("FUZUKUE_DOGFOOD_KEEP_TORYO").as_deref() == Some(std::ffi::OsStr::new("1"));
-        let mut running_workers = HashSet::new();
         let mut inactivity = interval(tab_inactivity::INTERVAL);
         inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut reminders = interval(Duration::from_secs(30));
@@ -466,9 +510,9 @@ impl Server {
                     running.remove(&thread);
                     self.wake_jobs.notify_one();
                 }
-                done = workers.join_next(), if !workers.is_empty() => {
-                    let id = done.context("Missing fuzukue-server worker")??;
-                    running_workers.remove(&id);
+                done = workers.tasks.join_next(), if !workers.tasks.is_empty() => {
+                    let (id, retry) = done.context("Missing fuzukue-server worker")??;
+                    workers.finished(&id, retry, dev_shutdown);
                     self.wake_jobs.notify_one();
                 }
                 _ = reminders.tick() => {
@@ -488,8 +532,9 @@ impl Server {
                         // The update uses the relay mailbox, never a desk turn
                         // or an application request holding this same lock.
                         if let Ok(_gate) = requests.try_write() {
-                            if jobs.is_empty() && workers.is_empty() && self.store
-                                .pending_work(&running, &running_workers)
+                            // A deferred retry is still work for the remote idle vote.
+                            if jobs.is_empty() && workers.claimed.is_empty() && self.store
+                                .pending_work(&running, &workers.claimed)
                                 .is_ok_and(|work| !work.external && !work.turns && !work.workers)
                             {
                                 fuzukue_server_protocol::enrollment::dev::report_idle(probe);
@@ -499,7 +544,7 @@ impl Server {
                     if let Some(path) = &idle_hint {
                         fuzukue_server_protocol::update::report_idle(path, || {
                             let Ok(_gate) = requests.try_write() else { return false };
-                            jobs.is_empty() && workers.is_empty()
+                            jobs.is_empty() && workers.tasks.is_empty()
                                 && self.store.active_turns().is_ok_and(|turns| turns.is_empty())
                                 && self.store.active_workers().is_ok_and(|jobs| jobs.is_empty())
                         });
@@ -510,14 +555,14 @@ impl Server {
                     }
                     if idle_file.as_ref().is_some_and(|path| path.is_file()) || update_pending {
                         if let Ok(mut stopping) = requests.try_write() {
-                            if jobs.is_empty() && workers.is_empty() {
+                            if jobs.is_empty() && workers.tasks.is_empty() {
                                 // Promote durable events before deciding whether the server is idle.
                                 if self.store.admit_external_events()? {
                                     self.changed.send_replace(());
                                 }
-                                let workers_can_resume = *pause_workers.borrow()
-                                    || self.store.active_workers()?.is_empty();
-                                if self.store.active_turns()?.is_empty() && workers_can_resume {
+                                if self.store.active_turns()?.is_empty()
+                                    && workers.drained(&self.store, *pause_workers.borrow())?
+                                {
                                     *stopping = true;
                                     return Ok(());
                                 }
@@ -539,7 +584,7 @@ impl Server {
                     self.wake_jobs.notify_one();
                 }
                 _ = self.wake_jobs.notified() => {
-                    let pending = self.store.pending_work(&running, &running_workers)?;
+                    let pending = self.store.pending_work(&running, &workers.claimed)?;
                     let admitted = pending.external && self.store.admit_external_events()?;
                     if admitted {
                         self.changed.send_replace(());
@@ -565,17 +610,7 @@ impl Server {
                         continue;
                     }
                     for job in self.store.active_workers()? {
-                        if running_workers.insert(job.id.clone()) {
-                            let server = Arc::clone(&self);
-                            let pause = pause_workers.subscribe();
-                            workers.spawn(async move {
-                                if let Err(error) = jobs::run_worker(&server, &job, pause).await {
-                                    eprintln!("fuzukue-server worker {}: {error:#}", job.id);
-                                    sleep(Duration::from_secs(3)).await;
-                                }
-                                job.id
-                            });
-                        }
+                        workers.start(&self, job, &pause_workers);
                     }
                 }
                 signal = &mut shutdown => return signal,

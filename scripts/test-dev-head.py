@@ -6,10 +6,95 @@ import runpy
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 module = runpy.run_path(str(Path(__file__).with_name("dev-self-build.py")))
 Update = module["Update"]
 save = module["save"]
+
+
+class LocalRestart(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name).resolve()
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        self.root, self.desktop = base / "wsl", base / "windows"
+        self.dev = self.open()
+        self.old = self.bundle("8e271dd2", "3672cf441")
+        self.new = self.bundle("e584f12a", "87da1c623c")
+        self.dev.publish(current=self.old, pending=self.new, next=None)
+
+    def open(self):
+        dev = module["Developer"](self.repo, self.root, self.desktop)
+        self.addCleanup(dev.lock.close)
+        return dev
+
+    def bundle(self, build, sha):
+        folder = self.root / build.ljust(32, "0")
+        folder.mkdir()
+        hashes = {}
+        for name in self.dev.names:
+            path = folder / name
+            path.write_text(sha)
+            path.chmod(0o700)
+            hashes[name] = module["digest"](path)
+        return dict(id=folder.name, commit=sha.ljust(40, "0"), hashes=hashes)
+
+    def test_close_survives_interrupted_drain_and_fresh_control_directory(self):
+        dev = self.dev
+        dev.status("ready", self.new["commit"])
+        dev.request("pending")
+        status = json.loads((dev.box / "status.json").read_text())
+        self.assertEqual((status["phase"], status["ready"]), ("close", "87da1c623c"))
+        dev.lock.close()  # Supervisor lost while waiting for server.idle.
+        resumed = self.open()
+        self.assertNotEqual(resumed.box, dev.box)
+        self.assertEqual(resumed.state["current"], self.old)
+        self.assertEqual(resumed.state["next"], "pending")
+        with patch.object(resumed, "session", return_value=None) as start:
+            resumed.run(None)
+            start.assert_called_once_with(self.new, background=False)
+
+    def test_ready_alone_does_not_switch_and_explicit_current_cancels_restart(self):
+        with patch.object(self.dev, "session", return_value=None) as start:
+            self.dev.run(None)
+            start.assert_called_once_with(self.old, background=False)
+            self.dev.request("pending")
+            self.dev.run("current")
+            start.assert_called_with(self.old, background=False)
+            self.dev.promote(self.old)
+        self.assertIsNone(self.dev.state["next"])
+        self.assertEqual(self.dev.state["pending"], self.new)
+
+    def test_unwritable_record_never_acknowledges_restart(self):
+        with patch.object(self.dev, "publish", side_effect=OSError("private path")):
+            self.dev.request("pending")
+        status = json.loads((self.dev.box / "status.json").read_text())
+        self.assertEqual(status["phase"], "error")
+        self.assertIn(module["SWITCH_ERRORS"]["queue"], status["detail"])
+        self.assertNotIn("private path", status["detail"])
+        self.assertIsNone(self.dev.queued)
+        self.assertIsNone(self.dev.state["next"])
+
+    def test_corrupt_candidate_after_close_consumes_choice_without_promoting(self):
+        self.dev.request("pending")
+        (self.root / self.new["id"] / module["RELAY"]).write_text("changed")
+        self.dev.lock.close()
+        resumed = self.open()
+        attempts = []
+
+        def start(version, *, background=False):
+            attempts.append(version)
+            resumed.verify(version)
+
+        with patch.object(resumed, "session", side_effect=start):
+            resumed.run(None)
+        self.assertEqual(attempts, [self.new, self.old])
+        self.assertIsNone(resumed.state["next"])
+        self.assertEqual(resumed.state["switch_error"], "verify")
+        self.assertEqual(resumed.state["current"], self.old)
 
 
 class Host:

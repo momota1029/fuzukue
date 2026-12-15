@@ -222,6 +222,19 @@ RELAY_UNAVAILABLE = "Could not verify or restart the Dev relay on HNO3."
 ERROR_DETAILS = {CHECKOUT, *BUILD_ERRORS.values(), CHANGED, EXPIRED, WORKER_STOPPED,
                  UPDATE_FAILED, RELAY_STOPPED, RELAY_UNAVAILABLE}
 
+# Local status only. The Windows launcher discards stderr, so keep a reason
+# visible in the restored client's developer menu without exposing exceptions.
+SWITCH_ERRORS = {
+    "queue": "Could not save the Dev restart request.",
+    "verify": "Dev switch failed: build verification failed.",
+    "toryo": "Dev switch failed: Toryo did not start. Check toryo.log.",
+    "server": "Dev switch failed: the server did not start. Check server.log.",
+    "client": "Dev switch failed: the client did not connect with the expected build ID.",
+    "relay": "Dev switch failed: could not verify the Windows relay or its handoff.",
+    "promote": "Dev switch failed: could not record the connected build.",
+    "exit": "Dev switch cancelled: the client did not close normally.",
+}
+
 
 class Relay:
     BACKOFF = (1, 2, 4, 8, 16)
@@ -600,6 +613,7 @@ class Developer:
         self.queued = None
         self.update = None
         self.transition = None
+        self.start_step = "verify"
         self.compiled = self.errors = 0
         self.step = ""
         self.launcher = None
@@ -646,10 +660,14 @@ class Developer:
         if phase == "error":
             # Never expose command lines, credentials or filenames in Windows
             # diagnostics, even if an exception has no message.
-            if self.windows and detail not in ERROR_DETAILS:
+            if self.windows and detail not in ERROR_DETAILS and detail not in SWITCH_ERRORS.values():
                 detail = BUILD_ERRORS.get(self.step, CHECKOUT)
             elif not detail.strip():
                 detail = UPDATE_FAILED
+            elif detail in SWITCH_ERRORS.values():
+                current = (self.state.get("current") or {}).get("commit", "")
+                if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", current):
+                    detail += f" Current build: {current[:10]}."
         print(phase, detail, flush=True)
         save(self.box / "status.json", dict(
             checkout=str(self.repo), branch=self.branch, head=self.head, source=self.source, phase=phase,
@@ -798,7 +816,7 @@ class Developer:
             require(self.probe(executable) == sha,
                     f"Build ID mismatch: {name}")
         require(self.inspect() == (expected[0], sha, expected[2]), "Checkout changed during the build")
-        self.publish(pending=version)
+        self.publish(pending=version, next=None, switch_error=None)
         self.status("ready", sha)
 
     def windows_copy(self, version, source):
@@ -817,7 +835,7 @@ class Developer:
         if update_only:
             client = self.windows_copy(version, folder / self.client)
             relay = self.windows_copy(version, folder / RELAY)
-            require(self.relay_current(version, client, relay),
+            require(self.relay_image(version, client, relay),
                     "Promote a Windows Dev build with client updates first")
         # The tool stays on HNO3. Only the isolated client subdirectory is for ZnO.
         dest = Path(tempfile.mkdtemp(dir=self.desktop, prefix="zno-" + version["id"] + "-"))
@@ -864,21 +882,28 @@ class Developer:
                     self.git("merge-base", "--is-ancestor", old["commit"], version["commit"])
                 except sp.CalledProcessError:
                     rollback = True
-            self.publish(current=version, previous=old, pending=None, next=None,
+            self.publish(current=version, previous=old, pending=None, next=None, switch_error=None,
                          promotion=self.state.get("promotion", 0) + 1, rollback=rollback)
         elif self.state.get("next"):
             self.publish(next=None)
 
-    def relay_current(self, version, client, relay):
-        require(version == self.state.get("current"), "Dev client is not promoted")
+    def relay_image(self, version, client, relay):
         # Older relay builds reject unknown bootstrap fields. Probe the binaries
         # themselves, including builds produced by an earlier supervisor.
         expected = version["commit"] + " dev-client-v1"
         if not all(self.probe(path, "--dev-update") == expected for path in (relay, client)):
             return {}
         require(digest(client) == version["hashes"][self.client], "Dev client changed")
-        return dict(current=dict(commit=version["commit"], sha256=version["hashes"][self.client],
-                                 size=client.stat().st_size, promotion=self.state.get("promotion", 1),
+        return dict(commit=version["commit"], sha256=version["hashes"][self.client],
+                    size=client.stat().st_size)
+
+    def relay_current(self, version, image):
+        require(version == self.state.get("current"), "Dev client is not promoted")
+        if not image:
+            return {}
+        require(image["commit"] == version["commit"] and image["sha256"] == version["hashes"][self.client],
+                "Dev relay image does not match current")
+        return dict(current=dict(**image, promotion=self.state.get("promotion", 1),
                                  rollback=self.state.get("rollback", False)))
 
     def request(self, action):
@@ -894,6 +919,13 @@ class Developer:
                 candidate = self.state.get(action)
                 self.step = "verify"
                 self.verify(candidate)
+                # A fresh Start Menu launch gets a new control directory and
+                # no in-memory queue. Persist consent before acknowledging it.
+                try:
+                    self.publish(next=action, switch_error=None)
+                except OSError:
+                    self.status("error", SWITCH_ERRORS["queue"])
+                    return
                 self.queued = candidate
                 self.status("close", candidate["commit"])
         except Exception as error:
@@ -901,8 +933,10 @@ class Developer:
 
     def session(self, version, *, background=False):
         self.step = ""
+        self.start_step = "verify"
         folder = self.verify(version)
         instance = None
+        self.start_step = "relay"
         policy = self.root / "zno-relay.json"
         if self.windows and (policy.exists() or policy.is_symlink()):
             info = policy.lstat()
@@ -943,7 +977,7 @@ class Developer:
                                 cwd=folder, env=dict(env, PATH=os.pathsep.join(service_path),
                                                      **({"FUZUKUE_DEV_RELAY": "1"} if handoff else {}),
                                                      **({"FUZUKUE_DEV_IDLE": str(run / (name + ".probe"))}
-                                                        if instance else {}),
+                                                        if self.windows else {}),
                                                      FUZUKUE_IDLE_SHUTDOWN_FILE=str(stop)))
             workers.append((proc, stop))
             if handoff:
@@ -963,6 +997,7 @@ class Developer:
         client = None
         relay = None
         try:
+            self.start_step = "toryo"
             log = run / "toryo.log"
             spawn("toryo-server", [self.root / "toryo", "developer", "--agent-owner",
                                    "--owner-key-file", key], log)
@@ -977,6 +1012,7 @@ class Developer:
                     workspace = None
                     with log.open("a") as stream:
                         print("Toryo checkout unavailable. Review the project with install-dev.sh.", file=stream)
+            self.start_step = "server"
             adapter = self.state.get("mac_adapter", "codex") if mac else "codex"
             require(adapter in ("codex", "claude"), "Unknown Dev model adapter")
             (home / "config.toml").write_text(server_config(socket, key, adapter, workspace, mac=mac))
@@ -984,11 +1020,13 @@ class Developer:
             spawn("fuzukue-server", ["serve", "--home", home], server_log, instance)
             address = wait(lambda: re.search(r"listening on (127\.0\.0\.1:\d+)\s", server_log.read_text()))[1]
             if instance:
+                self.start_step = "relay"
                 def handoff_ready():
                     log = server_log.read_text()
                     require("Dev handoff failed:" not in log, f"Dev handoff failed: {server_log}")
                     return re.search(r"(?m)^Dev handoff (\d+) (\[[\d,]+\])$", log)
                 target = wait(handoff_ready)
+            self.start_step = "verify"
             exe = folder / self.client
             env.update(FUZUKUE_DEV_CONTROL=str(box), FUZUKUE_CLIENT_STATE_DIR=str(self.desktop / "profile"))
             resident = MacSession(self.root, box) if mac else None
@@ -998,6 +1036,7 @@ class Developer:
             if self.windows:
                 exe = self.windows_copy(version, exe)
                 env.update(WSLENV="FUZUKUE_DEV_CONTROL/pw:FUZUKUE_CLIENT_STATE_DIR/pw")
+            self.start_step = "client"
             self.status("starting", version["commit"])
 
             def open_client():
@@ -1014,12 +1053,20 @@ class Developer:
             if not background:
                 open_client()
             if instance:
+                self.start_step = "relay"
                 tool = self.windows_copy(version, folder / RELAY)
                 self.verify(version)
+                # A probe may fail even for an intact copy. Finish all probes
+                # before committing the switch, then publish only current.
+                image = self.relay_image(version, exe, tool)
+                supports_head = all(self.probe(path, "--dev-head") == version["commit"] + " dev-head-v1"
+                                    for path in (tool, exe))
             if self.transition:
-                require(self.transition[0] == version and instance, "Wrong Dev promotion")
+                require(self.transition[0] == version and instance and image and supports_head,
+                        "Wrong Dev promotion")
                 require(digest(exe) == version["hashes"][self.client] and
                         digest(tool) == version["hashes"][RELAY], "Dev copies changed")
+            self.start_step = "promote"
             if not background:
                 self.promote(version)
             if instance:
@@ -1027,23 +1074,27 @@ class Developer:
                 if self.launcher:
                     hashes[self.launcher] = self.state["launcher_hash"]
                 relay = Relay(tool, dict(instance=instance, port=int(target[1]), pin=json.loads(target[2]),
-                                         **self.relay_current(version, exe, tool)),
+                                         **self.relay_current(version, image)),
                               run / "relay.log", [client, *(proc for proc, _ in workers)],
                               launcher=self.launcher, hashes=hashes)
-                if all(self.probe(path, "--dev-head") == version["commit"] + " dev-head-v1"
-                       for path in (tool, exe)):
+                if supports_head:
                     self.update = Update(self, run, self.transition[1] if self.transition else None)
             self.transition = None
+            failure = SWITCH_ERRORS.get(self.state.get("switch_error"))
             try:
                 self.inspect()
-                self.status("running", version["commit"])
             except Exception as error:
-                self.status("error", str(error))
+                failure = failure or str(error) or CHECKOUT
+            if failure:
+                self.status("error", failure)
+                if self.state.get("switch_error"):
+                    self.publish(switch_error=None)
+            else:
+                self.status("running", version["commit"])
             action = box / "action"
             while True:
-                if client is None or client.poll() is not None:
-                    if not resident:
-                        break
+                exited = client is None or client.poll() is not None
+                if exited and resident:
                     if self.queued and not resident.stop.is_file():
                         return self.queued if client.returncode == 0 else None
                     self.queued = None
@@ -1064,7 +1115,10 @@ class Developer:
                 if action.exists() and action.stat().st_size and not self.queued:
                     command = action.read_text()
                     action.unlink()
-                    if not self.update or self.update.phase in ("idle", "failed", "local"):
+                    # A fast window close can beat the polling interval. Only
+                    # consume an explicit switch on a clean exit, never a build.
+                    allowed = not exited or (client.returncode == 0 and command in ("pending", "previous"))
+                    if allowed and (not self.update or self.update.phase in ("idle", "failed", "local")):
                         if self.update:
                             self.update.release()
                             self.update.detail = None
@@ -1072,6 +1126,8 @@ class Developer:
                         self.request(command)
                         if self.update and not self.queued:
                             self.update = Update(self, run)
+                if exited:
+                    break
                 if self.update and not self.queued:
                     try:
                         self.update.tick(relay.issue, all(p.poll() is None for p, _ in workers))
@@ -1082,9 +1138,18 @@ class Developer:
                         self.update.fail(BUILD_ERRORS.get(phase, detail))
                 time.sleep(.1 if self.update and self.update.phase not in ("idle", "local") else .25)
             if client.returncode == 0 and self.update and self.update.accepted():
+                # The host choice survives a drain interruption. The ZnO
+                # consent ticket remains scoped to this live supervisor.
+                self.publish(next="pending", switch_error=None)
                 self.queued = self.update.candidate
                 self.transition = (self.queued, self.update.ticket)
+            if self.queued and client.returncode != 0:
+                self.publish(next=None, switch_error="exit")
             return self.queued if client.returncode == 0 else None
+        except Exception:
+            if client and client.poll() is None and version != self.state.get("current"):
+                self.status("error", SWITCH_ERRORS[self.start_step])
+            raise
         finally:
             if self.update:
                 self.update.release()
@@ -1124,6 +1189,7 @@ class Developer:
                     raise
                 self.transition = None
                 print("Restoring previous build:", error, file=sys.stderr)
+                self.publish(next=None, switch_error=self.start_step)
                 version = current
 
     def install(self, rollback, dry_run, no_launch=False):

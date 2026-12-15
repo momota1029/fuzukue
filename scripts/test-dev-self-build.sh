@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dev.build(True)
     new = dev.state["pending"]
     assert tip == new["commit"] and dev.state["current"] == old
-    refused(lambda: dev.relay_current(new, None, None))
+    refused(lambda: dev.relay_current(new, None))
     dev.request("pending")
     assert dev.queued == new and dev.state["current"] == old
     dev.promote(new)
@@ -343,7 +343,10 @@ for _ in range(500):
     supervisor.publish(current=good, pending=bad)
     supervisor.run(None)
     assert (supervisor.root / "restored").exists()
-    assert supervisor.state["current"] == good
+    assert supervisor.state["current"] == good and supervisor.state["next"] is None
+    status = json.loads((supervisor.box / "status.json").read_text())
+    assert status["phase"] == "error" and status["detail"].startswith(module["SWITCH_ERRORS"]["client"])
+    assert first[:10] in status["detail"]
     assert (supervisor.root / "shutdown").read_text().splitlines() == ["fuzukue-server", "toryo-server"] * 3
     print("Developer Git, build, verification, isolation and rollback fixtures passed")
 
@@ -576,6 +579,9 @@ if name == 'fuzukue-client':
         status = json.loads((box / 'status.json').read_text())
         if status['phase'] == 'running':
             assert status['source'] == os.environ['EXPECTED_SOURCE']
+            assert status['detail'] == sha
+            if policy.exists():
+                assert not status['ready']
             break
         time.sleep(.05)
     else:
@@ -601,6 +607,7 @@ if name == 'fuzukue-client':
         for _ in range(200):
             status = json.loads((box / "status.json").read_text())
             if status["phase"] == "close":
+                assert json.loads((root / "versions.json").read_text())["next"] == "pending"
                 sys.exit(0)
             time.sleep(.03)
         sys.exit(7)
@@ -939,8 +946,17 @@ for i, arg in enumerate(sys.argv):
         setup("--rollback")
         assert json.loads(record.read_text())["next"] == "current"
         setup()
+        if system == "windows":
+            # Replay a local menu switch interrupted after "close". The new
+            # launcher has no access to the old in-memory queue or mailbox.
+            dev = Developer(fork, root, home / "Windows Local/fuzukue-dev")
+            dev.publish(next=None)
+            dev.request("pending")
+            assert json.loads((dev.box / "status.json").read_text())["phase"] == "close"
+            dev.lock.close()
         promoted = launch()
-        assert promoted["current"]["commit"] == next_sha and not promoted["rollback"]
+        assert promoted["current"] == candidate["pending"] and not promoted["rollback"]
+        assert not promoted["pending"] and not promoted["next"]
         setup("--rollback")
         assert json.loads(record.read_text())["next"] == "previous"
         rolled_back = launch()
