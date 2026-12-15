@@ -13,7 +13,7 @@ mod writing;
 pub(super) const USAGE: &str = "Usage: secretaire research-harness <command>\n\
     \x20 export-skills <new-dir>\n\
     \x20 cards <workspace> <deck>\n\
-    \x20 method [--root DIR] <init|check|status|anchor|set-status|run|html|list|show|search|new|closure|impact|graph|fingerprints>\n\
+    \x20 method [--root DIR] <init|check|status|anchor|set-status|run|html|reader|list|show|search|new|closure|impact|graph|fingerprints>\n\
     \x20 writing [--root DIR] <init|check|build|render|read|anchor|load|html|exemplar|status|graph|impact|terms|new>\n\
     \x20 comment-layer PAGE [--lang TAG] [--out FILE]";
 

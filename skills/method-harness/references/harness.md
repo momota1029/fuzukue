@@ -2,9 +2,9 @@
 
 The method harness keeps a paper as cards for claims, code steps, figures, runs and the
 connections in each reading route. It uses the ideas of `book-harness` (a shared pool, routes,
-fingerprints, STALE). `scripts/method_reader.py` renders the reader: a main text in paper order and the
-appendices for proofs and for the correspondence between theorems and code. The page assembly
-(translation source, menus, CSS) stays in each project; the harness supplies the parts and checks.
+fingerprints, STALE). The native reader assembles a paper-order translation and the appendices for
+proofs, implementation correspondence, checks and sources. The translation and its outline stay
+in the project.
 
 Use `secretaire research-harness method --root DIR` for these commands. Run
 `secretaire research-harness method --help` for the command list.
@@ -17,6 +17,7 @@ anchor ID [--to X Y] [--all]
 set-status ID STATUS
 run RUN-ID
 html --route R [--name N] [--out PATH]
+reader --route R [--out DIR]
 list [--kind KIND] [--route R]
 search QUERY [--kind KIND]
 show ID...
@@ -27,24 +28,20 @@ new KIND ID --title T [--area A] [--route R] [--decision reuse|variant:<id>|new]
 fingerprints
 ```
 
-The full reading edition still uses the bundled Python reader. It requires
-Python 3.11+ with PyYAML and uses Pillow for PDF region images. Set `skill` to
-the skill directory and `project` to the harness root.
+Set `project` to the harness root.
 
 ```sh
-python3 "$skill/scripts/method.py" --root "$project" reader --route R --out DIR
+m() { secretaire research-harness method --root "$project" "$@"; }
+m status --route R
+m reader --route R
 ```
 
 Project layout: `pool/<area>/` (facts), `src/` (sources), `route/<slug>/` (route files, connective
 cards and source maps), `runs/` (run records), `harness.toml`.
 
-The `secretaire` commands run without Python. The remaining commands require Python
-3.11+ and PyYAML. Pandoc renders book excerpts. Poppler (`pdftoppm`) and Pillow
-render PDF regions, and figure rendering also uses Pillow. On macOS, Pandoc
-and Poppler can be installed with `brew install pandoc poppler`. The renderer
-checks PATH and the standard Homebrew binary directories. Keep generated pages
-with the local research materials. `run` executes the selected local run card's
-command. Inspect its source, working directory and inputs before invoking it.
+The reader uses local inputs and saved run records. The separate `run` command
+executes the selected run card. Inspect its source, working directory and inputs
+before invoking it. Keep generated pages with the local research materials.
 
 ## Build the source-ordered reader
 
@@ -59,12 +56,21 @@ paragraph_ledger = "paragraphs.yaml"
 
 `translation.yaml` lists `id`, `title` and `file` for each section and subsection
 in source order. Keep IDs as strings, for example `"1.2"`. Each file is a local
-HTML fragment relative to the outline, with top-level `<p>` elements for the
-paragraphs. Use `pdf_page` when configuring source-region images. Run `m reader
+balanced HTML fragment relative to the outline, with top-level `<p>` elements for the
+paragraphs. Use pre-rendered MathML for equations. Run `m reader
 --route R` to validate the locators and paragraph ledger and create `index.html`
 (the reading and appendices), `faithful.html` (the translation) and `code.html`
-(the route's code and evidence cards). Include the evidence cards in the
-selected route so the reader's detailed links reach them.
+(the route's code and referenced evidence cards) under `out/R-reader`.
+Use `--out DIR` to choose a destination. The reader publishes the complete edition
+together. On Linux and macOS, it can replace its own previously generated edition
+if the files still match its manifest. Use a fresh directory for a legacy edition,
+a directory containing other files, or a platform without atomic replacement.
+
+The reader reports unsupported features and unsafe paths. Cards, translation,
+and figure inputs stay within the method root. Source files, code and registered proof
+decks can also use sibling paths inside the detected Fuzukue workspace. Local
+raster formats are PNG, JPEG, GIF and WebP. Translation fragments accept safe
+links and static markup. Card TeX displays as escaped source, with a diagnostic.
 
 Use a list of arguments for a run card's `command`. Existing quoted argument
 strings also work. For pipelines or shell constructs, use a checked local script
@@ -287,5 +293,5 @@ Git.
 
 `[reader].source_regions` names a JSON file: `source` (the source card), `sha256` of the local PDF,
 and `sections` mapping each section ID to regions `[PDF page, left, top, right, bottom]` in PDF points
-from the top left, in reading order. `source_images.py` checks the fingerprints and pages, renders
-the regions with Poppler's `pdftoppm` and Pillow, and gives each section links that open each region.
+from the top left, in reading order. The native reader reports this legacy feature as unavailable.
+Source locators with `pdf_page` can still link to the corresponding physical page of a local PDF.

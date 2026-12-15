@@ -14,14 +14,14 @@ use super::check::{code_lines, diagnostics, message, record_state, status_label,
 use super::{read, resolve, sequence, Args, Card, Json, Root, Yaml, LOCALE};
 use super::run::capture;
 
-const CSS: &str = include_str!("../../../../../../skills/method-harness/assets/native-preview.css");
+pub(super) const CSS: &str = include_str!("../../../../../../skills/method-harness/assets/native-preview.css");
 const SCRIPTS: &str = include_str!("../../../../../../skills/method-harness/assets/native-preview-scripts.html");
 const COMMENT_LAYER: &str = include_str!("../../../../../../skills/writing-harness/assets/comment-layer.js");
 const SEPARATOR: &str = "\u{3001}";
 
 type Related<'a> = std::collections::HashMap<&'a str, Vec<(&'a str, &'a str)>>;
 
-struct Preview<'a> {
+pub(super) struct Preview<'a> {
     root: &'a Root,
     route: &'a str,
     in_route: HashSet<&'a str>,
@@ -60,7 +60,32 @@ fn create_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
-impl Preview<'_> {
+impl<'a> Preview<'a> {
+    pub(super) fn offline(root: &'a Root, route: &'a str, ids: &[&'a str]) -> Self {
+        Preview {
+            root, route, in_route: ids.iter().copied().collect(),
+            reverse: root.reverse(), math: BTreeMap::new(), tool_missing: true,
+        }
+    }
+
+    pub(super) fn evidence_page(&mut self, title: &str, ids: &[&str]) -> Result<String> {
+        let title = escape(title);
+        let mut page = format!("<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>{title}</title><style>{CSS}</style><body data-mode=\"read\"><main><h1>{title}</h1><p><a href=\"index.html\">通読に戻る</a></p>");
+        for &id in ids {
+            if let Some(card) = self.root.card(id) {
+                self.card(&mut page, id, card, false)?;
+            }
+        }
+        page.push_str("</main>");
+        page.push_str(&SCRIPTS.trim_end_matches('\n').replace("%COMMENT_LAYER%", COMMENT_LAYER));
+        page.push_str("</body></html>");
+        Ok(page)
+    }
+
+    pub(super) fn used_tex_fallback(&self) -> bool {
+        !self.math.is_empty()
+    }
+
     fn build(&mut self, route: &Yaml) -> Result<String> {
         let title = escape(route["title"].as_str().unwrap_or(self.route));
         let route_name = escape(self.route);
@@ -257,7 +282,7 @@ impl Preview<'_> {
             _ => String::new(),
         };
         let title = message("html_run_meta", &[
-            record["date"].as_str().unwrap_or(""), &record["exit"].to_string(), &state,
+            &escape(record["date"].as_str().unwrap_or("")), &escape(&record["exit"].to_string()), &state,
         ]);
         let stdout = record["stdout"].as_str().unwrap_or("").chars().take(800).collect::<String>();
         write!(page, "<div class=\"meta\">{title}</div><pre class=\"cb\">{}</pre>", escape(&stdout))?;
@@ -314,7 +339,7 @@ impl Preview<'_> {
         Ok(meta)
     }
 
-    fn blocks(&mut self, text: &str) -> String {
+    pub(super) fn blocks(&mut self, text: &str) -> String {
         static BLANK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n").unwrap());
         static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[-*] ").unwrap());
         let mut html = String::new();
@@ -399,7 +424,7 @@ impl Preview<'_> {
     }
 }
 
-fn file_url(path: &Path) -> Result<String> {
+pub(super) fn file_url(path: &Path) -> Result<String> {
     let path = resolve(path)?;
     let url = url::Url::from_file_path(&path).map_err(|()| anyhow::anyhow!("invalid file path {}", path.display()))?;
     Ok(escape(url.as_str()))

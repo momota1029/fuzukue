@@ -18,6 +18,7 @@ use super::{create, display_path, files, hash, normalize_space, read, reachable,
 mod check;
 mod edit;
 mod html;
+mod reader;
 mod run;
 
 const FACT: &[&str] = &["claim", "step", "figure", "term", "api", "run"];
@@ -384,6 +385,8 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "anchor" => Spec::new("ID [--all] [--to ID...]", 1, 1, &[], &["--all"]).variadic("--to"),
         "set-status" => Spec::new("ID STATUS", 2, 2, &[], &[]),
         "run" => Spec::new("ID", 1, 1, &[], &[]),
+        "reader" => Spec::new("--route NAME [--out DIR]", 0, 0, &["--route", "--out"], &[])
+            .requiring("--route"),
         "html" => Spec::new("--route NAME [--name NAME] [--out FILE]", 0, 0, &["--route", "--name", "--out"], &[])
             .requiring("--route"),
         "list" => Spec::new("[--kind KIND] [--route ROUTE]", 0, 0, &["--kind", "--route"], &[]),
@@ -414,6 +417,9 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
         return Ok(0);
     }
 
+    if command == "reader" {
+        return reader::command(path, args);
+    }
     let root = Root::load(path)?;
     let route = args.get("--route").filter(|value| !value.is_empty());
     let kind = args.get("--kind").filter(|value| !value.is_empty());

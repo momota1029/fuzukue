@@ -4,16 +4,36 @@ The released `secretaire` binary embeds the card templates, method scaffolds and
 
 | Entry point | Commands |
 |---|---|
-| `secretaire research-harness method [--root DIR]` | `init`, `check`, `status`, `anchor`, `set-status`, `run`, `html`, `list`, `show`, `search`, `new`, `closure`, `impact`, `graph`, `fingerprints` |
+| `secretaire research-harness method [--root DIR]` | `init`, `check`, `status`, `anchor`, `set-status`, `run`, `html`, `reader`, `list`, `show`, `search`, `new`, `closure`, `impact`, `graph`, `fingerprints` |
 | `secretaire research-harness writing [--root DIR]` | `init DIR`, `check`, `build`, `render`, `read`, `anchor`, `load`, `html`, `exemplar`, `status`, `graph`, `impact`, `terms`, `new` |
 | `secretaire research-harness comment-layer PAGE` | `--lang TAG`, `--out FILE` |
 
 These commands run without Python. Method `run` executes the command recorded in the run card. Method `html` uses Pandoc for MathML and displays the TeX source when Pandoc is unavailable. Writing `build` runs an external PDF builder when one is configured and PDFs are enabled. The method and writing references describe the arguments and file formats. [Method reference](../skills/method-harness/references/harness.md), [writing reference](../skills/writing-harness/references/cards.md)
 
-## Python commands still shipped
+## Native method reader
 
-- The full method `reader` uses `method.py reader` and requires Python 3.11+ with PyYAML. Its figure and PDF region rendering also uses Pillow.
-- The original `cards.py` and `method.py` interfaces remain available for legacy callers and reader imports. A run or builder that explicitly uses `{python}` invokes `python3`.
+`secretaire research-harness method --root DIR reader --route NAME [--out DIR]`
+builds `index.html`, `faithful.html`, `code.html` and raster assets in paper order.
+The default directory is `out/NAME-reader` under the method root. The command checks
+passages, claim and walkthrough fingerprints, and saved run records. It reads local data
+and starts zero subprocesses. It stages the edition before publishing it and checks the
+previous manifest before replacing existing output.
+
+The native edition retains MathML in translation fragments and shows escaped card TeX.
+It reports legacy PDF region facsimiles, evidence-level folding and external fact page
+configuration as unavailable. The output uses the native styling and evidence pages.
+Input fragments use balanced static HTML. Translation files and figure assets stay inside
+the harness, with workspace-scoped paths also available for source files, code and proof decks.
+Use a fresh output directory when switching from the legacy reader. Replacement of an
+existing edition uses atomic directory exchange on Linux and macOS.
+
+Run the synthetic tests with `cargo test -p secretaire --test method_reader method_reader -- --nocapture`.
+The timing line measures a CLI invocation with an empty PATH and excludes compilation
+and fixture creation.
+
+## Python reference code still shipped
+
+- The original `cards.py` and `method.py` interfaces remain available for legacy callers and parity references. A run or builder that explicitly uses `{python}` invokes `python3`.
 - Source setup with `scripts/setup-unix.sh` and the older `scripts/install-server.sh` release installer still require Python 3.8+. The generated `website-preview` recipe instructions use `python3 -m http.server` for optional local serving.
 - Maintainer workflows still use Python for `scripts/shot.sh` and its fixtures, CLI isolation checks, the app icon generator, `tools/harness-ab/ab.py`, release metadata and smoke tests, and the Android release and recipe staging scripts.
 
@@ -31,10 +51,10 @@ The upstream source is [labo-skills PR #19](https://github.com/momota1029/labo-s
 
 | Upstream file | Rust code or remaining implementation |
 |---|---|
-| `method-harness/method.py` | `crates/secretaire/src/research_harness/native/method.rs` and its submodules implement the native method commands. The Python file also dispatches the full reader. |
-| `method-harness/book_links.py` | Native passage checks use the shared card-facts loader in `research_harness.rs` and compute the book closure version in `native/method/check/passages.rs`. The full reader still renders book excerpts in Python. |
-| `method-harness/claim_readings.py`, `closed_formula.py`, `lineage.py`, `passages.py` | The native check and anchor operations use `native/method/check`. The Python full reader continues importing the original modules. |
-| `method-harness/method_reader.py`, `source_images.py` | Build the full reading edition and its PDF region images in Python. |
+| `method-harness/method.py` | `crates/secretaire/src/research_harness/native/method.rs` and its submodules implement the native method commands. |
+| `method-harness/book_links.py` | Native passage checks and reader excerpts use the shared card-facts loader in `research_harness.rs` and compute the book closure version in `native/method/check/passages.rs`. |
+| `method-harness/claim_readings.py`, `closed_formula.py`, `lineage.py`, `passages.py` | Native checks, anchor operations and the reader share `native/method/check`. |
+| `method-harness/method_reader.py`, `source_images.py` | The native edition uses `native/method/reader.rs`. The Python scripts are behavior references, including legacy PDF region rendering. |
 | `writing-harness/cards.py` | `crates/secretaire/src/research_harness/native/writing.rs` and its submodules implement the standalone writing CLI. |
 | `writing-harness/comment_layer.py` | `crates/fuzukue-reading/src/html.rs` and the CLI in `crates/secretaire/src/research_harness/native.rs` replace the executable entry point, embedding the original JavaScript. The Python module remains an import for the Python preview. |
 | `writing-harness/pipeline.py` | Input hashes and stamps live in `native/writing.rs`. Build orchestration and outdated diagnostics live in `native/writing/build.rs` and `check.rs`. |

@@ -20,10 +20,25 @@ pub(in crate::research_harness::native::method) struct Books<'a> {
 }
 
 impl<'a> Books<'a> {
+    pub fn excerpts(&mut self, reference: &str) -> Result<Vec<(String, Json)>> {
+        self.version(reference)?;
+        let (namespace, id) = reference.split_once(':').context("book reference")?;
+        let (_, facts) = &self.facts[namespace];
+        let mut pending = vec![id];
+        let mut seen = HashSet::new();
+        let mut excerpts = Vec::new();
+        while let Some(id) = pending.pop() {
+            let fact = &facts[id];
+            if seen.insert(id) {
+                excerpts.push((format!("{namespace}:{id}"), fact.clone()));
+                pending.extend(fact["requires"].as_array().into_iter().flatten().rev().filter_map(Json::as_str));
+            }
+        }
+        Ok(excerpts)
+    }
+
     pub fn new(root: &Root, config: &'a toml::Table) -> Self {
-        let workspace = root.path.ancestors().find(|path| path.join("fuzukue.toml").is_file())
-            .or_else(|| root.path.ancestors().find(|path| path.join(".git").exists()))
-            .unwrap_or(&root.path).to_path_buf();
+        let workspace = local_workspace(root).to_path_buf();
         Self { workspace, config: config.get("book_harnesses"), facts: HashMap::new() }
     }
 
@@ -58,6 +73,12 @@ impl<'a> Books<'a> {
         let payload = json!([location, id, closure]);
         Ok(format!("sha256:{}", hash(json_tokens(&payload, false))))
     }
+}
+
+pub(in crate::research_harness::native::method) fn local_workspace(root: &Root) -> &Path {
+    root.path.ancestors().find(|path| path.join("fuzukue.toml").is_file())
+        .or_else(|| root.path.ancestors().find(|path| path.join(".git").exists()))
+        .unwrap_or(&root.path)
 }
 
 pub(in crate::research_harness::native::method) fn reader_option(config: &toml::Table, key: &str) -> bool {
@@ -228,12 +249,16 @@ fn check_code_reason(id: &str, card: &Card, design: &Yaml) -> Result<()> {
     } else {
         design.as_str().filter(|variant| ID.is_match(variant)).with_context(|| message("need_design", &[id]))?
     };
-    let missing = MESSAGES.sections["design"].iter()
-        .map(|section| if variant.is_empty() { section.clone() } else { format!("{section}/{variant}") })
+    let missing = code_reason_headings(variant)
         .filter(|section| !card.sections.iter().any(|(heading, text)| heading == section && !text.trim().is_empty()))
         .collect::<Vec<_>>();
     ensure!(missing.is_empty(), "{}", message("need_design_sections", &[id, &missing.join(&MESSAGES.text["design_separator"])]));
     Ok(())
+}
+
+pub(in crate::research_harness::native::method) fn code_reason_headings(variant: &str) -> impl Iterator<Item = String> + '_ {
+    MESSAGES.sections["design"].iter()
+        .map(move |section| if variant.is_empty() { section.clone() } else { format!("{section}/{variant}") })
 }
 
 fn check_link(root: &Root, config: &toml::Table, books: &mut Books<'_>, link: &Yaml, anchoring: bool) -> Result<Option<String>> {

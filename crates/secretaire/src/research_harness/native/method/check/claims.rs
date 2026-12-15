@@ -28,6 +28,10 @@ pub(in crate::research_harness::native::method) struct ClaimReadings {
 }
 
 impl ClaimReadings {
+    pub fn entries(&self, passage: &str) -> impl Iterator<Item = &Yaml> {
+        sequence(&self.entries[passage])
+    }
+
     pub fn load(root: &Root, config: &toml::Table) -> Result<Self> {
         let reader = config.get("reader");
         let manifest = reader.and_then(|reader| reader.get("claim_readings"));
