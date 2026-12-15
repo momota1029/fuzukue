@@ -187,7 +187,7 @@ for line in sys.stdin:
                 assert pathlib.Path("artifact.txt").read_text() == "first-command"
                 notify("item/agentMessage/delta", turnId="turn", delta="read-only resumed")
                 complete()
-            elif text in {"wait for interrupt", "wait with recovery evidence"}:
+            elif text in {"wait for interrupt", "wait with recovery evidence", "wait for steer"}:
                 if text == "wait with recovery evidence":
                     assert sandbox == "workspace-write" and scoped
                     pathlib.Path("recovery-evidence").write_text("interrupted work")
@@ -206,6 +206,37 @@ for line in sys.stdin:
             else:
                 notify("item/agentMessage/delta", turnId="turn", delta=text)
                 complete()
+        case "turn/steer":
+            assert text == "wait for steer"
+            assert params["threadId"] == thread_id and params["expectedTurnId"] == "turn"
+            client = params["clientUserMessageId"]
+            extra = params["input"][0]["text"]
+            assert params["input"] == [{"type": "text", "text": extra, "text_elements": []}]
+            item = {"type": "userMessage", "clientId": client}
+            if extra == "first":
+                assert pending is None
+                pending = client
+                notify("item/completed", turnId="turn", item=item)
+                result(request, turnId="turn")
+            elif extra == "second":
+                assert pending is not None and pending != client
+                result(request, turnId="turn")
+                notify("item/completed", turnId="turn", item=item)
+                complete()
+            elif extra == "fallback":
+                complete()
+                emit(id=request["id"], error={"code": -32601, "message": "unknown method"})
+            elif extra == "ambiguous":
+                result(request, turnId="turn")
+                notify("item/completed", threadId="other", turnId="turn", item=item)
+                notify("item/completed", turnId="other", item=item)
+                notify("item/completed", turnId="turn", item={**item, "clientId": "other"})
+                complete()
+            elif extra == "cancel":
+                result(request, turnId="turn")
+                notify("item/agentMessage/delta", turnId="turn", delta="waiting")
+            else:
+                raise AssertionError(extra)
         case "turn/interrupt":
             assert params == {"threadId": thread_id, "turnId": "turn"}
             result(request)

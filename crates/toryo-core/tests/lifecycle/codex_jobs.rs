@@ -89,6 +89,75 @@ async fn wait_for_fixture_turn(events: &mut AgentSubscription) {
     }
 }
 
+#[tokio::test]
+async fn codex_steer_delivers_in_order_inside_one_running_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "wait for steer".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("live".into(), input).await.unwrap().accepted.id;
+    let mut events = session.agent_events(job.clone(), None);
+    wait_for_fixture_turn(&mut events).await;
+    let mut accepted = Vec::new();
+    for text in ["first", "second"] {
+        let steer = AgentInput::Steer { text: text.into() };
+        let receipt = session.send_agent_input(text.into(), job.clone(), steer.clone()).await.unwrap();
+        assert_eq!(receipt, session.send_agent_input(text.into(), job.clone(), steer).await.unwrap());
+        accepted.push(receipt.accepted.input);
+    }
+    let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{:?}", result.commands);
+    assert_eq!(result.commands.len(), 1);
+    let mut delivered = Vec::new();
+    while let Some(item) = timeout(WAIT, events.next()).await.unwrap().unwrap() {
+        if let AgentEvent::Input { input, delivery: InputDelivery::Delivered } = item.event {
+            delivered.push(input);
+        }
+    }
+    assert_eq!(delivered, accepted);
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn codex_steer_replays_only_a_definitely_rejected_input() {
+    for text in ["fallback", "ambiguous", "cancel"] {
+        let temp = tempfile::tempdir().unwrap();
+        let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+        input.instruction = "wait for steer".into();
+        let session = CommandSession::new(core.clone(), owner());
+        let job = session.submit_agent("live".into(), input).await.unwrap().accepted.id;
+        let mut events = session.agent_events(job.clone(), None);
+        wait_for_fixture_turn(&mut events).await;
+        let id = session.send_agent_input(
+            "supplement".into(), job.clone(), AgentInput::Steer { text: text.into() },
+        ).await.unwrap().accepted.input;
+        if text == "cancel" {
+            // The RPC was accepted, but the matching user item never came.
+            wait_for_fixture_turn(&mut events).await;
+            assert_eq!(session.agent_status(job.clone()).await.unwrap().inputs[&id], InputDelivery::Accepted);
+            session.cancel("stop".into(), job.clone()).await.unwrap();
+        }
+        let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+        let status = session.agent_status(job).await.unwrap();
+        if text == "fallback" {
+            assert_eq!(result.job.end, JobEnd::Exit(0));
+            assert_eq!(result.commands.len(), 2);
+            assert_eq!(result.commands[1].command, id);
+            assert_eq!(status.inputs[&id], InputDelivery::Delivered);
+        } else {
+            assert_eq!(result.commands.len(), 1);
+            assert!(matches!(status.inputs[&id], InputDelivery::Undelivered { .. }));
+            if text == "cancel" {
+                assert_eq!(result.job.end, JobEnd::Cancelled);
+            } else {
+                assert_eq!(result.job.end, JobEnd::Exit(1));
+                assert!(result.commands[0].reason.as_deref().unwrap().contains("not retried"));
+            }
+        }
+        core.shutdown().unwrap();
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn codex_interrupted_conversation_resumes_or_starts_fresh_with_current_grants() {
@@ -253,6 +322,19 @@ async fn queue_retests_a_moved_target_and_retains_a_failed_trial() {
 
 #[tokio::test]
 async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command() {
+    verify_reduced_permissions(AgentInput::Instruction {
+        text: "check resumed permissions".into(),
+    }).await;
+}
+
+#[tokio::test]
+async fn codex_steer_cannot_bypass_questions_and_permission_changes() {
+    verify_reduced_permissions(AgentInput::Steer {
+        text: "check resumed permissions".into(),
+    }).await;
+}
+
+async fn verify_reduced_permissions(followup_input: AgentInput) {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
     let root = temp.path().join("workspace");
@@ -302,13 +384,7 @@ async fn codex_job_replays_and_applies_reduced_permissions_at_the_next_command()
     );
 
     let followup = session
-        .send_agent_input(
-            "followup".into(),
-            job.clone(),
-            AgentInput::Instruction {
-                text: "check resumed permissions".into(),
-            },
-        )
+        .send_agent_input("followup".into(), job.clone(), followup_input)
         .await
         .unwrap();
     let permissions = session

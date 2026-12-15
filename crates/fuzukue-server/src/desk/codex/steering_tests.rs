@@ -40,6 +40,12 @@ for line in sys.stdin:
         if mode.startswith("recover-"):
             if starts == 2:
                 assert params["input"] == [{"type":"text", "text": "Continue the interrupted work in this conversation. Check what already completed before taking any action; do not repeat tools or changes. Report the result or a blocking uncertainty.", "text_elements":[]}]
+                if mode == "recover-steer":
+                    turn = "recovery-turn"
+                    scope = {"threadId": thread, "turnId": turn}
+                    emit(id=request, result={"turn": {"id": turn, "status": "inProgress"}})
+                    emit(method="item/agentMessage/delta", params=dict(scope, itemId="retry", delta="Recovering"))
+                    continue
                 emit(id=request, result={"turn": {"id": turn, "status": "inProgress"}})
                 answer("Reconciled")
                 continue
@@ -97,7 +103,7 @@ for line in sys.stdin:
         elif mode != "ack-only":
             emit(method="item/completed", params=dict(scope, item=item))
         emit(id=request, result={"turnId": "other-turn" if mode == "wrong-reply" else turn})
-        if (mode == "success" and len(steers) == 2) or mode.startswith("wrong-") or mode == "ack-only":
+        if (mode == "success" and len(steers) == 2) or mode.startswith("wrong-") or mode in ("ack-only", "recover-steer"):
             answer("Using " + steers[-1][1])
     elif method == "turn/interrupt":
         assert (mode == "cancel" or mode.startswith("recover-")) and params == scope
@@ -178,6 +184,18 @@ impl Fixture {
                 )
                 .await
         })
+    }
+
+    fn worker_completion(&self) -> Result<Turn> {
+        let db = &self.server.store;
+        db.delegate(&self.id, "project", &json!({"instruction":"Check the draft"}), 4)?;
+        self.finish("completed")?;
+        let job = db.active_workers()?.pop().context("missing fixture job")?;
+        db.finish_worker(&job, "completed", "Synthetic report", None, None, None)?;
+        assert!(db.admit_external_events()?);
+        let turn = db.active_turn(&self.id)?.context("missing worker turn")?;
+        assert_eq!(turn.source(), "worker_event");
+        Ok(turn)
     }
 
     async fn wait_for(&self, predicate: impl Fn(&EventBody) -> bool) -> Result<()> {
@@ -266,9 +284,7 @@ async fn idle_recovery_sends_one_cue_only_after_confirmed_interrupt() -> Result<
     ] {
         let f = Fixture::new(mode).await?;
         if worker {
-            f.finish("completed")?;
-            f.server.store.admit(&f.id, "worker:receipt", "Verify worker result")?;
-            assert_eq!(f.server.store.active_turn(&f.id)?.context("missing worker turn")?.source(), "worker_event");
+            f.worker_completion()?;
         }
         let task = f.start();
         f.wait_for(|event| matches!(event, EventBody::ReplyPreview { .. })).await?;
@@ -294,6 +310,111 @@ async fn idle_recovery_sends_one_cue_only_after_confirmed_interrupt() -> Result<
         }
         f.check_requests(&methods).await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn steering_during_worker_completion_preserves_origin_permissions_and_order() -> Result<()> {
+    let f = Fixture::new("success").await?;
+    let worker = f.worker_completion()?;
+    // The first follow-up predates turn/start. The second arrives while
+    // the desk is still verifying the worker's result.
+    assert_eq!(f.post("hold", "Hold the merge")?, Admission::Queued);
+    let task = f.start();
+    f.wait_for(|event| matches!(event, EventBody::UserMessage {
+        client_request_id, steering: Some(s), ..
+    } if client_request_id == "hold" && s.confirmed && s.turn_cursor == worker.cursor as u64)).await?;
+    assert!(!task.is_finished());
+    let db = &f.server.store;
+    let current = db.active_turn(&f.id)?.unwrap();
+    assert_eq!(current.source(), "worker_event");
+    assert_eq!(current.permission_mode, worker.permission_mode);
+    assert_eq!(current.text, worker.text);
+    assert_eq!(db.set_permission_mode(&f.id, PermissionMode::AllowAll)?, Action::Conflict);
+    assert!(db.has_chat_followup(&worker)?);
+    assert!(matches!(f.post("hold", "Hold the merge")?, Admission::Replay(_)));
+    assert_eq!(f.post("clarify", "Check tests only")?, Admission::Queued);
+    assert_eq!(reply(task).await?.as_deref(), Some("Using Check tests only"));
+    f.finish("completed")?;
+    assert!(db.active_turn(&f.id)?.is_none());
+    assert!(!db.admit_external_events()?);
+    let confirmed: Vec<_> = f.events()?.into_iter().filter_map(|event| match event.body {
+        EventBody::UserMessage { client_request_id, steering: Some(s), .. }
+            if s.confirmed && s.turn_cursor == worker.cursor as u64 => Some(client_request_id),
+        _ => None,
+    }).collect();
+    assert_eq!(confirmed, ["hold", "clarify"]);
+    let trace = f.server.home.join("diagnostics/codex-desk-turns.json");
+    if fuzukue_server_protocol::trace_ms() {
+        let records: Value = serde_json::from_slice(&fs::read(trace)?)?;
+        let row = &records[0];
+        assert_eq!(row["steers_submitted"], 2);
+        assert_eq!(row["steers_confirmed"], 2);
+        assert!(row["max_steer_confirm_ms"].is_u64());
+        assert!(!row.to_string().contains("Hold the merge"));
+    } else {
+        assert!(!trace.exists());
+    }
+    f.check_requests(&["turn/start", "turn/steer", "turn/steer"]).await
+}
+
+#[tokio::test]
+async fn steering_reaches_the_current_recovery_turn_without_replaying_initial_input() -> Result<()> {
+    let f = Fixture::new("recover-steer").await?;
+    f.worker_completion()?;
+    let task = f.start();
+    f.wait_for(|event| matches!(event, EventBody::ReplyPreview { .. })).await?;
+    tokio::time::pause();
+    tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+    tokio::time::resume();
+    f.wait_for(|event| matches!(event, EventBody::ReplyPreview { text, .. } if text == "Recovering")).await?;
+    assert_eq!(f.post("late", "Do not merge")?, Admission::Queued);
+    assert_eq!(reply(task).await?.as_deref(), Some("Using Do not merge"));
+    f.finish("completed")?;
+    assert!(f.server.store.active_turn(&f.id)?.is_none());
+    f.check_requests(&["turn/start", "turn/interrupt", "turn/start", "turn/steer"]).await
+}
+
+#[tokio::test]
+async fn steering_preexisting_attachment_prevents_automatic_worker_recovery() -> Result<()> {
+    let f = Fixture::new("recover-interrupted").await?;
+    let worker = f.worker_completion()?;
+    let db = &f.server.store;
+    let file = fuzukue_server_protocol::Attachment {
+        id: db.new_attachment_id()?, thread_id: f.id.clone(), name: "notes.txt".into(),
+        media_type: "text/plain".into(), size: 4, uploaded_at: 1,
+    };
+    db.insert_attachment(&file)?;
+    assert_eq!(db.admit_message(&f.id, "attachment", "", &[file.id], true)?, Admission::Queued);
+    assert!(db.has_chat_followup(&worker)?);
+    let task = f.start();
+    f.wait_for(|event| matches!(event, EventBody::ReplyPreview { .. })).await?;
+    tokio::time::pause();
+    tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+    tokio::time::resume();
+    assert!(reply(task).await.is_err());
+    f.finish("failed")?;
+    assert_eq!(db.active_turn(&f.id)?.unwrap().request_id, "attachment");
+    f.check_requests(&["turn/start", "turn/interrupt"]).await
+}
+
+#[tokio::test]
+async fn steering_resumes_when_transport_capacity_returns_without_another_post() -> Result<()> {
+    let f = Fixture::new("success").await?;
+    let worker = f.worker_completion()?;
+    let (commands, mut rx) = mpsc::channel(1);
+    let connection = Connection { commands, ..f.connection.clone() };
+    let permit = connection.commands.reserve().await?;
+    let mut steering = Steering::new(&f.server, &worker, &connection, "backend-thread", "backend-turn",
+        f.server.store.subscribe_chat_posts());
+    assert_eq!(f.post("urgent", "Stop edits")?, Admission::Queued);
+    assert!(timeout(Duration::from_millis(10), Steering::ready(&mut Some(&mut steering))).await.is_err());
+    assert!(!steering.has_pending());
+    drop(permit);
+    let ready = timeout(Duration::from_secs(1), Steering::ready(&mut Some(&mut steering))).await?;
+    steering.process(ready, &mut ContextUsage::default())?;
+    assert!(matches!(rx.try_recv(), Ok(Command::Call {method: "turn/steer", params, ..})
+        if params["clientUserMessageId"] == "urgent" && params["expectedTurnId"] == "backend-turn"));
     Ok(())
 }
 

@@ -121,11 +121,15 @@ impl Store {
         })
     }
 
-    pub(crate) fn steering_attempted(&self, turn: &Turn) -> Result<bool> {
+    /// A durable follow-up can predate the transport subscription (for
+    /// example an attachment posted during startup). Do not let an automatic
+    /// recovery or an empty-reply retry jump ahead of it.
+    pub(crate) fn has_chat_followup(&self, turn: &Turn) -> Result<bool> {
         self.read(|conn| {
             Ok(conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM chat_steers
-             WHERE thread_id = ?1 AND turn_cursor = ?2 AND codex_turn IS NOT NULL)",
+                "SELECT EXISTS (SELECT 1 FROM chat_followups WHERE thread_id = ?1)
+                     OR EXISTS (SELECT 1 FROM chat_steers
+                         WHERE thread_id = ?1 AND turn_cursor = ?2 AND codex_turn IS NOT NULL)",
                 params![turn.thread_id, turn.cursor],
                 |row| row.get(0),
             )?)

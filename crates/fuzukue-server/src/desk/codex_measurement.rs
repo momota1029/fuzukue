@@ -14,6 +14,10 @@ pub(super) struct TurnMeasurement {
     last_input_tokens: Option<u64>,
     last_cached_input_tokens: Option<u64>,
     last_output_tokens: Option<u64>,
+    steer_started: Option<Instant>,
+    steers_submitted: u64,
+    steers_confirmed: u64,
+    max_steer_confirm_ms: Option<u64>,
 }
 
 impl TurnMeasurement {
@@ -23,7 +27,22 @@ impl TurnMeasurement {
 
     fn at(path: PathBuf) -> Self {
         Self { path, started: Instant::now(), first_response_ms: None,
-            last_input_tokens: None, last_cached_input_tokens: None, last_output_tokens: None }
+            last_input_tokens: None, last_cached_input_tokens: None, last_output_tokens: None,
+            steer_started: None, steers_submitted: 0, steers_confirmed: 0, max_steer_confirm_ms: None }
+    }
+
+    // Steering permits only one outstanding post. Its durable ID and text
+    // never enter this diagnostic record.
+    pub(super) fn steer_submitted(&mut self) {
+        self.steer_started = Some(Instant::now());
+        self.steers_submitted += 1;
+    }
+
+    pub(super) fn steer_confirmed(&mut self) {
+        let Some(started) = self.steer_started.take() else { return };
+        self.steers_confirmed += 1;
+        let elapsed = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        self.max_steer_confirm_ms = Some(elapsed.max(self.max_steer_confirm_ms.unwrap_or(0)));
     }
 
     pub(super) fn observe(&mut self, frame: &Value, turn: &str) {
@@ -54,6 +73,8 @@ impl TurnMeasurement {
 
     fn record(&self) -> Value {
         json!({"wall_ms":self.elapsed_ms(), "first_response_ms":self.first_response_ms,
+            "steers_submitted":self.steers_submitted, "steers_confirmed":self.steers_confirmed,
+            "max_steer_confirm_ms":self.max_steer_confirm_ms,
             "first_response_scope":"turn/start request to first nonempty agent message delta or completed agent message",
             "usage_scope": if self.last_input_tokens.is_some() { "last_reported_invocation" } else { "unknown" },
             "last_input_tokens":self.last_input_tokens,
@@ -69,6 +90,9 @@ impl TurnMeasurement {
             .unwrap_or_default().into_iter().filter_map(|row| {
                 let wall = row["wall_ms"].as_u64()?;
                 Some(json!({"wall_ms":wall,
+                    "steers_submitted":row["steers_submitted"].as_u64(),
+                    "steers_confirmed":row["steers_confirmed"].as_u64(),
+                    "max_steer_confirm_ms":row["max_steer_confirm_ms"].as_u64(),
                     "first_response_ms":row["first_response_ms"].as_u64(),
                     "first_response_scope":"turn/start request to first nonempty agent message delta or completed agent message",
                     "usage_scope": if row["usage_scope"] == "last_reported_invocation" { "last_reported_invocation" } else { "unknown" },
@@ -131,6 +155,27 @@ mod tests {
         assert!(m.first_response_ms.is_some());
         assert!(m.first_response_ms.unwrap() >= 20);
         assert!(m.record()["wall_ms"].as_u64().unwrap() >= m.first_response_ms.unwrap());
+    }
+
+    #[test]
+    fn steering_counts_confirmations_only_once_and_preserves_missing_timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("records.json");
+        let mut m = TurnMeasurement::at(path.clone());
+        m.steer_submitted();
+        assert!(m.record()["max_steer_confirm_ms"].is_null());
+        m.steer_started = Some(Instant::now() - std::time::Duration::from_millis(20));
+        m.steer_confirmed();
+        m.steer_confirmed();
+        m.steer_submitted();
+        drop(m);
+        drop(TurnMeasurement::at(path.clone()));
+        let rows: Vec<Value> = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(rows[0]["steers_submitted"], 0);
+        assert!(rows[0]["max_steer_confirm_ms"].is_null());
+        assert_eq!(rows[1]["steers_submitted"], 2);
+        assert_eq!(rows[1]["steers_confirmed"], 1);
+        assert!(rows[1]["max_steer_confirm_ms"].as_u64().unwrap() >= 20);
     }
 
     #[test]

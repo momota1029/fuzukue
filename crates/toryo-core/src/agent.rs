@@ -4,6 +4,7 @@ mod claude;
 mod codex;
 mod common;
 mod history;
+mod input;
 mod model;
 mod session;
 
@@ -130,10 +131,13 @@ pub struct AgentPermissionRevision {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct AgentInputId(pub u64);
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentInput {
     Instruction {
+        text: String,
+    },
+    /// Prefer the current turn, falling back to the normal command queue.
+    Steer {
         text: String,
     },
     Answer {
@@ -324,6 +328,9 @@ pub(crate) struct AgentEntry {
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
+    /// Wake only this job's current turn. The durable queue is authoritative.
+    #[serde(skip)]
+    steer_ready: Arc<tokio::sync::Notify>,
     pub(crate) questions: BTreeMap<AgentInputId, AgentQuestion>,
     pub(crate) events: history::History,
     last_state: Option<(JobState, Option<SlotRef>)>,
@@ -354,6 +361,7 @@ impl AgentEntry {
             configured_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
+            steer_ready: Arc::default(),
             questions: BTreeMap::new(),
             events: vec![AgentEvent::State {
                 state: JobState::Queued,
@@ -469,12 +477,13 @@ impl AgentEntry {
             })
     }
 
-    fn next_instruction(&self) -> Option<(AgentInputId, String)> {
+    fn next_instruction(&self) -> Option<(AgentInputId, &str)> {
         self.inputs
             .iter()
             .find_map(|(id, (input, status))| match input {
-                AgentInput::Instruction { text } if *status == InputDelivery::Accepted => {
-                    Some((*id, text.clone()))
+                AgentInput::Instruction { text } | AgentInput::Steer { text }
+                    if *status == InputDelivery::Accepted => {
+                    Some((*id, text.as_str()))
                 }
                 _ => None,
             })
@@ -932,7 +941,7 @@ impl ToryoCore {
             return Err(Error::AgentInputClosed);
         }
         match &input {
-            AgentInput::Instruction { text } if text.trim().is_empty() => {
+            AgentInput::Instruction { text } | AgentInput::Steer { text } if text.trim().is_empty() => {
                 return Err(Error::InvalidInput)
             }
             AgentInput::Answer { question, .. } | AgentInput::Approval { question, .. } => {
@@ -954,13 +963,14 @@ impl ToryoCore {
             }
             _ => {}
         }
+        let wake = matches!(input, AgentInput::Steer { .. }).then(|| current.steer_ready.clone());
         let mut state = runtime.state.clone();
         let id = agent_mut(&mut state, job).accept(input);
         let accepted = Accepted::AgentInput(AgentInputReceipt {
             job: job.clone(),
             input: id,
         });
-        accept(
+        let receipt = accept(
             &self.inner,
             &mut runtime,
             state,
@@ -968,8 +978,11 @@ impl ToryoCore {
             request,
             operation,
             accepted,
-        )
-        .map(input_receipt)
+        )?;
+        if let Some(wake) = wake {
+            wake.notify_one();
+        }
+        Ok(input_receipt(receipt))
     }
 
     /// Change permissions from the host's authenticated user side. The running
@@ -1199,7 +1212,8 @@ impl AgentRun<'_> {
             continue_job &= result.end == JobEnd::Exit(0);
             saved.complete(result);
         }
-        let command = if let (true, Some((id, mut text))) = (continue_job, saved.next_instruction()) {
+        let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
+            let mut text = text.to_owned();
             if id.0 == 1 && !saved.request.attachments.is_empty() {
                 let files: Vec<_> = self.attachments().into_iter().map(|(file, path)| {
                     serde_json::json!({"name":file.name, "media_type":file.media_type, "path":path})
@@ -1294,6 +1308,36 @@ impl AgentRun<'_> {
 
     pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {
         self.update(|saved| saved.delivery(input, InputDelivery::Delivered))
+    }
+
+    #[cfg(any(unix, windows))]
+    fn pending_steer(&self, command: AgentInputId) -> Result<Option<(AgentInputId, String)>, Error> {
+        let runtime = self.inner.lock()?;
+        let entry = &runtime.state.jobs[&self.entry.job.id];
+        let saved = agent(entry)?;
+        let Some((id, text)) = saved.next_instruction() else {
+            return Ok(None);
+        };
+        // Never jump an earlier ordinary instruction, carry a new permission
+        // revision into an old process, or steer a job that is stopping.
+        if !matches!(saved.inputs[&id].0, AgentInput::Steer { .. })
+            || entry.job.state != JobState::Running || runtime.shutting_down
+            || saved.active != Some((command, saved.permissions))
+            || !saved.questions.is_empty() || self.stop.reason().is_some()
+        {
+            return Ok(None);
+        }
+        let workspace = &runtime.state.workspaces[&entry.job.ws];
+        let grant = saved.permissions.permissions;
+        if allowed(&workspace.workspace, grant).is_err()
+            || self.inner.agent_execution(
+                workspace, saved.request.adapter, grant.mode, saved.directory_job.as_ref(),
+            ).is_err()
+        {
+            // Recheck in the normal queue, which can report changed conditions.
+            return Ok(None);
+        }
+        Ok(Some((id, text.to_owned())))
     }
 
     pub(crate) fn question(

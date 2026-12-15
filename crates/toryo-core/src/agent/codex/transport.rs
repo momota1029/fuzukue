@@ -294,6 +294,10 @@ impl Server {
         .map_err(|_| format!("Codex {method} timed out"))?
     }
 
+    pub(super) fn has_queued_frames(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
     pub(super) async fn next(&mut self) -> Result<Value, String> {
         match self.queued.pop_front() {
             Some(value) => Ok(value),
@@ -362,7 +366,7 @@ impl Server {
         self.sequence
     }
 
-    fn allocate(&mut self) -> u64 {
+    pub(super) fn allocate(&mut self) -> u64 {
         self.sequence += 1;
         self.sequence
     }

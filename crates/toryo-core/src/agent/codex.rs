@@ -12,6 +12,8 @@ use std::ffi::OsString;
 use std::path::Path;
 
 #[cfg(any(unix, windows))]
+mod steering;
+#[cfg(any(unix, windows))]
 mod transport;
 #[cfg(any(unix, windows))]
 pub use transport::Server as CodexTransport;
@@ -618,12 +620,7 @@ async fn execute_turn(
     let started = rpc.call("turn/start", params, None).await.map_err(Failure::Turn)?;
     effective.model = Some(model);
     // A thread setting does not identify the provider's serving tier.
-    let turn_id = started["turn"]["id"]
-        .as_str()
-        .ok_or_else(|| Failure::Turn("Codex omitted the turn ID".into()))?;
-    run.delivered(command.id)
-        .map_err(|e| Failure::Turn(e.to_string()))?;
-    follow_turn(rpc, run, command.id, &thread_id, turn_id, effective, log).await
+    follow_turn(rpc, run, command.id, &thread_id, &started["turn"], effective, log).await
 }
 
 #[cfg(any(unix, windows))]
@@ -703,20 +700,47 @@ async fn follow_turn(
     run: &AgentRun<'_>,
     command: AgentInputId,
     thread: &str,
-    turn: &str,
+    started: &Value,
     effective: &mut EffectiveAgentSettings,
     log: &mut std::fs::File,
 ) -> Result<JobEnd, Failure> {
     use std::io::Write;
     use std::time::Duration;
     use tokio::time::{interval, Instant};
+    let turn = started["id"]
+        .as_str()
+        .ok_or_else(|| Failure::Turn("Codex omitted the turn ID".into()))?;
+    run.delivered(command).map_err(|e| Failure::Turn(e.to_string()))?;
+    let terminal = matches!(started["status"].as_str(), Some("completed" | "interrupted" | "failed"));
     let mut questions: Vec<PendingQuestion> = Vec::new();
     let mut poll = interval(Duration::from_millis(40));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut interrupt_deadline = None;
+    let mut steering = steering::Steering::new(run, thread, turn);
+    let mut settle_deadline = None;
     loop {
+        if let Some(deadline) = settle_deadline {
+            if run.stop.reason().is_some() {
+                return Err(Failure::Stopped);
+            }
+            if !steering.pending() {
+                return Ok(JobEnd::Exit(0));
+            }
+            if Instant::now() >= deadline {
+                return Err(steering.unconfirmed(run));
+            }
+        }
+        // A question or completion can arrive before the turn/start reply.
+        // Process those frames first, then keep live control and reads fair.
+        let can_steer = !terminal && !rpc.has_queued_frames() && questions.is_empty()
+            && interrupt_deadline.is_none() && settle_deadline.is_none()
+            && steering.can_send() && run.stop.reason().is_none();
         let message = tokio::select! {
             message = rpc.next() => message.map_err(Failure::Turn)?,
+            _ = steering.ready.notified(), if can_steer => {
+                steering.send(rpc, run, command).await?;
+                continue;
+            }
             _ = poll.tick() => {
                 if run.stop.reason().is_some() {
                     match interrupt_deadline {
@@ -740,6 +764,7 @@ async fn follow_turn(
             }
         };
         publish_rate_limits(rpc, run, command)?;
+        steering.observe(run, &message)?;
         let Some(method) = message["method"].as_str() else {
             continue;
         };
@@ -768,6 +793,12 @@ async fn follow_turn(
                 return Err(Failure::Stopped);
             }
             return match params["turn"]["status"].as_str() {
+                Some("completed") if steering.pending() => {
+                    // Completion can race the steer reply. Only an explicit
+                    // rejection can safely fall back to another command.
+                    settle_deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                    continue;
+                }
                 Some("completed") => Ok(JobEnd::Exit(0)),
                 Some("interrupted") => Err(Failure::Stopped),
                 _ => Err(Failure::Turn(
@@ -897,6 +928,6 @@ fn native_answer(input: AgentInput) -> Value {
         AgentInput::Approval { approve, .. } => {
             json!({"decision":approval_decision(approve)})
         }
-        AgentInput::Instruction { .. } => unreachable!("question response"),
+        AgentInput::Instruction { .. } | AgentInput::Steer { .. } => unreachable!("question response"),
     }
 }

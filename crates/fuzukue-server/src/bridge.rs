@@ -15,7 +15,11 @@ use tokio::{
     time::timeout,
 };
 
-const MAX_FRAME: u64 = 1024 * 1024;
+const MAX_REQUEST: u64 = 1024 * 1024;
+// Native event frames can be 4 MiB before the envelope and JSON escaping.
+// Match Toryo's status reader. A smaller bound would replay the same cursor
+// forever when a command with 1 MiB of output precedes a cancellation.
+const MAX_REPLY: u64 = 8 * 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
@@ -161,7 +165,7 @@ impl Session {
     pub(crate) fn take_buffered_progress(&mut self, accept: impl FnOnce(&Value) -> bool) -> Option<Value> {
         let bytes = self.output.buffer();
         let len = bytes.iter().position(|&byte| byte == b'\n')? + 1;
-        if len as u64 > MAX_FRAME {
+        if len as u64 > MAX_REPLY {
             return None;
         }
         let reply: Reply = serde_json::from_slice(&bytes[..len]).ok()?;
@@ -207,7 +211,9 @@ impl Session {
 
 async fn read(output: &mut BufReader<impl AsyncRead + Unpin>) -> Result<Reply> {
     let mut frame = Vec::new();
-    output.take(MAX_FRAME).read_until(b'\n', &mut frame).await?;
+    output.take(MAX_REPLY).read_until(b'\n', &mut frame).await?;
+    ensure!(frame.len() < MAX_REPLY as usize || frame.ends_with(b"\n"),
+        "Toryo response exceeds the 8 MiB frame limit");
     ensure!(
         frame.ends_with(b"\n"),
         "Toryo bridge closed without a complete response"
@@ -321,7 +327,7 @@ impl Toryo {
         let mut frame = serde_json::to_vec(&request)?;
         frame.push(b'\n');
         ensure!(
-            frame.len() as u64 <= MAX_FRAME,
+            frame.len() as u64 <= MAX_REQUEST,
             "Toryo request exceeds its 1 MiB frame limit"
         );
 
@@ -405,6 +411,25 @@ async fn start_bridge(mut command: Command, frame: &[u8], required_capability: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_command_output_does_not_hide_the_next_cancellation() -> Result<()> {
+        let progress = json!({"type":"agent_progress","value":{"cursor":943,"event":{
+            "type":"native","method":"item/completed","details":{"item":{
+                "type":"commandExecution","aggregatedOutput":"x\n".repeat(524288)
+            }}
+        }}});
+        let mut stream = Session::from_frames(format!("{progress}\n{}\n{}\n",
+            json!({"type":"agent_progress","value":{"cursor":944,"event":{"type":"state","state":"Cancelled"}}}),
+            json!({"type":"end"})).into_bytes());
+        assert_eq!(stream.next().await?.expect("agent_progress")?["cursor"], 943);
+        stream.acknowledge(943).await?;
+        assert_eq!(stream.next().await?.expect("agent_progress")?["event"]["state"], "Cancelled");
+        assert_eq!(stream.next().await?.kind, "end");
+        let mut oversized = Session::from_frames(vec![b' '; MAX_REPLY as usize + 1]);
+        assert!(oversized.next().await.err().unwrap().to_string().contains("8 MiB"));
+        Ok(())
+    }
 
     #[test]
     fn refused_input_includes_the_relative_path_and_kind() {

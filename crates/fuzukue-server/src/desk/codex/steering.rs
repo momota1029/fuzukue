@@ -23,7 +23,7 @@ struct Attempt {
 }
 
 pub(super) enum Ready {
-    Queue,
+    Queue(mpsc::OwnedPermit<Command>),
     Reply(Option<Result<Value, Rejected>>),
 }
 
@@ -57,6 +57,10 @@ impl<'a> Steering<'a> {
         self.attempt.is_some()
     }
 
+    pub(super) fn awaiting_user_item(&self) -> bool {
+        self.attempt.as_ref().is_some_and(|attempt| !attempt.observed)
+    }
+
     pub(super) async fn ready(steering: &mut Option<&mut Self>) -> Ready {
         let Some(steering) = steering else {
             return pending().await;
@@ -86,18 +90,19 @@ impl<'a> Steering<'a> {
             }
             steering.check_queue = true;
         }
-        Ready::Queue
+        // Wait for capacity inside the select so a full channel neither
+        // blocks cancellation nor loses the only wakeup for this post.
+        // check_queue stays set if a progress frame wins the race.
+        match steering.connection.commands.clone().reserve_owned().await {
+            Ok(permit) => Ready::Queue(permit),
+            Err(_) => pending().await,
+        }
     }
 
-    pub(super) fn process(&mut self, ready: Ready) -> Result<()> {
+    pub(super) fn process(&mut self, ready: Ready, usage: &mut ContextUsage) -> Result<()> {
         match ready {
-            Ready::Queue => {
+            Ready::Queue(permit) => {
                 self.check_queue = false;
-                // Reserve transport capacity before claiming durable input.
-                // Backpressure leaves this message on the normal queue.
-                let Ok(permit) = self.connection.commands.try_reserve() else {
-                    return Ok(());
-                };
                 let Some((request, text)) =
                     self.server
                         .store
@@ -106,6 +111,9 @@ impl<'a> Steering<'a> {
                     return Ok(());
                 };
                 let (reply, receive) = oneshot::channel();
+                if let Some(measurement) = &mut usage.measurement {
+                    measurement.steer_submitted();
+                }
                 permit.send(Command::Call {
                     method: "turn/steer",
                     params: json!({
@@ -134,7 +142,7 @@ impl<'a> Steering<'a> {
                 match reply {
                     Some(Ok(result)) if result["turnId"] == self.turn => {
                         attempt.acknowledged = true;
-                        self.confirm()?;
+                        self.confirm(usage)?;
                     }
                     // These JSON-RPC errors reject submission. An internal
                     // error, missing reply, or mismatched success is ambiguous.
@@ -156,17 +164,18 @@ impl<'a> Steering<'a> {
         Ok(())
     }
 
-    pub(super) fn observe_user(&mut self, params: &Value) -> Result<()> {
+    pub(super) fn observe_user(&mut self, params: &Value, usage: &mut ContextUsage) -> Result<bool> {
         if let Some(attempt) = self.attempt.as_mut().filter(|attempt| {
-            params["turnId"] == self.turn && params["item"]["clientId"] == attempt.request
+            !attempt.observed && params["turnId"] == self.turn && params["item"]["clientId"] == attempt.request
         }) {
             attempt.observed = true;
-            self.confirm()?;
+            self.confirm(usage)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
-    fn confirm(&mut self) -> Result<()> {
+    fn confirm(&mut self, usage: &mut ContextUsage) -> Result<()> {
         // The RPC accepts pending input. The matching user item shows that
         // Codex actually took it into this turn, even with frames reordered.
         if let Some(attempt) = self
@@ -181,6 +190,9 @@ impl<'a> Steering<'a> {
                 &attempt.request,
                 true,
             )?;
+            if let Some(measurement) = &mut usage.measurement {
+                measurement.steer_confirmed();
+            }
             self.attempt = None;
             self.check_queue = true;
             self.server.announce_changes();
@@ -188,7 +200,7 @@ impl<'a> Steering<'a> {
         Ok(())
     }
 
-    pub(super) async fn settle(&mut self) -> Result<()> {
+    pub(super) async fn settle(&mut self, usage: &mut ContextUsage) -> Result<()> {
         self.stop_sending();
         if self
             .attempt
@@ -196,7 +208,7 @@ impl<'a> Steering<'a> {
             .is_some_and(|attempt| attempt.reply.is_some())
         {
             let ready = Self::ready(&mut Some(&mut *self)).await;
-            self.process(ready)?;
+            self.process(ready, usage)?;
         }
         Ok(())
     }

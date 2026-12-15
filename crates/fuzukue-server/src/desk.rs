@@ -261,7 +261,7 @@ impl Desk {
             crate::model_roles::ModelRequest { user: text, image, ..Default::default() },
         ).await?;
         let first = self.reply_once(server, turn, request, cwd, &next, true).await?;
-        if first.as_ref().is_some_and(|text| text.trim().is_empty()) && server.store.steering_attempted(turn)? {
+        if first.as_ref().is_some_and(|text| text.trim().is_empty()) && server.store.has_chat_followup(turn)? {
             return Ok(first);
         }
         retry_empty(first, || async {
@@ -285,7 +285,7 @@ impl Desk {
         mut request: Request<'_>,
         cwd: &Path,
         next: &fuzukue_server_protocol::ConversationModelSelection,
-        allow_steering: bool,
+        allow_recovery: bool,
     ) -> Result<Option<String>> {
         let home = &server.home;
         let store = &server.store;
@@ -348,7 +348,7 @@ impl Desk {
             // tools ran. A recovered checkpoint must never resubmit that input.
             server.checkpoint(turn, turn.work.as_ref(), None, &[])?;
             connection
-                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers, allow_steering, allow_steering)
+                .turn(&conversation, request.input.to_string(), server, turn, mcp_servers, true, allow_recovery)
                 .await
         }
         .await;

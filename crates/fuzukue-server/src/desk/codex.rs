@@ -599,14 +599,17 @@ impl Connection {
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
         let terminal = matches!(started["turn"]["status"].as_str(), Some("completed" | "interrupted" | "failed"));
-        let mut steering = (allow_steering && !terminal && desk_turn.source() == "user")
+        // A worker notification can occupy the front desk while the user is
+        // correcting the plan. Only chat posts can steer it. The original
+        // source and permission checks on the turn stay in force.
+        let mut steering = (allow_steering && !terminal && matches!(desk_turn.source(), "user" | "worker_event"))
             .then(|| Steering::new(server, desk_turn, self, thread, turn, posts));
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
         let result = follow_with_idle(&mut events, thread, turn, conversation.fast, &cancelled,
             Some(&approval), TURN_TIMEOUT, INTERACTIVE_BUDGET, &mut usage, steering.as_mut()).await;
         if let Ok(output) = result {
             if let Some(steering) = &mut steering {
-                steering.settle().await?;
+                steering.settle(&mut usage).await?;
             }
             // Failed and interrupted are terminal. Never turn them into empty
             // successful replies (which would send a follow-up), or interrupt twice.
@@ -639,7 +642,7 @@ impl Connection {
         if let Err(error) = interrupted {
             if !error.is::<Rejected>() {
                 if let Some(steering) = &mut steering {
-                    steering.settle().await?;
+                    steering.settle(&mut usage).await?;
                 }
                 return Err(error);
             }
@@ -650,7 +653,7 @@ impl Connection {
             RPC_TIMEOUT, None, &mut usage, steering.as_mut(), Some(&mut terminal_status),
             Some(&mut drain_uncertain)).await;
         if let Some(steering) = &mut steering {
-            steering.settle().await?;
+            steering.settle(&mut usage).await?;
         }
         let drained = drained.context("Codex did not finish its interrupted desk turn")?;
         if cancelled()? {
@@ -671,10 +674,12 @@ impl Connection {
                     Err(_) => break,
                 }
             }
-            if terminal_status.as_deref() == Some("interrupted") && !drain_uncertain && !terminal && may_resume && !steer_pending && !fresh_input && !server.store.steering_attempted(desk_turn)?
+            if terminal_status.as_deref() == Some("interrupted") && !drain_uncertain && !terminal && may_resume && !steer_pending && !fresh_input && !server.store.has_chat_followup(desk_turn)?
                 && server.store.conversation(&desk_turn.thread_id)?.as_ref() == Some(conversation) {
+                // This follow-up cannot recover again, but a new user correction
+                // can still reach its own native turn while recovery is running.
                 return Box::pin(self.turn_inner(conversation, RESUME_CUE.to_owned(), server,
-                    desk_turn, mcp_servers, false, false, false)).await;
+                    desk_turn, mcp_servers, allow_steering, false, false)).await;
             }
             bail!("Codex desk turn stopped after inactivity; recovery requires a fresh user message")
         }
@@ -883,7 +888,7 @@ async fn follow(
     approval: Option<&McpApproval<'_>>,
     budget: Duration,
     usage: &mut ContextUsage,
-    mut steering: Option<&mut Steering<'_>>,
+    steering: Option<&mut Steering<'_>>,
 ) -> Result<Option<String>> {
     follow_loop(events, thread, turn, fast, cancelled, approval, budget, None, usage, steering, None, None).await
 }
@@ -918,15 +923,23 @@ async fn follow_loop(
     let mut preview = String::new();
     let mut tasks = approval.filter(|a| a.mcp_servers.is_some()).map(turn_tasks::Progress::new);
     loop {
+        // A stream of deltas must not starve a stop or a new correction.
+        // During a submission, consume queued client-ID evidence before an
+        // RPC rejection can put that same message back on the regular queue.
+        let observe_first = !events.is_empty() && steering.as_ref().is_some_and(|s| s.awaiting_user_item());
         let frame = tokio::select! {
             biased;
-            frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
-            ready = Steering::ready(&mut steering) => {
+            _ = tick.tick() => {
+                ensure!(!cancelled()?, "Codex desk turn cancelled");
+                continue;
+            }
+            ready = Steering::ready(&mut steering), if !observe_first => {
                 if let Some(steering) = steering.as_mut() {
-                    steering.process(ready)?;
+                    steering.process(ready, usage)?;
                 }
                 continue;
             }
+            frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
             _ = sleep_until(if active_items.is_empty() { deadline } else {
                 active_work_deadline.unwrap_or(deadline)
             }.min(overall_deadline.unwrap_or(deadline))) => {
@@ -936,10 +949,6 @@ async fn follow_loop(
                 if overall.is_some() { return Err(DeskIdleTimeout { unfinished_tool: tracking_uncertain || !active_items.is_empty() }.into()); }
                 bail!("Codex desk turn timed out")
             },
-            _ = tick.tick() => {
-                ensure!(!cancelled()?, "Codex desk turn cancelled");
-                continue;
-            }
         };
         let params = &frame["params"];
         if params["threadId"] != thread {
@@ -1006,7 +1015,11 @@ async fn follow_loop(
         match frame["method"].as_str() {
             Some("item/completed") if params["item"]["type"] == "userMessage" => {
                 if let Some(steering) = &mut steering {
-                    steering.observe_user(params)?;
+                    // A matching user item is actual progress, unlike an RPC
+                    // acknowledgment. Keep the overall and tool limits intact.
+                    if steering.observe_user(params, usage)? && overall.is_some() {
+                        deadline = TokioInstant::now() + budget;
+                    }
                 }
             }
             Some("model/rerouted") if fast && (params["turnId"].is_null() || params["turnId"] == turn) => {
@@ -1307,7 +1320,6 @@ async fn worker_completion_verification_can_finish_after_five_minutes() -> Resul
         cancel: false, permission_mode: PermissionMode::Confirm,
     };
     assert_eq!(worker_event.source(), "worker_event");
-    assert_ne!(worker_event.source(), "user"); // The steering guard remains user only.
     let (tx, mut events) = mpsc::unbounded_channel();
     let waiter = tokio::spawn(async move {
         follow_with_idle(&mut events, "front", "verify", false, &|| Ok(false), None,
