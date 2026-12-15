@@ -1,5 +1,7 @@
 # toryo 呼び出しインターフェース草案
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 `main` の `99b05db`（`toryo-core` v0 第1段階）を基準に、エージェントの呼び出しと常駐ツールの接続を整理する。[core 設計案](toryo-core-api.md)・[v0 契約](toryo-core-api-v0.md)・[分離設計](fuzukue-client-server-toryo.md)を参照した。インストールについての利用者決定は[別紙](toryo-install.md)に記録する。
 
 ## プロセスの接続と寿命（提案・未決定）
@@ -46,7 +48,7 @@
 - **Windows**。AppContainer と Job Object を使い、監督側がハンドルを保持する構成が候補。`KILL_ON_JOB_CLOSE` と所属プロセスの照合を使える。Job 外のブローカー経由の起動は未検証で、通信ハンドルの継承と常駐時の終了を別途検証する。[Windows ランチャー](../../crates/toryo-core/src/windows/launch.rs)・[制御報告](../../crates/toryo-core/src/windows.rs)
 - **macOS**。Seatbelt の清掃は初期プロセスグループへのベストエフォートに限られる。グループを離脱した子孫が残り得る。`ESRCH` で空と判定した直後に処理中の加入が成立する競合もある。書き込み可能な常駐ツールでは旧プロセスが停止後も触れる場所が残り得るため、停止境界を検証できるまで読み取り専用に限定する案とする。停止が照合できなければ専用領域の再利用を保留する。[macOS ランチャー](../../crates/toryo-core/src/macos/launch.rs)・[v0 の停止契約](toryo-core-api-v0.md)
 
-**MCP のローカル確認。** 現行 secretaire の Streamable HTTP 実装では JSON-RPC の `initialize`、`tools/list`、`tools/call` と、呼び出し元に応じたツール一覧の絞り込みを確認した。これは入口の実装例であり、登録先への中継や規格適合の確認は未実施。手元の kyogo では CLI と Rust ライブラリーを確認した。MCP 入口、応答への参照版の付与、Codex / Claude が実行中に追加指示を受け取れる時点、資格変更後のツール一覧の再取得は未確認。常駐管理の参考になる LSP 実装では無通信時の停止処理を確認した。[secretaire MCP](../../crates/secretaire/src/mcp.rs)・[kyogo README](../../../rust/kyogo/README.md)・[LSP のプロセス管理](../../crates/secretaire/src/lsp/actor.rs)
+**MCP のローカル確認。** 現行 secretaire の Streamable HTTP 実装では JSON-RPC の `initialize`、`tools/list`、`tools/call` と、呼び出し元に応じたツール一覧の絞り込みを確認した。これは入口の実装例であり、登録先への中継や規格適合の確認は未実施。手元の kyogo では CLI と Rust ライブラリーを確認した。MCP 入口、応答への参照版の付与、Codex / Claude が実行中に追加指示を受け取れる時点、資格変更後のツール一覧の再取得は未確認。常駐管理の参考になる LSP 実装では無通信時の停止処理を確認した。[secretaire MCP](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/mcp.rs)・[kyogo README](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/kyogo/README.md)・[LSP のプロセス管理](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/lsp/actor.rs)
 
 ### 実装順と受け入れ条件の案
 

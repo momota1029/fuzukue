@@ -7,6 +7,9 @@ links:
   - {to: workbench, rel: implements}
 files: [crates/fuzukue-cards/src/lib.rs, cards.toml]
 ---
+
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 カード = YAML frontmatter つきの Markdown ファイル。論文、本、設計、課題、すべて同じ形式。
 
 ```yaml

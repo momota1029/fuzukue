@@ -52,6 +52,8 @@ mod environment_tests;
 mod protocol_tests;
 #[cfg(test)]
 mod tab_tests;
+#[cfg(all(test, unix))]
+mod desk_tool_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
@@ -136,6 +138,10 @@ async fn shutdown_signal() -> Result<()> {
 }
 
 pub struct Server {
+    #[cfg(unix)]
+    pub(crate) mail: Option<Arc<crate::mail::Store>>,
+    #[cfg(unix)]
+    pub(crate) grants: std::sync::Mutex<crate::folder_grants::Store>,
     pub home: PathBuf,
     pub settings: Settings,
     pub store: Store,
@@ -225,6 +231,13 @@ fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<
         .block_on(async {
             let (listener, memory_mcp) = memory::bind().await?;
             let server = Arc::new(Server {
+                #[cfg(unix)]
+                mail: crate::mail::Store::load(&home).unwrap_or_else(|_| {
+                    eprintln!("Mail disabled: check mail.toml");
+                    None
+                }),
+                #[cfg(unix)]
+                grants: std::sync::Mutex::new(crate::folder_grants::Store::load(&home)),
                 home,
                 settings,
                 store,
@@ -329,6 +342,22 @@ fn tailnet_listener(
 }
 
 impl Server {
+    pub(crate) fn front_instructions(&self, cwd: &Path) -> Result<String> {
+        let instructions = jobs::front_instructions(cwd)?;
+        #[cfg(unix)]
+        if self.mail_enabled() {
+            return Ok(instructions + crate::mail::prompt());
+        }
+        Ok(instructions)
+    }
+
+    pub(crate) fn mail_enabled(&self) -> bool {
+        #[cfg(unix)]
+        { self.mail.is_some() }
+        #[cfg(not(unix))]
+        { false }
+    }
+
     async fn sync_workspace_slots(&self) {
         // Routes may come online after the server or reconnect after a setting change.
         let mut failed = std::collections::HashSet::new();
@@ -1490,6 +1519,15 @@ impl Server {
                 )
             }
             Request::SetThreadArchived { thread_id, archived } => {
+                #[cfg(unix)]
+                let action = {
+                    let mut grants = self.grants.lock().map_err(|_| anyhow::anyhow!("Folder grants unavailable"))?;
+                    if archived {
+                        grants.end_thread(&thread_id, false)?;
+                    }
+                    self.store.set_thread_archived(&thread_id, archived)?
+                };
+                #[cfg(not(unix))]
                 let action = self.store.set_thread_archived(&thread_id, archived)?;
                 action_response(thread_id, action)
             }

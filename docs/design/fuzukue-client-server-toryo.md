@@ -1,5 +1,7 @@
 # fuzukue-client・fuzukue-server・toryo の分離設計
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 目指す利用体験と、既存設計との調整点は [目指す利用体験](target-experience.md) を参照。
 
 ## 状態と根拠
@@ -214,8 +216,8 @@ push の応答が失われた場合は成功とも失敗とも決めず、その
 
 ### 確認済みの現状と役割分担
 
-- **確認済み。** [tojihimo の README](../../../rust/tojihimo/README.md) と [設計](../../../rust/tojihimo/docs/design.md) は、通常の TeX 原稿を変更せず、ソースマップと変更手順を扱う独立ツールと記す。Cargo.toml の直接依存に fuzukue はない。対応が曖昧・破損した単位は未確定となり、更新の終了成功だけでは全対応の確定を意味しない。v3 の patch 操作は一対一の候補の判断を扱うが、手動の分割・結合で継承先を選ぶ形式はない。現行の [原稿カード](../source-cards.md) は Git 管理する `.fuzukue/tojihimo/` の map と patch を正本として扱う。
-- **確認済み。** [kyogo の README](../../../rust/kyogo/README.md) と [仕様](../../../rust/kyogo/docs/spec.md) は原稿・訳文・Lean の対応と確認を扱い、Git で読めるテキスト記録とブロブ、イベント再生、実験的 TeX・Lean アダプターを記す。保存形式は不安定である。Cargo.toml は tojihimo の Git リビジョンを直接指定し、fuzukue を直接依存に列挙しない。依存関係の確認はこれらのマニフェストと文書に基づき、全推移依存や全実行経路の監査ではない。仕様には未実装の設計案も含まれる。
+- **確認済み。** [tojihimo の README](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/tojihimo/README.md) と [設計](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/tojihimo/docs/design.md) は、通常の TeX 原稿を変更せず、ソースマップと変更手順を扱う独立ツールと記す。Cargo.toml の直接依存に fuzukue はない。対応が曖昧・破損した単位は未確定となり、更新の終了成功だけでは全対応の確定を意味しない。v3 の patch 操作は一対一の候補の判断を扱うが、手動の分割・結合で継承先を選ぶ形式はない。現行の [原稿カード](../source-cards.md) は Git 管理する `.fuzukue/tojihimo/` の map と patch を正本として扱う。
+- **確認済み。** [kyogo の README](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/kyogo/README.md) と [仕様](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/kyogo/docs/spec.md) は原稿・訳文・Lean の対応と確認を扱い、Git で読めるテキスト記録とブロブ、イベント再生、実験的 TeX・Lean アダプターを記す。保存形式は不安定である。Cargo.toml は tojihimo の Git リビジョンを直接指定し、fuzukue を直接依存に列挙しない。依存関係の確認はこれらのマニフェストと文書に基づき、全推移依存や全実行経路の監査ではない。仕様には未実装の設計案も含まれる。
 - **確認済み。** [書籍デッキの形式](../book-harness.md) は `structure.yaml` の順序、`deck.toml`、`preamble.tex`、`cards/<id>/card.md` の ID・種別・状態・元位置と、`statement.tex`／`proof.tex` の本文断片を持つ。これは原本を分割して保持する現行形式であり、注釈だけの形式ではない。カード種別やデッキは一様ではない。
 
 **提案。** tojihimo は対応する TeX の単位と変更追跡、kyogo は原本・訳文・Lean 間の対応と確認の記録、sudare は原本と注釈を編集・表示する UI を担う。toryo はファイル操作と実行を提供する。kyogo の現行保存形式の安定化と、独立ツールでの検査・可読な交換形式が必要であり、そのまま離脱条件を満たすと断定しない。Markdown や Lean の任意範囲の追跡、細かい主張・証明の対応、依存と検証根拠の共通形式、sudare の連携は追加設計・実装が必要である。tojihimo の TeX 単位を任意の範囲アンカーと同一視しない。
@@ -269,7 +271,7 @@ push の応答が失われた場合は成功とも失敗とも決めず、その
 4. 基準版から変わった定理の命題や定義を検出し、差分を人間またはエージェントのレビューに回す。ビルド成功だけでは主張が維持されたことにならない。検査対象の主張、固定 SHA、基準版、検出した公理と検査結果をリポジトリー内の検証記録に残す。
 5. 検証と必要なレビューを経た後、通常の統合・push キューへ進む。ブランチの先端や統合先が変われば、対象版を照合して必要な検証をやり直す。
 
-**kyogo との関係。** [README](../../../rust/kyogo/README.md) と [Lean 宣言の観測](../../../rust/kyogo/docs/lean.md) によれば、kyogo は実験的に登録宣言の観測とビルド証跡を出力し、推移的公理一覧と `sorryAx` の有無を扱う。ただし単一の合成 Lake パッケージでの実験であり、対応群の確認イベントへの取り込みは後続段階、保存形式も不安定である。上記のブランチ検証や検証記録全体を既に支援するとまでは主張しない。記録形式と kyogo との連携は今後設計する。
+**kyogo との関係。** [README](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/kyogo/README.md) と [Lean 宣言の観測](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/../rust/kyogo/docs/lean.md) によれば、kyogo は実験的に登録宣言の観測とビルド証跡を出力し、推移的公理一覧と `sorryAx` の有無を扱う。ただし単一の合成 Lake パッケージでの実験であり、対応群の確認イベントへの取り込みは後続段階、保存形式も不安定である。上記のブランチ検証や検証記録全体を既に支援するとまでは主張しない。記録形式と kyogo との連携は今後設計する。
 
 ### 未決事項と測定
 

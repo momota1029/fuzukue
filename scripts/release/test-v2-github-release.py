@@ -440,32 +440,6 @@ class SignatureFailure(unittest.TestCase):
             gh.verify_index(b"{}", bytes(64), TAG, INDEX, FEED)
 
 
-def one_line(home):
-    script = HERE / "test-one-line-update.py"
-    if shutil.which("node"):
-        subprocess.run([sys.executable, script], check=True)
-        return
-    # Toryo's minimal Linux image lacks Node. Substitute the installer's
-    # equivalent Python metadata parser only in the temporary osascript stub.
-    print("No Node.js: testing shell transactions with Python metadata fixtures", flush=True)
-    parser = (pack.ROOT / "install.sh").read_text().split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
-    parser = parser.replace('("secretaire", "fuzukue")]', 'binaries]').replace(
-        '("server", "linux-client")', 'kinds').replace("linux-release", "macos-release").replace(
-        "SHA256SUMS-linux", "SHA256SUMS-macos")
-    adapter = Path(home) / "metadata"
-    adapter.write_text("import sys\nv2 = sys.argv.pop() == 'true'\n"
-        "binaries = ['fuzukue-v2'] if v2 else ['secretaire','fuzukue-app']\n"
-        "kinds = ['macos-v2'] if v2 else ['server','macos-app']\n" + parser)
-    copy = Path(home) / script.name
-    source = script.read_text().replace("ROOT = Path(__file__).resolve().parents[2]",
-                                        f"ROOT = Path({str(pack.ROOT)!r})")
-    source = source.replace('shutil.which("node")', 'sys.executable').replace(
-        '"-e", source, *args[3:]', f'{str(adapter)!r}, *args[3:]')
-    copy.write_text(source)
-    copy.chmod(0o700)
-    subprocess.run([sys.executable, copy], check=True)
-
-
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         os.environ.update(HOME=home, TMPDIR=home, PYTHONDONTWRITEBYTECODE="1")
@@ -475,6 +449,5 @@ if __name__ == "__main__":
         for shell, path in (("bash", "scripts/dogfood-wsl.sh"), ("bash", "scripts/release/package-macos.sh"),
                             ("sh", "scripts/release/macos/start-v2.sh")):
             subprocess.run([shell, "-n", pack.ROOT / path], check=True)
-        for script in ("windows/test_bootstrap.py", "test-macos-update.py"):
+        for script in ("windows/test_bootstrap.py", "test-one-line-update.py"):
             subprocess.run([sys.executable, HERE / script], check=True)
-        one_line(home)

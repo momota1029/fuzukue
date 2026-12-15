@@ -1,5 +1,7 @@
 # Conversation database design
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 ## Decisions
 
 On 2026-12-04 the owner decided that the growing conversation-related files should be managed in a database. Continuously updating Markdown is unnecessary. Approval and write audit details have little retention value, and failed jobs are rarely reopened. Export is on demand: both a readable conversation Markdown export and an old-layout export for an older binary are required. This supersedes the earlier proposed 30-day continuously updated Markdown rollback.

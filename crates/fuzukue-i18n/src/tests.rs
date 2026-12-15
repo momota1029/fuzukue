@@ -234,7 +234,7 @@ fn catalogs_parse_and_match_code_and_each_other() {
         skip_tests: true,
         ..Default::default()
     };
-    for component in ["fuzukue", "secretaire", "fuzukue-i18n", "fuzukue-proto", "fuzukue-view", "fuzukue-reading"] {
+    for component in ["fuzukue", "fuzukue-server", "fuzukue-i18n", "fuzukue-proto", "fuzukue-view", "fuzukue-reading"] {
         for path in sources(&root().join("crates").join(component).join("src")) {
             usage.visit_file(&syn::parse_file(&fs::read_to_string(path).unwrap()).unwrap());
         }
@@ -359,7 +359,7 @@ fn approval_dock_formats_counts_and_resolution_notices() {
 #[test]
 fn desktop_status_catalogs_use_rendered_separators() {
     for locale in Locale::available() {
-        for file in ["chat.ftl", "settings.ftl", "thread-details.ftl", "agents.ftl", "tiers.ftl"] {
+        for file in ["chat.ftl", "settings.ftl", "thread-details.ftl", "agents.ftl"] {
             let path = root().join("locales").join(locale.tag()).join(file);
             let source = fs::read_to_string(&path).unwrap();
             assert!(!source.contains(" · "), "literal status separator in {}", path.display());

@@ -5,7 +5,7 @@ title: 右ペインの生成物ビュー
 status: accepted
 links:
   - {to: server-client-split, rel: requires}
-files: [crates/fuzukue/src/main.rs, crates/secretaire/src/cards.rs, vendor/gpui-pdf/]
+files: [crates/fuzukue/src/client/main.rs, vendor/gpui-pdf/]
 ---
 - PDF: `gpui-pdf` 0.7（hayro による pure Rust 描画、仮想化ページ、目次、拡大縮小）。2026-11-19 に採用し、日本語・数式の PDF が描けることを確かめた。
   `gpui-pre` 0.3.12 に合わせる 1 行の修正を入れて `vendor/gpui-pdf` に写してある（[[file:vendor/gpui-pdf/VENDORED.md]]）。

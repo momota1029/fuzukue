@@ -6,7 +6,7 @@ status: done
 links:
   - {to: domains, rel: implements}
   - {to: pdf-to-card, rel: see}
-files: [crates/fuzukue/src/math.rs, crates/fuzukue-view/src/lib.rs, crates/secretaire/src/cards.rs]
+files: [crates/fuzukue-view/src/lib.rs]
 ---
 今は cards.py が HTML（website/private/cards、read.html）を作って、カードを structure.yaml の順に並べて読んでいる。
 これを fuzukue の普通の画面にする。

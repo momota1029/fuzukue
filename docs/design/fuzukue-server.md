@@ -1,5 +1,7 @@
 # fuzukue-server on Windows
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 The Windows server runs its desk through a resident native Codex app-server.
 It calls the Toryo agent API on Windows or in WSL for project work.
 Build `fuzukue-server` from the workspace with the Windows Rust toolchain.
@@ -101,8 +103,7 @@ processes.
 
 ## WSL route
 
-Use the `toryo-server` binary from candidate `65b3b77` on
-`integration/secretaire-toryo` in WSL. Start Toryo as the selected WSL user.
+Build `toryo-server` from the same checkout in WSL. Start Toryo as the selected WSL user.
 
 ```sh
 toryo-server /path/to/management fuzukue-server --agent-owner --owner-key-file /path/to/owner-key

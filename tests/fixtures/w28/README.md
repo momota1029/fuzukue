@@ -1,6 +1,6 @@
 # W28 synthetic fixtures
 
-All inputs are synthetic. The work reader is based on `48a6f4f`. The runner stages the historical split reader from `3e165c3` with test-only overlays for D13.
+This is a historical replay of retired readers, including the classic desktop and Android clients. The runner exports the pre-retirement tree at `545fd01b6` and overlays these fixtures. All inputs are synthetic. The work reader is based on `48a6f4f`. The runner stages the historical split reader from `3e165c3` with test-only overlays for D13.
 
 ```sh
 run_dir="$(mktemp -d "${TMPDIR:-/tmp}/w28-parent.XXXXXXXX")/run"
@@ -13,7 +13,7 @@ tests/fixtures/w28/run.py split "$run_dir"
 
 Use a fresh directory outside a Git checkout. The runner needs Git and Python 3.12 or later. The work and split suites need Rust and the repository's normal build dependencies. The desktop suite uses the Linux headless build dependencies documented in [docs/headless.md](../../../docs/headless.md). On systems that only supply versioned XCB and xkbcommon libraries, use the linker aliases from `scripts/shot.sh` via `LIBRARY_PATH`. If the desktop run directory contains `%`, set `W28_DESKTOP_TMPDIR` to a real directory whose resolved path contains no `%`. For example, create one with `mktemp -d /tmp/fuzukue-w28-desktop.XXXXXXXX`. Clang uses this path when linking. The Android suite uses the installed SDK and cached Gradle dependencies. Each Cargo invocation checks available memory with `free -g` and uses two build jobs.
 
-`prepare` copies the baseline sources and current fixture changes. It writes byte lengths and SHA-256 hashes to `evidence/inputs.json` and checks separate input, baseline, working, and restore copies. Current reader tests stage their own temporary roots from those same source inputs and run without launching an agent or reaching a remote service. D04 files are installed with mode `0600`. D05 includes a legacy map and patch from the existing Tojihimo fixture. D06 and D10 derive path-bound workspace IDs after staging. D08 generates its append log against the actual base inode. D09 generates a local Git OID. D13 creates SQLite, witness, blob, enrollment, and cursor state through the historical writers.
+`prepare` copies the baseline sources and current fixture changes. It writes byte lengths and SHA-256 hashes to `evidence/inputs.json` and checks separate input, baseline, working, and restore copies. Current reader tests stage their own temporary roots from those same source inputs and run without launching an agent or reaching a remote service. D04 files are installed with mode `0600`. D05 includes a legacy map and patch copied into `D05/` from the original Tojihimo fixture. D06 and D10 derive path-bound workspace IDs after staging. D08 generates its append log against the actual base inode. D09 generates a local Git OID. D13 creates SQLite, witness, blob, enrollment, and cursor state through the historical writers.
 
 | Case | Reader, interruption, and restore coverage |
 | --- | --- |

@@ -4,7 +4,7 @@ fuzukue リポジトリの公開 Issue は利用者やコントリビュータ�
 
 Public issues are for user and contributor requests. Maintainers plan in the roadmap deck.
 
-以下は、GitHub Issue を作業の単位として使うワークスペース向けの手順。作業者は、外の dots（OpenAI の常時稼働エージェント）でも、secretaire が立てるローカルの Claude / Codex でもよい。
+以下は、GitHub Issue を作業の単位として使うワークスペース向けの手順。作業者は、外の dots（OpenAI の常時稼働エージェント）でも、ローカルの Claude / Codex でもよい。
 
 ## Issue の書き方
 

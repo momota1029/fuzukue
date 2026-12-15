@@ -10,7 +10,6 @@ files:
   - reviewers/lean.md
   - reviewers/math.md
   - reviewers/consistency.md
-  - crates/secretaire/src/reviewers.rs
   - crates/fuzukue-proto/src/lib.rs
 ---
 

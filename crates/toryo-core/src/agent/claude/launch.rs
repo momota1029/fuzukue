@@ -44,6 +44,8 @@ pub struct ClaudeLaunch {
     pub permission_mode: Option<ClaudePermissionMode>,
     /// Apply Claude's built-in restricted mode for the job's tool access.
     pub restricted: bool,
+    /// Exclude project and local configuration from a mail-enabled desk.
+    pub user_settings_only: bool,
     /// Deny tool requests that require an interactive approval.
     pub unattended: bool,
     /// Request native tool permission decisions over the CLI's JSON stream.
@@ -107,6 +109,9 @@ impl ClaudeLaunch {
             command.args(["--permission-prompts", "none"]);
         } else if self.prompt_on_stdio {
             command.args(["--permission-prompt-tool", "stdio"]);
+        }
+        if self.user_settings_only {
+            command.args(["--setting-sources", "user"]);
         }
         if self.restricted {
             command.arg("--restricted");

@@ -2,17 +2,13 @@
 """Regenerate the app icons. Requires Pillow and CairoSVG."""
 from io import BytesIO
 from pathlib import Path
-import math
 import struct
-import xml.etree.ElementTree as ET
 
 import cairosvg
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[3]
 SRC = HERE / "src"
-RES = ROOT / "android/app/src/main/res"
 SVG = (SRC / "icon.svg").read_text(encoding="utf-8")
 SMALL_SIZES = (16, 20, 24, 32, 40, 48)
 
@@ -79,57 +75,10 @@ def iconset():
     (HERE / "macos/fuzukue.icns").write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
 
 
-def foreground_svg(mono=False):
-    root = ET.fromstring(SVG)
-    for parent in root.iter():
-        for node in list(parent):
-            if node.get("id") == "body":
-                parent.remove(node)
-            elif mono and node.get("id") == "halo":
-                node.set("stroke", "#000000")
-            elif mono:
-                for attr in ("fill", "stroke"):
-                    if node.get(attr) in ("#ffd4e0", "#c0ff00"):
-                        node.set(attr, "#ffffff")
-    return ET.tostring(root, encoding="unicode")
-
-
-def android():
-    # The halo reaches farther above center than the feet do below it. Shift
-    # both layers down together so they fit the same 66 dp safe circle.
-    for density, legacy, layer in (("mdpi", 48, 108), ("hdpi", 72, 162),
-                                    ("xhdpi", 96, 216), ("xxhdpi", 144, 324),
-                                    ("xxxhdpi", 192, 432)):
-        dest = RES / f"mipmap-{density}"
-        save(chosen(legacy), dest / "ic_launcher.png")
-        inner = 2 * round(layer * 0.55 / 2)
-        offset = (layer - inner) // 2
-        position = (offset, offset + round(layer * 0.03))
-        radius = layer * 33 / 108
-        for mono, name in ((False, "foreground"), (True, "monochrome")):
-            if mono:
-                # Black marks the transparent areas, including the halo that
-                # occludes the pink paths beneath the lime stroke.
-                mask = raster(foreground_svg(mono), inner, background="#000000").getchannel("R")
-                glyph = Image.new("RGBA", mask.size, "white")
-                glyph.putalpha(mask)
-            else:
-                glyph = raster(foreground_svg(), inner)
-            canvas = Image.new("RGBA", (layer, layer))
-            canvas.alpha_composite(glyph, position)
-            alpha = canvas.getchannel("A")
-            assert all(
-                math.hypot(x + 0.5 - layer / 2, y + 0.5 - layer / 2) <= radius
-                for y in range(layer) for x in range(layer) if alpha.getpixel((x, y))
-            ), f"Android {density} {name} exceeds the adaptive safe circle"
-            save(canvas, dest / f"ic_launcher_{name}.png")
-
-
 def main():
     ico()
     save(chosen(128), HERE / "linux/window-icon.png")
     iconset()
-    android()
 
 
 if __name__ == "__main__":

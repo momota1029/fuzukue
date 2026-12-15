@@ -26,7 +26,6 @@ git switch --no-track -c fix/short-description upstream/main
 ## 公開前に確かめる
 
 - 送るコミットだけを置いたクリーンな作業ツリーで `scripts/pre-pr-check.sh` を実行します。既定の比較先は `upstream/main` です。各コミットの追加行・追加ファイル名・メッセージを検査し、Rust ワークスペースのテストと Cards のチェックを実行します。`TMPDIR` は Git リポジトリの外に置きます。`--privacy-only` で差分検査だけやり直せます。
-- デスクトップや Android の変更には該当クライアントの確認を足します。Android の JVM テスト `./gradlew :app:testDebugUnitTest` は SDK と Gradle の準備に時間がかかるため手動で実行します。 [デスクトップの撮影](headless.md) · [Android の手順](../android/README.md#ビルドと確認wsl)
 - 差分と全コミットを自分でも見直します。Git の作者情報、画像・添付、PR 本文、ログ、会話の抜粋から、個人のパス・メール、認証情報、非公開ネットワークの名前やアドレス、非公開の資料を除きます。作業中に除いた情報が過去のコミットに残っていないかも確認します。
 - [PR テンプレート](../.github/PULL_REQUEST_TEMPLATE.md) に変更と理由、AI を使った範囲、実行したテストと結果、未実施の確認、UI の画像を記入します。対応する Issue やカードがあれば、Issue の URL または `roadmap/cards/R-番号.md` への公開リンクを記載します。マージで解決する Issue は `Fixes #番号` と書けます。
 

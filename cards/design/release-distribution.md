@@ -8,19 +8,21 @@ links:
   - {to: distribution, rel: see}
 ---
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 1. **合意済みの方針。** リリースを配布チャネルに置き、サーバーが自分で取得・検証して更新し、検証済みのクライアントを配る。
    作業状況を把握するサーバーが終了待ち・入れ替え・起動確認・復旧を担う。別端末のクライアントからサーバーを上書きする経路は設けず、接続先のプロトコルに適合する版を配る。
 2. **リリースの作成。** CI でサーバー・Windows・Linux・Android の成果物と署名付きマニフェストを作る。版、完全なコミット SHA、プロトコル番号、各成果物の SHA-256、クライアント・サーバーそれぞれの最低互換プロトコルを記録する。
    公開リポジトリの成果物は認証なしで取得できるようにし、非公開フォーク向けに認証付きの取得経路も用意する。
    プロトコル番号とクライアントのクレートに変更がなく、クライアントに影響しないサーバー単独更新では、Windows を含むクライアントのビルドを省く。マニフェストに変更されたクライアント成果物を明記する。
-3. **サーバーの自己更新。** [既存の自己更新](../../crates/secretaire/src/self_update.rs)に `release` モードを足し、ビルド工程をマニフェスト取得 → 署名とハッシュの検証 → ステージングに置き換える。
-   点検、テスト・試運転、作業の終了待ち、入れ替え、起動確認、クライアント登録、失敗時のロールバックは [[self-update]] の流れを使う。ソースからのビルドと [Windows の事前ビルド・登録](../../scripts/publish-windows.sh)は開発・ドッグフード用に残す。
-4. **クライアント配布。** サーバーは検証済みの成果物を保管し、起動確認後に[既存の配布処理](../../crates/secretaire/src/distribution.rs)で登録・通知する（[運用手順](../../docs/update.md)）。
+3. **サーバーの自己更新。** [既存の自己更新](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/self_update.rs)に `release` モードを足し、ビルド工程をマニフェスト取得 → 署名とハッシュの検証 → ステージングに置き換える。
+   点検、テスト・試運転、作業の終了待ち、入れ替え、起動確認、クライアント登録、失敗時のロールバックは [[self-update]] の流れを使う。ソースからのビルドと [Windows の事前ビルド・登録](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/scripts/publish-windows.sh)は開発・ドッグフード用に残す。
+4. **クライアント配布。** サーバーは検証済みの成果物を保管し、起動確認後に[既存の配布処理](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/distribution.rs)で登録・通知する（[運用手順](../../docs/update.md)）。
 5. **署名。** マニフェストに Ed25519（minisign 方式）の署名を付け、サーバーのバイナリまたは設定に固定した公開鍵で検証する。
    秘密鍵は公開時に利用者自身の端末で生成し、暗号化ファイルと CI シークレットに保管する。鍵の交代時は現行鍵で署名したマニフェストで次の公開鍵を告知できる。
    **鍵の生成・公開は利用者の明示指示待ち。**
 6. **チャネル。** stable と beta を設け、nightly は必要に応じて後から追加する。Zed をモデルとし、毎週水曜に beta（Zed の Preview）を出し、beta で 1 週間検証した版を stable に昇格する。週の途中は重要な修正を cherry-pick してパッチを出す。版番号はこの周期に合わせて決める（例：`major.minor.patch` 形式で週次昇格ごとに minor を上げる）。[Zed のリリース方針](https://zed.dev/faq)
-7. **Android。** 無料の配布経路を優先し、リリースの添付 APK をサイドロードする。更新は Obtainium のように新しい APK を確認・取得する流れとし、サーバーからも APK と [`android-latest.json`](../../android/README.md#リリースの作り方)を配る。
+7. **Android。** 無料の配布経路を優先し、リリースの添付 APK をサイドロードする。更新は Obtainium のように新しい APK を確認・取得する流れとし、サーバーからも APK と [`android-latest.json`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/README.md#リリースの作り方)を配る。
    Google Play は登録料が初回のみ 25 米ドルで、2023 年 11 月 13 日より後に作成された個人開発者アカウントでは、12 人以上が連続 14 日間オプトインしたクローズドテストを経て本番公開へのアクセスを申請する。Play は後から必要に応じて検討し、無料の F-Droid も候補とする。[登録料](https://support.google.com/googleplay/android-developer/answer/6112435)、[テスト要件](https://support.google.com/googleplay/android-developer/answer/14151465)
 8. **ライセンス監査。** fuzukue 自作部分には MIT または Apache-2.0 を適用する。公開前に次の確認と対応を済ませる。
    1. `vendor/` の GPUI 系 3 クレートは Apache-2.0、`gpui-pdf` は MIT。Zed 本体や `collab`（旧版は AGPL）は GPL のため取り込まない。原著作権・ライセンス・該当する NOTICE を引き継ぎ、Apache-2.0 の変更ファイルには変更した旨を明記する。AOSP・Microsoft 由来のコードの表示も保つ。

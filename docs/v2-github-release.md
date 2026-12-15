@@ -25,11 +25,11 @@ export FUZUKUE_V2_PYTHON="$HOME/.fuzukue-v2-python/bin/python3"
 sh install.sh --v2
 ```
 
-ソースツリーの dist/Install.ps1 と従来の隣接 feed、明示的な -Feed、Mac のオフライン検証用 --fixture は別の経路です。配布用の鍵が入っていないソース版 install.sh はオンラインの --v2 導入を拒否します。引数なしの従来版、開発用の更新手順には変更がありません。
+ソースツリーの dist/Install.ps1 と従来の隣接 feed、明示的な -Feed、Mac のオフライン検証用 --fixture は別の経路です。配布用の鍵が入っていないソース版 install.sh はオンラインの --v2 導入を拒否します。引数なしでも配布版を選びます。開発版の導入は [別の手順](bootstrap-dev.md) です。
 
 ## 配布担当者の手順
 
-1. 保護された安定版タグ vX.Y.Z のコミットを確定します。Desktop release をそのタグ、v2 の inputs、dry-run 有効で実行します。Windows と Linux の v2-…-x64-<commit> 成果物と macos-dogfood-assets を同じ実行から取得します。ビルド時にはクライアント、サーバー、Toryo の両実行ファイルの --build-id を実機で照合し、git-watch も同じソースから同梱します。Mac のアドホック署名は Apple の公証や配布者の証明にはなりません。
+1. 保護された安定版タグ vX.Y.Z のコミットを確定します。Desktop release をそのタグ、v2 の inputsで実行します。Windows と Linux の v2-…-x64-<commit> 成果物と macos-dogfood-assets を同じ実行から取得します。ビルド時にはクライアント、サーバー、Toryo の両実行ファイルの --build-id を実機で照合し、git-watch も同じソースから同梱します。Mac のアドホック署名は Apple の公証や配布者の証明にはなりません。
 2. 同じコミットのクリーンな Linux 作業ツリーで Python 3.9 以上と cryptography を使います。以下では linux と windows の直下に各 manifest.json と artifacts、mac に両 CPU の tar.gz があるものとします。TAG、COMMIT（40桁）、SEQ（既発行の最大値より大きい整数）、INDEX_KEY、FEED_KEY は管理台帳で確認します。公開鍵は成果物から取得しません。配布専用の鍵を使い、開発用の鍵と共用しません。
 
 ```bash
@@ -53,7 +53,7 @@ sha256sum assets/Install.ps1 assets/install.sh
 ```
 
 5. preflight 成功後、担当者が assets の7ファイルだけを同一タグの非公開ドラフトに追加します。Install.ps1、install.sh、v2-release.json とその .sig、fuzukue-v2-<タグ>-<対象>.tar.gz の3本（windows-x64-wsl2、macos-aarch64、macos-x86_64）です。従来版も載せる場合、Mac の同名アーカイブと従来版目録は同じ実行のものを使います。classic のドラフト生成だけでは v2 の配布は完成しません。
-6. リポジトリ変数 V2_INDEX_PUBLIC_HEX と V2_FEED_PUBLIC_HEX に管理台帳の公開鍵を設定し、Desktop release の v2 を preflight、dry-run を有効にしてタグを指定します。ドラフトを読み取り専用で再検証します。タグ移動、再ビルド、差し替えがあれば最初からやり直します。実機検証、ハッシュの別経路での通知、公開と Latest の設定は担当者が行います。自動公開しません。
+6. リポジトリ変数 V2_INDEX_PUBLIC_HEX と V2_FEED_PUBLIC_HEX に管理台帳の公開鍵を設定し、Desktop release の v2 を preflight にしてタグを指定します。ドラフトを読み取り専用で再検証します。タグ移動、再ビルド、差し替えがあれば最初からやり直します。実機検証、ハッシュの別経路での通知、公開と Latest の設定は担当者が行います。自動公開しません。
 
 ## 通常起動と「再起動して更新」
 
@@ -73,6 +73,6 @@ sha256sum assets/Install.ps1 assets/install.sh
 
 - 独立した検証環境と承認済みの検証用配布物を使います。非公開ドラフトは通常のインストーラーから取得できません。公開 API 経由の試験には公開済みの検証用安定版が必要です。
 - Windows x64 ＋ WSL2 の新しい一般ユーザーで、空白を含むパス、既定と指定ディストリビューション、スタートメニューからの起動、Windows と WSL 両方の Toryo、クライアントとサーバーの接続、同一コミットを確認します。既存の dogfood と移行記録を保護することも確認します。
-- macOS 15 以降の Apple Silicon と Intel で新規導入し、Rosetta 端末からの CPU 判定、Gatekeeper、codesign、ログイン後の launchd、Toryo、7878 番への接続、従来版との共存を確認します。
+- macOS 15 以降の Apple Silicon と Intel で新規導入し、Rosetta 端末からの CPU 判定、Gatekeeper、codesign、ログイン後の launchd、Toryo、7878 番への接続、旧版の管理対象 LaunchAgent の停止と状態の保全を確認します。
 - 両環境で同一版、次版、古い版、署名違い、欠損、通信断、ディスク不足を試し、取得時に再起動しないことを確認します。通常起動とボタンの両方で更新し、文書や未送信の入力、実行中のジョブ、サーバー常駐時の再接続、起動失敗・更新途中の中断からの復旧を検証します。Windows と WSL の両方で、各役割の current と実行中のビルドが一致することも確認します。
-- Linux のオフライン試験は python3 scripts/release/test-v2-github-release.py です。成功用の署名検証は固定したテストデータだけを許す代替処理を使います。Node.js がない場合は一時コピー上でメタデータ解析を Python 版に置き換えるため、JavaScript の確認は Node.js のある環境でも実行します。
+- Linux のオフライン試験は python3 scripts/release/test-v2-github-release.py です。成功用の署名検証は固定したテストデータだけを許す代替処理を使います。

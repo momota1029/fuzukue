@@ -1,3 +1,24 @@
+#[cfg(unix)]
+#[macro_use]
+mod harness;
+#[cfg(unix)]
+mod cancellation;
+#[cfg(unix)]
+mod durable;
+#[cfg(unix)]
+mod mail;
+#[cfg(unix)]
+mod folder_grants;
+#[cfg(unix)]
+mod research_harness;
+mod pdf_audit;
+
+#[cfg(unix)]
+pub use mail::cli as mail_cli;
+#[cfg(unix)]
+pub use research_harness::cli as research_cli;
+pub use pdf_audit::cli as pdf_audit_cli;
+
 mod attachments;
 mod bridge;
 mod desk;

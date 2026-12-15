@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: artifact-views, rel: refines}
   - {to: card-model, rel: requires}
-files: [crates/secretaire/src/synctex.rs, vendor/gpui-pdf/src/lib.rs, crates/fuzukue/src/main.rs]
+files: [vendor/gpui-pdf/src/lib.rs, crates/fuzukue/src/client/main.rs]
 ---
 PDF を Ctrl+クリックかダブルクリックすると、そこを書いているカードが右に開き、「編集」でファイルをそのまま直して保存できる。
 

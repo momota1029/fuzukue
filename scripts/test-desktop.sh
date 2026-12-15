@@ -7,9 +7,9 @@ set -euo pipefail
 repo=$(realpath "$(dirname "${BASH_SOURCE[0]}")/..")
 manifest="$repo/crates/fuzukue/Cargo.toml"
 binary=$(cargo test --locked --quiet --manifest-path "$manifest" --features headless-shot \
-    --bin fuzukue --no-run --message-format=json-render-diagnostics |
+    --bin fuzukue-client --no-run --message-format=json-render-diagnostics |
     jq -ers 'map(select(.reason == "compiler-artifact" and .profile.test and
-        .target.name == "fuzukue" and .executable != null)) |
+        .target.name == "fuzukue-client" and .executable != null)) |
         if length == 1 then .[0].executable else error("Expected one desktop test binary") end')
 
 # Cargo runs these tests from the crate root.

@@ -1,5 +1,7 @@
 # Split route matrix: client requests
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 Legacy protocol: `ae2a59cfe21a7fe4cecd3c5921e160f2dafcb995`. Split candidate:
 `3e165c3aa149d1b8e441102b53aaf62c685f4a6b`.
 

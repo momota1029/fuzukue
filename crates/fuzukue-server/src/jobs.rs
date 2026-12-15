@@ -164,7 +164,7 @@ async fn desk_reply(server: &Server, turn: &mut Turn) -> Result<Option<String>> 
     }
     let workspace = server.settings.workspace(None)?;
     let cwd = desk::prepare_workspace(&server.home).context("Prepare the front desk workspace")?;
-    let developer = front_instructions(cwd)?;
+    let developer = server.front_instructions(cwd)?;
     let mut input = match turn.source() {
         "worker_event" => {
             json!({"worker_event": serde_json::from_str::<Value>(&turn.text)?, "event_id":turn.request_id})

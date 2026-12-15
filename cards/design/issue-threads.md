@@ -8,8 +8,10 @@ links:
   - {to: research-workshop, rel: see}
   - {to: branch-review, rel: see}
   - {to: handoff, rel: see}
-files: [docs/workshop.md, docs/issue-intake.md, crates/secretaire/src/issue_threads.rs, tests/shots/issue-threads.json]
+files: [docs/workshop.md, docs/issue-intake.md, tests/shots/issue-threads.json]
 ---
+
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
 
 GitHub の Issue の活動をスレッドに紐づけ、その場で応対できるようにする。
 

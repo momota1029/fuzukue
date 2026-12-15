@@ -1,5 +1,7 @@
 # 作業役のレシピ
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 レシピは、利用者がサーバー設定で許可したコマンドを、作業役や受付の MCP から実行する仕組みです。通常は `server.toml` を編集します。`FUZUKUE_SERVER_CONFIG` で指定した設定ファイル（たとえば `fuzukue.toml`）も使えます。設定ファイルは作業役が編集できる作業ツリーの外に置き、サーバーの起動時に読み込みます。ワークスペースの設定からレシピが有効になることはありません。
 
 ## 設定例
@@ -11,7 +13,7 @@
 allow_unisolated = false
 
 [recipes.server-test]
-command = ["cargo", "test", "--offline", "-p", "secretaire", "{filter}"]
+command = ["cargo", "test", "--offline", "-p", "fuzukue-server", "{filter}"]
 cwd = "."
 timeout_secs = 900
 max_memory_mib = 8192
@@ -31,21 +33,6 @@ args = { filter = { kind = "test-name" } }
 `command` は引数配列、`cwd` は呼び出し元ワークスペースからの相対パスです。隔離内ではワークスペースが `/workspace` に見えます。Cargo の依存物は事前に用意します。
 
 `{filter}` は引数配列の要素全体に書き、検証済みの値を一要素に置き換えます。省略時はその要素を取り除きます。`required = true` を指定すると必須になります。`test-name` は 1〜256 文字で、英数字と `_ : . - /` を許可し、先頭の `-` を拒否します。フィルターを位置引数として受け取るコマンドに使います。
-
-## Android の単体テスト
-
-`android-test` は Linux の隔離環境で `:app:testDebugUnitTest` をオフライン実行します。利用者はコードを確認した作業ツリーで、[Android のビルド手順](../android/README.md#ビルドと確認wsl)にある JDK 21、必要な SDK パッケージと承諾済みライセンスを用意し、レシピを動かすホストの端末で次を実行します。
-
-```sh
-scripts/stage-android-recipe.sh --dry-run
-scripts/stage-android-recipe.sh
-```
-
-ヘルパーはネットワークを使う準備実行で Gradle と Robolectric の依存物を集め、JDK・SDK とともに読み取り専用で配置します。既定の配置先は `/usr/local/share/fuzukue-recipe-android` です。作成に管理者権限が必要な場合は表示されたコマンドを利用者が実行します。`--prefix` を指定すると出力される設定にもそのパスが入ります。レシピで使う配置先は `/usr/local/share` など、隔離内から読み取り専用で見える場所に置きます。
-
-新しい Gradle ホームでホスト上のオフライン検証に成功したら、出力された `[recipes.android-test]` を `FUZUKUE_SERVER_CONFIG` が指すマシン固有の `fuzukue.toml` に追加します。既存の同名ブロックがあれば置き換えます。サービスを起動するユーザーでも隔離プローブが通ることを確認し、[通常の手順で再起動](service.md)してから `run_recipe({"name":"android-test"})` を実行します。Gradle Wrapper、JDK、SDK、依存物を変更したときはキューが空の間に再準備します。
-
-ワークスペースのマウントには `android/keystore.properties`、署名キー、認証情報を置かず、ホストの SDK を指す `android/local.properties` もレシピ用の作業ツリーから外します。実行上限は 20 分、メモリ上限は 8 GiB です。メモリ上限はプロセスごとの仮想アドレス空間に適用されます。ホスト上の検証後に、レシピで隔離と上限を含む実行を確認します。
 
 ## MCP
 

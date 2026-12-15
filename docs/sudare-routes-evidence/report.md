@@ -1,5 +1,7 @@
 # SudaRe inline math in TeX editors
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 The controls use the saved manuscript from `be2cabf` byte for byte, including `\usepackage{amsmath}` and `$x^2 + 1 = 2$` on line 4. Each run opens a copied synthetic fixture in an isolated HOME, with its own loopback server, Git repository and Xvfb display.
 
 ## Supplied binaries
@@ -38,7 +40,7 @@ The browser control held the fixture, server, window, and scenario constant and 
 | Deck/paper → a card's named `.tex` file link | The link enters the shared source editor at line 1. A layout defect hides the editor when the referenced-cards row fills the pane. See the [baseline capture](fresh-paper/statement-file-before.png). |
 | Other navigation to a TeX source | Sidebar/material tabs and file creation, command-palette and review links, viewer source-location links and PDF inverse SyncTeX all converge on the same source loader by code inspection. Each gets the same projection when the source editor is visible. These entry-point aliases were traced in code. |
 
-[The shared loader](../../crates/fuzukue/src/source.rs) gets the language from the file and installs the math provider in `install_source_document`. The browser, file-link, manuscript switch and PDF sync differ in how they select or reveal the source tab. [The inline paper editor](../../crates/fuzukue/src/paper_edit.rs) and [whole-card-file editor](../../crates/fuzukue/src/source/card.rs) install the same provider separately. [The provider](../../crates/fuzukue/src/math/editor.rs) handles TeX and Markdown and installs synchronously before asynchronous preamble resolution. There is no math enable/disable setting in these paths. The manuscript card reader and PDF display are independent representations of the manuscript.
+[The shared loader](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/source.rs) gets the language from the file and installs the math provider in `install_source_document`. The browser, file-link, manuscript switch and PDF sync differ in how they select or reveal the source tab. [The inline paper editor](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/paper_edit.rs) and [whole-card-file editor](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/source/card.rs) install the same provider separately. [The provider](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/math/editor.rs) handles TeX and Markdown and installs synchronously before asynchronous preamble resolution. There is no math enable/disable setting in these paths. The manuscript card reader and PDF display are independent representations of the manuscript.
 
 At `ed1f1bf`, `prune-old-card-ui` removes shortcuts from the TeX editor back to legacy deck/card views in `materials.rs`. The manuscript's separate `source-cards-hide` switch, paper edit and file-link paths, and shared source editor are outside that change. The binary provenance issue and the referenced-cards row are independent of those shortcuts.
 

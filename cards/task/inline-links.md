@@ -5,7 +5,7 @@ title: 本文の [[id]] をクライアントでリンクとして描く
 status: done
 links:
   - {to: card-model, rel: implements}
-files: [crates/fuzukue/src/main.rs, crates/fuzukue-view/src/lib.rs]
+files: [crates/fuzukue/src/client/main.rs, crates/fuzukue-view/src/lib.rs]
 ---
 右ペインの本文は `TextView::markdown` で描いており、`[[agent-backends]]` のような本文中のリンクが文字のまま出る。
 Markdown に渡す前に `[[id]]` をリンクへ書き換え、クリックでそのカードを選ぶ。`[[file:...]]` はファイルを開く（ビューができたら）。

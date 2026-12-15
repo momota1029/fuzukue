@@ -20,13 +20,5 @@ python3 crates/fuzukue/assets/app-icon/generate.py
 | `linux/window-icon.png` | X11 window icon (128 px) |
 | `macos/fuzukue.iconset/` | macOS release script builds the app's ICNS using iconutil |
 | `macos/fuzukue.icns` | Standalone ICNS with the same iconset images |
-| `android/app/src/main/res/mipmap-*dpi/ic_launcher.png` | Android legacy launcher |
-| `android/app/src/main/res/mipmap-*dpi/ic_launcher_{foreground,monochrome}.png` | Android adaptive layers |
 
-The Android adaptive layers use the same 55% viewport, shifted down 3% of the
-layer height to give the upper halo room. In the monochrome layer the halo
-creates a transparent gap where it covers the pink strokes. The generator
-checks that every nontransparent pixel center fits within the 66 dp safe
-circle on the 108 dp layer. Android XML resource references and the teal
-background are maintained separately. The larger macOS icons retain the
-81/1024 transparent inset on each side.
+The larger macOS icons retain the 81/1024 transparent inset on each side.

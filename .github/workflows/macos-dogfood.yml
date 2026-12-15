@@ -4,12 +4,11 @@ name: macOS dogfood prerelease
   pull_request:
     paths:
       - install.sh
-      - scripts/install-server.sh
       - scripts/release/**
       - .github/workflows/macos-dogfood.yml
       - .github/workflows/release.yml
-      - crates/fuzukue/src/main.rs
-      - crates/secretaire/src/mcp/workspace_write.rs
+      - crates/fuzukue/src/client/**
+      - crates/fuzukue-server/src/**
   workflow_call:
     inputs:
       tag:
@@ -101,7 +100,7 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      - run: bash scripts/release/test-install-macos.sh
+      - run: python3 scripts/release/test-one-line-update.py
 
   build:
     needs: source
@@ -190,7 +189,7 @@ jobs:
           INCLUDE_INTEL: ${{ github.event_name == 'pull_request' || inputs['include-intel'] }}
         run: |
           set -euo pipefail
-          flags=(--macos --with-app --with-v2)
+          flags=()
           if [[ $INCLUDE_INTEL == true ]]; then flags+=(--include-intel); fi
           python3 scripts/release/make-manifest.py "$TAG" "$GITHUB_REPOSITORY" dist "${flags[@]}"
           jq -e --arg commit "$EXPECTED_COMMIT" '.commit == $commit' dist/macos-release-manifest.json
@@ -221,20 +220,12 @@ jobs:
         with:
           name: macos-dogfood-assets
           path: dist
-      - name: Exercise the one-line installer, app bundle and automatic update
+      - name: Exercise the one-line installer, paired app bundle and uninstall
         env:
           TAG: ${{ needs.source.outputs.tag }}
         run: |
           export TMPDIR="$RUNNER_TEMP"
           bash scripts/release/smoke-one-line-macos.sh "$PWD/dist" "$TAG"
-      - name: Exercise the existing prerelease installer
-        env:
-          TAG: ${{ needs.source.outputs.tag }}
-        run: |
-          if [[ $TAG == *-* ]] && launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
-            bash scripts/release/smoke-macos.sh "$PWD/dist" "$TAG"
-          fi
-
   attach:
     if: ${{ inputs.attach }}
     needs: [source, installer-fixtures, manifest, smoke]

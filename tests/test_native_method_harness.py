@@ -14,11 +14,11 @@ import yaml
 
 from test_method_harness import SCRIPTS, fixture, w
 
-NATIVE = os.environ.get("FUZUKUE_SECRETAIRE")
+NATIVE = os.environ.get("FUZUKUE_SERVER_BIN")
 PYTHON = [sys.executable, "-B", str(SCRIPTS / "method.py")]
 
 
-@unittest.skipUnless(NATIVE, "set FUZUKUE_SECRETAIRE to the Rust binary")
+@unittest.skipUnless(NATIVE, "set FUZUKUE_SERVER_BIN to the Rust binary")
 class NativeMethodHarnessTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

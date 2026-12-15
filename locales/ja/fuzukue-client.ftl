@@ -242,7 +242,6 @@ fuzukue-client-font-pixels = { $size } px
 fuzukue-client-environments = 開発環境
 fuzukue-client-models-loading = モデル設定を読み込み中…
 
-
 fuzukue-client-claude-image-size = 画像入力の上限（{ $limit }）を超えているため、ファイルのパスを渡します。
 fuzukue-client-claude-image-format = 画像入力に対応しない形式のため、ファイルのパスを渡します。
 fuzukue-client-reduce-attachment = 縮小して添付
@@ -293,7 +292,6 @@ fuzukue-client-update-downloading = クライアントの更新をダウンロ�
 fuzukue-client-update-deferred-title = 更新を保留しました
 fuzukue-client-update-deferred = 作業を保存し、実行中の処理が終わってから再試行してください。安全を確認できるまで更新を保留します。
 fuzukue-client-update-error = クライアントを更新できませんでした
-
 
 fuzukue-client-activity-tests = テスト実行中
 fuzukue-client-activity-command = コマンド実行中

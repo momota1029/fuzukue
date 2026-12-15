@@ -61,15 +61,6 @@ Linux でデスクトップの画面を確認する場合は、[ヘッドレス�
 scripts/shot.sh tests/shots/chat.json
 ```
 
-Android のプロトコル互換性と同梱ライセンスを確認する場合は、リポジトリのルートで次を実行します。ライセンスの確認には JDK 21 を使います。ユニットテストの手順は [Android ガイド](android/README.md) にあります。
-
-```sh
-scripts/check-android-protocol.sh
-scripts/check-android-notices.sh
-```
-
-CI は Linux の Rust テストと macOS のサーバーのコンパイル確認を実行します。Cards は専用のワークフローで確認します。Android の JVM テストは SDK の準備と Gradle のダウンロードに時間がかかるため、変更に応じて手動で実行します。
-
 ## ドキュメント
 
 使い始める手順は [README](README.ja.md)、設定や機能ごとのガイドは [`docs/`](docs/) にあります。

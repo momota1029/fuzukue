@@ -13,6 +13,8 @@ links:
   - {to: protocol, rel: see}
 ---
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 2026-11-24 の方針をまとめた設計案。論文や本は普段カードで受け渡しし、カードを直す。PDF はデッキから組版した閲覧用の成果物とする。
 
 ## スレッドとエディタ
@@ -79,13 +81,13 @@ links:
 
 ## 現在の実装と追加するもの
 
-- [`paper.rs`](../../crates/fuzukue/src/paper.rs) は論文順のカード閲覧、数式描画、カードへのスクロールを持つ。[`paper_edit.rs`](../../crates/fuzukue/src/paper_edit.rs) は本文・証明の部位単位のインライン編集を持ち、`SaveCard` / `CardSaveResult` で基点ハッシュと競合を扱う。サーバーの [`cards.rs`](../../crates/secretaire/src/cards.rs) は保存を変更履歴に記録する。[`source/card.rs`](../../crates/fuzukue/src/source/card.rs) には詳細画面のファイル単位編集もある。[`deck_overview.rs`](../../crates/fuzukue/src/deck_overview.rs) の一覧はカード選択の入口になる。これらを共通の編集コンポーネントと保存経路につなぎ、ノートの部位保存と複数部位の更新を加える。
-- [`source.rs`](../../crates/fuzukue/src/source.rs) と [`source/lsp.rs`](../../crates/fuzukue/src/source/lsp.rs) はテキスト編集、定義ジャンプ、診断表示を持つ。`SaveSource` / `SourceSaveResult`、`LspBuffer` / `LspDocument`、`LspRequest` / `LspResult` を再利用する。`LspQuery::References` と MCP の `lsp_definition`、`lsp_references`、`lsp_diagnostics` もある。定義・参照の移動先を共通の履歴へつなぐ。
-- [`synctex.rs`](../../crates/secretaire/src/synctex.rs) は `pdfinfo` と `synctex edit` を使う。MCP の `locate_pdf` と既存の `LocatePdf` → `Located` は元ファイル・行・カード ID を返す。WebSocket のページは 0 始まりで、MCP は 1 始まり。[`paper_pdf.rs`](../../crates/fuzukue/src/paper_pdf.rs) の成果物ビューはダブルクリックなどで逆引きし、結果からカードの閲覧位置を開く。論文内の PDF 表示では別にカードのポップアップを持つ。
-- `GetPaperPdfMap` → `PaperPdfMap` は PDF のダイジェストとカード・証明の領域を運ぶ。行の指定には、[`harness_build.rs`](../../crates/secretaire/src/harness_build.rs) のソースマップと部位内行の変換が別途要る。[`pdf_audit.rs`](../../crates/secretaire/src/pdf_audit.rs) と [`pdf_audit/sync.rs`](../../crates/secretaire/src/pdf_audit/sync.rs) には `synctex view` と `edit` の往復をサンプル検査する実装がある。そこから順引きの処理を再利用し、対話用の順引き要求・応答、ページ座標への変換、短い強調表示を加える。
+- [`paper.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/paper.rs) は論文順のカード閲覧、数式描画、カードへのスクロールを持つ。[`paper_edit.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/paper_edit.rs) は本文・証明の部位単位のインライン編集を持ち、`SaveCard` / `CardSaveResult` で基点ハッシュと競合を扱う。サーバーの [`cards.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/cards.rs) は保存を変更履歴に記録する。[`source/card.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/source/card.rs) には詳細画面のファイル単位編集もある。[`deck_overview.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/deck_overview.rs) の一覧はカード選択の入口になる。これらを共通の編集コンポーネントと保存経路につなぎ、ノートの部位保存と複数部位の更新を加える。
+- [`source.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/source.rs) と [`source/lsp.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/source/lsp.rs) はテキスト編集、定義ジャンプ、診断表示を持つ。`SaveSource` / `SourceSaveResult`、`LspBuffer` / `LspDocument`、`LspRequest` / `LspResult` を再利用する。`LspQuery::References` と MCP の `lsp_definition`、`lsp_references`、`lsp_diagnostics` もある。定義・参照の移動先を共通の履歴へつなぐ。
+- [`synctex.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/synctex.rs) は `pdfinfo` と `synctex edit` を使う。MCP の `locate_pdf` と既存の `LocatePdf` → `Located` は元ファイル・行・カード ID を返す。WebSocket のページは 0 始まりで、MCP は 1 始まり。[`paper_pdf.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/paper_pdf.rs) の成果物ビューはダブルクリックなどで逆引きし、結果からカードの閲覧位置を開く。論文内の PDF 表示では別にカードのポップアップを持つ。
+- `GetPaperPdfMap` → `PaperPdfMap` は PDF のダイジェストとカード・証明の領域を運ぶ。行の指定には、[`harness_build.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/harness_build.rs) のソースマップと部位内行の変換が別途要る。[`pdf_audit.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/pdf_audit.rs) と [`pdf_audit/sync.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/pdf_audit/sync.rs) には `synctex view` と `edit` の往復をサンプル検査する実装がある。そこから順引きの処理を再利用し、対話用の順引き要求・応答、ページ座標への変換、短い強調表示を加える。
 - [`fuzukue-proto`](../../crates/fuzukue-proto/src/lib.rs) には `BuildPaper` / `CancelBuild` と `BuildStarted` / `BuildStatus` / `BuildResult` がある。`build_paper` と同じデッキ組版を活用する。現状も条件を満たすフォルダー型の論文・本では、保存後に自動ビルドを予約する。切替を特定のビルドに結び付けるため、対象成果物・入力版・出力の世代と、ジャンプ可能なエラー位置をやりとりする。対応クライアントを識別できる形で追加する。
-- [`graph/mcp.rs`](../../crates/secretaire/src/graph/mcp.rs) にある `card_read` は読み取り、`card_edit` は主張・証明・ノートなどの一か所置換、`graph_neighbors` は依存の探索に使える。`check_cards` は検査、`create_research` は研究の作成を担当する。カード単位の作成・移動・削除・依存変更を行う専用 MCP ツールは追加が必要。
-- [`review_findings.rs`](../../crates/fuzukue/src/review_findings.rs) は指摘台帳のカード・ファイルリンクを持つ。[`chat_components.rs`](../../crates/fuzukue/src/chat_components.rs) の `finding` は表示専用プレビュー。編集操作を追加し、XML の `card-ref` も新しい語彙として定義する。対応しないクライアントでは既存のフォールバックで本文を読めるようにする。
+- [`graph/mcp.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/graph/mcp.rs) にある `card_read` は読み取り、`card_edit` は主張・証明・ノートなどの一か所置換、`graph_neighbors` は依存の探索に使える。`check_cards` は検査、`create_research` は研究の作成を担当する。カード単位の作成・移動・削除・依存変更を行う専用 MCP ツールは追加が必要。
+- [`review_findings.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/review_findings.rs) は指摘台帳のカード・ファイルリンクを持つ。[`chat_components.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/fuzukue/src/chat_components.rs) の `finding` は表示専用プレビュー。編集操作を追加し、XML の `card-ref` も新しい語彙として定義する。対応しないクライアントでは既存のフォールバックで本文を読めるようにする。
 
 ## 未決事項
 

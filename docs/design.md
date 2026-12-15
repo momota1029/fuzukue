@@ -5,5 +5,5 @@
 ```sh
 cargo run -q -p fuzukue-cards -- check
 cargo run -q -p fuzukue-cards -- context roadmap      # 次の作業で読むべきカード
-cargo run -q -p fuzukue-cards -- files crates/secretaire/src/claude.rs
+cargo run -q -p fuzukue-cards -- files crates/fuzukue-server/src/mail.rs
 ```

@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: artifact-views, rel: refines}
   - {to: books, rel: refines}
-files: [crates/fuzukue/src/appearance.rs, crates/fuzukue-view/src/appearance.rs]
+files: [crates/fuzukue/src/client/appearance.rs, crates/fuzukue-view/src/appearance.rs]
 ---
 
 テーマ、フォント、表示の読みやすさを設定できるようにする。

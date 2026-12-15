@@ -129,6 +129,25 @@ def stage_upgrade(staged, feed, key, offer):
     (staged / HEAD).replace(feed / HEAD)
 
 
+def installation_root(root):
+    # Never adopt a classic server's state, or delete it on rollback. Keep the
+    # normal validation for redirected, unknown and partial paired installs.
+    alternate = root.with_name("fuzukue-v2")
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        return root
+    paired = ("bootstrap-v2", ".self-update-state", "update-install",
+              "update-bootstrap", "trusted-public-key", "worker.lock", "github-v2.json")
+    if any(os.path.lexists(root / name) for name in paired):
+        return root
+    classic = ("server-builds", "install/server", "secretaire", "workspaces.toml")
+    records = ("*.sqlite*", "*/*.sqlite*", "*/thread-timeline.jsonl", "*/thread-sessions.json",
+               "*/timeline.jsonl", "*/workspaces.toml")
+    if (os.path.lexists(alternate) or any(os.path.lexists(root / name) for name in classic)
+            or any(next(root.glob(pattern), None) for pattern in records)):
+        return alternate
+    return root
+
+
 def install(kit, win, linux, profile, source, key, github=None):
     require(len(key) == 32, "Expected a 32-byte Ed25519 public key")
     feed = win / "update-feed"
@@ -220,12 +239,12 @@ def main():
     user = pwd.getpwuid(os.getuid()).pw_name
     require(all(re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in (user, distro))
             and Path.home() == Path("/home") / user, "Unsupported distro, username or home directory")
-    linux = Path.home() / ".local/state/fuzukue"
+    linux = installation_root(Path.home() / ".local/state/fuzukue")
     for name in ("fuzukue-self-update", "fuzukue-dogfood", "fuzukue.wsl-root-migration"):
         require(not os.path.lexists(linux.parent / name), f"Existing WSL installation or migration: {name}")
     require(len(sys.argv) in (5, 7) and sys.argv[2] in ("fresh", "upgrade"), "Run Install.ps1")
     win = Path(subprocess.check_output(["wslpath", "-u", sys.argv[1]], text=True).strip())
-    require(win.name == "fuzukue" and win.is_absolute(), "Cannot locate Windows destination")
+    require(win.name in ("fuzukue", "fuzukue-v2") and win.is_absolute(), "Cannot locate Windows destination")
     require(os.path.lexists(win) == (sys.argv[2] == "upgrade"), "Installation changed during setup")
     profile = dict(distro=distro, user=user, state=str(linux), repository=str(linux / "workspace"),
                    windows_repository=sys.argv[1] + r"\workspace", port=49964, tailscale=False)

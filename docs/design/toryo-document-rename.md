@@ -1,5 +1,7 @@
 # Toryo document rename contract
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 Toryo baseline `d31a05dfa247e8d9a4797a59ee4e8a320fde4766` is an ancestor of
 the server integration base `04d875514fd405f2b0e8b8b6b95e42251c28f936`. Both
 have the same `crates/toryo-core` tree and lack a document rename call. Apply

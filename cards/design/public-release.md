@@ -54,4 +54,4 @@ links:
 ## Android ベータ
 
 - ローリング更新するプレリリース `android-beta` に、署名済み APK、`.sha256`、`android-latest.json` を置く。APK とハッシュを先に揃え、更新情報の JSON を最後に差し替える。
-- 署名とハッシュを照合し、実機でインストールと更新を確認する。配布手順は [Android の README](../../android/README.md) を参照。
+- 署名とハッシュを照合し、実機でインストールと更新を確認する。配布手順は [Android の README](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/README.md) を参照。

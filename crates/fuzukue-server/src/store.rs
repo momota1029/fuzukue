@@ -762,6 +762,16 @@ impl Store {
         })
     }
 
+    #[cfg(unix)]
+    pub(crate) fn desk_turn_active(&self, turn: &Turn) -> Result<bool> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread_id=?1 AND cursor=?2
+             AND finished=0 AND cancel_cursor IS NULL AND NOT EXISTS
+             (SELECT 1 FROM thread_archives WHERE thread_id=?1))",
+            params![turn.thread_id,turn.cursor], |row| row.get(0),
+        )?))
+    }
+
     pub(crate) fn active_turn(&self, thread: &str) -> Result<Option<Turn>> {
         self.read(|conn| {
             let sql = format!("{SELECT_TURN} WHERE turns.thread_id = ?1 AND finished = 0");

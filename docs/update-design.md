@@ -2,7 +2,7 @@
 
 本書は実装前の設計である。対象は fuzukue-server、fuzukue-client、toryo、fuzukue-git-watch と、Windows、WSL、Linux、将来の macOS の利用者単位の導入環境。T307 の更新サーバ構想は、完成済み成果物の配布と各環境からの pull として扱う。ビルドホストから利用者環境へ実行命令を送らない。Git 統合と release 公開は別操作である。
 
-各プロセスは独立して更新し、server の更新で toryo の作業を失わない。旧 [self_update](../crates/secretaire/src/self_update.rs) の drain と投入記録は参考にするが、新スタックに実装済みとはみなさない。中心となる保証は、人が簡単に直前版へ戻せることである。
+各プロセスは独立して更新し、server の更新で toryo の作業を失わない。旧版の自己更新 の drain と投入記録は参考にするが、新スタックに実装済みとはみなさない。中心となる保証は、人が簡単に直前版へ戻せることである。
 
 ## ビルドと配布の推奨案
 

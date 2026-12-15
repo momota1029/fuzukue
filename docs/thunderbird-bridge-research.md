@@ -11,13 +11,13 @@ Thunderbird が Microsoft 365 などのサービスにログインし、メッ�
 3. プロファイルとアカウントの保存場所を確認します。プロファイルは「ヘルプ → トラブルシューティング情報」、アカウントの保存先は「サーバー設定 → メッセージの保存先」で確認できます。次のコマンドは `profiles.ini` からプロファイルの候補を表示します。
 
 ```sh
-secretaire mail thunderbird profiles
+fuzukue-server mail thunderbird profiles
 ```
 
 Linux の通常版、Snap、Flatpak と macOS のホーム配下が対象です。プロファイルの登録場所が独自の場合は、`profiles.ini` があるディレクトリーの絶対パスを引数に渡します。同期専用 Thunderbird を WSL 上で動かす場合、WSL 内の Linux ファイルシステムにプロファイルを置きます。Windows 側ですでに Thunderbird を運用している場合は、以下のように WSL からその設定ディレクトリーを指定できます。Windows 側が同期を担当し、WSL 側の fuzukue は読み取りだけを行います。 [Thunderbird のプロファイル保存場所](https://support.mozilla.org/en-US/kb/profiles-where-thunderbird-stores-user-data)
 
 ```sh
-secretaire mail thunderbird profiles '/mnt/c/Users/WindowsUser/AppData/Roaming/Thunderbird'
+fuzukue-server mail thunderbird profiles '/mnt/c/Users/WindowsUser/AppData/Roaming/Thunderbird'
 ```
 
 ## 読み取りを許可するフォルダー
@@ -47,7 +47,7 @@ folders = { INBOX = "INBOX", Sent = "Sent Items", "研究/投稿" = "Research.sb
 PROFILE='/home/researcher/.thunderbird/example.sync'
 TB='/usr/bin/thunderbird'
 mkdir -p ~/.config/systemd/user
-secretaire mail thunderbird unit "$PROFILE" "$TB" \
+fuzukue-server mail thunderbird unit "$PROFILE" "$TB" \
   > ~/.config/systemd/user/fuzukue-thunderbird.service
 systemctl --user daemon-reload
 systemctl --user enable --now fuzukue-thunderbird.service
@@ -68,7 +68,7 @@ TB='/Applications/Thunderbird.app/Contents/MacOS/thunderbird'
 AGENT="$HOME/Library/LaunchAgents/org.fuzukue.thunderbird.plist"
 DOMAIN="gui/$(id -u)"
 mkdir -p "$HOME/Library/LaunchAgents"
-secretaire mail thunderbird agent "$PROFILE" "$TB" \
+fuzukue-server mail thunderbird agent "$PROFILE" "$TB" \
   --log "$HOME/Library/Logs/fuzukue-thunderbird.log" > "$AGENT"
 plutil -lint "$AGENT"
 launchctl bootstrap "$DOMAIN" "$AGENT"
@@ -82,7 +82,7 @@ GUI の前に `launchctl bootout "$DOMAIN/org.fuzukue.thunderbird"` で停止し
 ## 同期と再認証の診断
 
 ```sh
-secretaire mail thunderbird status university 60
+fuzukue-server mail thunderbird status university 60
 ```
 
 `status` は許可フォルダーごとに mbox または `cur` の更新時刻を見ます。既定では更新が 60 分以上ない場合に通知します。新着が少ない場合やファイルの更新が遅れる場合にも通知されます。着信があるはずなら、サービスの稼働状態と Thunderbird のアカウント設定を確認します。

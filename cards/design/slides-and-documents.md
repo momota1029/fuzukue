@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: card-files, rel: refines}
   - {to: books, rel: refines}
-files: [crates/secretaire/src/build.rs, crates/secretaire/src/synctex.rs, examples/lab/slides/levy-talk/structure.yaml, examples/lab/docs/report/structure.yaml, examples/lab/templates/research-report.tex]
+files: [examples/lab/slides/levy-talk/structure.yaml, examples/lab/docs/report/structure.yaml, examples/lab/templates/research-report.tex]
 ---
 スライドと文書を成果物として扱う。
 

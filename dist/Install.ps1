@@ -140,6 +140,25 @@ def stage_upgrade(staged, feed, key, offer):
     (staged / HEAD).replace(feed / HEAD)
 
 
+def installation_root(root):
+    # Never adopt a classic server's state, or delete it on rollback. Keep the
+    # normal validation for redirected, unknown and partial paired installs.
+    alternate = root.with_name("fuzukue-v2")
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        return root
+    paired = ("bootstrap-v2", ".self-update-state", "update-install",
+              "update-bootstrap", "trusted-public-key", "worker.lock", "github-v2.json")
+    if any(os.path.lexists(root / name) for name in paired):
+        return root
+    classic = ("server-builds", "install/server", "secretaire", "workspaces.toml")
+    records = ("*.sqlite*", "*/*.sqlite*", "*/thread-timeline.jsonl", "*/thread-sessions.json",
+               "*/timeline.jsonl", "*/workspaces.toml")
+    if (os.path.lexists(alternate) or any(os.path.lexists(root / name) for name in classic)
+            or any(next(root.glob(pattern), None) for pattern in records)):
+        return alternate
+    return root
+
+
 def install(kit, win, linux, profile, source, key, github=None):
     require(len(key) == 32, "Expected a 32-byte Ed25519 public key")
     feed = win / "update-feed"
@@ -231,12 +250,12 @@ def main():
     user = pwd.getpwuid(os.getuid()).pw_name
     require(all(re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", name) for name in (user, distro))
             and Path.home() == Path("/home") / user, "Unsupported distro, username or home directory")
-    linux = Path.home() / ".local/state/fuzukue"
+    linux = installation_root(Path.home() / ".local/state/fuzukue")
     for name in ("fuzukue-self-update", "fuzukue-dogfood", "fuzukue.wsl-root-migration"):
         require(not os.path.lexists(linux.parent / name), f"Existing WSL installation or migration: {name}")
     require(len(sys.argv) in (5, 7) and sys.argv[2] in ("fresh", "upgrade"), "Run Install.ps1")
     win = Path(subprocess.check_output(["wslpath", "-u", sys.argv[1]], text=True).strip())
-    require(win.name == "fuzukue" and win.is_absolute(), "Cannot locate Windows destination")
+    require(win.name in ("fuzukue", "fuzukue-v2") and win.is_absolute(), "Cannot locate Windows destination")
     require(os.path.lexists(win) == (sys.argv[2] == "upgrade"), "Installation changed during setup")
     profile = dict(distro=distro, user=user, state=str(linux), repository=str(linux / "workspace"),
                    windows_repository=sys.argv[1] + r"\workspace", port=49964, tailscale=False)
@@ -526,7 +545,9 @@ esac
 # Shared by the WSL worker and the offline migration.
 resolve_self_update_state() {
     local parent=${1:-"$HOME/.local/state"}
-    if [[ ! -f $parent/fuzukue/.self-update-state && -d $parent/fuzukue-self-update ]]; then
+    if [[ ! -f $parent/fuzukue/.self-update-state && -f $parent/fuzukue-v2/.self-update-state ]]; then
+        printf '%s\n' "$parent/fuzukue-v2"
+    elif [[ ! -f $parent/fuzukue/.self-update-state && -d $parent/fuzukue-self-update ]]; then
         printf 'Using %s; run scripts/migrate-state-root.sh with Fuzukue closed.\n' "$parent/fuzukue-self-update" >&2
         printf '%s\n' "$parent/fuzukue-self-update"
     else
@@ -652,6 +673,11 @@ try {
         'self-update-state.ps1' = @'
 function Resolve-SelfUpdateRoot {
     $current = Join-Path $env:LOCALAPPDATA 'fuzukue'
+    $alternate = Join-Path $env:LOCALAPPDATA 'fuzukue-v2'
+    if (!(Test-Path -LiteralPath (Join-Path $current 'self-update.json')) -and
+        (Test-Path -LiteralPath (Join-Path $alternate 'bootstrap-v2') -PathType Leaf)) {
+        return $alternate
+    }
     $previous = Join-Path $env:LOCALAPPDATA 'Fuzukue-SelfUpdate'
     if (!(Test-Path -LiteralPath (Join-Path $current 'self-update.json') -PathType Leaf) -and (Test-Path -LiteralPath $previous -PathType Container)) {
         Write-Warning "Using $previous. Run scripts/migrate-state-root.ps1 with Fuzukue closed."
@@ -664,6 +690,8 @@ function Resolve-SelfUpdateWslState([string]$Distro, [string]$User) {
     $parent = "/home/$User/.local/state"
     & wsl.exe --distribution $Distro --user $User --exec /usr/bin/test -f "$parent/fuzukue/.self-update-state"
     if ($LASTEXITCODE -eq 1) {
+        & wsl.exe --distribution $Distro --user $User --exec /usr/bin/test -f "$parent/fuzukue-v2/.self-update-state"
+        if ($LASTEXITCODE -eq 0) { return "$parent/fuzukue-v2" }
         & wsl.exe --distribution $Distro --user $User --exec /usr/bin/test -d "$parent/fuzukue-self-update"
         if ($LASTEXITCODE -eq 0) {
             Write-Warning "Using $parent/fuzukue-self-update. Run scripts/migrate-state-root.sh with Fuzukue closed."
@@ -699,6 +727,14 @@ if ($github) {
 $Feed = (Resolve-Path -LiteralPath $Feed).ProviderPath
 if (!$env:LOCALAPPDATA) { throw 'Windows user profile unavailable.' }
 $root = Join-Path $env:LOCALAPPDATA 'fuzukue'
+# The classic client owns install\client. Keep the entire old tree intact.
+$alternate = Join-Path $env:LOCALAPPDATA 'fuzukue-v2'
+$paired = 'bootstrap-v2','self-update.json','update-install','update-bootstrap','trusted-public-key' |
+    Where-Object { Test-Path -LiteralPath (Join-Path $root $_) }
+if (!$paired -and ((Test-Path -LiteralPath $alternate) -or
+    (Test-Path -LiteralPath (Join-Path $root 'install\client') -PathType Container))) {
+    $root = $alternate
+}
 foreach ($path in $root, $Feed) {
     if ($path -notmatch '^[A-Za-z]:\\' -or $path.Contains('%')) { throw 'Use local drive paths without percent signs.' }
 }

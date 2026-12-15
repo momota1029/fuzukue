@@ -6,8 +6,8 @@ fingerprints, STALE). `scripts/method_reader.py` renders the reader: a main text
 appendices for proofs and for the correspondence between theorems and code. The page assembly
 (translation source, menus, CSS) stays in each project; the harness supplies the parts and checks.
 
-Use `secretaire research-harness method --root DIR` for these commands. Run
-`secretaire research-harness method --help` for the command list.
+Use `fuzukue-server research-harness method --root DIR` for these commands. Run
+`fuzukue-server research-harness method --help` for the command list.
 
 ```text
 init
@@ -38,7 +38,7 @@ python3 "$skill/scripts/method.py" --root "$project" reader --route R --out DIR
 Project layout: `pool/<area>/` (facts), `src/` (sources), `route/<slug>/` (route files, connective
 cards and source maps), `runs/` (run records), `harness.toml`.
 
-The `secretaire` commands run without Python. The remaining commands require Python
+The `fuzukue-server` commands run without Python. The remaining commands require Python
 3.11+ and PyYAML. Pandoc renders book excerpts. Poppler (`pdftoppm`) and Pillow
 render PDF regions, and figure rendering also uses Pillow. On macOS, Pandoc
 and Poppler can be installed with `brew install pandoc poppler`. The renderer
@@ -275,7 +275,7 @@ to the workspace. Put `role: book`, `card: <ns>:<card-id>`, `key` and `text` in 
 passage and run `anchor MAP-ID` to record its `version: sha256:…`. The reader
 shows the statement and proof from the native card graph at the point of use.
 A change to that card, its selected proof or a local prerequisite gives `STALE-PASSAGE`. For a source
-checkout, set `FUZUKUE_SECRETAIRE` to the built executable or put it on PATH.
+checkout, set `FUZUKUE_SERVER_BIN` to the built executable or put it on PATH.
 
 New sources are adopted only when the text can be opened at the official host and the terms fit the
 use. Paywalled, private, login-gated or unclear sources are not taken in. An open source is a local

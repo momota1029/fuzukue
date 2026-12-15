@@ -242,7 +242,6 @@ fuzukue-client-font-pixels = { $size } px
 fuzukue-client-environments = Development environments
 fuzukue-client-models-loading = Loading model settingsâ€¦
 
-
 fuzukue-client-claude-image-size = The file path will be sent because the image exceeds the { $limit } input limit.
 fuzukue-client-claude-image-format = The file path will be sent because this image format is unsupported.
 fuzukue-client-reduce-attachment = Attach smaller PNG
@@ -293,7 +292,6 @@ fuzukue-client-update-downloading = Downloading and verifying the client updateâ
 fuzukue-client-update-deferred-title = Update deferred
 fuzukue-client-update-deferred = Save your work and wait for running jobs to finish. The update will wait until it is safe to restart.
 fuzukue-client-update-error = Could not update the client
-
 
 fuzukue-client-activity-tests = Running tests
 fuzukue-client-activity-command = Running a command

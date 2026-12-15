@@ -7,11 +7,13 @@ links:
   - {to: task-model, rel: see}
 ---
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 第 1 段階は実装済み。共有ワークスペースで、サーバー設定による許可、MCP からの依頼・取り消し、隔離実行と監査記録を使える。承認 UI、書き込み可能なキャッシュの共有、Windows・WSL の環境差への対応、委譲用 worktree との結び付けは後続とする。[設定と使い方](../../docs/recipes.md)
 
 Android の単体テスト用に、利用者が実行する準備ヘルパーと設定手順を追加済み。ホストでの準備とレシピの実行確認はこれから行う。[Android の単体テスト](../../docs/recipes.md#android-の単体テスト)
 
-1. **目的。** 作業役は worktree とジョブの `TMPDIR` にだけ書き込める。`~/research` などは読み取り専用で、ループバックや Unix ソケットも使えないため、`scripts/shot.sh` は終了コード 77 で撮影をスキップし、Gradle は依存関係をダウンロードできない。サーバーが仲介し、作業役のサンドボックス外で承認済みの処理を実行して結果を返す。撮影には既に [`capture_screenshot`](../../crates/secretaire/src/capture.rs) がある。[ヘッドレス撮影](../../docs/headless.md)を参照。
+1. **目的。** 作業役は worktree とジョブの `TMPDIR` にだけ書き込める。`~/research` などは読み取り専用で、ループバックや Unix ソケットも使えないため、`scripts/shot.sh` は終了コード 77 で撮影をスキップし、Gradle は依存関係をダウンロードできない。サーバーが仲介し、作業役のサンドボックス外で承認済みの処理を実行して結果を返す。撮影には既に [`capture_screenshot`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/capture.rs) がある。[ヘッドレス撮影](../../docs/headless.md)を参照。
 
 2. **名前と引数。** `server-test`、`client-test`、`android-test`、`shot` など、サーバー設定に定義した名前付きレシピだけを受け付ける。コマンド、作業ディレクトリ、環境変数は設定で固定し、作業役はテスト名フィルターなど宣言済みの引数だけを渡す。引数は検証して個別に渡す。任意のコマンドを受け付けるとサンドボックスを迂回できる。
 

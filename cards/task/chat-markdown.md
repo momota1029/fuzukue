@@ -5,7 +5,7 @@ title: チャットの本文を Markdown として描く
 status: done
 links:
   - {to: agent-co-op, rel: see}
-files: [crates/fuzukue/src/main.rs, crates/fuzukue-view/src/lib.rs]
+files: [crates/fuzukue/src/client/main.rs, crates/fuzukue-view/src/lib.rs]
 ---
 今はチャットをプレーンテキストで表示している。返答に含まれるコードフェンスやインラインコードは Markdown の記号ごと見える。
 カード詳細と同じく `TextView::markdown` で描く。ストリーミング中は文字が増えるたびに作り直すので、重さを確かめる。

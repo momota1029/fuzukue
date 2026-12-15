@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: agent-backends, rel: requires}
   - {to: tiers, rel: see}
-files: [crates/secretaire/src/usage.rs, crates/secretaire/src/claude.rs]
+files: [crates/toryo-core/src/agent/claude.rs]
 ---
 - サーバーが使用量を集める。Claude は stream-json の `rate_limit_event`、Codex は app-server のレート制限の通知。
   5 時間枠・週枠・セッション単位（部分）と、全体（全セッション合計）を持つ。

@@ -156,6 +156,36 @@ class Bootstrap(unittest.TestCase):
 
     @patch("cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey")
     @patch("bootstrap.initialize", side_effect=fake_init)
+    def test_install_alongside_classic_state(self, init, verifier):
+        old = self.base / "fuzukue"
+        project = old / "home%example%notes"
+        project.mkdir(parents=True)
+        timeline = project / "thread-timeline.jsonl"
+        timeline.write_bytes(b"history")
+        self.assertEqual(b.installation_root(old), self.base / "fuzukue-v2")
+        (old / "server-builds").mkdir()
+        binary = old / "server-builds/secretaire"
+        binary.write_bytes(b"old binary")
+        database = old / "history.sqlite3"
+        database.write_bytes(b"keep")
+        self.linux = b.installation_root(old)
+        self.assertEqual(self.linux, self.base / "fuzukue-v2")
+        self.build()
+        self.install()
+        self.assertEqual(self.linux, b.installation_root(old))
+        self.install()
+        self.assertEqual(database.read_bytes(), b"keep")
+        self.assertEqual(binary.read_bytes(), b"old binary")
+        self.assertEqual(timeline.read_bytes(), b"history")
+        self.assertFalse((old / "bootstrap-v2").exists())
+        (old / "update-install").mkdir()
+        self.assertEqual(b.installation_root(old), old)
+        alias = self.base / "alias"
+        alias.symlink_to(old)
+        self.assertEqual(b.installation_root(alias), alias)
+
+    @patch("cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PublicKey")
+    @patch("bootstrap.initialize", side_effect=fake_init)
     def test_install_upgrade_and_downgrade(self, init, verifier):
         self.build()
         self.install()

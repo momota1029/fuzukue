@@ -14,12 +14,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = Path(os.environ.get("FUZUKUE_RESEARCH_SKILLS", ROOT / "skills"))
-NATIVE = os.environ.get("FUZUKUE_SECRETAIRE")
+NATIVE = os.environ.get("FUZUKUE_SERVER_BIN")
 PYTHON = [sys.executable, "-B", str(SKILLS / "writing-harness/scripts/cards.py")]
 FIXTURE = ROOT / "tests/fixtures/writing-harness"
 
 
-@unittest.skipUnless(NATIVE, "set FUZUKUE_SECRETAIRE to the Rust binary")
+@unittest.skipUnless(NATIVE, "set FUZUKUE_SERVER_BIN to the Rust binary")
 class NativeWritingHarnessTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -47,7 +47,7 @@ class NativeWritingHarnessTests(unittest.TestCase):
             pairs.append(normalized)
         expected, actual = (pair[0] for pair in pairs)
         if args[0] == "check":
-            expected = expected.replace("run cards.py build", "run secretaire research-harness writing build")
+            expected = expected.replace("run cards.py build", "run fuzukue-server research-harness writing build")
             # Last-build times differ when the two executions cross a second.
             timestamp = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d"
             expected, actual = (re.sub(timestamp, "<TIME>", output) for output in (expected, actual))
@@ -246,8 +246,10 @@ pdf_command = './mock-latex "{tex}" "{harness}"'
         for root in self.copies:
             self.assertFalse((root / "paper").exists())
             (root / "cards/prop/broken.md").unlink()
-        self.write("harness.toml", '[build]\npdf_command = ["latexmk", "{tex}"]\n')
-        self.compare("build", expected_status=1, stderr=("Install TeX Live", "Install TeX Live"),
+        # TeX may also be discovered outside PATH. Pick an explicitly absent builder.
+        self.write("harness.toml", '[build]\npdf_command = ["./absent/latexmk", "{tex}"]\n')
+        hint = "Install MacTeX" if sys.platform == "darwin" else "Install TeX Live"
+        self.compare("build", expected_status=1, stderr=(hint, hint),
                      env={**os.environ, "PATH": ""})
 
     def test_anchor_is_atomic_on_missing_evidence_and_keeps_body(self):

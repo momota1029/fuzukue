@@ -48,8 +48,8 @@ pub(crate) async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<
     Ok(axum::serve(listener, app).await?)
 }
 
-pub(super) fn codex_config(connection: &AgentMcpConnection) -> Result<toml::Table> {
-    let approvals: BTreeMap<_, _> = tools()
+pub(super) fn codex_config(connection: &AgentMcpConnection, mail: bool) -> Result<toml::Table> {
+    let approvals: BTreeMap<_, _> = tools(mail)
         .into_iter()
         .filter_map(|tool| {
             Some((
@@ -65,7 +65,7 @@ pub(super) fn codex_config(connection: &AgentMcpConnection) -> Result<toml::Tabl
 }
 
 pub(super) fn tool_line(server: &Server, turn: &Turn, name: &str) -> Result<()> {
-    if tools().iter().any(|tool| tool["name"] == name) {
+    if tools(server.mail_enabled()).iter().any(|tool| tool["name"] == name) {
         server.checkpoint(
             turn,
             turn.work.as_ref(),
@@ -79,8 +79,8 @@ pub(super) fn tool_line(server: &Server, turn: &Turn, name: &str) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn tool_names() -> Vec<String> {
-    tools()
+pub(super) fn tool_names(mail: bool) -> Vec<String> {
+    tools(mail)
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .map(|name| format!("mcp__{NAME}__{name}"))
@@ -138,7 +138,7 @@ async fn handle(
             "serverInfo":{"name":NAME,"version":env!("CARGO_PKG_VERSION")}
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":tools().into_iter().filter(|tool|
+        Some("tools/list") => json!({"tools":tools(server.mail_enabled()).into_iter().filter(|tool|
             allowed(tool) || (completion.is_some() && tool["name"] == "todo_set_state")
         ).collect::<Vec<_>>()}),
         Some("fuzukue/approval") => json!({"action":"decline"}),
@@ -154,12 +154,28 @@ async fn handle(
             let name = input["params"]["name"].as_str().unwrap_or_default();
             let rollback = name == "todo_set_state"
                 && completion.as_ref().is_some_and(|notice| notice.allows_rollback(&args));
-            if plan && !rollback && !tools().iter().any(|tool| tool["name"] == name && allowed(tool)) {
+            if plan && !rollback && !tools(server.mail_enabled()).iter().any(|tool| tool["name"] == name && allowed(tool)) {
                 return Json(json!({"jsonrpc":"2.0","id":id,"result":{
                     "content":[{"type":"text","text":"This tool requires a mode that permits changes"}],"isError":true
                 }})).into_response();
             }
-            let result = if name == "consult" {
+            #[cfg(unix)]
+            if crate::mail::tools::handles(name) {
+                let result = crate::mail::tools::call(&server, turn.as_ref(), name, args).await;
+                let (failed, text) = match result {
+                    Ok(data) => (false, format!("{}\n{data}", crate::mail::content_notice())),
+                    Err(err) => (true, err.to_string()),
+                };
+                return Json(json!({"jsonrpc":"2.0","id":id,"result":{
+                    "content":[{"type":"text","text":text}],"isError":failed
+                }})).into_response();
+            }
+            let result = if name == "folder_grants" {
+                #[cfg(unix)]
+                { crate::folder_grants::call(&server, turn.as_ref(), args).await }
+                #[cfg(not(unix))]
+                { Err(anyhow::anyhow!("Folder grants require a Unix host")) }
+            } else if name == "consult" {
                 match (turn.as_ref(), args["question"].as_str()) {
                     (Some(turn), Some(question)) if !question.trim().is_empty() && question.len() <= 65536 =>
                         server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
@@ -288,7 +304,7 @@ fn call_memo(store: &crate::store::Store, name: &str, args: Value) -> Result<Val
     }
 }
 
-fn tools() -> Vec<Value> {
+fn tools(mail: bool) -> Vec<Value> {
     let id = json!({"type":"integer","minimum":1});
     let parent =
         json!({"type":"integer","minimum":0,"description":"Parent item ID, or 0 for the root."});
@@ -389,6 +405,15 @@ fn tools() -> Vec<Value> {
             false,
         ),
     ];
+    #[cfg(unix)]
+    {
+        definitions.extend(crate::folder_grants::definitions());
+        if mail {
+            definitions.extend(crate::mail::tools::definitions());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mail;
     definitions.extend(super::source::definitions());
     definitions.extend(jobs::tools::definitions());
     definitions
@@ -408,7 +433,7 @@ pub(super) fn codex_servers(server: &Server, thread: &str, mode: PermissionMode)
             config.insert("enabled".into(), false.into());
         }
     }
-    servers.insert(NAME.to_owned(), codex_config(&connection(server, thread))?);
+    servers.insert(NAME.to_owned(), codex_config(&connection(server, thread), server.mail_enabled())?);
     Ok(servers)
 }
 
@@ -421,10 +446,10 @@ pub(super) struct ClaudeServers {
 pub(super) fn claude_servers(server: &Server, turn: &Turn) -> Result<ClaudeServers> {
     let mut result = ClaudeServers {
         configured: serde_json::Map::new(),
-        allowed: tool_names(),
+        allowed: tool_names(server.mail_enabled()),
         env: BTreeMap::new(),
     };
-    if turn.permission_mode == PermissionMode::Plan {
+    if turn.permission_mode == PermissionMode::Plan || server.mail_enabled() {
         return Ok(result);
     }
     for (name, raw) in &server.settings.desk.mcp_servers {
@@ -496,10 +521,10 @@ mod memo_tests {
         let memo = call_memo(&store, "memo_read", json!({"id":id}))?;
         assert_eq!(memo["memo"]["text"], "開発手順\nKeep the violet revision for the next review.");
         for name in ["memo_search", "memo_read"] {
-            let defined = tools();
+            let defined = tools(false);
             let tool = defined.iter().find(|tool| tool["name"] == name).expect("memo tool is registered");
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
-            assert!(tool_names().contains(&format!("mcp__{NAME}__{name}")));
+            assert!(tool_names(false).contains(&format!("mcp__{NAME}__{name}")));
         }
         Ok(())
     }

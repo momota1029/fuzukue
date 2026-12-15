@@ -6,8 +6,11 @@ status: accepted
 links:
   - {to: context-selection, rel: requires}
   - {to: card-model, rel: requires}
-files: [docs/workshop.md, CONTRIBUTING.md, crates/secretaire/src/github.rs]
+files: [docs/workshop.md, CONTRIBUTING.md, crates/fuzukue-server/src/github.rs]
 ---
+
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 - Issue の本文に入口カード（`cards: [id, ...]`）と受け入れ条件を書く。ラベル `dot:ready` が「拾ってよい」の印。
 - dots（OpenAI の常時稼働エージェント）は定期実行で `dot:ready` の古いものから拾い、
   `work/issue-<N>` ブランチに GitHub アプリ経由で成果と `notes/heartbeat/` の心拍を公開し、Issue にコメントする。

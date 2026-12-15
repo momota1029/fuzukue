@@ -41,12 +41,12 @@ class BookSelection:
 
 
 def server_command():
-    if executable := os.environ.get("FUZUKUE_SECRETAIRE"):
+    if executable := os.environ.get("FUZUKUE_SERVER_BIN"):
         return executable
-    staged = Path(__file__).resolve().parents[1] / "secretaire-path.txt"
+    staged = Path(__file__).resolve().parents[1] / "fuzukue-server-path.txt"
     if staged.is_file():
         return staged.read_text(encoding="utf-8")
-    return "secretaire"
+    return "fuzukue-server"
 
 
 class BookReferences:

@@ -62,7 +62,7 @@ class T(unittest.TestCase):
     def codes(self, route=None):
         root = M.Root(self.r)
         diagnostics = M.check(root, route)
-        native = os.environ.get("FUZUKUE_SECRETAIRE")
+        native = os.environ.get("FUZUKUE_SERVER_BIN")
         if native:
             argv = [native, "research-harness", "method", *self.a, "check", "--info"]
             if route:
@@ -614,7 +614,7 @@ Example.
         self.assertIn('data-origin-substitute="1"', proofs)
         self.assertIn("計算量 A.1", proofs)
 
-    @unittest.skipUnless(os.environ.get("FUZUKUE_SECRETAIRE") and shutil.which("pandoc"),
+    @unittest.skipUnless(os.environ.get("FUZUKUE_SERVER_BIN") and shutil.which("pandoc"),
                          "requires the built server and Pandoc")
     def test_book_passage_rechecks_a_changed_proof(self):
         from unittest.mock import patch

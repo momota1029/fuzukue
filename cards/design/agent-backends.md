@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: protocol, rel: requires}
   - {to: agent-co-op, rel: see}
-files: [crates/secretaire/src/claude.rs]
+files: [crates/toryo-core/src/agent/claude.rs]
 ---
 サーバーは「エージェントの裏側」を一つの形に揃える。どちらもセッションの主役になれ、もう一方を部下として呼べる。
 

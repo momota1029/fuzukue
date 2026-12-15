@@ -7,8 +7,7 @@
 - `.git` が読み取り専用で `git commit` が失敗したら、変更を作業ツリーに残してその旨を伝える。コミットは受付が行う。
 - クライアントを直接ビルドするときは、書き込める `TMPDIR` と `RUST_FONTCONFIG_DLOPEN=1` を使う。必要ならリポジトリ内に一時ディレクトリを作って `TMPDIR` に指定する。
 - `xcb`、`xkbcommon`、`xkbcommon-x11` のリンク名がなければ、`scripts/shot.sh` と同様に一時ディレクトリ内で `libxcb.so.1` → `libxcb.so`、`libxkbcommon.so.0` → `libxkbcommon.so`、`libxkbcommon-x11.so.0` → `libxkbcommon-x11.so` の別名を作る。そのディレクトリを `LIBRARY_PATH="$link_dir${LIBRARY_PATH:+:$LIBRARY_PATH}"` で渡す。
-- サーバーからサービスモードや自己更新用の環境変数が引き継がれることがある。secretaire のテストは `env -u FUZUKUE_SERVICE -u FUZUKUE_SELF_UPDATE_READY -u FUZUKUE_SELF_UPDATE_SOURCE cargo test -q -p secretaire` で実行する。
-- fuzukue のビルドとテストは `bash scripts/worker-cargo.sh test -q -p secretaire` のように実行する。リンクした worktree 間で主チェックアウトの `target/worker-shared` を共有する。先行ビルドがあれば待ち、テストはクレートやテスト名で絞る。
+- fuzukue のビルドとテストは `bash scripts/worker-cargo.sh test -q -p fuzukue-server` のように実行する。リンクした worktree 間で主チェックアウトの `target/worker-shared` を共有する。先行ビルドがあれば待ち、テストはクレートやテスト名で絞る。
 - 並行ビルド中の一時的なリンクエラーは、先行ジョブの終了後に同じコマンドで再確認する。
 - 実時間を比較するテストは高負荷時に不安定になることがある。該当テストを単独で再実行し、最初の結果と再実行の結果を残す。
 
@@ -23,7 +22,6 @@
 - If `git commit` fails because `.git` is read-only, leave the changes in the working tree and say so. The front desk commits.
 - For direct client builds, use a writable `TMPDIR` and `RUST_FONTCONFIG_DLOPEN=1`. If needed, create a temporary directory inside the repository and set `TMPDIR` to it.
 - If linker names for `xcb`, `xkbcommon`, and `xkbcommon-x11` are missing, follow `scripts/shot.sh`: create temporary aliases from `libxcb.so.1` to `libxcb.so`, `libxkbcommon.so.0` to `libxkbcommon.so`, and `libxkbcommon-x11.so.0` to `libxkbcommon-x11.so`. Pass the directory via `LIBRARY_PATH="$link_dir${LIBRARY_PATH:+:$LIBRARY_PATH}"`.
-- The worker can inherit service mode and self-update variables from the server. Run secretaire tests with `env -u FUZUKUE_SERVICE -u FUZUKUE_SELF_UPDATE_READY -u FUZUKUE_SELF_UPDATE_SOURCE cargo test -q -p secretaire`.
-- Build and test fuzukue with `bash scripts/worker-cargo.sh test -q -p secretaire`. Linked worktrees share `target/worker-shared` in the primary checkout. Wait for earlier builds and narrow tests by crate or test name where possible.
+- Build and test fuzukue with `bash scripts/worker-cargo.sh test -q -p fuzukue-server`. Linked worktrees share `target/worker-shared` in the primary checkout. Wait for earlier builds and narrow tests by crate or test name where possible.
 - For transient linker errors during concurrent builds, retry the same command once the other build finishes.
 - Tests that compare wall-clock times can flake under load. Rerun the affected test in isolation and record both results.

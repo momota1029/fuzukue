@@ -1,5 +1,7 @@
 # スキル・MCP 設定の設計草案
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 2026-12-04。以下は設計案。[分離設計](fuzukue-client-server-toryo.md)、
 [呼び出しインターフェース](toryo-call-interface.md)、[core API](toryo-core-api.md)を補う。
 
@@ -150,10 +152,10 @@ workspace の指定が適用ルールを継承または上書きする。グロ�
   `status`、`diff`、`verify` のほか、記録を変更する操作や外部プロセスを起動する `lean-build` がある。
   `Cargo.toml`、`src/main.rs` とソース検索では MCP 入口を確認できなかった。`.kyogo/` の保存形式は README で実験段階とされている。
 - kyogo と secretaire は同じ tojihimo のコミット `569ba0b` に依存する。tojihimo は TeX の対応表を扱う Rust ライブラリと CLI で、
-  調べたソースに MCP 入口はなかった。secretaire の[原稿カード機能](../../crates/secretaire/src/source_cards/tojihimo_state.rs)は
+  調べたソースに MCP 入口はなかった。secretaire の[原稿カード機能](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/source_cards/tojihimo_state.rs)は
   ライブラリを直接使う。調べた fuzukue のコード・スキル・配布スクリプトに kyogo 本体や MCP の組み込みは見つからなかった。
-- [同梱ルール](../../crates/secretaire/src/rules.rs)は `lab-layout` や研究用スキルをサーバー内に同梱・展開する先例。
-  [Codex](../../crates/secretaire/src/codex.rs) と [Claude](../../crates/secretaire/src/claude.rs) には内部 MCP の設定経路がある。
+- [同梱ルール](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/rules.rs)は `lab-layout` や研究用スキルをサーバー内に同梱・展開する先例。
+  [Codex](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/codex.rs) と [Claude](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/claude.rs) には内部 MCP の設定経路がある。
   [既存拡張](../extensions.md)の規則・WASM の導入経路も参考になる。仕事別のスキル・MCP の分離、自動発見の抑止、
   外部 MCP の認可付き中継と常駐管理はこの案の実装・実機検証が必要。現行の toryo の命令実行は終了までの監督を前提としており、
   常駐用の双方向通信は追加になる。
@@ -199,7 +201,7 @@ workspace の指定が適用ルールを継承または上書きする。グロ�
 
 - **実行ファイルの配り方。** 最初は kyogo ライブラリを固定コミットでサーバービルドに組み込み、
   専用サブコマンドに読み取り用の MCP 入口を実装する案を推す。toryo はインストール済みサーバーの実体を
-  隔離した別プロセスとして起動する。これなら現行の [Linux パッケージ](../../scripts/release/package-linux.sh) と
+  隔離した別プロセスとして起動する。これなら現行の [Linux パッケージ](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/scripts/release/package-linux.sh) と
   [サーバー更新](../update.md)の配布単位で版をそろえられる。独立した kyogo MCP 実行ファイルを同梱する案では、
   サーバーと付属ファイルをまとめて検証・切り替え・ロールバックする仕組みが先に要る。
 

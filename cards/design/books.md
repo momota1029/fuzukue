@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: domains, rel: refines}
   - {to: reading-view, rel: requires}
-files: [templates/book/, scripts/new-book.sh, scripts/run.sh, docs/mac.md]
+files: [templates/book/, scripts/new-book.sh, docs/mac.md]
 ---
 忠実な翻訳ではなく、原著の数学的な内容を理解したうえで、日本語のカード（定義・定理・証明・説明）として書き直す。
 仕組みは論文のハーネスと同じ（structure.yaml の章立て、カード、通して読む画面、数式）。

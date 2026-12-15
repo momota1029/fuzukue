@@ -9,11 +9,13 @@ links:
   - {to: distribution, rel: see}
 ---
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 起動時に新版を確認し、利用者が自動更新を有効にしていれば、会話や承認を中断しないタイミングで署名済み APK に更新する。Android が確認を求める場合は、アプリの更新画面からシステムの確認画面へ進める。
 
 ## 現状
 
-公開ベータは `momota1029/fuzukue` のローリングプレリリース `android-beta` で配布し、署名済み APK と更新フィードを同じリリースに置く。「接続設定」の「更新を確認」から手動で確認できる。自動更新の初期設定はオフ。 [Android の配布と更新](../../android/README.md#配布と更新) · [ベータの更新フィード](https://github.com/momota1029/fuzukue/releases/download/android-beta/android-latest.json)
+公開ベータは `momota1029/fuzukue` のローリングプレリリース `android-beta` で配布し、署名済み APK と更新フィードを同じリリースに置く。「接続設定」の「更新を確認」から手動で確認できる。自動更新の初期設定はオフ。 [Android の配布と更新](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/README.md#配布と更新) · [ベータの更新フィード](https://github.com/momota1029/fuzukue/releases/download/android-beta/android-latest.json)
 
 ## 配布元とチャネル
 

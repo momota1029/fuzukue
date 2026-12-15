@@ -61,15 +61,6 @@ For Linux desktop UI checks, see the [headless verification guide](docs/headless
 scripts/shot.sh tests/shots/chat.json
 ```
 
-To check Android protocol compatibility and bundled third-party notices, run these commands from the repository root. The notices check requires JDK 21. See the [Android guide](android/README.md) for unit tests.
-
-```sh
-scripts/check-android-protocol.sh
-scripts/check-android-notices.sh
-```
-
-CI runs Linux Rust tests and a macOS server compile check. Cards has its own workflow. Android JVM tests run manually because the SDK setup and Gradle downloads take time.
-
 ## Documentation
 
 Start with the [README](README.md). Setup and feature guides are in [`docs/`](docs/).

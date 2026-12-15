@@ -6,8 +6,11 @@ status: accepted
 links:
   - {to: workbench, rel: implements}
   - {to: protocol, rel: see}
-files: [crates/secretaire/, crates/fuzukue/]
+files: [crates/fuzukue-server/, crates/fuzukue/]
 ---
+
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 プロジェクトのファイル・ビルド・エージェントはすべて Ubuntu (WSL2) 側の `secretaire` が持つ。
 Windows 側の `fuzukue`（GPUI）は画面と入力だけを持つ。WSL2 の localhost 転送で `127.0.0.1:7878` に届く。
 

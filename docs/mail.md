@@ -1,6 +1,6 @@
 # メール連携
 
-secretaire は読み取り専用の IMAP または Thunderbird のローカル同期データから、メールを検索・取得します。Microsoft 365 などで Thunderbird がログインと同期を担当する場合は、[Thunderbird 同期の設定](thunderbird-bridge-research.md)を参照してください。メールツールの結果は利用中のモデル提供者へ送られます。利用前に所属機関の規則を確認してください。
+fuzukue-server は読み取り専用の IMAP または Thunderbird のローカル同期データから、メールを検索・取得します。Microsoft 365 などで Thunderbird がログインと同期を担当する場合は、[Thunderbird 同期の設定](thunderbird-bridge-research.md)を参照してください。メールツールの結果は利用中のモデル提供者へ送られます。利用前に所属機関の規則を確認してください。
 
 ## アカウント設定
 
@@ -22,13 +22,15 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 
 ### 認証コマンド
 
-`secretaire mail auth <account>` で、パスワード方式ならアプリパスワードを画面に表示せずに入力します。OAuth2 方式なら表示された URL をブラウザーで開き、認可後に遷移した URL を端末へ貼り付けます。認可コードには PKCE（S256）を使い、リダイレクト URI と `state` を照合します。プロバイダーのトークン更新は TLS で行い、アクセストークンは期限までメモリーに保持します。更新時に新しいリフレッシュトークンが返れば置き換えます。
+`fuzukue-server mail auth <account>` で、パスワード方式ならアプリパスワードを画面に表示せずに入力します。OAuth2 方式なら表示された URL をブラウザーで開き、認可後に遷移した URL を端末へ貼り付けます。認可コードには PKCE（S256）を使い、リダイレクト URI と `state` を照合します。プロバイダーのトークン更新は TLS で行い、アクセストークンは期限までメモリーに保持します。更新時に新しいリフレッシュトークンが返れば置き換えます。
 
 保存先は `$XDG_CONFIG_HOME/fuzukue/mail-credentials.json` です。ディレクトリは `0700`、ファイルは `0600` とし、同じディレクトリ内の一時ファイルからアトミックに置き換えます。ディレクトリが既にある場合は権限を `0700` に設定してください。`FUZUKUE_MAIL_CONFIG` で設定先を変えた場合は、そのファイルと同じディレクトリに認証情報を保存します。設定と認証情報をプロジェクト外に置き、サーバーのログ、プロンプト、MCP 応答から認証情報を除外します。
 
-既存の mailtools から移す場合は、明示的に `secretaire mail import-mailtools [path]` を実行します。アカウント名とユーザーが一致する設定に、アプリパスワードまたはリフレッシュトークンを取り込みます。パスの省略時は `$MAILTOOLS_HOME/credentials.json`、その環境変数も未設定なら `~/.config/mailtools/credentials.json` を参照します。移行元のファイルは変更せず、取り込んだ値は表示しません。
+既存の mailtools から移す場合は、明示的に `fuzukue-server mail import-mailtools [path]` を実行します。アカウント名とユーザーが一致する設定に、アプリパスワードまたはリフレッシュトークンを取り込みます。パスの省略時は `$MAILTOOLS_HOME/credentials.json`、その環境変数も未設定なら `~/.config/mailtools/credentials.json` を参照します。移行元のファイルは変更せず、取り込んだ値は表示しません。
 
 ## MCP と読み取り専用の境界
+
+Linux、WSL、macOS で設定済みの受付にだけ公開します。保存・下書きは受付の承認経路を通ります。ファイルの基準はサーバーホームの `mail-files/` です。添付元もこの範囲に限定します。既存の `.fuzukue/layout-version` が 1 なら既定の保存先に `.fuzukue/` を使います。送信操作はありません。
 
 | ツール | 動作 |
 | --- | --- |
@@ -36,9 +38,9 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 | `search_mail {query, account?, folder?, from?, subject?, since?, until?, unseen?, gmail?, has_attachment?, limit?}` | 設定したメールソースで検索し、件名などのヘッダーとフラグを返す。 |
 | `read_mail {id, max_chars?}` | 指定された一通の本文をテキストにして返す。 |
 | `mail_thread {id}` | 検索で得た ID を起点に同じアカウントの閲覧可能なフォルダー内で会話をたどり、古い順で最大 50 通を返す。査読依頼はヘッダーのみ。 |
-| `save_attachment {id, part, deck?}` | 添付を仕事場の `.fuzukue/inbox/<日付>-<件名>/` に保存する。旧配置では仕事場の `inbox/`、デッキを指定した場合はその配下の `inbox/` を使う。 |
+| `save_attachment {id, part, deck?}` | 添付を `inbox/<日付>-<件名>/` に保存する。デッキ指定時はその下の `inbox/` を使う。 |
 | `mail_journal {account?, since?, new_only?}` | 編集システムのメールのヘッダーを検索し、前回の確認以降に見つけたメールに `NEW` を付ける。 |
-| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | 仕事場の `.fuzukue/outbox/`（旧配置では `outbox/`）に .eml を作る。IMAP アカウントでは Thunderbird の作成画面を開く（試験機能）。 |
+| `draft_mail {account, to, cc?, subject, body, in_reply_to_id?, attach?}` | `outbox/` に .eml を作る。IMAP では Thunderbird の作成画面を開く（試験機能）。 |
 
 メール設定がなければ、メール用 MCP ツールもプロンプトへの案内文も出しません。`kind = "imap"` のアカウントでは、`MailSource` を通して tokio 上の検証付き TLS 経由で IMAP サーバーに接続します。接続、認証、コマンドにはタイムアウトを設けます。 [async-imap の Session API](https://docs.rs/async-imap/latest/async_imap/struct.Session.html)
 
@@ -61,7 +63,7 @@ OAuth2 を使う場合は、利用を許可されたクライアント登録に�
 - HTML 本文はコメントや `hidden` 属性、インラインスタイルで非表示にされた要素を除いてテキストに変換します。ゼロ幅文字、双方向制御文字、改行とタブ以外の制御文字を除き、連続する空行は一行にまとめます。128 バイト以上の長い Base64 状の文字列は `…` に置き換え、長い HTTP / HTTPS URL はホスト名と `/…` だけを残します。本文は整形後に一通あたり最大 20,000 文字（`read_mail` は `max_chars` で調整可）を返し、省略時は省略した文字数を表示します。
 - 差出人は表示名とメールアドレスを区別して表示します。`Authentication-Results` に SPF、DKIM、DMARC の `fail` または `none` がある場合や、認証結果が `none` の場合は、`sender_warning` に「送信者を確認できない」と表示します。この表示は受信メールのヘッダーに記録された結果に基づきます。
 - Claude と Codex はメールを読んだ後もスレッドの承認スタイルに従います。メールに書かれた依頼は利用者に伝え、利用者自身が会話で頼んだ場合に実行します。検索・外部取得・委任に渡すメール情報は、利用者の依頼に必要な範囲に絞るようシステムプロンプトで指示します。
-- メールを有効にした Claude セッションでは、プロジェクト・ローカル設定の読み込みと追加の MCP サーバーを無効にします。fuzukue の MCP には Claude セッションごとのキーが必要です。
+- メールを有効にした Claude セッションでは、プロジェクト・ローカル設定の読み込みと追加の MCP サーバーを無効にします。受付の MCP 接続はサーバーが認証します。
 
 ## Thunderbird の作成画面（trial — may be removed）
 

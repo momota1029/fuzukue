@@ -11,6 +11,8 @@ links:
   - {to: android-client, rel: see}
 ---
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 インストール、保存先、更新操作の設計案。公開パッケージの現在の保存先と使い方は [インストールガイド](../../docs/install.md) に記録する。
 
 
@@ -19,12 +21,12 @@ links:
 | 対象 | 確認できるもの |
 | --- | --- |
 | サーバー（secretaire） | Linux / WSL では、手元のソースを点検し、ビルド、テスト・撮影、作業の終了待ち、入れ替え、起動確認、失敗時の復旧まで行う。設定した Windows クライアントは並行で事前ビルドし、サーバーの起動確認後に登録・通知する。systemd ユーザーサービスにも対応。 [自己更新](self-update.md) · [サービス](../../docs/service.md) |
-| Windows デスクトップ | GPUI の x86_64 をソースからビルドでき、既存のサーバーへの登録スクリプトがある。現在の運用で配布しているデスクトップ成果物はこの形式。Windows でローカルサーバーを使う場合は WSL2 内で動かす。 [Windows ガイド](../../docs/windows.md) · [登録スクリプト](../../scripts/publish-windows.sh) |
-| Linux デスクトップ | 別の Cargo マニフェストから GPUI をビルドして撮影する経路がある。`scripts/run.sh` に release ビルドとローカル起動の手順がある。配布 API は `linux-x86_64` を受け付ける。公開パッケージ用のビルド手順を追加した。対応ディストリビューションは未確認。 [撮影スクリプト](../../scripts/shot.sh) · [ローカル起動スクリプト](../../scripts/run.sh) · [配布手順](../../docs/update.md) |
+| Windows デスクトップ | GPUI の x86_64 をソースからビルドでき、既存のサーバーへの登録スクリプトがある。現在の運用で配布しているデスクトップ成果物はこの形式。Windows でローカルサーバーを使う場合は WSL2 内で動かす。 [Windows ガイド](../../docs/windows.md) · [登録スクリプト](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/scripts/publish-windows.sh) |
+| Linux デスクトップ | 別の Cargo マニフェストから GPUI をビルドして撮影する経路がある。`scripts/run.sh` に release ビルドとローカル起動の手順がある。配布 API は `linux-x86_64` を受け付ける。公開パッケージ用のビルド手順を追加した。対応ディストリビューションは未確認。 [撮影スクリプト](../../scripts/shot.sh) · [ローカル起動スクリプト](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/scripts/run.sh) · [配布手順](../../docs/update.md) |
 | macOS | `scripts/run.sh` にソースビルドの手順があり、配布 API は `macos-aarch64` を受け付ける。Mac ガイドにサーバーの `cargo check --target aarch64-apple-darwin` の記録がある。macOS ランナーで両バイナリをビルドし、LaunchAgent の起動を確認する手動ワークフローを追加した。ワークフローの初回実行と GPUI の対話操作は未確認。 [Mac のベータ版ガイド](../../docs/install-mac.md) · [配布手順](../../docs/update.md) |
 | デスクトップの更新 | 接続先サーバーから版・サイズ・SHA-256 を取得し、別プロセスが実行ファイルを入れ替える。HTTP の確認は WebSocket のプロトコル不一致時も使える。新版が Welcome を受け取れなければ旧版に戻す。既存設定には自動入れ替えモードがある。 [更新ガイド](../../docs/update.md#クライアントを更新する) |
-| 公開版向けの検証 | リリースマニフェストのローカル生成・検証 CLI、Ed25519 署名検証、候補選定と巻き戻し防止のライブラリがある。GitHub Releases からの初回取得とタグ用 CI の定義を追加した。署名鍵を使う公開工程と、稼働中の自己更新との接続は設計段階。 [配布設計](release-distribution.md) · [実装](../../crates/secretaire/src/release.rs) |
-| Android | 署名済み APK を生成するスクリプトとアプリ内の手動更新がある。既定フィードは配布専用リポジトリのローリングプレリリース `android-beta`。Tailscale でサーバーに接続し、APK を tailnet 内で渡すこともできる。 [Android の手順](../../android/README.md) |
+| 公開版向けの検証 | リリースマニフェストのローカル生成・検証 CLI、Ed25519 署名検証、候補選定と巻き戻し防止のライブラリがある。GitHub Releases からの初回取得とタグ用 CI の定義を追加した。署名鍵を使う公開工程と、稼働中の自己更新との接続は設計段階。 [配布設計](release-distribution.md) · [実装](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/release.rs) |
+| Android | 署名済み APK を生成するスクリプトとアプリ内の手動更新がある。既定フィードは配布専用リポジトリのローリングプレリリース `android-beta`。Tailscale でサーバーに接続し、APK を tailnet 内で渡すこともできる。 [Android の手順](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/README.md) |
 
 ### 公開配布向けに追加した実装
 
@@ -71,7 +73,7 @@ links:
 2. 管理者が「インストール」を押すと、サーバーが GitHub Releases からサーバーと対応するデスクトップの成果物を取得・検証し、バックグラウンドでステージングする。準備が終わったら二度目の確認で切り替えを承認する。既存の自己更新の終了待ち、入れ替え、起動確認、ロールバックを使う。検証に失敗した版は選択中の版とレジストリに反映しない。
 3. サーバーの起動確認後、そのプロトコルに適合する署名検証済みデスクトップ成果物をサーバーに登録し、接続中の端末に通知する。サーバーだけの更新では、互換な登録済みクライアントを引き続き提示できる。登録に失敗したときはエラーを表示し、保存済みの検証済み成果物から再試行する。旧サーバーへ戻すときは旧版と互換な配布情報も戻す。
 4. デスクトップの通常更新は接続先サーバーの通知と認証付き HTTP を使う。利用者が選ぶと、クライアントが署名済みの配布情報、ハッシュ、互換性を確認し、版ディレクトリに準備する。二度目の確認でセッションを保存し、`current` を切り替えて固定ランチャー経由で再起動する。Welcome を受け取れなければ旧版に戻し、理由を表示する。GitHub Releases の直接利用は初回導入・明示的な復旧用とする。サーバーとプロトコルが合わない場合も HTTP の更新情報を確認できるようにする。 [既存のクライアント配布](distribution.md)
-5. Android は署名済み APK と `android-latest.json` を使う。 `android-beta` では APK とハッシュを先に置き、JSON を最後に差し替える。GitHub からの取得と、Tailscale 経由の接続・個別配布に対応する。サーバーから配る場合は、互換版の同じ署名済み APK と JSON をクライアントに案内する。既存の手動確認と Android のシステムインストーラーの確認を使う。初回導入や個別配布ではリリースの署名証明書とハッシュを照合する。更新は同じ署名鍵・アプリ ID と単調増加する `versionCode` を条件とする。 [Android の配布手順](../../android/README.md#配布と更新)
+5. Android は署名済み APK と `android-latest.json` を使う。 `android-beta` では APK とハッシュを先に置き、JSON を最後に差し替える。GitHub からの取得と、Tailscale 経由の接続・個別配布に対応する。サーバーから配る場合は、互換版の同じ署名済み APK と JSON をクライアントに案内する。既存の手動確認と Android のシステムインストーラーの確認を使う。初回導入や個別配布ではリリースの署名証明書とハッシュを照合する。更新は同じ署名鍵・アプリ ID と単調増加する `versionCode` を条件とする。 [Android の配布手順](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/README.md#配布と更新)
 
 ## パッケージ、アンインストール、開発版
 

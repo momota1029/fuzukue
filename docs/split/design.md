@@ -1,5 +1,7 @@
 # Split front and work servers: design
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 ## Provenance
 
 The original `target/split-design/design.md` was lost. This document is a rebuild.

@@ -7,7 +7,6 @@ pub mod component_draft;
 pub mod lean;
 pub mod markdown_code;
 mod paper;
-pub mod server;
 pub mod source_file;
 pub mod style_notes;
 mod tex;

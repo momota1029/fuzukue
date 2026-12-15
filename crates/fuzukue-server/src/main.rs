@@ -745,6 +745,11 @@ fn client(
 }
 fn main() -> anyhow::Result<()> {
     match std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        #[cfg(unix)]
+        Some("research-harness") => return fuzukue_server::research_cli(std::env::args_os().skip(2)),
+        #[cfg(unix)]
+        Some("mail") => return fuzukue_server::mail_cli(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("pdf-audit") => return fuzukue_server::pdf_audit_cli(std::env::args_os().skip(2)),
         Some("--build-id") => {
             println!("{}", fuzukue_server_protocol::update::BUILD_ID);
             return Ok(());

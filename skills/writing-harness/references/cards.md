@@ -3,7 +3,7 @@
 A harness directory holds the facts of one paper as small cards. The author
 writes the prose; the agent keeps the facts. Git history is the version record.
 
-Run `secretaire research-harness writing` from your harness, or put `--root DIR`
+Run `fuzukue-server research-harness writing` from your harness, or put `--root DIR`
 before the subcommand. Writing checks and previews run without Python. A configured
 PDF build can still call Python explicitly.
 
@@ -198,7 +198,7 @@ proves a theorem (a tool of the main proof), and the last result of a section
 that a theorem uses; citations in remarks do not count as uses. It also reports a display line whose
 `\text{}` parts hold more than four words (`DISPLAYTEXT`): a display keeps
 formulas and a short qualifier such as "for a.e. $t\in(0,T)$", and a condition
-in words goes into the sentence. `secretaire research-harness writing load` lists, for every proof, its length, displays, named symbols
+in words goes into the sentence. `fuzukue-server research-harness writing load` lists, for every proof, its length, displays, named symbols
 with their uses, the theorems it invokes, whether it opens by naming an object
 (`NAMEFIRST`), symbols used at most once besides their definition (`ONCESYMBOL`)
 and symbols named two or more sentences before they are needed (`NAMEAHEAD`),
@@ -211,7 +211,7 @@ position of the proof, so the lemmas may sit between the two.
 
 ## Commands
 
-Use these subcommands after `secretaire research-harness writing [--root DIR]`.
+Use these subcommands after `fuzukue-server research-harness writing [--root DIR]`.
 
 ```
 init writing/<paper>/harness
@@ -250,7 +250,7 @@ The comment layer in `assets/comment-layer.js` works on any HTML page
 with MathJax 3 or KaTeX (formulas are quoted as their TeX source; "where" is the
 card, a `data-comment-label`, or the nearest heading). Add it to another page,
 for example a reading-proof-review page, with
-`secretaire research-harness comment-layer page.html --lang ja`. The command
+`fuzukue-server research-harness comment-layer page.html --lang ja`. The command
 inlines the script and replaces previous copies. Use `--out FILE` to write a copy.
 
 ### Card viewer

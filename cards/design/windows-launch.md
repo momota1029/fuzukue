@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: server-client-split, rel: refines}
   - {to: appearance, rel: refines}
-files: [crates/fuzukue/src/conn.rs, crates/fuzukue/src/server.rs, crates/fuzukue-view/src/server.rs, scripts/setup-windows.ps1, docs/windows.md]
+files: [crates/fuzukue/src/client/wire.rs, scripts/install-dev.ps1, docs/windows.md]
 ---
 
 > 「guiをwindowsでcloneしてbuildしたらserverがWSLで動くみたいなことってできるんですかね」

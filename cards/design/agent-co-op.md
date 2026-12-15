@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: agent-backends, rel: requires}
   - {to: protocol, rel: requires}
-files: [crates/secretaire/src/codex.rs, crates/secretaire/src/mcp.rs]
+files: [crates/toryo-core/src/agent/codex.rs]
 ---
 サーバーが `codex app-server` を自分で持ち、その操作を MCP ツールとして Claude に渡す。
 Claude が Codex を呼ぶと、サーバーはそのスレッドのイベント（計画、コマンド、差分、承認待ち）を購読し、

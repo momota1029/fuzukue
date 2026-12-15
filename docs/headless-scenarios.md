@@ -101,5 +101,5 @@
 ## 集計の範囲
 
 - `approval-matrix.json` は承認テストの入力データで、撮影用の手順を含みません。`tests/shots/fixtures/` に移しました。
-- 旧クライアントの単体テストが読み込むデータは [テスト専用ディレクトリ](../crates/fuzukue/src/shot/test_data/) に分離しました。撮影対象には含みません。
+- 旧クライアント専用のテストと入力データはクライアントの廃止に伴い削除しました。
 - [過去の SudaRe 調査](sudare-routes-evidence/report.md)に付属する 6 件は当時のリビジョンの記録です。また、旧ソースエディターの表示時間を測る `scripts/benchmark-sudare-editor.sh` は実行時に旧版専用のステップを生成していたため、撮影経路とともに廃止しました。

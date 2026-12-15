@@ -41,7 +41,7 @@ async fn plan_desk_can_reopen_todos_from_its_completion_notice() -> Result<()> {
     Ok(())
 }
 
-async fn mcp_request(
+pub(super) async fn mcp_request(
     address: std::net::SocketAddr,
     bearer: &str,
     thread: &str,

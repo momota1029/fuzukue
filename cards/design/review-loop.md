@@ -9,9 +9,7 @@ links:
   - {to: term-lint, rel: requires}
   - {to: usage-awareness, rel: requires}
 files:
-  - crates/secretaire/src/auto_review.rs
-  - crates/secretaire/src/claude.rs
-  - crates/secretaire/src/reviewers.rs
+  - crates/toryo-core/src/agent/claude.rs
   - crates/fuzukue-cards/src/lib.rs
 ---
 

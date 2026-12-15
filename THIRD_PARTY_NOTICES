@@ -63,17 +63,10 @@ Lucide (ISC with MIT-licensed Feather portions) and Feather (MIT).
 Copyright and license texts are in crates/fuzukue/assets/icons/LICENSE and
 crates/fuzukue/assets/icons/LICENSE-FEATHER.
 
-Fonts and Android dependencies
+Fonts
 
 KaTeX fonts used by RaTeX are covered by the SIL Open Font License 1.1.
-See android/app/src/main/assets/licenses/KaTeX-OFL-1.1.txt and NOTICE.txt.
-The Android third-party notices for RaTeX, OkHttp, the MPL-2.0 Public Suffix
-List and other Android dependencies are in the same directory in
-THIRD_PARTY_LICENSES.txt.
-
-The Gradle Wrapper scripts and JAR are distributed under Apache-2.0.
-The scripts carry the original copyright and license headers. See LICENSE-APACHE.
-Upstream: https://github.com/gradle/gradle
+See vendor/sudare/LICENSES/KaTeX-OFL-1.1.txt.
 
 Reading-companion PDF fixture
 

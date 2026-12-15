@@ -1,4 +1,4 @@
 interface:
   display_name: "Method Harness"
-  short_description: "Query method cards with secretaire and read proofs and code in paper order"
-  default_prompt: "Use $method-harness and the native secretaire research-harness method commands to query the cards. Follow the reader instructions to check paragraph coverage and rebuild the reader."
+  short_description: "Query method cards with fuzukue-server and read proofs and code in paper order"
+  default_prompt: "Use $method-harness and the native fuzukue-server research-harness method commands to query the cards. Follow the reader instructions to check paragraph coverage and rebuild the reader."

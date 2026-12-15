@@ -28,4 +28,4 @@ git -C "$dest" init -q -b main
 git -C "$dest" add -A
 git -C "$dest" commit -q -m "Sample lab from fuzukue examples/lab"
 echo "作った: $dest"
-echo "サーバー: cargo run -p secretaire -- $dest"
+echo "開発版で $dest のファイルを開いてください。"

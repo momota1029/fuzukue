@@ -1,5 +1,7 @@
 # Parity inventory: legacy `ae2a59c` against split `3e165c3`
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 The original inventory under `target/` was lost. Its surviving excerpt supplied the
 classification below. Each entry was checked again against source, and corrections
 are marked. Paths are under `crates/` unless noted.

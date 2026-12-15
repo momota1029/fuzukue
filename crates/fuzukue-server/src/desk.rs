@@ -173,7 +173,7 @@ impl Desk {
         let saved = &claim.session;
         let choice = server.resolve_role_model(&claim.thread, ModelRole::Front)?;
         let cwd = prepare_workspace(&server.home)?;
-        let developer = crate::jobs::front_instructions(cwd)?;
+        let developer = server.front_instructions(cwd)?;
         if choice.backend == Some(ConversationBackend::Claude) {
             anyhow::ensure!(saved.runtime == claude::RUNTIME, "Desk backend changed");
             return claude::compact(server, saved, &choice, &developer).await;

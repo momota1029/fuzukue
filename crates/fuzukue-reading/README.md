@@ -49,16 +49,6 @@ reading-companion check_companion reading/example/companion/companion.json readi
 
 旧 `new_pair.py` の `PAIR.json`・仕様・取得記録のひな形と、旧 `build_pair.py` の成果物ハッシュの記録は、この手順では個別に管理します。`archive_pair` を使うときは `PAIR.json` に PDF と HTML のパスを記入します。
 
-## MCP のレシピ
-
-管理者はビルドしたバイナリをホストの固定パスに置き、[設定例](examples/recipes.toml) から使うテーブルをサーバー設定に追加できます。`list_recipes` で公開された名前を確認し、`run_recipe` にワークスペース相対パスを渡します。
-
-```json
-{"name":"build-companion","args":{"spec":"reading/example/companion.json","html":"build/example/companion.html"}}
-```
-
-レシピの実行条件は[サーバーのレシピ設定](../../docs/recipes.md)を参照してください。PDF 原本の切り出しや proof book の組版を使う場合は、レシピの隔離環境から Poppler や TeX の実行ファイル・フォーマット・フォントが見えるようにします。PDF から HTML へのリンクには絶対パスを使います。レシピで proof book を組む場合、`PROOF_BOOK_HTML_ROOT` にホスト側のプロジェクトディレクトリを指定すると、ホストで開く HTML へのリンクになります。
-
 ## 検証
 
 ```sh
@@ -70,7 +60,7 @@ cargo test --locked -p fuzukue-reading --test commands proof_book_builds_checks_
 
 ### 移植元と検証の対応
 
-移植元は `labo/.agents/skills/reading-proof-review/scripts/` の Python スクリプトです。表の CLI 検査は [commands.rs](tests/commands.rs)、レシピは [設定例](examples/recipes.toml) と [ブローカーのテスト](../secretaire/src/recipes/tests.rs) に対応します。
+CLI の検査は [commands.rs](tests/commands.rs) にあります。
 
 | 移植元 | Rust の実装 | CLI テストの検査項目 | レシピ |
 | --- | --- | --- | --- |

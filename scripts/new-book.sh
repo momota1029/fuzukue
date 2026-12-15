@@ -10,4 +10,4 @@ git init -q
 git add -A
 git commit -q -m "Start a book deck from the fuzukue template"
 echo "作った: $dest"
-echo "原著の PDF を $dest/books/ に置いて、fuzukue を起動する: $here/scripts/run.sh $dest"
+echo "原著の PDF を $dest/books/ に置き、開発版で開いてください。"

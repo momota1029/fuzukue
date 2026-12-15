@@ -1,6 +1,6 @@
 """Embed the comment layer in the legacy writing preview.
 
-The standalone command is secretaire research-harness comment-layer.
+The standalone command is fuzukue-server research-harness comment-layer.
 """
 import json
 import re

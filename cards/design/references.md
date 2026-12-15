@@ -5,13 +5,6 @@ title: 参考資料をフォルダに置き、抽出テキストを検索する
 status: accepted
 links:
   - {to: card-files, rel: see}
-files:
-  - crates/secretaire/src/references.rs
-  - crates/secretaire/src/references/bibliography.rs
-  - crates/secretaire/src/references/search.rs
-  - crates/secretaire/src/references/fetch.rs
-  - crates/secretaire/src/references/fetch/sources.rs
-  - crates/secretaire/src/mcp.rs
 ---
 
 > referencesというフォルダに色々資料を入れておいて，corpusみたいなものも作っておくと良いと思います．これは単純な仕組みとして作っておくと良いです．

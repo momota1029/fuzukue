@@ -1,5 +1,7 @@
 # Desktop edit, save, PDF build and view
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 Traced at `1bcc0b412b9e45d51d1a6e19b7e60c43daaee5bb` (`1bcc0b4`, the Sudare
 editor integration). The server crate and the protocol crate are identical between
 `ae2a59c` and `1bcc0b4`; the difference is in the desktop client, `vendor/`, tests

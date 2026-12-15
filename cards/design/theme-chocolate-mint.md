@@ -8,11 +8,12 @@ links:
   - {to: android-desktop-parity, rel: refines}
 files:
   - crates/fuzukue-view/src/appearance.rs
-  - crates/fuzukue/src/appearance.rs
-  - android/app/src/main/java/dev/labgui/remote/RemoteUi.kt
+  - crates/fuzukue/src/client/appearance.rs
   - crates/fuzukue-reading/src/assets/proof.css
   - vendor/gpui-pdf/src/lib.rs
 ---
+
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
 
 ## 方針
 

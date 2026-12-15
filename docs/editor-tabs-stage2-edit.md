@@ -1,5 +1,7 @@
 # エディタ stage 2 の改訂と保存境界
 
+> 履歴注記（2026-12-16 / TODO 204）。旧サーバー、旧クライアントとそのビルド手順に関する記述は当時の記録です。
+
 ## 文書を読む、提案を作る、マージを確認する
 
 `ReadDocument` は server の文書 ID を登録済み locator に解決し、対応する Toryo の認証済み bridge に `read_document` を送る。Toryo は locator のルート ID を所有者のワークスペース ID として解決し、登録時の Git ルートを確認してから相対パスを読む。本文と revision は同じ読み取り結果から生成する。revision は legacy source editor の `base_hash` と同じく UTF-8 のバイト列の SHA-256 で、時刻や Git HEAD に依存しない。ファイル消失、権限拒否、読み取り不能はエラーとして返す。本文は NUL を含まない UTF-8 の 64 KiB 以下とする。

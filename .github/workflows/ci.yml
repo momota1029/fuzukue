@@ -8,7 +8,7 @@ name: CI
   workflow_dispatch:
     inputs:
       build-macos-desktop:
-        description: Build both macOS binaries with the clone setup script
+        description: Build both macOS binaries from the clone
         type: boolean
         default: false
 
@@ -37,8 +37,6 @@ jobs:
         run: |
           command -v pwsh
           bash scripts/test-dev-self-build.sh
-      - name: Test source installer with offline fixtures
-        run: python3 scripts/release/test-setup-unix.py
       - uses: actions/cache@v4
         with:
           path: ~/.cargo/registry
@@ -61,10 +59,10 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: |
-          cargo build --locked -p secretaire
-          export FUZUKUE_SECRETAIRE="$PWD/target/debug/secretaire"
+          cargo build --locked -p fuzukue-server
+          export FUZUKUE_SERVER_BIN="$PWD/target/debug/fuzukue-server"
           export FUZUKUE_RESEARCH_SKILLS="$RUNNER_TEMP/research-harness"
-          "$FUZUKUE_SECRETAIRE" research-harness export-skills "$FUZUKUE_RESEARCH_SKILLS"
+          "$FUZUKUE_SERVER_BIN" research-harness export-skills "$FUZUKUE_RESEARCH_SKILLS"
           /usr/bin/python3 -B -m unittest discover -s tests -p 'test_*_harness.py'
 
   macos:
@@ -82,30 +80,13 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'crates/fuzukue/Cargo.lock') }}
           restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
-      - name: Preview setup from this clone
-        run: |
-          plan=$(sh scripts/setup-unix.sh --dry-run --skip-agents)
-          printf '%s\n' "$plan"
-          case "$plan" in
-            *"Build secretaire and fuzukue for "*apple-darwin*) ;;
-            *) exit 1 ;;
-          esac
       - name: Test the native research harness commands
         if: ${{ !inputs.build-macos-desktop }}
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_PROFILE_TEST_DEBUG: '0'
           TMPDIR: ${{ runner.temp }}
-        run: cargo test --locked -p secretaire --test research_harness_parity --jobs 2
-      - name: Test TeX subprocess cleanup and output capture
-        if: ${{ !inputs.build-macos-desktop }}
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          cargo test --locked -p secretaire --bin secretaire --jobs 2 build::tests::tex_runner_
-          cargo test --locked -p secretaire --bin secretaire --jobs 2 job_process::leader_exit_stops_descendants_before_reaping
+        run: cargo test --locked -p fuzukue-server --test research_harness_parity --jobs 2
       - name: Test Mac Dev setup, owner review, process groups and document recovery
         env:
           CARGO_BUILD_JOBS: '1'
@@ -123,6 +104,6 @@ jobs:
         env:
           CARGO_BUILD_JOBS: '2'
           TMPDIR: ${{ runner.temp }}
-        run: sh scripts/setup-unix.sh --build-only
-
-# Cards run in cards.yml. Android JVM tests run manually (see android/README.md).
+        run: |
+          cargo build --locked --release -p fuzukue-server --bin fuzukue-server
+          cargo build --locked --release --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-client

@@ -418,7 +418,6 @@ pub struct AppearanceSettings {
     pub save_server_on_close: bool,
     pub show_worker_messages: bool,
     pub main_window: Option<MainWindowPlacement>,
-    pub server: crate::server::ServerSettings,
 }
 
 impl Default for AppearanceSettings {
@@ -448,7 +447,6 @@ impl Default for AppearanceSettings {
             save_server_on_close: false,
             show_worker_messages: false,
             main_window: None,
-            server: Default::default(),
         }
     }
 }

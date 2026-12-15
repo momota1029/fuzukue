@@ -22,10 +22,7 @@ out=$(cd -- "$2" && pwd -P)
 stage=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-package.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" -p secretaire
 sh "$root/scripts/release/fetch-pdf-fonts.sh" "$stage/pdf-fonts"
-FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" FUZUKUE_MANUSCRIPT_FONT_DIR="$stage/pdf-fonts" \
-    cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" --target-dir "$stage/target"
 notices=(LICENSE-APACHE LICENSE-MIT NOTICE THIRD_PARTY_NOTICES)
 client_notices=(
     vendor/gpui-base/LICENSE-APACHE vendor/gpui-pre/LICENSE-APACHE vendor/gpui-pdf/LICENSE
@@ -36,42 +33,10 @@ client_notices=(
     vendor/sudare/LICENSES/RaTeX-MIT.txt vendor/sudare/THIRD_PARTY_NOTICES.md
     crates/fuzukue/assets/icons/LICENSE crates/fuzukue/assets/icons/LICENSE-FEATHER
 )
-for binary in secretaire fuzukue; do
-    files=("${notices[@]}")
-    if [[ $binary == fuzukue ]]; then
-        files+=("${client_notices[@]}")
-    fi
-    exe="$stage/target/release/$binary"
-    [[ $(lipo -archs "$exe") == "$(uname -m)" ]]
-    # Include a valid ad-hoc code signature on each Mach-O for local execution.
-    codesign --force --sign - "$exe"
-    codesign --verify "$exe"
-    if [[ $binary == fuzukue ]]; then
-        # Both client archives contain this same signed executable.
-        "$exe" --check-pdf-renderer "$root/tests/fixtures/pdf-audit/adobe-japan1.pdf.fixture"
-    fi
-    otool -L "$exe"
-    build_info=$(xcrun vtool -show-build "$exe")
-    printf '%s\n' "$build_info"
-    [[ $(awk '$1 == "minos" { print $2 }' <<< "$build_info") == "$MACOSX_DEPLOYMENT_TARGET" ]]
-    if [[ $binary == secretaire ]]; then
-        env -u FUZUKUE_SERVICE "$exe" tolab --help
-        bash "$root/scripts/release/check-research-harness.sh" "$exe" "$stage/research-harness"
-    fi
-    archive="$binary-$tag-$platform.tar.gz"
-    tar -czf "$stage/$archive" -C "$stage/target/release" "$binary" -C "$root" "${files[@]}"
-    mv -f -- "$stage/$archive" "$out/$archive"
-done
-
-# Keep the standalone client archive for the existing release installer.
 app="$stage/fuzukue.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources/bin" "$resources/licenses"
-# The LaunchAgent resolves its executable through this bundle. Swapping the
-# bundle switches the installed desktop and server together.
-cp "$stage/target/release/"{fuzukue,secretaire} "$contents/MacOS/"
-codesign --verify --strict "$contents/MacOS/secretaire"
 cp "$root/install.sh" "$resources/install.sh"
 install -m 755 "$root/scripts/release/macos/git" "$resources/bin/git"
 for notice in "${notices[@]}" "${client_notices[@]}"; do
@@ -82,10 +47,10 @@ info="$contents/Info.plist"
 version=${tag#v}
 version=${version%%-*}
 plutil -create xml1 "$info"
-plutil -insert CFBundleIdentifier -string com.fuzukue.desktop "$info"
-plutil -insert CFBundleName -string fuzukue "$info"
-plutil -insert CFBundleDisplayName -string fuzukue "$info"
-plutil -insert CFBundleExecutable -string fuzukue "$info"
+plutil -insert CFBundleIdentifier -string com.fuzukue.v2 "$info"
+plutil -insert CFBundleName -string fuzukue-v2 "$info"
+plutil -insert CFBundleDisplayName -string 'fuzukue v2' "$info"
+plutil -insert CFBundleExecutable -string fuzukue-client "$info"
 plutil -insert CFBundleIconFile -string fuzukue.icns "$info"
 plutil -insert CFBundlePackageType -string APPL "$info"
 plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$info"
@@ -96,29 +61,15 @@ plutil -insert NSHighResolutionCapable -bool YES "$info"
 plutil -insert FuzukueReleaseTag -string "$tag" "$info"
 plutil -insert FuzukueReleaseCommit -string "$commit" "$info"
 plutil -lint "$info"
-
 iconutil -c icns -o "$resources/fuzukue.icns" "$root/crates/fuzukue/assets/app-icon/macos/fuzukue.iconset"
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
-cmp "$stage/target/release/secretaire" "$contents/MacOS/secretaire"
-archive="fuzukue-app-$tag-$platform.tar.gz"
-tar -czf "$stage/$archive" -C "$stage" fuzukue.app
-mv -f -- "$stage/$archive" "$out/$archive"
 
-# A separate bundle keeps older installers and their paired updater on v1.
 cargo build --locked --release --manifest-path "$root/Cargo.toml" --target-dir "$stage/target" \
     -p fuzukue-server -p fuzukue-git-watch -p toryo-core \
     --bin fuzukue-server --bin fuzukue-git-watch --bin toryo --bin toryo-server
 FUZUKUE_PDF_FONT_DIR="$stage/pdf-fonts" FUZUKUE_MANUSCRIPT_FONT_DIR="$stage/pdf-fonts" \
     cargo build --locked --release --manifest-path "$root/crates/fuzukue/Cargo.toml" \
     --target-dir "$stage/target" --features fuzukue-client --bin fuzukue-client
-rm -rf "$contents/_CodeSignature" "$contents/MacOS"
-mkdir "$contents/MacOS"
 cp "$root/scripts/release/activate_v2.py" "$root/scripts/release/github_v2.py" "$root/scripts/release/macos/start-v2.sh" "$resources/"
-plutil -replace CFBundleIdentifier -string com.fuzukue.v2 "$info"
-plutil -replace CFBundleName -string fuzukue-v2 "$info"
-plutil -replace CFBundleDisplayName -string 'fuzukue v2' "$info"
-plutil -replace CFBundleExecutable -string fuzukue-client "$info"
 for binary in fuzukue-client fuzukue-server fuzukue-git-watch toryo toryo-server; do
     exe="$contents/MacOS/$binary"
     cp "$stage/target/release/$binary" "$exe"
@@ -131,6 +82,7 @@ for binary in fuzukue-client fuzukue-server fuzukue-git-watch toryo toryo-server
 done
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
+bash "$root/scripts/release/check-research-harness.sh" "$contents/MacOS/fuzukue-server" "$stage/research-harness"
 archive="fuzukue-v2-$tag-$platform.tar.gz"
 python3 "$root/scripts/release/package_v2.py" bundle "$app" "$stage/$archive"
 mv -f -- "$stage/$archive" "$out/$archive"

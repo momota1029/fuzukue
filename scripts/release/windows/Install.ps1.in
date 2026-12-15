@@ -34,6 +34,14 @@ if ($github) {
 $Feed = (Resolve-Path -LiteralPath $Feed).ProviderPath
 if (!$env:LOCALAPPDATA) { throw 'Windows user profile unavailable.' }
 $root = Join-Path $env:LOCALAPPDATA 'fuzukue'
+# The classic client owns install\client. Keep the entire old tree intact.
+$alternate = Join-Path $env:LOCALAPPDATA 'fuzukue-v2'
+$paired = 'bootstrap-v2','self-update.json','update-install','update-bootstrap','trusted-public-key' |
+    Where-Object { Test-Path -LiteralPath (Join-Path $root $_) }
+if (!$paired -and ((Test-Path -LiteralPath $alternate) -or
+    (Test-Path -LiteralPath (Join-Path $root 'install\client') -PathType Container))) {
+    $root = $alternate
+}
 foreach ($path in $root, $Feed) {
     if ($path -notmatch '^[A-Za-z]:\\' -or $path.Contains('%')) { throw 'Use local drive paths without percent signs.' }
 }

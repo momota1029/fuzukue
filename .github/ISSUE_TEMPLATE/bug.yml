@@ -56,8 +56,7 @@ body:
       multiple: true
       options:
         - Desktop / デスクトップ
-        - Android
-        - Server (secretaire) / サーバー
+        - Server (fuzukue-server) / サーバー
         - Unsure / 分からない
     validations:
       required: true

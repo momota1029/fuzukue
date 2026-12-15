@@ -7,7 +7,7 @@ links:
   - {to: card-model, rel: refines}
   - {to: workspace-tabs, rel: refines}
   - {to: pdf-to-card, rel: refines}
-files: [crates/fuzukue-cards/src/lib.rs, crates/secretaire/src/build.rs, crates/secretaire/src/lean.rs, crates/secretaire/src/comments.rs, crates/fuzukue/src/main.rs]
+files: [crates/fuzukue-cards/src/lib.rs, crates/fuzukue/src/client/main.rs]
 ---
 ## カードの形
 ```

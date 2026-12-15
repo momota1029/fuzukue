@@ -6,7 +6,7 @@ status: accepted
 links:
   - {to: card-model, rel: refines}
   - {to: books, rel: see}
-files: [crates/secretaire/src/workspace.rs, crates/fuzukue-cards/src/lib.rs, examples/lab/]
+files: [crates/fuzukue-cards/src/lib.rs, examples/lab/]
 ---
 研究・原稿・本を、すべて `deck.toml` を持つカードのデッキにする。研究室の根には `fuzukue.toml` を置く（そこから下の deck.toml を探す）。サンプルは [[file:examples/lab/README.md]]。
 

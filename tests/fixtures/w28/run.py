@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 FIXTURES = Path("tests/fixtures/w28")
 REPOSITORY = Path(__file__).resolve().parents[3]
 BASELINE = "48a6f4f"
+READER = "545fd01b6a657cebe7bf530f7b0bc350be0887c8"
 SPLIT = "3e165c3"
 OVERLAYS = {
     "public_reader.rs": "crates/secretaire/tests/split_transport/public_upload.rs",
@@ -60,25 +61,18 @@ def prepare(root):
     git("merge-base", "--is-ancestor", BASELINE, "HEAD")
     root.mkdir()
     source = root / "source"
-    archive("HEAD", source)
-    changed = git("ls-files", "-m", "-o", "--exclude-standard", "-z", "--",
-                  "crates", "android", str(FIXTURES), "docs/split")
-    for name in sorted(set(changed.split(b"\0")) - {b""}):
-        relative = Path(os.fsdecode(name))
-        old = REPOSITORY / relative
-        new = source / relative
-        if old.is_file():
-            new.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(old, new)
-        elif new.is_file():
-            new.unlink()
-
+    # Historical readers are replayed from their last pre-retirement revision.
+    archive(READER, source)
     fixtures = source / FIXTURES
+    before = inventory(fixtures)
+    shutil.copytree(REPOSITORY / FIXTURES, fixtures, dirs_exist_ok=True)
+    overlays = [str(FIXTURES / name) for name, item in inventory(fixtures).items()
+                if before.get(name) != item]
     # Reuse the exact pair emitted by the legacy Tojihimo writer.
     pair = fixtures / "D05/project/.tojihimo/writing~/example~"
     pair.mkdir(parents=True, exist_ok=True)
     for suffix in ("map", "patch"):
-        legacy = source / f"crates/secretaire/src/source_cards/fixtures/legacy.{suffix}"
+        legacy = fixtures / f"D05/legacy.{suffix}"
         shutil.copy2(legacy, pair / f"main.{suffix}")
 
     split = root / "split"
@@ -103,7 +97,8 @@ def prepare(root):
         "baseline": git("rev-parse", BASELINE).decode().strip(),
         "split": git("rev-parse", SPLIT).decode().strip(),
         "files": manifest,
-        "source_overlays": sorted(os.fsdecode(name) for name in set(changed.split(b"\0")) - {b""}),
+        "reader": READER,
+        "source_overlays": sorted(overlays),
     })
     print(f"Staged {len(manifest)} files for D01–D13 under {root}")
 

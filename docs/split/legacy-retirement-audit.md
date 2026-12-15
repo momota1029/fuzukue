@@ -1,5 +1,7 @@
 # Legacy protocol retirement audit
 
+> Historical note (2026-12-16 / TODO 204). References to the retired server, client and build paths describe earlier revisions.
+
 The audit uses `docs/split/pruning.md`, `pruning-trace.md` and
 `w28-rollout-coverage.md` at `8fe5184`. The implementation baseline is
 `94a828c`, which includes reception routing from `ced11bc` and the
@@ -13,7 +15,7 @@ release updates reception, all work servers, desktop and Android together. Retir
 path requires a working replacement at each supported caller and evidence
 that its persisted inputs can still be read or imported.
 
-The [split desktop caller audit](desktop-caller-verification.md#split-desktop-caller-retirement)
+The [split desktop caller audit](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/docs/split/desktop-caller-verification.md#split-desktop-caller-retirement)
 maps these inventory rows to retained captures and fixture results from
 the integrated desktop branch.
 
@@ -91,8 +93,8 @@ after a focus change.
 The public RPC implementation is in
 [`front/public.rs`](../../crates/secretaire/src/front/public.rs).
 The legacy router and dispatch live in
-[`secretaire/src/main.rs`](../../crates/secretaire/src/main.rs). For
-Android, compare [`RemoteRepository.kt`](../../android/app/src/main/java/dev/labgui/remote/RemoteRepository.kt)
+[`secretaire/src/main.rs`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/crates/secretaire/src/main.rs). For
+Android, compare [`RemoteRepository.kt`](https://github.com/momota1029/fuzukue/blob/545fd01b6a657cebe7bf530f7b0bc350be0887c8/android/app/src/main/java/dev/labgui/remote/RemoteRepository.kt)
 with the generated split classes and update code. The three-process
 rehearsal verifies [reception-side routing](../split-reception-routing.md).
 

@@ -5,6 +5,10 @@ use std::{path::Path, sync::Barrier};
 
 pub(super) fn fixture(home: &Path) -> Result<Server> {
     Ok(Server {
+        #[cfg(unix)]
+        mail: None,
+        #[cfg(unix)]
+        grants: std::sync::Mutex::new(crate::folder_grants::Store::load(home)),
         home: home.to_owned(),
         settings: toml::from_str("port = 0\ntoryo = []\n[models]\nfront = 'fixture'")?,
         store: Store::open(&home.join("conversations.sqlite3"))?,
