@@ -256,6 +256,7 @@ struct Node {
 
 struct Graph {
     nodes: BTreeMap<String, Node>,
+    order: Vec<String>,
     edges: usize,
 }
 
@@ -294,6 +295,7 @@ impl Graph {
                 token(hash).then_some((k.as_str()?.to_owned(), hash.to_owned()))
             })
             .collect();
+        self.order.push(key.clone());
         self.nodes.insert(
             key,
             Node {
@@ -309,7 +311,8 @@ impl Graph {
     fn connect(&mut self, namespace: &str, harness: &Harness, imports: &Imports) {
         let mut edges = Vec::new();
         let mut changed = BTreeSet::new();
-        for (id, node) in &self.nodes {
+        for id in &self.order {
+            let node = &self.nodes[id];
             let owner = id.split_once(':').unwrap().0;
             let mut seen = BTreeSet::new();
             for target in node.targets.iter().filter(|id| seen.insert(*id)) {
@@ -442,6 +445,7 @@ pub(super) fn graph(
     let anchors = read_mapping(input, "pool/anchors.yaml")?;
     let mut graph = Graph {
         nodes: BTreeMap::new(),
+        order: Vec::new(),
         edges: 0,
     };
     for (ordinal, entry) in entries.iter().enumerate() {
@@ -483,20 +487,64 @@ pub(super) fn graph(
         )?;
     }
 
+    let mut sections = BTreeMap::<String, Option<Vec<String>>>::new();
     for (kind, path) in [
         ("section", "pool/sections.yaml"),
         ("point", "pool/points.yaml"),
     ] {
-        for (id, meta) in keyed(read_value(input, path)?)? {
-            let refs = targets(&meta, &["ext"], None)
+        let mut documents = keyed(read_value(input, path)?)?;
+        let folder = if kind == "section" {
+            "pool/sections"
+        } else {
+            "pool/points"
+        };
+        documents.extend(markdown_documents(input, folder)?);
+        for (id, meta) in documents {
+            if kind == "section" && token(&id) {
+                let claims = targets(&meta, &["main", "also"], Some(ns)).collect();
+                // A duplicate section has no single claim list to resolve.
+                if sections.contains_key(&id) {
+                    sections.insert(id.clone(), None);
+                } else {
+                    sections.insert(id.clone(), Some(claims));
+                }
+            }
+            let mut refs: Vec<String> = targets(&meta, &["ext"], None)
                 .chain(targets(
                     &meta,
                     &[
-                        "items", "claims", "evidence", "points", "sections", "records",
+                        "items", "claims", "evidence", "points", "sections", "records", "main",
+                        "also", "says", "against",
                     ],
                     Some(ns),
                 ))
                 .collect();
+            if kind == "point" {
+                if let Some(claims) = meta.get("claims").and_then(Value::as_mapping) {
+                    refs.extend(targets(claims, &["main", "also"], Some(ns)));
+                }
+                for section in one_or_many(meta.get("sections")) {
+                    if let Some(fields) = section.as_mapping() {
+                        refs.extend(targets(
+                            fields,
+                            &["main", "also", "says", "against"],
+                            Some(ns),
+                        ));
+                    } else if let Some(id) = section.as_str() {
+                        let local = split(id)
+                            .filter(|(owner, _)| *owner == ns)
+                            .map(|(_, id)| id)
+                            .or_else(|| token(id).then_some(id));
+                        if let Some(Some(claims)) = local.and_then(|id| sections.get(id)) {
+                            ensure!(
+                                refs.len() + claims.len() <= EDGE_LIMIT,
+                                "too many evidence references"
+                            );
+                            refs.extend(claims.iter().cloned());
+                        }
+                    }
+                }
+            }
             graph.add(ns, &id, json!({"kind": kind, "title": safe_title(string(meta.get("title").or_else(|| meta.get("label"))), &id)}),
                 refs, anchors.get(&id).or_else(|| meta.get("anchors")))?;
         }

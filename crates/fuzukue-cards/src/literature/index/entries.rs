@@ -32,10 +32,21 @@ pub(super) fn project(
         }
         let title = field(fm, &["title", "name"])?;
         let terms = field(fm, &["terms_url"])?;
+        let explicit_depth = field(fm, &["depth"])?;
+        let source_type = string(fm.get("type")).unwrap_or("");
+        let depth = if !explicit_depth.is_empty() {
+            explicit_depth.as_str()
+        } else if matches!(source_type, "database" | "list" | "own")
+            || !field(fm, &["coverage"])?.is_empty()
+        {
+            "records"
+        } else {
+            "bib"
+        };
         let source = json!({
             "id": id, "title": fallback(&title, id),
             "card": locator(&card.metadata.path), "originals": originals,
-            "depth": field(fm, &["depth"])?, "license": field(fm, &["license"])?,
+            "depth": depth, "license": field(fm, &["license"])?,
             "terms_url": if valid_terms(&terms) { &terms } else { "" },
         });
         source_bytes += encode(&source, DETAIL_LIMIT)?.len();
@@ -145,10 +156,21 @@ pub(super) fn project(
                 .searches
                 .get(sid)
                 .map_or(&empty, |search| &search.fields);
+            let counts = meta.get("ids_file").and_then(Value::as_str)
+                .and_then(|path| harness.search_id_files.get(Path::new(path)))
+                .map(|raw| {
+                    let lines: Vec<_> = raw.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+                    let screened = lines.iter().filter(|line| {
+                        serde_json::from_str::<Json>(line)
+                            .ok()
+                            .is_some_and(|row| row.get("decisions").is_some())
+                    }).count();
+                    (lines.len(), screened)
+                });
             let row = json!({
                 "id": sid, "date": field(meta, &["date", "searched_at"])?,
-                "hits": field(meta, &["hits"])?,
-                "screened": field(meta, &["screened"])?,
+                "hits": counts.map(|(hits, _)| hits.to_string()).unwrap_or(field(meta, &["hits"])?),
+                "screened": counts.map(|(_, screened)| screened.to_string()).unwrap_or(field(meta, &["screened"])?),
             });
             detail_size += encode(&row, DETAIL_LIMIT)?.len();
             ensure!(

@@ -51,6 +51,129 @@ fn evidence(manifest: &Value, shards: &Path, id: &str) -> (Value, Value) {
     (summary.clone(), data)
 }
 
+fn link_ids(value: &Value, field: &str) -> Vec<String> {
+    value[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|link| link["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn point_resolves_section_claims_and_refreshes_on_section_edits() {
+    let (_temp, base, _) = synthetic();
+    let root = base.join("Lantern");
+    put(&root, "pool/sections.yaml", "first: {main: reader, also: [waiting, reader]}\nsecond: {main: waiting, also: [absent, reader]}\n");
+    put(&root, "pool/points.yaml", "observation: {sections: [first, second, first, missing], claims: {main: reader}, records: [survey]}\n");
+    let mut exporter = Exporter::new(&root, Options::default()).unwrap();
+    exporter.refresh().unwrap();
+    let (index, shards) = payload(&base);
+    let point = evidence(&index, &shards, "lit:observation").1;
+    assert_eq!(
+        link_ids(&point, "links"),
+        [
+            "lit:first",
+            "lit:second",
+            "lit:missing",
+            "lit:survey",
+            "lit:reader",
+            "lit:waiting",
+            "lit:absent"
+        ]
+    );
+    assert_eq!(point["links"][2]["status"], "missing");
+    let incoming = link_ids(&evidence(&index, &shards, "lit:waiting").1, "incoming");
+    assert!(incoming.contains(&"lit:observation".to_owned()));
+    assert_eq!(
+        incoming
+            .iter()
+            .filter(|id| id.as_str() == "lit:observation")
+            .count(),
+        1
+    );
+
+    put(
+        &root,
+        "pool/sections.yaml",
+        "first: {main: reader}\nsecond: {main: absent}\n",
+    );
+    assert!(exporter.refresh().unwrap().published);
+    let (updated, shards) = payload(&base);
+    assert_eq!(
+        link_ids(&evidence(&updated, &shards, "lit:observation").1, "links"),
+        [
+            "lit:first",
+            "lit:second",
+            "lit:missing",
+            "lit:survey",
+            "lit:reader",
+            "lit:absent"
+        ]
+    );
+    assert!(
+        !link_ids(&evidence(&updated, &shards, "lit:waiting").1, "incoming")
+            .contains(&"lit:observation".to_owned())
+    );
+
+    put(&root, "pool/sections.yaml", "first: {main: [invalid}\n");
+    assert!(exporter.refresh().is_err());
+    assert_eq!(payload(&base).0, updated);
+    fs::remove_file(root.join("pool/sections.yaml")).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    let (removed, shards) = payload(&base);
+    assert_eq!(
+        link_ids(&evidence(&removed, &shards, "lit:observation").1, "links"),
+        [
+            "lit:first",
+            "lit:second",
+            "lit:missing",
+            "lit:survey",
+            "lit:reader"
+        ]
+    );
+}
+
+#[test]
+fn source_depth_search_counts_and_evidence_order_refresh() {
+    let (_temp, base, _) = synthetic();
+    let root = base.join("Lantern");
+    put(&root, "src/ledger.md", "---\nid: ledger\ntitle: Ledger\ntype: database\n---\n");
+    put(&root, "src/bibliography.md", "---\nid: bibliography\ntitle: Bibliography\n---\n");
+    put(&root, "src/covered.md", "---\nid: covered\ntitle: Covered\ncoverage: 2020-2025\n---\n");
+    put(&root, "search/screening.txt", " {\"id\":1,\"decisions\":[]} \n\n {\"id\":2} \n {\"id\":3,\"decisions\":null} \n");
+    put(&root, "pool/points.yaml", "observation: {claims: {main: reader}, sections: [summary], records: [survey]}\n");
+    let mut exporter = Exporter::new(&root, Options::default()).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    let (index, shards) = payload(&base);
+    for (id, expected) in [("ledger", "records"), ("bibliography", "bib"), ("covered", "records")] {
+        assert_eq!(detail(&index, &shards, "source", id)["source_info"]["depth"], expected);
+    }
+    assert_eq!(detail(&index, &shards, "record", "survey")["record"]["source_info"]["depth"], "records");
+    assert_eq!(detail(&index, &shards, "claim", "reader")["searches"][0]["hits"], "3");
+    assert_eq!(detail(&index, &shards, "claim", "reader")["searches"][0]["screened"], "2");
+    let incoming = link_ids(&evidence(&index, &shards, "lit:reader").1, "incoming");
+    assert!(incoming.iter().position(|id| id == "lit:summary").unwrap()
+        < incoming.iter().position(|id| id == "lit:observation").unwrap());
+    assert_eq!(link_ids(&evidence(&index, &shards, "lit:observation").1, "links"),
+        ["lit:summary", "lit:survey", "lit:reader"]);
+
+    put(&root, "src/ledger.md", "---\nid: ledger\ntitle: Ledger\ntype: list\ndepth: primary\n---\n");
+    put(&root, "search/screening.txt", " {\"id\":1} \n");
+    assert!(exporter.refresh().unwrap().published);
+    let (updated, shards) = payload(&base);
+    assert_ne!(index["generation"], updated["generation"]);
+    assert_eq!(detail(&updated, &shards, "record", "survey")["record"]["source_info"]["depth"], "primary");
+    assert_eq!(detail(&updated, &shards, "claim", "reader")["searches"][0]["hits"], "1");
+
+    put(&root, "search/screening.yaml", "date: '2025-03-10'\nhits: 12\nscreened: 8\n");
+    assert!(exporter.refresh().unwrap().published);
+    let (without_ids, shards) = payload(&base);
+    let search = &detail(&without_ids, &shards, "claim", "reader")["searches"][0];
+    assert_eq!(search["hits"], "12");
+    assert_eq!(search["screened"], "8");
+}
+
 fn synthetic() -> (TempDir, PathBuf, Options) {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
@@ -80,7 +203,7 @@ fn synthetic() -> (TempDir, PathBuf, Options) {
         "---\nid: waiting\nkind: gap\ntags: {medium: catalogue}\n---\n## 予約資料不足\n",
     );
     put(&base, "Lantern/search/screening.yaml", "date: '2025-03-10'\nhits: 12\nscreened: 8\nquery: Do not export this query\nids_file: search/screening.txt\n");
-    put(&base, "Lantern/search/screening.txt", "ledger\n");
+    put(&base, "Lantern/search/screening.txt", "{\"id\":1,\"decisions\":[]}\n{\"id\":2,\"decisions\":[]}\n{\"id\":3,\"decisions\":[]}\n{\"id\":4,\"decisions\":[]}\n{\"id\":5,\"decisions\":[]}\n{\"id\":6,\"decisions\":[]}\n{\"id\":7,\"decisions\":[]}\n{\"id\":8,\"decisions\":[]}\n{\"id\":9}\n{\"id\":10}\n{\"id\":11}\n{\"id\":12}\n");
     put(
         &base,
         "Lantern/pool/items.yaml",
@@ -150,6 +273,155 @@ fn synthetic() -> (TempDir, PathBuf, Options) {
         ..Options::default()
     };
     (temp, base, options)
+}
+
+#[test]
+fn split_layout_refresh_and_reverse_evidence() {
+    let (_temp, base, _) = synthetic();
+    let root = base.join("Lantern");
+    put(
+        &root,
+        "pool/diagrams/topic.yaml",
+        "title: Topic\nregion_of: regional\nnodes: {shelf: {label: Shelf}}\n",
+    );
+    put(&root, "pool/diagrams/skip.yaml", "source_only: true\n");
+    put(
+        &root,
+        "pool/sections/summary.md",
+        "---\nid: summary\nmain: reader\nalso: [waiting]\n---\nBody\n",
+    );
+    put(&root, "pool/points/observation.md", "---\nid: observation\nsections: [summary]\nclaims: {main: reader, also: [waiting]}\nsays: [survey]\nagainst: [counter]\n---\nBody\n");
+    let mut exporter = Exporter::new(&root, Options::default()).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    let (manifest, shards) = payload(&base);
+    assert_eq!(
+        manifest["maps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["overview", "regional", "topic"]
+    );
+    assert_eq!(
+        evidence(&manifest, &shards, "lit:summary").0["kind"],
+        "ambiguous"
+    );
+    assert_eq!(
+        evidence(&manifest, &shards, "lit:observation").0["kind"],
+        "ambiguous"
+    );
+    fs::remove_file(root.join("pool/sections.yaml")).unwrap();
+    fs::remove_file(root.join("pool/points.yaml")).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    let (manifest, shards) = payload(&base);
+    let (_, summary) = evidence(&manifest, &shards, "lit:summary");
+    let links = summary["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(links, ["lit:reader", "lit:waiting"]);
+    let (_, observation) = evidence(&manifest, &shards, "lit:observation");
+    let links = observation["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        links,
+        [
+            "lit:summary",
+            "lit:survey",
+            "lit:counter",
+            "lit:reader",
+            "lit:waiting"
+        ]
+    );
+    assert!(evidence(&manifest, &shards, "lit:reader").1["incoming"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == "lit:summary"));
+    let good = manifest;
+    put(&root, "pool/points/observation.md", "---\nid: [bad]\n---\n");
+    assert!(exporter.refresh().is_err());
+    assert_eq!(payload(&base).0, good);
+    fs::remove_file(root.join("pool/points/observation.md")).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    assert!(payload(&base).0["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["id"] != "lit:observation"));
+    put(
+        &root,
+        "pool/diagrams/topic.yaml",
+        "title: Revised topic\nregion_of: regional\n",
+    );
+    assert!(exporter.refresh().unwrap().published);
+    let changed = payload(&base).0;
+    assert_eq!(changed["maps"][2]["title"], "Revised topic");
+    put(&root, "pool/diagrams/overview.yaml", "title: Duplicate\n");
+    assert!(exporter.refresh().is_err());
+    assert_eq!(payload(&base).0, changed);
+    fs::remove_file(root.join("pool/diagrams/overview.yaml")).unwrap();
+    fs::remove_file(root.join("pool/diagrams/topic.yaml")).unwrap();
+    assert!(exporter.refresh().unwrap().published);
+    assert_eq!(payload(&base).0["maps"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn aggregate_and_split_evidence_have_matching_links() {
+    let (_temp, base, _) = synthetic();
+    let root = base.join("Lantern");
+    put(
+        &root,
+        "pool/sections.yaml",
+        "summary: {title: Loan summary, main: reader, also: [waiting, reader]}\n",
+    );
+    put(
+        &root,
+        "pool/points.yaml",
+        "observation: {sections: [summary], records: [survey]}\n",
+    );
+    let mut exporter = Exporter::new(&root, Options::default()).unwrap();
+    exporter.refresh().unwrap();
+    let (aggregate, shards) = payload(&base);
+    let summary = evidence(&aggregate, &shards, "lit:summary").1["links"].clone();
+    let point = evidence(&aggregate, &shards, "lit:observation").1["links"].clone();
+    fs::remove_file(root.join("pool/sections.yaml")).unwrap();
+    fs::remove_file(root.join("pool/points.yaml")).unwrap();
+    put(
+        &root,
+        "pool/sections/summary.md",
+        "---\nid: summary\ntitle: Loan summary\nmain: reader\nalso: [waiting, reader]\n---\n",
+    );
+    put(
+        &root,
+        "pool/points/observation.md",
+        "---\nid: observation\nsections: [summary]\nrecords: [survey]\n---\n",
+    );
+    let unchanged = exporter.refresh().unwrap();
+    assert!(!unchanged.published);
+    assert_eq!(unchanged.written_files, 0);
+    assert_eq!(payload(&base).0, aggregate);
+
+    // Build from split inputs alone so a cached edition cannot mask missing links.
+    let fresh = tempfile::tempdir().unwrap();
+    let fresh_base = fresh.path().canonicalize().unwrap();
+    let fresh_root = fresh_base.join("Lantern");
+    fs::rename(&root, &fresh_root).unwrap();
+    let mut fresh_exporter = Exporter::new(&fresh_root, Options::default()).unwrap();
+    assert!(fresh_exporter.refresh().unwrap().published);
+    let (split, shards) = payload(&fresh_base);
+    assert_eq!(evidence(&split, &shards, "lit:summary").1["links"], summary);
+    assert_eq!(
+        evidence(&split, &shards, "lit:observation").1["links"],
+        point
+    );
 }
 
 #[test]

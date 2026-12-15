@@ -8,10 +8,29 @@ pub(super) struct Document {
 
 pub(super) fn documents(input: &mut Input<'_>) -> Result<(Vec<Document>, Vec<Document>)> {
     let mut maps = Vec::new();
-    let diagrams = read_mapping(input, "diagram/maps.yaml")?;
-    for (key, raw) in &diagrams {
-        let id = document_id(key)?;
-        let fields = raw.as_mapping().context("expected map fields")?;
+    let mut diagrams = keyed(Some(Value::Mapping(read_mapping(
+        input,
+        "diagram/maps.yaml",
+    )?)))?;
+    for path in input.list(Path::new("pool/diagrams"), "yaml")? {
+        let id = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| relative(name) && valid_summary_id(name))
+            .with_context(|| format!("{}: invalid diagram filename", path.display()))?;
+        let raw = input.read(&path)?;
+        let fields = mapping(
+            input
+                .parse_yaml(&raw)
+                .with_context(|| format!("{}: invalid diagram", path.display()))?
+                .value,
+        )?;
+        diagrams.push((id.to_owned(), fields));
+    }
+    let mut seen = BTreeSet::new();
+    for (id, fields) in &diagrams {
+        ensure!(seen.insert(id), "ambiguous diagram ID: {id}");
+        let id = id.as_str();
         let kind = field(fields, &["kind", "type", "role"])?;
         if id == "source_only"
             || kind == "source_only"

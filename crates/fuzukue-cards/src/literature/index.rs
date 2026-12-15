@@ -707,6 +707,42 @@ fn read_mapping(input: &mut Input<'_>, path: &str) -> Result<Mapping> {
         .map(Option::unwrap_or_default)
 }
 
+fn markdown_documents(input: &mut Input<'_>, folder: &str) -> Result<Vec<(String, Mapping)>> {
+    let mut documents = Vec::new();
+    for path in input.list(Path::new(folder), "md")? {
+        let stem = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| relative(name) && valid_summary_id(name))
+            .with_context(|| format!("{}: invalid document filename", path.display()))?;
+        let header = input
+            .read_header(&path)?
+            .with_context(|| format!("{}: document disappeared", path.display()))?;
+        ensure!(
+            !header.is_empty(),
+            "{}: expected front matter",
+            path.display()
+        );
+        let fields = mapping(
+            input
+                .parse_yaml(&header)
+                .with_context(|| format!("{}: invalid front matter", path.display()))?
+                .value,
+        )?;
+        let id = match fields.get("id") {
+            Some(value) => value.as_str().context("expected a document ID")?,
+            None => stem,
+        };
+        ensure!(
+            valid_summary_id(id),
+            "{}: invalid document ID",
+            path.display()
+        );
+        documents.push((id.to_owned(), fields));
+    }
+    Ok(documents)
+}
+
 fn keyed(value: Option<Value>) -> Result<Vec<(String, Mapping)>> {
     match value {
         None => Ok(Vec::new()),
