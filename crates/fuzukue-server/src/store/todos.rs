@@ -17,6 +17,11 @@ pub(crate) struct Todo {
     pub draft_job_ids: Vec<String>,
 }
 
+pub(crate) struct TodoWithReports {
+    pub todo: Todo,
+    pub reports: Vec<(String, String)>,
+}
+
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE thread_todos (
@@ -280,7 +285,34 @@ impl Store {
     }
 
     pub(crate) fn todo_list(&self, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
-        let conn = self.0.lock().unwrap();
+        self.read(|conn| Self::list_todos(conn, thread, include_done))
+    }
+
+    // Read the links and the displayed evidence together. Use the same order and
+    // closing rule as refresh_worker_evidence, including done items still active.
+    pub(crate) fn open_todos_with_reports(&self, thread: &str) -> Result<Vec<TodoWithReports>> {
+        self.read(|conn| {
+            let mut links = conn.prepare(
+                "SELECT link.job_id, link.evidence FROM todo_worker_jobs link
+                 JOIN thread_todos todo ON todo.id = link.todo_id
+                 WHERE link.todo_id = ?1 AND link.eligible AND (link.closes OR todo.state != 'done')
+                 ORDER BY link.rowid",
+            )?;
+            let mut items = Vec::new();
+            for todo in Self::list_todos(conn, thread, false)? {
+                let reports = if todo.evidence.is_some() {
+                    links.query_map([todo.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                } else {
+                    Vec::new()
+                };
+                items.push(TodoWithReports { todo, reports });
+            }
+            Ok(items)
+        })
+    }
+
+    fn list_todos(conn: &rusqlite::Connection, thread: &str, include_done: bool) -> Result<Vec<Todo>> {
         let mut stmt = conn.prepare(&format!("SELECT todo.id,todo.text,
             CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END,
             todo.evidence,todo.spec,todo.waiting FROM thread_todos todo

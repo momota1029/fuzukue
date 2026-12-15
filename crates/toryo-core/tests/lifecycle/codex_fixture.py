@@ -27,6 +27,7 @@ thread_id = "thread"
 sandbox = None
 scoped = False
 pending = None
+personal_mcp = pathlib.Path(__file__).with_name("fixture-personal-mcp").is_file()
 for line in sys.stdin:
     request = json.loads(line)
     params = request.get("params", {})
@@ -71,8 +72,15 @@ for line in sys.stdin:
             sandbox = params["sandbox"]
             servers = params["config"].get("mcp_servers", {})
             scoped = "fuzukue" in servers
-            assert set(servers) == ({"toryo", "fuzukue"} if scoped else {"toryo"})
+            expected_servers = {"toryo", "fuzukue"} if scoped else {"toryo"}
+            personal_mcp_disabled = "personal" in servers
+            if personal_mcp_disabled:
+                assert personal_mcp and servers["personal"] == {"enabled": False}
+                expected_servers.add("personal")
+            assert set(servers) == expected_servers
             report_tools = ["report_milestone", "report_outcome"]
+            if "Use the Toryo run_tests MCP tool" in instructions:
+                report_tools.append("run_tests")
             assert servers["toryo"]["enabled_tools"] == report_tools
             assert servers["toryo"]["tools"] == {name: {"approval_mode": "approve"} for name in report_tools}
             report_origin = servers["toryo"]["url"].removesuffix("/mcp")
@@ -107,6 +115,8 @@ for line in sys.stdin:
             else:
                 report_instruction, host_instructions = instructions.split("\n\n", 1)
                 assert report_instruction.startswith("Call report_milestone")
+                if "run_tests" in report_tools:
+                    host_instructions = host_instructions.split("\n\n", 1)[1]
                 if host_instructions.startswith("You are the project worker."):
                     assert "Selected skill snapshots" in host_instructions
                 else:
@@ -130,9 +140,15 @@ for line in sys.stdin:
             data = [{"name": "toryo", "httpOrigin": report_origin, "tools": {name: {} for name in report_tools}}]
             if scoped:
                 data.append({"name": "fuzukue", "httpOrigin": "http://127.0.0.1:1234", "tools": {"fs_read": {}}})
+            if personal_mcp:
+                data.append({"name": "personal",
+                             "runtimeStatus": "disabled" if personal_mcp_disabled else "ready",
+                             "tools": {} if personal_mcp_disabled else {"personal_tool": {}}})
             result(request, data=data, nextCursor=None)
         case "turn/start":
             assert params["threadId"] == thread_id
+            if personal_mcp:
+                assert personal_mcp_disabled and scoped
             assert all(item["type"] == "text" for item in params["input"])
             text = params["input"][-1]["text"]
             if text == "scoped with skill":
@@ -196,6 +212,11 @@ for line in sys.stdin:
                 import urllib.request
                 pathlib.Path("candidate.txt").write_text("worker change")
                 headers = servers["toryo"]["http_headers"] | {"Content-Type": "application/json"}
+                if "run_tests" in report_tools:
+                    check = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "run_tests", "arguments": {}}}).encode()
+                    with urllib.request.urlopen(urllib.request.Request(servers["toryo"]["url"], check, headers)) as response:
+                        assert not json.load(response)["result"].get("isError")
                 body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "report_outcome", "arguments": {
                         "request_id": "outcome", "outcome": "succeeded", "summary": "Fixture complete",

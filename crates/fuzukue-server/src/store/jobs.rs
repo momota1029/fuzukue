@@ -5,7 +5,7 @@ use fuzukue_server_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use toryo_core::AgentOutcome;
 
 #[derive(Deserialize, Serialize)]
@@ -118,6 +118,8 @@ pub(crate) struct JobStatus {
     instruction: String,
     status: String,
     prompts: Vec<WorkerPrompt>,
+    implementation: Option<String>,
+    worker_tests: Option<String>,
     integration: Option<Value>,
 }
 
@@ -140,11 +142,20 @@ pub(super) fn migrate_drafts(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn integration_view(encoded: &str) -> serde_json::Result<Value> {
-    let state: Value = serde_json::from_str(encoded)?;
-    Ok(serde_json::json!({
+    Ok(integration_summary(&serde_json::from_str(encoded)?))
+}
+
+fn integration_summary(state: &Value) -> Value {
+    let mut summary = json!({
         "status": state["status"].as_str().filter(|status| !status.is_empty()).unwrap_or("pending"),
         "reason": state["reason"], "after": state["after"],
-    }))
+        "tests": state["tests"], "worker_tests": state["worker_tests"],
+    });
+    if state["config"].is_object() {
+        summary["target"] = state["config"]["checkout_branch"].as_str().unwrap_or("main").into();
+        summary["staging_branch"] = state["config"]["branch"].clone();
+    }
+    summary
 }
 
 pub(super) fn migrate_integration_status(tx: &Transaction<'_>) -> Result<()> {
@@ -258,7 +269,9 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT id, workspace, json_extract(spec, '$.instruction'),
                         coalesce(outcome, CASE WHEN EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL) THEN 'draft' WHEN cancelled THEN 'cancelling'
-                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END), json_extract(remote, '$.integration')
+                            WHEN json_extract(remote, '$.started') = 1 THEN 'running' ELSE 'queued' END),
+                        coalesce(json_extract(remote, '$.integration'), json_extract(remote, '$.preflight')),
+                        json_extract(remote, '$.reported_outcome')
                  FROM worker_jobs WHERE thread_id = ?1 AND (?2 IS NULL OR id = ?2)
                  ORDER BY rowid DESC",
             )?;
@@ -266,15 +279,41 @@ impl Store {
                 "SELECT id, kind, text FROM worker_prompts WHERE job_id = ?1 AND closed = 0 ORDER BY rowid",
             )?;
             let rows = stmt.query_map(params![thread, id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get::<_, Option<String>>(4)?))
+                Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?, row.get::<_, Option<String>>(5)?))
             })?;
             rows.map(|row| {
-                let (job_id, workspace, instruction, status, integration) = row?;
+                let (job_id, workspace, instruction, status, integration, mut implementation) = row?;
                 let prompts = prompts.query_map([&job_id], |row| {
                     Ok(WorkerPrompt { prompt_id: row.get(0)?, kind: row.get(1)?, text: row.get(2)? })
                 })?.collect::<rusqlite::Result<_>>()?;
+                let view = if let Some(encoded) = &integration {
+                    let state: Value = serde_json::from_str(encoded)?;
+                    let mut summary = integration_summary(&state);
+                    if state["after"].is_u64() && implementation.as_deref() == Some("succeeded") {
+                        implementation = Some("implemented".into());
+                    }
+                    if id.is_some() {
+                        if !state["result"].is_null() {
+                            summary["result"] = state["result"].clone();
+                            summary["base"] = state["base"].clone();
+                        }
+                        if state["status"] == "stopped" {
+                            summary["guidance"] = crate::jobs::MANUAL.into();
+                        }
+                    }
+                    Some(summary)
+                } else if status == "completed" && id.is_some() {
+                    legacy_result(conn, thread, &job_id)?.map(|legacy| {
+                        implementation = Some("succeeded".into());
+                        legacy["integration"].clone()
+                    })
+                } else {
+                    None
+                };
+                let worker_tests = view.as_ref().and_then(|state| state["worker_tests"].as_str()).map(str::to_owned);
                 Ok(JobStatus { job_id, workspace, instruction, status, prompts,
-                    integration: integration.as_deref().map(integration_view).transpose()?,
+                    implementation, worker_tests, integration: view,
                 })
             }).collect()
         })
@@ -330,6 +369,12 @@ impl Store {
     pub(crate) fn queue_integration_retry(
         &self, thread: &str, job: &str, expected: Option<u64>,
     ) -> Result<Action> {
+        self.queue_integration(thread, job, expected, None)
+    }
+
+    pub(crate) fn queue_integration(
+        &self, thread: &str, job: &str, expected: Option<u64>, test: Option<&crate::settings::ProjectTest>,
+    ) -> Result<Action> {
         self.write(|tx| {
             let Some((remote, outcome)) = tx.query_row(
                 "SELECT remote, outcome FROM worker_jobs WHERE thread_id = ?1 AND id = ?2",
@@ -338,14 +383,27 @@ impl Store {
             ).optional()? else {
                 return Ok(Action::Missing);
             };
-            let Some(remote) = remote.filter(|_| outcome.is_some()) else {
-                return Ok(Action::Conflict);
+            let mut remote: Value = match (remote, outcome.as_deref()) {
+                (Some(encoded), Some(_)) => serde_json::from_str(&encoded)?,
+                (None, Some("completed")) if expected.is_none() => {
+                    let Some(legacy) = legacy_result(tx, thread, job)? else { return Ok(Action::Conflict) };
+                    legacy
+                }
+                _ => return Ok(Action::Conflict),
             };
-            let mut remote: Value = serde_json::from_str(&remote)?;
             let integration = &mut remote["integration"];
-            if integration["status"] != "stopped"
-                || integration["after"].as_u64().is_none_or(|cursor| expected.is_some_and(|expected| cursor != expected))
-            {
+            let Some(cursor) = integration["after"].as_u64() else { return Ok(Action::Conflict) };
+            if expected.is_some_and(|expected| cursor != expected) {
+                return Ok(Action::Conflict);
+            }
+            if cursor == 0 && matches!(integration["status"].as_str(), Some("not_started" | "stopped")) {
+                ensure!(super::permission_mode(tx, thread)? != fuzukue_server_protocol::PermissionMode::Plan,
+                    "Starting integration requires a writable permission mode");
+                if let Some(test) = test {
+                    ensure!(integration["config"]["test"].is_null(), "This job already has a configured test");
+                    integration["start_test"] = serde_json::to_value(test)?;
+                }
+            } else if integration["status"] != "stopped" || test.is_some() {
                 return Ok(Action::Conflict);
             }
             integration["status"] = "pending".into();
@@ -358,6 +416,16 @@ impl Store {
             tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1", params![job, remote.to_string()])?;
             Ok(Action::Accepted(cursor.try_into()?))
         })
+    }
+
+    /// Pin the recovered workspace and test before sending the first enqueue.
+    /// A reconnect must replay the same configuration for this receipt.
+    pub(crate) fn checkpoint_integration_start(&self, job: &WorkerJob, saved: &Value) -> Result<bool> {
+        self.write(|tx| Ok(tx.execute(
+            "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND remote = ?3
+             AND json_extract(remote, '$.integration_retry') = 1",
+            params![job.id, saved.to_string(), job.remote],
+        )? == 1))
     }
 
     pub(crate) fn finish_integration_retry(
@@ -543,6 +611,19 @@ impl Store {
         events: &[EventBody],
         generation: Option<i64>,
     ) -> Result<bool> {
+        self.checkpoint_worker_inner(job, remote, events, generation, None)
+    }
+
+    pub(crate) fn checkpoint_preflight(&self, job: &WorkerJob, remote: &str, warning: Option<&str>) -> Result<()> {
+        let event = warning.map(|text| EventBody::Progress { text: text.into(), worker_report: None });
+        self.checkpoint_worker_inner(job, Some(remote), event.as_slice(), None, warning)?;
+        Ok(())
+    }
+
+    fn checkpoint_worker_inner(
+        &self, job: &WorkerJob, remote: Option<&str>, events: &[EventBody],
+        generation: Option<i64>, warning: Option<&str>,
+    ) -> Result<bool> {
         self.write(|tx| {
             if let Some(expected) = generation {
                 if permission_generation(tx, &job.thread_id)? != expected {
@@ -554,6 +635,9 @@ impl Store {
                 params![job.id, remote],
             )?;
             ensure!(changed == 1, "Worker job already finished");
+            if let Some(warning) = warning {
+                notify(tx, job, &format!("preflight-{}", job.id), "integration_preflight", warning, None, &[], None)?;
+            }
             for event in events {
                 match event {
                     EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
@@ -585,6 +669,25 @@ impl Store {
                 }
             }
             Ok(true)
+        })
+    }
+
+    /// One durable reminder per open card, including while the host is offline.
+    pub(crate) fn remind_worker_prompts(&self, now_ms: i64) -> Result<bool> {
+        self.write(|tx| {
+            let count = tx.execute(
+                "INSERT INTO external_events(thread_id, event_key, text, worker)
+                 SELECT j.thread_id, char(0) || 'worker:reminder:' || p.id,
+                        json_object('type', 'worker_event', 'job_id', j.id, 'status', 'prompt_overdue',
+                            'prompt_id', p.id, 'text', 'Worker ' || p.kind ||
+                            ' has been waiting at least 10 minutes. Check job_status for the pending card.'),
+                        1
+                 FROM worker_prompts p JOIN worker_jobs j ON j.id = p.job_id
+                 WHERE p.closed = 0 AND j.outcome IS NULL AND j.cancelled = 0 AND p.opened_at_ms <= ?1
+                 ON CONFLICT(thread_id, event_key) DO NOTHING",
+                [now_ms.saturating_sub(10 * 60 * 1000)],
+            )?;
+            Ok(count != 0)
         })
     }
 
@@ -645,12 +748,20 @@ impl Store {
                 .map(|started| crate::jobs::overview::now_ms().saturating_sub(started).max(0));
             let Some(user_cancelled) = tx.query_row(
                 "UPDATE worker_jobs SET outcome = ?2, completed_duration_ms = ?3,
-                 remote = CASE WHEN json_extract(remote, '$.integration.status') IN ('integrated', 'stopped')
+                 remote = CASE WHEN json_extract(remote, '$.integration.status') IN ('integrated', 'stopped', 'not_started')
                      THEN json_object('host', json_extract(remote, '$.host'),
                          'job', json_extract(remote, '$.job'),
+                         'workspace', json_extract(remote, '$.input.workspace'),
                          'reported_outcome', json_extract(remote, '$.reported_outcome'),
                          'integration', json_remove(json_extract(remote, '$.integration'),
-                             '$.config', '$.report', '$.outcome', '$.legacy_failure'))
+                             '$.report', '$.outcome', '$.legacy_failure'))
+                     WHEN json_extract(remote, '$.reported_outcome') IS NOT NULL
+                     THEN json_object('reported_outcome', json_extract(remote, '$.reported_outcome'),
+                         'integration', json_object('status', 'not_applicable', 'reason', CASE
+                             WHEN cancelled THEN 'The job was cancelled.'
+                             WHEN json_extract(spec, '$.generation') IS NOT NULL THEN 'Document publication is separate from Git integration.'
+                             WHEN json_extract(remote, '$.input.permissions.mode') = 'ReadOnly' THEN 'The worker was read-only.'
+                             ELSE 'No successful, changed Git result was reported.' END))
                      ELSE NULL END
                  WHERE id = ?1 AND outcome IS NULL RETURNING cancelled",
                 params![job.id, status, completed_duration_ms],
@@ -740,6 +851,32 @@ impl Store {
             Ok(true)
         })
     }
+}
+
+// Older servers discarded the checkpoint for successful jobs that never
+// entered the integration queue. Only recover a link from the same thread
+// and job, with a successful worker report. Toryo verifies the saved result.
+fn legacy_result(conn: &Connection, thread: &str, id: &str) -> Result<Option<Value>> {
+    Ok(conn.query_row(
+        "SELECT json_extract(link.body, '$.toryo_host'), json_extract(link.body, '$.job_id')
+         FROM worker_jobs j JOIN events link ON link.thread_id = j.thread_id
+         WHERE j.thread_id = ?1 AND j.id = ?2 AND j.outcome = 'completed' AND j.remote IS NULL
+           AND j.cancelled = 0 AND json_extract(j.spec, '$.generation') IS NULL
+           AND json_extract(link.body, '$.type') = 'result_linked'
+           AND json_extract(link.body, '$.result_id') = j.id
+           AND EXISTS (SELECT 1 FROM events e WHERE e.thread_id = j.thread_id
+               AND e.cursor BETWEEN j.origin AND link.cursor
+               AND json_extract(e.body, '$.worker_report.kind') = 'outcome'
+               AND json_extract(e.body, '$.worker_report.job_id') = j.id
+               AND json_extract(e.body, '$.worker_report.outcome') = 'succeeded')",
+        params![thread, id], |row| {
+            let host: String = row.get(0)?;
+            let job: String = row.get(1)?;
+            Ok(json!({"host":host, "job":job, "reported_outcome":"succeeded",
+                "integration":{"status":"not_started", "after":0,
+                    "reason":"No integration receipt was saved by the previous server. A folder without a matching default project needs an explicit test. Use retry_integration with test.argv and test.timeout_ms to start from the saved result."}}))
+        },
+    ).optional()?)
 }
 
 fn queue_conflict_resolution(
@@ -930,6 +1067,18 @@ fn notify(
     if let Some(outcome) = worker_outcome {
         event["worker_outcome"] = Value::from(outcome);
     }
+    if worker_outcome.is_some() {
+        let integration: Option<String> = tx.query_row(
+            "SELECT json_extract(remote, '$.integration') FROM worker_jobs WHERE id = ?1",
+            [&job.id], |row| row.get(0),
+        )?;
+        if let Some(encoded) = integration {
+            event["integration"] = integration_view(&encoded)?;
+            if worker_outcome == Some("succeeded") && event["integration"]["after"].is_u64() {
+                event["implementation"] = json!("implemented");
+            }
+        }
+    }
     let text = serde_json::to_string(&event)?;
     tx.execute(
         "INSERT INTO external_events(thread_id, event_key, text, worker) VALUES (?1, ?2, ?3, 1)
@@ -1098,6 +1247,36 @@ mod tests {
             params![thread, key], |row| row.get(0),
         )?))?;
         assert_eq!(serde_json::from_str::<Value>(&notice)?["status"], "integration_integrated");
+        Ok(())
+    }
+
+    #[test]
+    fn unanswered_worker_approval_reminds_once_after_ten_minutes_across_restart() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Overdue")?.id;
+        db.admit(&thread, "request", "Check")?;
+        db.delegate(&thread, "fixture", &json!({"instruction":"Check"}), 1)?;
+        let job = db.active_workers()?.pop().unwrap();
+        let card = |id: &str| EventBody::WorkerPrompt {
+            job_id: job.id.clone(), prompt_id: id.into(), kind: PromptKind::Approval,
+            text: "Run command".into(), approval_choices: None,
+        };
+        db.checkpoint_worker(&job, None, &[card("waiting"), card("closed"),
+            EventBody::PromptClosed { prompt_id: "closed".into() }])?;
+        let opened: i64 = db.read(|conn| Ok(conn.query_row(
+            "SELECT opened_at_ms FROM worker_prompts WHERE id = 'waiting'", [], |row| row.get(0))?))?;
+        assert!(!db.remind_worker_prompts(opened + 599_999)?);
+        assert!(db.remind_worker_prompts(opened + 600_000)?);
+        drop(db);
+        let db = Store::open(&path)?;
+        assert!(!db.remind_worker_prompts(opened + 1_200_000)?);
+        let notice = completion_notification(&db, &thread, "reminder:waiting")?;
+        assert_eq!(notice["status"], "prompt_overdue");
+        assert_eq!(notice["prompt_id"], "waiting");
+        assert!(matches!(serde_json::from_value::<EventBody>(notice)?, EventBody::WorkerEvent { .. }));
+        assert!(completion_notification(&db, &thread, "reminder:closed").is_err());
         Ok(())
     }
 

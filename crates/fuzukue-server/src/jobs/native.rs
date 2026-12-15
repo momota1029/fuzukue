@@ -72,6 +72,18 @@ mod tests {
         store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
         let (denied, _, _) = replacement.evaluate_approval(&store, &turn, &job, request, false)?.unwrap();
         assert_eq!(denied.committed_approval, Some(false));
+
+        let restricted = NativePrompt::parse(&json!({
+            "id": 2, "method": "item/commandExecution/requestApproval",
+            "details": {"command":"test", "availableDecisions":["accept"]}
+        }))?;
+        let (shown, generation, events) =
+            restricted.evaluate_approval(&store, &turn, &job, request, false)?.unwrap();
+        assert!(shown.committed_approval.is_none());
+        assert!(events.iter().any(|event| matches!(event,
+            Event::WorkerPrompt { approval_choices: Some(options), .. } if options.is_empty())));
+        assert!(store.checkpoint_worker_at_permission(&job, None, &events, Some(generation))?);
+        assert_eq!(store.approve(&thread, &shown.card_id(request), true)?, Action::Conflict);
         Ok(())
     }
 }
@@ -111,9 +123,10 @@ impl NativePrompt {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
             | "claude/requestApproval" => {
-                let command = details["command"]
-                    .as_str()
-                    .unwrap_or("Approve the proposed file changes");
+                let command = details["command"].as_str().unwrap_or(match method {
+                    "item/commandExecution/requestApproval" => "Approve the requested command",
+                    _ => "Approve the proposed file changes",
+                });
                 let mut text = command.to_owned();
                 if let Some(cwd) = details["cwd"].as_str() {
                     text.push_str(&format!("\nWorking directory: {cwd}"));
@@ -231,12 +244,19 @@ impl NativePrompt {
                     }),
                 });
             }
-        } else if !current && self.generation != Some(generation) {
+        } else if !current {
             events.push(Event::PromptClosed { prompt_id: card });
             revised.generation = Some(generation);
-            if can_approve || (writable && mode != PermissionMode::Plan && selectable(false)) {
-                events.push(revised.event(request, &job.id));
+            let mut event = revised.event(request, &job.id);
+            if !can_approve && !selectable(false) {
+                // A provider may omit the one-shot decline. Never grant
+                // permissions outside the job's scope or hide the wait.
+                if let Event::WorkerPrompt { text, approval_choices, .. } = &mut event {
+                    text.push_str("\nNo permitted one-time decision is available. Cancel this job to stop waiting.");
+                    *approval_choices = Some(Vec::new());
+                }
             }
+            events.push(event);
         } else {
             return None;
         }

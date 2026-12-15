@@ -1,5 +1,5 @@
 //! Owner review happens before the worker has a remote job or a snapshot.
-//! The native command auto-approval rules must never answer this card.
+//! Only the thread's current Allow All mode can approve this policy automatically.
 use super::{text_field, worker_writable, Event, RemoteError, Server, Toryo, Turn, WorkerJob};
 use anyhow::Result;
 use fuzukue_server_protocol::{PermissionMode, PromptKind};
@@ -140,28 +140,41 @@ pub(super) async fn select_working_directory(
                 return Ok(Selection::Declined);
             }
             let card = format!("directory-{mode:?}-{digest:x}-{generation}");
+            let automatic = current == PermissionMode::AllowAll;
             if let Some(decision) = server.store.prompt_decision(turn, &card)? {
-                if !matches!(decision, Event::ApprovalDecided { approved: true, .. }) {
-                    return Ok(Selection::Declined);
+                // A disconnect can leave the decision saved before Toryo confirms
+                // the grant. Automatic decisions have no open worker prompt.
+                let (_, latest, current_card) = server.store.worker_permission(job, &card)?;
+                let valid = match decision {
+                    Event::AutoApproved { .. } if automatic => latest == generation,
+                    Event::ApprovalDecided { approved: true, .. } => current_card,
+                    _ => return Ok(Selection::Declined),
+                };
+                if valid {
+                    break card;
                 }
-                if !server.store.worker_permission(job, &card)?.2 {
-                    continue;
-                }
-                break card;
+                continue;
             }
-            if prior.as_ref() != Some(&card) {
+            if automatic || prior.as_ref() != Some(&card) {
                 let mut events = Vec::new();
                 if let Some(old) = &prior {
                     events.push(Event::PromptClosed {
                         prompt_id: old.clone(),
                     });
                 }
-                events.push(Event::WorkerPrompt {
-                    job_id: job.id.clone(),
-                    prompt_id: card.clone(),
-                    kind: PromptKind::Approval,
-                    text: text.clone(),
-                    approval_choices: None,
+                events.push(if automatic {
+                    Event::AutoApproved {
+                        prompt_id: Some(card.clone()),
+                        text: text.clone(),
+                    }
+                } else {
+                    Event::WorkerPrompt {
+                        job_id: job.id.clone(),
+                        prompt_id: card.clone(),
+                        kind: PromptKind::Approval,
+                        text: text.clone(),
+                        approval_choices: None,
+                    }
                 });
                 if !server.store.checkpoint_worker_at_permission(
                     job,
@@ -171,8 +184,11 @@ pub(super) async fn select_working_directory(
                 )? {
                     continue;
                 }
-                prior = Some(card);
                 server.announce_changes();
+                if automatic {
+                    break card;
+                }
+                prior = Some(card);
             }
             tokio::select! {
                 _ = pause.changed() => return Ok(Selection::Paused),

@@ -46,8 +46,13 @@ def quarantine(name, path):
         status = "n/a"
     else:
         try:
-            status = "yes" if "com.apple.quarantine" in os.listxattr(path) else "no"
-        except OSError:
+            result = subprocess.run(["/usr/bin/xattr", path], timeout=5, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                status = "yes" if b"com.apple.quarantine" in result.stdout.splitlines() else "no"
+            else:
+                status = "unknown"
+        except (OSError, subprocess.TimeoutExpired):
             status = "unknown"
     print(name, "quarantine=" + status)
 

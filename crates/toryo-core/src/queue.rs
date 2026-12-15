@@ -277,6 +277,7 @@ impl ToryoCore {
                 reference: trial_ref,
                 commit: commit.clone(),
                 changed_paths: Vec::new(),
+                preexisting_paths: Vec::new(),
             },
             conflict,
             log_directory: directory.clone(),
@@ -386,12 +387,17 @@ pub(crate) fn tip(root: &Path, reference: &str) -> Result<CommitId, Error> {
 }
 
 pub(crate) fn checked_out(root: &Path, reference: &str) -> Result<bool, Error> {
-    let trees = checked(git::command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
+    Ok(checkout_count(root, reference)? != 0)
+}
+
+pub(crate) fn checkout_count(root: &Path, reference: &str) -> Result<usize, Error> {
+    let trees = checked(git::read_command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
     let branch = format!("branch {reference}");
     Ok(trees
         .stdout
         .split(|b| *b == 0)
-        .any(|s| s == branch.as_bytes()))
+        .filter(|s| *s == branch.as_bytes())
+        .count())
 }
 
 /// Inspect the immutable tree, never the checkout. In particular a gitlink's

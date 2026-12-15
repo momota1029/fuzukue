@@ -132,6 +132,15 @@ impl Integration {
 }
 
 impl ToryoCore {
+    /// Advisory only. Promotion always rechecks the worktrees and branch tips.
+    pub fn integration_preflight(
+        &self, actor: &ActorId, workspace: &WorkspaceId, config: &IntegrationConfig,
+    ) -> Result<Option<String>, Error> {
+        let ws = self.inner.lock()?.state.workspace(actor, workspace)?.clone();
+        git::verify(&ws.workspace.root, &ws.identity)?;
+        promotion_issue(&ws.workspace.root, config)
+    }
+
     /// Enqueue once per job. Polling resumes the oldest pending item for the workspace.
     pub fn integration(
         &self,
@@ -764,7 +773,7 @@ impl ToryoCore {
                 item.finish(
                     IntegrationState::NeedsUser,
                     "needs_user",
-                    "A promotion branch is checked out. Release it before integrating.",
+                    &format!("{reference} is checked out in a worktree. Release it before integrating."),
                 );
                 return self.save_integration(item);
             }
@@ -850,10 +859,12 @@ fn valid_config(root: &Path, config: &IntegrationConfig) -> bool {
         .test
         .as_ref()
         .is_some_and(|test| test.validate().is_ok())
-        && config
-            .protected_paths
-            .iter()
-            .all(|path| !path.as_os_str().is_empty() && paths::relative(path))
+        && valid_target(root, config)
+}
+
+fn valid_target(root: &Path, config: &IntegrationConfig) -> bool {
+    config.protected_paths.iter()
+        .all(|path| !path.as_os_str().is_empty() && paths::relative(path))
         && config.branch.as_deref().is_none_or(|branch| {
             let reference = format!("refs/heads/{branch}");
             branch != "main"
@@ -866,17 +877,61 @@ fn valid_config(root: &Path, config: &IntegrationConfig) -> bool {
         })
 }
 
+fn promotion_issue(root: &Path, config: &IntegrationConfig) -> Result<Option<String>, Error> {
+    let target = integration_target(config);
+    if !valid_target(root, config) {
+        return Ok(Some(format!("Invalid integration settings for {target}.")));
+    }
+    let staging = config.branch.as_ref().map(|branch| format!("refs/heads/{branch}"));
+    for reference in std::iter::once(&target).chain(staging.as_ref()) {
+        if tip(root, reference).is_err() {
+            return Ok(Some(format!("{reference} is missing or could not be verified.")));
+        }
+        if config.checkout_branch.is_some() {
+            if let Some(reason) = checkout_issue(root, reference)? {
+                return Ok(Some(format!("{reference}: {reason}")));
+            }
+        } else if checked_out(root, reference)? {
+            // Ref-only promotion cannot update even a clean checked-out branch.
+            let reason = checkout_issue(root, reference)?;
+            let detail = if reason == Some(DIRTY_CHECKOUT) { DIRTY_CHECKOUT } else { "" };
+            return Ok(Some(format!(
+                "{reference} is checked out in a worktree. Ref-only promotion requires it to be released. {detail}"
+            ).trim_end().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+const DIRTY_CHECKOUT: &str = "The workspace checkout has uncommitted tracked changes.";
+
 fn checkout_issue(root: &Path, target: &str) -> Result<Option<&'static str>, Error> {
     let head = git::command(root).args(["symbolic-ref", "--quiet", "HEAD"]).output()?;
     if !head.status.success() || String::from_utf8_lossy(&head.stdout).trim_end() != target {
         return Ok(Some("The configured promotion branch is not checked out at the workspace root."));
     }
+    // Git can be told to check out the same branch more than once. Moving
+    // its tip from this checkout would strand the other checkout's index.
+    if crate::queue::checkout_count(root, target)? > 1 {
+        return Ok(Some("The promotion branch is also checked out in another worktree."));
+    }
     // Ignore untracked files, including inside submodules, while retaining
     // staged and unstaged tracked changes as a reason to stop.
-    let status = checked(git::command(root).args([
+    let status = checked(git::read_command(root).args([
         "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=untracked",
     ]))?;
-    Ok((!status.stdout.is_empty()).then_some("The workspace checkout has uncommitted tracked changes."))
+    if !status.stdout.is_empty() {
+        return Ok(Some(DIRTY_CHECKOUT));
+    }
+    let directory = checked(git::read_command(root).args(["rev-parse", "--absolute-git-dir"]))?;
+    let directory = paths::git_path(directory.stdout.strip_suffix(b"\n").unwrap_or(&directory.stdout).to_vec())?;
+    for marker in ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                   "rebase-apply", "rebase-merge", "sequencer", "index.lock"] {
+        if directory.join(marker).try_exists()? {
+            return Ok(Some("A Git operation or index lock is active in the workspace checkout."));
+        }
+    }
+    Ok(None)
 }
 
 fn digest(path: &Path) -> Result<String, Error> {
@@ -1161,6 +1216,38 @@ mod tests {
     }
 
     #[test]
+    fn preflight_checks_staging_and_linked_worktrees_without_switching_branches() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("work");
+        fs::create_dir(&root).unwrap();
+        let run = |args: &[&str]| checked(git::command(&root).args(args)).unwrap();
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Fixture"]);
+        run(&["config", "user.email", "fixture@example.test"]);
+        run(&["commit", "--allow-empty", "-qm", "base"]);
+        let checkout = IntegrationConfig { checkout_branch: Some("main".into()), ..Default::default() };
+        let staging = IntegrationConfig { branch: Some("staging".into()), ..Default::default() };
+        assert!(promotion_issue(&root, &checkout).unwrap().is_none());
+        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/main"));
+        fs::write(root.join(".git/index.lock"), "").unwrap();
+        assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("index lock"));
+        fs::remove_file(root.join(".git/index.lock")).unwrap();
+        run(&["worktree", "add", "--force", "-q", "../duplicate", "main"]);
+        assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("another worktree"));
+        run(&["switch", "-qc", "local"]);
+        assert!(promotion_issue(&root, &checkout).unwrap().unwrap().contains("not checked out"));
+        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("refs/heads/main"));
+        run(&["worktree", "remove", "../duplicate"]);
+        assert!(promotion_issue(&root, &staging).unwrap().unwrap().contains("missing"));
+        run(&["branch", "staging"]);
+        assert!(promotion_issue(&root, &staging).unwrap().is_none());
+        run(&["worktree", "add", "-q", "../linked", "staging"]);
+        let reason = promotion_issue(&root, &staging).unwrap().unwrap();
+        assert!(reason.contains("refs/heads/staging") && reason.contains("checked out"));
+        assert_eq!(run(&["branch", "--show-current"]).stdout, b"local\n");
+    }
+
+    #[test]
     fn result_is_contained_by_ancestry_or_equivalent_cherry_pick() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -1183,6 +1270,7 @@ mod tests {
                 commit: candidate.clone(),
                 reference: "refs/heads/result".into(),
                 changed_paths: vec!["candidate.txt".into()],
+                preexisting_paths: vec![],
             },
         };
         let job = JobId("job-fixture".into());
@@ -1241,7 +1329,7 @@ mod tests {
         let result = commit("result");
         let reference = "refs/toryo/jobs/job-fixture/agent-fixture";
         checked(git::command(&root).args(["update-ref", reference, &result.0])).unwrap();
-        let git = GitResult { commit: result, reference: reference.into(), changed_paths: vec![] };
+        let git = GitResult { commit: result, reference: reference.into(), changed_paths: vec![], preexisting_paths: vec![] };
         let mut bundle = save_bundle(&root, &directory, git, base).unwrap();
         let path = directory.join("result.bundle");
         verify_bundle(&root, &path, &bundle).unwrap();

@@ -32,6 +32,7 @@ pub enum AgentCall {
     Enqueue { job: JobId, target: String, test: crate::TestSpec },
     Queue { workspace: crate::WorkspaceId, target: String },
     GitResult { job: JobId },
+    IntegrationPreflight { workspace: crate::WorkspaceId, config: crate::IntegrationConfig },
     IntegrationStatus { job: JobId, after: u64 },
     PrepareConflictResolution { job: JobId, attachment_id: String },
     ReconcileConflictResolution { original: JobId, resolution: JobId, after: u64 },
@@ -234,6 +235,10 @@ pub(super) async fn serve(
             .call(move |core, actor| core.reconcile_conflict_resolution(actor, &original, &resolution, after))
             .await
             .map(Response::Integration),
+        AgentCall::IntegrationPreflight { workspace, config } => session
+            .call(move |core, actor| core.integration_preflight(actor, &workspace, &config))
+            .await
+            .map(Response::IntegrationPreflight),
         AgentCall::IntegrationStatus { job, after } => session
             .call(move |core, actor| core.integration_status(actor, &job, after))
             .await

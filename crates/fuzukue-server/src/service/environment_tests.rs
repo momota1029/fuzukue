@@ -29,8 +29,10 @@ impl toryo_core::Runner for FixtureRunner {
         Some(vec![])
     }
 
-    fn run(&self, _: toryo_core::RunContext<'_>) -> toryo_core::RunOutcome {
-        panic!("The Codex fixture uses its native agent adapter");
+    fn run(&self, run: toryo_core::RunContext<'_>) -> toryo_core::RunOutcome {
+        assert_eq!(run.command.argv, ["check-candidate"]);
+        assert_eq!(fs::read_to_string(run.working_tree.join("candidate.txt")).unwrap(), "worker change");
+        toryo_core::RunOutcome::Exit(0)
     }
 }
 
@@ -354,6 +356,31 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode::*;
+    check_directory_review(Confirm, Review::Decide(false)).await?;
+    check_directory_review(Confirm, Review::Decide(true)).await?;
+    check_directory_review(Auto, Review::Decide(false)).await?;
+    check_directory_review(AcceptEdits, Review::Decide(true)).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn directory_review_only_auto_approves_in_live_allow_all_mode() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode::*;
+    check_directory_review(AllowAll, Review::Automatic).await?;
+    check_directory_review(Confirm, Review::SwitchTo(AllowAll)).await?;
+    check_directory_review(AcceptEdits, Review::SwitchTo(Plan)).await
+}
+
+#[cfg(unix)]
+enum Review {
+    Decide(bool),
+    SwitchTo(fuzukue_server_protocol::PermissionMode),
+    Automatic,
+}
+
+#[cfg(unix)]
+async fn check_directory_review(mode: fuzukue_server_protocol::PermissionMode, review: Review) -> Result<()> {
     use crate::store::Action;
     use fuzukue_server_protocol::{EventBody, PermissionMode, PromptKind};
     use std::os::unix::fs::PermissionsExt;
@@ -382,18 +409,21 @@ async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Resu
     let mut server = fixture(home)?;
     server.settings = crate::settings::Settings::load_with_routes(home, None)?;
     let serving = tokio::spawn(toryo.serve());
-    for approve in [false, true] {
-        let thread = server.store.create("Folder review")?.id;
-        server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
-        server.store.admit(&thread, "request", "Use the folder")?;
-        let queued = crate::jobs::tools::call(&server, &thread, "delegate", json!({
-            "workspace":"fixture-os", "working_directory":project, "instruction":"check environment fixture",
-        }), None)?;
-        let job = server.store.active_workers()?.pop().unwrap();
-        assert_eq!(queued["job_id"], job.id);
+    let thread = server.store.create_with_permission("Folder review", mode)?.id;
+    server.store.admit(&thread, "request", "Use the folder")?;
+    let queued = crate::jobs::tools::call(&server, &thread, "delegate", json!({
+        "workspace":"fixture-os", "working_directory":project, "instruction":"check environment fixture",
+    }), None)?;
+    let turn = server.store.active_turn(&thread)?.unwrap();
+    server.store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    let job = server.store.active_workers()?.pop().unwrap();
+    assert_eq!(queued["job_id"], job.id);
+    let automatic = matches!(review, Review::Automatic | Review::SwitchTo(PermissionMode::AllowAll));
+    let approved = automatic || matches!(review, Review::Decide(true));
+    if !matches!(review, Review::Automatic) {
         let (pause, rx) = tokio::sync::watch::channel(false);
         let run = crate::jobs::run_worker(&server, &job, rx);
-        let review = async {
+        let wait_for_card = async {
             loop {
                 if let Some(card) = server.store.pending_directory_card(&job.id)? {
                     pause.send(true)?;
@@ -403,7 +433,7 @@ async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Resu
             }
         };
         let ((), card) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::try_join!(run, review)
+            tokio::try_join!(run, wait_for_card)
         }).await??;
         let workspace = core.list_workspaces(&actor, toryo_core::PageArgs {
             after: None, limit: 10.try_into()?,
@@ -415,15 +445,256 @@ async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Resu
             if text.contains("new folder") && text.contains("Writable")
                 && text.contains("IP") && text.contains(&workspace.id.0)
         )));
-        assert!(matches!(server.store.approve(&thread, &card, approve)?, Action::Accepted(_)));
+        let action = match review {
+            Review::Decide(approve) => server.store.approve(&thread, &card, approve)?,
+            Review::SwitchTo(mode) => server.store.set_permission_mode(&thread, mode)?,
+            Review::Automatic => unreachable!(),
+        };
+        assert!(matches!(action, Action::Accepted(_)));
         assert_eq!(server.store.approve(&thread, &card, true)?, Action::Conflict);
-        let (_tx, rx) = tokio::sync::watch::channel(false);
-        tokio::time::timeout(Duration::from_secs(30), crate::jobs::run_worker(&server, &job, rx)).await??;
-        let status = serde_json::to_value(server.store.worker_status(&thread, Some(&job.id))?)?;
-        assert_eq!(status[0]["status"], if approve { "completed" } else { "cancelled" }, "{status}");
-        assert_eq!(core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::Writable)?.approved, approve);
-        assert!(!core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::ReadOnly)?.approved);
+    }
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    tokio::time::timeout(Duration::from_secs(30), crate::jobs::run_worker(&server, &job, rx)).await??;
+    let status = serde_json::to_value(server.store.worker_status(&thread, Some(&job.id))?)?;
+    assert_eq!(status[0]["status"], if approved { "completed" } else { "cancelled" }, "{status}");
+    assert!(server.store.pending_directory_card(&job.id)?.is_none());
+    let workspace = core.list_workspaces(&actor, toryo_core::PageArgs {
+        after: None, limit: 10.try_into()?,
+    })?.items.pop().unwrap();
+    let events = server.store.get(&thread)?.unwrap().events;
+    if mode == PermissionMode::AllowAll {
+        assert!(!events.iter().any(|e| matches!(&e.body, EventBody::WorkerPrompt { .. })));
+    }
+    let approvals: Vec<_> = events.iter().filter_map(|e| match &e.body {
+        EventBody::AutoApproved { prompt_id: Some(id), text } if id.starts_with("directory-") => Some((id, text)),
+        _ => None,
+    }).collect();
+    assert_eq!(approvals.len(), usize::from(automatic));
+    if let Some((id, text)) = approvals.first() {
+        assert!(id.starts_with("directory-Writable-"));
+        assert!(text.contains("new folder") && text.contains(&workspace.id.0) && text.contains("IP"));
+    }
+    assert_eq!(core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::Writable)?.approved, approved);
+    assert!(!core.workspace_execution(&actor, &workspace.id, toryo_core::Mode::ReadOnly)?.approved);
+    if approved {
+        // The owner grant survives a thread mode change and reopening the folder.
+        let next = if automatic { PermissionMode::Confirm } else { PermissionMode::Auto };
+        assert!(matches!(server.store.set_permission_mode(&thread, next)?, Action::Accepted(_)));
+        core.close_workspace(&actor, &"close".into(), &workspace.id)?;
+        let reopen = || core.open_directory(&actor, &project, true, None);
+        assert_eq!(reopen()?.id, workspace.id);
+        core.close_workspace(&actor, &"close-again".into(), &workspace.id)?;
+        core.revoke_execution_approvals(&actor, &workspace.id)?;
+        assert_eq!(reopen(), Err(toryo_core::Error::WorkspaceApprovalRequired(workspace.id)));
     }
     serving.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Result<()> {
+    use crate::jobs::{run_worker, tools::call};
+    use fuzukue_server_protocol::{EventBody, PermissionMode};
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let executable = root.join("codex-fixture");
+    fs::write(&executable, include_str!("../../../toryo-core/tests/lifecycle/codex_fixture.py"))?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    let core = ToryoCore::with_codex_adapter(
+        root.join("toryo"), Arc::new(CopyBackend), Arc::new(FixtureRunner), Retention::default(),
+        toryo_core::CodexAdapter::new(executable),
+    )?;
+    let mut toryo = LocalServer::bind(core, ActorId("fixture".into()))?;
+    fs::write(root.join("owner-key"), toryo.enable_agent_access()?)?;
+    fs::write(root.join("config.toml"), format!(
+        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'developer'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nwritable = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        toryo.socket_path().to_str().unwrap(),
+    ))?;
+    let mut server = fixture(root)?;
+    server.settings = crate::settings::Settings::load_with_routes(root, None)?;
+    let serving = tokio::spawn(toryo.serve());
+    let test = json!({"argv":["check-candidate"],"timeout_ms":10000});
+    for scenario in ["configured", "no-default", "legacy"] {
+        let project = root.join(scenario);
+        fs::create_dir(&project)?;
+        let git = |args: &[&str]| -> Result<String> {
+            let out = std::process::Command::new("git").current_dir(&project).args(args).output()?;
+            ensure!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+        };
+        git(&["init", "-q", "-b", "main"])?;
+        git(&["config", "user.name", "Fixture"])?;
+        git(&["config", "user.email", "fixture@example.test"])?;
+        fs::write(project.join("source.txt"), "original")?;
+        git(&["add", "source.txt"])?;
+        git(&["commit", "-qm", "base"])?;
+        let initial = git(&["rev-parse", "main"])?;
+        let thread = server.store.create(scenario)?.id;
+        server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        server.store.admit(&thread, "request", "Use the folder")?;
+        let mut args = json!({"workspace":"developer", "working_directory":project,
+            "instruction":"check environment fixture"});
+        if scenario == "configured" {
+            args["test"] = test.clone();
+        }
+        let id = call(&server, &thread, "delegate", args, None)?["job_id"].clone();
+        let status = || call(&server, &thread, "job_status", json!({"job_id":id}), None);
+        let run = || async {
+            let job = server.store.active_workers()?.pop().context("Expected worker")?;
+            assert_eq!(id, job.id);
+            tokio::time::timeout(Duration::from_secs(30),
+                run_worker(&server, &job, tokio::sync::watch::channel(false).1)).await??;
+            Ok::<_, anyhow::Error>(())
+        };
+        run().await?;
+        let completed = status()?;
+        assert_eq!(completed["implementation"], "implemented", "{completed}");
+        let result = &completed["integration"]["result"];
+        assert_eq!(result["changed_paths"], json!(["candidate.txt"]));
+        assert_eq!(completed["integration"]["base"], initial);
+        assert_eq!(git(&["rev-parse", "main"])?, initial);
+        let mut retry = json!({"job_id": id});
+        if scenario == "configured" {
+            let history = server.store.get(&thread)?.unwrap();
+            let warning = history.events.iter().position(|e| matches!(&e.body,
+                EventBody::Progress { text, .. } if text.contains("refs/heads/main") && text.contains("manually")));
+            let started = history.events.iter().position(|e| matches!(&e.body,
+                EventBody::WorkerStatus { status, .. } if status == "running"));
+            assert!(warning.unwrap() < started.unwrap());
+            assert_eq!(completed["integration"]["status"], "stopped");
+            assert!(completed["integration"]["guidance"].as_str().unwrap().contains("manually"));
+            assert_eq!(completed["integration"]["tests"], "passed");
+            assert_eq!(completed["worker_tests"], "passed");
+        } else {
+            assert_eq!(completed["status"], "completed");
+            assert_eq!(completed["integration"]["status"], "not_started");
+            assert!(completed["integration"]["reason"].as_str().unwrap().contains("No default project"));
+            if scenario == "no-default" {
+                assert_eq!(call(&server, &thread, "retry_integration", retry.clone(), None)?["queued"], true);
+                run().await?;
+                let blocked = status()?;
+                assert_eq!(blocked["integration"]["status"], "not_started");
+                assert!(blocked["integration"]["reason"].as_str().unwrap().contains("test.argv"));
+                assert_eq!(blocked["integration"]["result"], *result);
+            }
+            if scenario == "legacy" {
+                // Simulate the previous release discarding a completed job checkpoint.
+                rusqlite::Connection::open(root.join("conversations.sqlite3"))?.execute(
+                    "UPDATE worker_jobs SET remote = NULL WHERE id = ?1", [id.as_str().unwrap()])?;
+                assert_eq!(status()?["integration"]["status"], "not_started");
+            }
+            retry["test"] = test.clone();
+        }
+        git(&["switch", "-qc", "local"])?;
+        assert_eq!(call(&server, &thread, "retry_integration", retry.clone(), None)?["queued"], true);
+        assert_eq!(status()?["integration"]["status"], "pending");
+        assert!(call(&server, &thread, "retry_integration", retry.clone(), None).is_err());
+        run().await?;
+        let promoted = status()?;
+        assert_eq!(promoted["integration"]["status"], "integrated", "{promoted}");
+        assert_eq!(promoted["integration"]["tests"], "passed");
+        assert_eq!(git(&["show", "main:candidate.txt"])?, "worker change");
+        git(&["merge-base", "--is-ancestor", result["commit"].as_str().unwrap(), "main"])?;
+        assert_eq!(call(&server, &thread, "retry_integration", retry, None)?["status"], "already_integrated");
+        assert!(server.store.active_workers()?.is_empty());
+    }
+    serving.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_status_recovers_concurrent_execpolicy_approvals_behind_an_open_question() -> Result<()> {
+    use crate::jobs::{run_worker, tools::call};
+    use fuzukue_server_protocol::{EventBody, PermissionMode};
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let bridge = root.join("bridge");
+    fs::write(&bridge, r#"#!/usr/bin/env python3
+import json, pathlib, sys, time
+root = pathlib.Path(sys.argv[2])
+def reply(kind, value=None):
+    print(json.dumps(dict(type=kind, value=value)), flush=True)
+reply('authenticated')
+call = json.loads(input())['call']
+if call['op'] == 'events':
+    # The first form made it through the event stream. Both approvals
+    # are only visible in the durable status on this connection.
+    reply('agent_progress', dict(cursor=1, event=dict(type='question', question=dict(
+        id=1, method='item/tool/requestUserInput', details=dict(questions=[dict(id='a', question='Which?')])))))
+    while not all((root / str(i)).exists() for i in (2,3)):
+        time.sleep(.05)
+    reply('end')
+elif call['op'] == 'status':
+    questions = [dict(id=1, method='item/tool/requestUserInput', details=dict(questions=[dict(id='a', question='Which?')]))]
+    for i in (2,3):
+        questions.append(dict(id=i, method='item/commandExecution/requestApproval', details=dict(
+            command='cargo test '+str(i), reason='execpolicy', availableDecisions=[
+                'accept', {'acceptWithExecpolicyAmendment': {'execpolicy_amendment':['cargo']}}, 'decline'])))
+    reply('agent_status', dict(job=dict(id='agent',state='Running'), cursor=3, questions=questions))
+elif call['op'] == 'input':
+    value = call['input']
+    assert value['type'] == 'approval' and value['approve']
+    (root / str(value['question'])).write_text(call['request'])
+    reply('agent_input', {})
+elif call['op'] == 'result':
+    reply('agent_result', dict(job=dict(end=dict(Exit=0),changed=False)))
+else:
+    raise AssertionError(call['op'])
+"#)?;
+    fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
+    fs::write(root.join("owner-key"), "fixture-key")?;
+    let mut server = fixture(root)?;
+    server.settings = toml::from_str(&format!(
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture'\nbridge = {bridge:?}\nsocket = {root:?}\nowner_key_file = {:?}\nproject_model = 'fixture'\nwritable = true\n",
+        root.join("owner-key"),
+    ))?;
+    for mode in [PermissionMode::Confirm, PermissionMode::AllowAll] {
+        let thread = server.store.create("Approvals")?.id;
+        server.store.set_permission_mode(&thread, mode)?;
+        server.store.admit(&thread, "request", "Check")?;
+        let turn = server.store.active_turn(&thread)?.unwrap();
+        server.store.delegate(&thread, "fixture", &json!({"instruction":"Check"}), 1)?;
+        let job = server.store.active_workers()?.pop().unwrap();
+        server.store.checkpoint_worker(&job, Some(&json!({
+            "host":"fixture", "request":job.id, "input":{"permissions":{"mode":"Writable"}},
+            "job":"agent", "after":null,"output":""
+        }).to_string()), &[])?;
+        server.store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        let job = server.store.active_workers()?.pop().unwrap();
+        let status = || call(&server, &thread, "job_status", json!({"job_id":job.id}), None);
+        let switch = async {
+            if mode == PermissionMode::Confirm {
+                loop {
+                    let state = status()?;
+                    let prompts = state["prompts"].as_array().unwrap();
+                    if prompts.len() == 3 {
+                        assert_eq!(prompts.iter().filter(|p| p["kind"] == "approval" &&
+                            p["text"].as_str().unwrap().contains("execpolicy")).count(), 2);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::try_join!(run_worker(&server, &job, tokio::sync::watch::channel(false).1), switch)
+        }).await??;
+        for id in ["2", "3"] {
+            assert!(fs::read_to_string(root.join(id))?.starts_with(&job.id));
+            fs::remove_file(root.join(id))?;
+        }
+        assert_eq!(status()?["prompts"], json!([]));
+        let history = server.store.get(&thread)?.unwrap();
+        assert_eq!(history.events.iter().filter(|e| matches!(
+            &e.body, EventBody::AutoApproved { text, .. } if text.contains("execpolicy"))).count(), 2);
+    }
     Ok(())
 }

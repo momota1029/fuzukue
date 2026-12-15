@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+pub(super) const SANDBOX_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 // The trusted shell runs only after sandbox-exec has installed the profile. Wait
@@ -76,7 +77,7 @@ pub(super) fn run_with_env(
         args.extend(["/bin/sh", "-c", script, "toryo-seatbelt"].map(OsString::from));
     }
     args.extend(argv.iter().map(OsString::from));
-    let mut env = vec![OsString::from("PATH=/usr/bin:/bin:/usr/sbin:/sbin")];
+    let mut env = vec![OsString::from(format!("PATH={SANDBOX_PATH}"))];
     for key in ["HOME=", "TMPDIR=", "TMP=", "TEMP="] {
         let mut entry = OsString::from(key);
         entry.push(scratch);

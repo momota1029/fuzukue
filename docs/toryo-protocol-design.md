@@ -121,6 +121,14 @@ push は権限と必要な承認を確認した server が toryo へ送る `push
 
 `integration_checkout_branch` を設定した route は、登録ワークスペースのルートで checkout 中の指定ブランチだけを昇格先とする。job の base がその履歴にあり、ワークツリーが clean であることを検査し、隔離候補のテスト合格後に Git の fast-forward でブランチとワークツリーを更新する。`integration_branch` との併用はできない。Windows/WSL 自己更新の構成では、WSL の登録ブランチをこの方法で更新し、Windows Toryo にはリリースコーディネータが直接ビルドを投入する。
 
+統合予定の job は投入前に `integration_preflight` で取り込み先を確認する。ブランチが使用中、登録した checkout に追跡対象の未コミット変更があるなどの場合は、受付に理由と手動統合の案内を通知する。作業コピーでの実装は続行し、昇格直前にも再確認する。自動でブランチを切り替えたり変更を退避したりしない。
+
+受付の `job_status` では、実装結果を `implementation`、作業役の設定テストを `worker_tests`、統合候補のテストを `integration.tests` で確認する。`integration.status` は実装待ちの `waiting`、統合処理中の `pending`、未開始の `not_started`、停止中の `stopped`、統合済みの `integrated`、対象外の `not_applicable` を区別する。手動で取り込む場合は `integration.base` と `integration.result.commit` の差分を確認する。`preexisting_paths` は作業開始時点ですでに差分のあったファイル、`changed_paths` は作業役が変更したファイルで、同じファイルが両方に現れることもある。必要な変更だけを取り込み、テストしてから照合する。
+
+既定プロジェクトのない環境や別フォルダーでは job にテストを指定する。指定しなかった場合も保存済みの結果に対して `retry_integration` に `job_id` と `test`（`argv` とミリ秒単位の `timeout_ms`）を渡して統合を開始できる。停止済みの統合は原因を解消してから `job_id` だけで再試行する。どちらも作業役の再実行は伴わない。
+
+作業役の承認依頼はイベントと現在の質問一覧から復元する。「すべて許可」では権限の範囲内でコマンドの一回限りの承認と、選択したフォルダーの実行方針の承認を自動で行う。フォルダーの承認は同じ作業先・ユーザー・ホスト・実行方針に対して次回以降も有効になる。未回答のカードは 10 分経過後に一度だけ受付に通知する。
+
 マージ競合で取り込みが止まると、fuzukue-server は同じワークスペースに競合解消ジョブを一度だけ登録する。サーバーの `config.toml` で対象の Toryo route に `auto_resolve_conflicts = false` を指定すると無効にできる。競合解消ジョブがテストを通過して取り込まれると、Toryo は元のジョブも取り込み済みにする。
 
 front desk の `push` は `workspace` で開発環境を選ぶ。省略時は既定の環境を使う。`working_directory` にはその環境上の Git 作業ツリーのルートを絶対パスで指定する。server は Toryo の `open_directory` で作業ツリーの workspace ID を取得する。環境に `project_workspace` が設定されている場合は `working_directory` を省略でき、その ID を使う。Git Watch の `push` は環境名を必須とし、同じ処理に転送する。

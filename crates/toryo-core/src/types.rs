@@ -333,6 +333,9 @@ pub struct GitResult {
     /// Files whose saved output differs from the pinned job input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_paths: Vec<String>,
+    /// Paths already different from the base in the pinned job input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preexisting_paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

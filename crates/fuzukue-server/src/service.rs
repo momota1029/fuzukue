@@ -397,6 +397,8 @@ impl Server {
         let mut running_workers = HashSet::new();
         let mut inactivity = interval(tab_inactivity::INTERVAL);
         inactivity.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut reminders = interval(Duration::from_secs(30));
+        reminders.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut clock = interval(Duration::from_millis(250));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let shutdown = shutdown_signal();
@@ -462,6 +464,11 @@ impl Server {
                     let id = done.context("Missing fuzukue-server worker")??;
                     running_workers.remove(&id);
                     self.wake_jobs.notify_one();
+                }
+                _ = reminders.tick() => {
+                    if self.store.remind_worker_prompts(jobs::overview::now_ms())? {
+                        self.wake_jobs.notify_one();
+                    }
                 }
                 _ = clock.tick() => {
                     if let Some(native) = native {

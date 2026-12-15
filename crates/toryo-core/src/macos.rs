@@ -3,7 +3,7 @@ use crate::{
     ControlReport, ControlStatus, IsolationCapabilities, Mode, RunContext, RunOutcome, Runner,
     StopToken,
 };
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt};
@@ -159,21 +159,52 @@ impl Runner for MacosSeatbeltRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None)
+        self.execute(context, None, false)
     }
 
     fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
-        self.execute(context, Some(output))
+        self.execute(context, Some(output), false)
+    }
+
+    fn run_configured_test(
+        &self,
+        context: RunContext<'_>,
+        output: &Path,
+        _target: &Path,
+    ) -> RunOutcome {
+        self.execute(context, Some(output), true)
     }
 }
 
 impl MacosSeatbeltRunner {
-    fn execute(&self, context: RunContext<'_>, output: Option<&Path>) -> RunOutcome {
+    fn execute(
+        &self,
+        context: RunContext<'_>,
+        output: Option<&Path>,
+        configured_test: bool,
+    ) -> RunOutcome {
         if self.unavailable.is_some() {
             return RunOutcome::SandboxUnavailable { os_error: None };
         }
         if context.stop.reason().is_some() {
             return RunOutcome::Stopped { started: false };
+        }
+        if configured_test {
+            let Some(program) = context.command.argv.first() else {
+                return RunOutcome::StartFailed;
+            };
+            if !test_executable_exists(program, context.cwd) {
+                let _ = fs::write(
+                    context.stderr,
+                    format!(
+                        "Configured test command {program:?} was not found or is not executable. \
+                         Bare commands are searched on the job's PATH ({}). \
+                         For tools outside that PATH, such as in ~/.cargo/bin, configure an absolute executable path.\n",
+                        launch::SANDBOX_PATH,
+                    ),
+                );
+                return RunOutcome::StartFailed;
+            }
         }
 
         run(&context, output).unwrap_or(RunOutcome::StartFailed)
@@ -225,6 +256,79 @@ impl MacosSeatbeltRunner {
         })
         .collect()
     }
+}
+
+fn test_executable_exists(program: &str, cwd: &Path) -> bool {
+    let executable = |path: &Path| {
+        path.is_file()
+            && CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| {
+                // SAFETY: CString supplies a valid, NUL-terminated path.
+                unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
+            })
+    };
+    if program.contains('/') {
+        executable(&cwd.join(program))
+    } else {
+        std::env::split_paths(launch::SANDBOX_PATH)
+            .any(|directory| executable(&cwd.join(directory).join(program)))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn configured_test_reports_a_command_missing_from_the_job_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path();
+    let program = "toryo-test-command-in-job-only";
+    let script = work.join(program);
+    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(!test_executable_exists(&format!("./{program}"), work));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(test_executable_exists(&format!("./{program}"), work));
+    assert!(test_executable_exists(script.to_str().unwrap(), work));
+    assert!(test_executable_exists("sh", work));
+
+    let stderr = work.join("stderr");
+    let context = RunContext {
+        job: &"job".into(),
+        input: &crate::Version {
+            id: "snapshot".into(),
+            ws: "workspace".into(),
+            document_limits: None,
+            source: crate::Source::Registered,
+            base_commit: None,
+            excluded_inputs: Vec::new(),
+            expires_at: crate::Time(0),
+        },
+        command: &crate::Command {
+            argv: vec![program.into()],
+            cwd: ".".into(),
+            mode: Mode::Writable,
+            placement: crate::Placement::SharedBuild,
+            timeout: 10_000,
+        },
+        skills: &crate::SkillSnapshot::default(),
+        mcp: &crate::McpSnapshot::default(),
+        allow_network: false,
+        allow_local_connections: false,
+        working_tree: work,
+        cwd: work,
+        scratch: &work.join("scratch"),
+        interruption: None,
+        stdout: &work.join("stdout"),
+        stderr: &stderr,
+        stop: &StopToken::default(),
+    };
+    let runner = MacosSeatbeltRunner { unavailable: None };
+    let (outcome, elapsed) = runner.run_configured_test_timed(context, work, work);
+    assert_eq!(outcome, RunOutcome::StartFailed);
+    assert!(elapsed.is_none());
+    let diagnostic = fs::read_to_string(stderr).unwrap();
+    assert!(diagnostic.contains(program));
+    assert!(diagnostic.contains(launch::SANDBOX_PATH));
+    assert!(diagnostic.contains("~/.cargo/bin"));
 }
 
 fn probe(args: Vec<OsString>, start: launch::Start) -> Result<(), String> {
@@ -402,8 +506,6 @@ fn save_log(source: File, path: &Path) -> io::Result<()> {
 
 /// Saved results have their own inodes even if a detached descendant holds work files open.
 pub(crate) fn save_working_tree(work: &Path, output: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-
     let parent = output.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let staging = tempfile::tempdir_in(parent)?;
     let staged_output = staging.path().join("output");

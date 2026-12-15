@@ -53,21 +53,24 @@ pub(crate) fn publish(
     let commit = oid(commit.arg("-m").arg(job_commit_message(entry)))?;
     let reference = format!("refs/toryo/jobs/{}/{}", entry.directory, entry.job.id.0);
     checked(git().args(["update-ref", &reference, &commit, ""]))?;
-    let changed_paths = if changed {
-        // Compare the two workspace trees so pre-existing dirty files are not attributed to the job.
-        checked(git().args(["diff-tree", "-r", "--no-renames", "--name-only", "-z", &input_tree, &tree]))
-            .map(|result| result.stdout.split(|byte| *byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .scan(0usize, |bytes, path| {
-                    *bytes += path.len() + 8;
-                    (*bytes <= 64 * 1024).then_some(path)
-                }).collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    Ok((GitResult { commit: CommitId(commit), reference, changed_paths }, changed))
+    // Keep worker edits separate from changes already present in the snapshot.
+    let changed_paths = if changed { diff_paths(root, &input_tree, &tree) } else { Vec::new() };
+    let preexisting_paths = parent.map_or_else(Vec::new, |base| diff_paths(root, &base.0, &input_tree));
+    Ok((GitResult { commit: CommitId(commit), reference, changed_paths, preexisting_paths }, changed))
+}
+
+fn diff_paths(root: &Path, from: &str, to: &str) -> Vec<String> {
+    checked(git::read_command(root).args([
+        "diff-tree", "-r", "--no-renames", "--name-only", "-z", from, to,
+    ]))
+    .map(|result| result.stdout.split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .scan(0usize, |bytes, path| {
+            *bytes += path.len() + 8;
+            (*bytes <= 64 * 1024).then_some(path)
+        }).collect())
+    .unwrap_or_default()
 }
 
 pub(crate) fn job_commit_message(entry: &JobEntry) -> String {

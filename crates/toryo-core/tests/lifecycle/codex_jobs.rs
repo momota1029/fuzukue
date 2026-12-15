@@ -507,6 +507,33 @@ async fn codex_scoped_mcp_is_transient_and_tool_limited() {
 }
 
 #[tokio::test]
+async fn codex_retries_before_input_with_only_granted_mcp_servers_enabled() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("fixture-personal-mcp"), "").unwrap();
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    input.instruction = "scoped".into();
+    input.permissions = grant(Mode::ReadOnly);
+    input.plan = true;
+    input.developer_instructions = Some("Scoped job rules".into());
+    input.mcp_tools = Some(vec!["fs_read".into()]);
+    input.mcp_auto_approve = vec!["fs_read".into()];
+    let connection = AgentMcpConnection {
+        url: "http://127.0.0.1:1234/mcp?job=fixture".into(),
+        bearer: "fixture-secret".into(),
+    };
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session
+        .submit_agent_scoped("personal-mcp".into(), input, connection)
+        .await
+        .unwrap()
+        .accepted
+        .id;
+    let result = timeout(WAIT, session.agent_result(job)).await.unwrap().unwrap();
+    assert_eq!(result.job.end, JobEnd::Exit(0), "{:?}", result.commands);
+    core.shutdown().unwrap();
+}
+
+#[tokio::test]
 async fn codex_scoped_job_pins_skill_and_replays_only_the_same_selection() {
     let temp = tempfile::tempdir().unwrap();
     let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
@@ -1551,6 +1578,44 @@ async fn wait_for_integration(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.unwrap()
+}
+
+#[tokio::test]
+async fn integration_preflight_preserves_dirty_index_and_reports_original_edits_separately() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+    super::git(&root, &["branch", "-M", "main"]);
+    fs::write(root.join("local.txt"), "base").unwrap();
+    super::git(&root, &["add", "local.txt"]);
+    super::git(&root, &["commit", "-qm", "local file"]);
+    fs::write(root.join("local.txt"), "staged").unwrap();
+    super::git(&root, &["add", "local.txt"]);
+    fs::write(root.join("local.txt"), "unstaged").unwrap();
+    let index = fs::read(root.join(".git/index")).unwrap();
+    let mut config = IntegrationConfig {
+        test: Some(TestSpec { argv: vec!["controlled".into()], timeout: 10_000 }),
+        ..Default::default()
+    };
+    for checkout in [None, Some("main".into())] {
+        config.checkout_branch = checkout;
+        let warning = core.integration_preflight(&owner(), &input.workspace, &config).unwrap().unwrap();
+        assert!(warning.contains("refs/heads/main") && warning.contains("uncommitted tracked changes"));
+    }
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+    input.snapshot = core.observe_workspace(&owner(), &input.workspace).unwrap().id;
+    input.instruction = "report integration result".into();
+    let session = CommandSession::new(core.clone(), owner());
+    let job = session.submit_agent("dirty-input".into(), input).await.unwrap().accepted.id;
+    timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+    let git = core.agent_git_result(&owner(), &job).unwrap();
+    assert_eq!(git.changed_paths, ["candidate.txt"]);
+    assert_eq!(git.preexisting_paths, ["local.txt"]);
+    let stopped = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+    assert_eq!(stopped.state, IntegrationState::NeedsUser);
+    assert_eq!(git_text(&root, &["show", ":local.txt"]), "staged");
+    assert_eq!(fs::read_to_string(root.join("local.txt")).unwrap(), "unstaged");
+    core.shutdown().unwrap();
 }
 
 #[tokio::test]
