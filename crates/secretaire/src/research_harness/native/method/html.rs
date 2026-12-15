@@ -11,6 +11,7 @@ use fuzukue_reading::{external::external_command_for, html::escape};
 use regex::{Captures, Regex};
 
 use super::check::{code_lines, diagnostics, message, record_state, status_label, Level};
+use super::reader::figures::{Figure, Figures};
 use super::{read, resolve, sequence, Args, Card, Json, Root, Yaml, LOCALE};
 use super::run::capture;
 
@@ -28,7 +29,7 @@ pub(super) struct Preview<'a> {
     reverse: Related<'a>,
     math: BTreeMap<String, String>,
     tool_missing: bool,
-    route_only: bool,
+    route_figures: Option<&'a Figures<'a>>,
 }
 
 pub(super) fn command(root: &Root, args: &Args<'_>) -> Result<()> {
@@ -38,7 +39,7 @@ pub(super) fn command(root: &Root, args: &Args<'_>) -> Result<()> {
     let math = if cache.is_file() { serde_json::from_str(&read(&cache)?)? } else { BTreeMap::new() };
     let mut preview = Preview {
         root, route, in_route: root.route_ids(route).into_iter().collect(),
-        reverse: root.reverse(), math, tool_missing: false, route_only: false,
+        reverse: root.reverse(), math, tool_missing: false, route_figures: None,
     };
     let output = args.get("--out").filter(|out| !out.is_empty()).map_or_else(|| {
         let name = args.get("--name").filter(|name| !name.is_empty()).unwrap_or(route);
@@ -65,17 +66,21 @@ impl<'a> Preview<'a> {
     pub(super) fn offline(root: &'a Root, route: &'a str, ids: &[&'a str]) -> Self {
         Preview {
             root, route, in_route: ids.iter().copied().collect(),
-            reverse: root.reverse(), math: BTreeMap::new(), tool_missing: true, route_only: false,
+            reverse: root.reverse(), math: BTreeMap::new(), tool_missing: true, route_figures: None,
         }
     }
 
-    pub(super) fn route_reader(root: &'a Root, route: &'a str, ids: &[&'a str]) -> Self {
-        Self { route_only: true, ..Self::offline(root, route, ids) }
+    pub(super) fn route_reader(root: &'a Root, route: &'a str, ids: &[&'a str], figures: &'a Figures<'a>) -> Self {
+        Self { route_figures: Some(figures), ..Self::offline(root, route, ids) }
+    }
+
+    pub(super) fn route_figure(&self, id: &str) -> Option<&Figure> {
+        self.route_figures?.get(id)
     }
 
     pub(super) fn evidence_page(&mut self, title: &str, ids: &[&str]) -> Result<String> {
         let title = escape(title);
-        let (meta, back) = if self.route_only {
+        let (meta, back) = if self.route_figures.is_some() {
             (super::reader::ROUTE_CSP, "ルート読本に戻る")
         } else {
             ("", "通読に戻る")
@@ -152,7 +157,7 @@ impl<'a> Preview<'a> {
         write!(page, "<article class=\"card k-{kind_html} {class}\" id=\"c-{id}\" data-card-id=\"{id}\" data-comment-label=\"{label}\"><div class=\"hd\"><h3>{title}</h3><span class=\"chip\">{kind_html}</span>")?;
         if kind != "run" {
             let status = card.text("status", "stated");
-            let recorded = if self.route_only { "カード記載 " } else { "" };
+            let recorded = if self.route_figures.is_some() { "カード記載 " } else { "" };
             write!(page, "<span class=\"chip st-{}\">{recorded}{}</span>", escape(&status), escape(status_label(&status)))?;
         }
         if let Some(origin @ ("ai-written" | "ai-standin")) = card.get("origin").as_str() {
@@ -161,7 +166,7 @@ impl<'a> Preview<'a> {
         let mut stale = false;
         for (id, stamp) in card.get("anchors").as_mapping().into_iter().flatten() {
             if let Some((id, target)) = id.as_str().and_then(|id| self.root.card(id).map(|card| (id, card))) {
-                stale |= stamp.as_str() != Some(&self.root.fingerprint(id, target)?);
+                stale |= stamp.as_str() != Some(&self.root.fingerprint_with_figures(id, target, self.route_figures)?);
             }
         }
         if kind == "step" {
@@ -173,7 +178,7 @@ impl<'a> Preview<'a> {
             write!(page, "<span class=\"chip stale\">{}</span>", message("html_stale", &[]))?;
         }
         write!(page, "<span class=\"cid\">{id}</span></div>")?;
-        if self.route_only {
+        if self.route_figures.is_some() {
             let path = card.path.strip_prefix(&self.root.path)?;
             write!(page, "<p class=\"meta\">カード <code>{}</code></p>", escape(&super::super::portable_path(path)))?;
         }
@@ -182,7 +187,7 @@ impl<'a> Preview<'a> {
         }
         page.push_str("<div class=\"full\">");
         match kind {
-            "figure" => self.figure(page, card)?,
+            "figure" => self.figure(page, id, card)?,
             "step" => self.code(page, id, card)?,
             _ => {}
         }
@@ -204,16 +209,19 @@ impl<'a> Preview<'a> {
         Ok(())
     }
 
-    fn figure(&self, page: &mut String, card: &Card) -> Result<()> {
+    fn figure(&self, page: &mut String, id: &str, card: &Card) -> Result<()> {
         if let Some(image) = card.get("image").as_str().filter(|path| !path.is_empty()) {
-            let asset = self.root.path.join(image);
-            if asset.is_file() && asset.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
-                let bytes = fs::read(asset)?;
-                if self.route_only {
-                    image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
-                        .into_dimensions().with_context(|| format!("READER-FIGURE: invalid PNG {image}"))?;
+            let data = if self.route_figures.is_some() {
+                self.route_figure(id).filter(|figure| figure.inline_png).map(|figure| STANDARD.encode(&figure.bytes))
+            } else {
+                let asset = self.root.path.join(image);
+                if asset.is_file() && asset.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                    Some(STANDARD.encode(fs::read(asset)?))
+                } else {
+                    None
                 }
-                let data = STANDARD.encode(bytes);
+            };
+            if let Some(data) = data {
                 let alt = card.get("alt").as_str().filter(|text| !text.is_empty()).map_or_else(|| card.text("title", ""), str::to_owned);
                 write!(page, "<figure class=\"source-figure\"><img src=\"data:image/png;base64,{data}\" alt=\"{}\"></figure>", escape(&alt))?;
             } else {
@@ -283,7 +291,7 @@ impl<'a> Preview<'a> {
         if let Some(code_root) = self.root.code_root(card.get("src").as_str()) {
             for filename in card.refs("files") {
                 let path = code_root.join(filename);
-                if self.route_only {
+                if self.route_figures.is_some() {
                     write!(page, "<p class=\"meta\">{}</p>", message("html_run_file", &[&escape(filename)]))?;
                 } else if path.is_file() {
                     write!(page, "<p class=\"meta\"><a href=\"{}\">{}</a></p>", file_url(&path)?,
@@ -298,7 +306,7 @@ impl<'a> Preview<'a> {
         }
         let record: Json = serde_json::from_str(&read(&path)?)?;
         let state = match record_state(self.root, id)? {
-            Some("ok") if self.route_only => "保存記録は現行".to_owned(),
+            Some("ok") if self.route_figures.is_some() => "保存記録は現行".to_owned(),
             Some("ok") => message("html_run_valid", &[]),
             Some("stale") => message("html_run_stale", &[]),
             Some("failed") => message("html_run_failed", &[]),

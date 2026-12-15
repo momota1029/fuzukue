@@ -30,6 +30,7 @@ m reader --route "$route"
 ```
 
 - With `[reader].translation` absent, open `out/$route-route-only/index.html`. Follow the route's declared sections and cards and use `code.html` for the linked evidence. Treat the source locations and proof text as recorded annotations. Saved run states describe the freshness of existing records. Use a fresh directory under `out/` for a custom route-only destination.
+- For route-only figure cards with harness-relative `image` paths to sibling PNGs, pass each approved directory explicitly, for example `m reader --route "$route" --figure-root ../figures --figure-root ../../../plots`. Each directory must exist inside the enclosing local workspace (`fuzukue.toml` or `.git`). Only regular static PNGs without symlink components are accepted from sibling directories. Route-only images are limited to 16 MiB, 8192 pixels per side and 16,777,216 pixels total. [Figure path rules](references/harness.md#read-an-existing-route)
 - With `[reader].translation` declared, open `out/$route-reader/index.html` and compare the affected sections against `faithful.html` and their evidence in `code.html`. Fix manifest and source errors when the full edition fails.
 
 Report reader diagnostics and open proof obligations. For a proof-only review on a Fuzukue deck, use the native reading-proof-review workflow. The steps below apply when authoring a source-aligned translation.

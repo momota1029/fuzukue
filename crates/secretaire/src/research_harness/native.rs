@@ -100,6 +100,7 @@ struct Spec {
     flags: &'static [&'static str],
     required: Option<&'static str>,
     variadic: Option<&'static str>,
+    repeatable: Option<&'static str>,
 }
 
 impl Spec {
@@ -110,7 +111,7 @@ impl Spec {
         values: &'static [&'static str],
         flags: &'static [&'static str],
     ) -> Self {
-        Self { usage, min, max, values, flags, required: None, variadic: None }
+        Self { usage, min, max, values, flags, required: None, variadic: None, repeatable: None }
     }
 
     const fn requiring(mut self, option: &'static str) -> Self {
@@ -120,6 +121,11 @@ impl Spec {
 
     const fn variadic(mut self, option: &'static str) -> Self {
         self.variadic = Some(option);
+        self
+    }
+
+    const fn repeatable(mut self, option: &'static str) -> Self {
+        self.repeatable = Some(option);
         self
     }
 
@@ -149,11 +155,15 @@ impl Spec {
                     };
                     anyhow::ensure!(!values.is_empty(), "{key} requires one or more values");
                     parsed.multi = values;
-                } else if self.values.contains(&key) {
+                } else if self.values.contains(&key) || self.repeatable == Some(key) {
                     let value = inline
                         .or_else(|| args.next().filter(|value| !value.starts_with('-') || *value == "-" || value.parse::<i64>().is_ok()))
                         .with_context(|| format!("{key} requires a value"))?;
-                    parsed.values.insert(key, value);
+                    if self.repeatable == Some(key) {
+                        parsed.multi.push(value);
+                    } else {
+                        parsed.values.insert(key, value);
+                    }
                 } else if inline.is_none() && self.flags.contains(&key) {
                     parsed.flags.insert(key);
                 } else {

@@ -125,6 +125,12 @@ pub(super) fn command(root: &Root, route: Option<&str>, verbose: bool, status: b
 }
 
 pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>> {
+    diagnostics_with_figures(root, route, None)
+}
+
+pub(super) fn diagnostics_with_figures(
+    root: &Root, route: Option<&str>, figures: Option<&super::reader::figures::Figures>,
+) -> Result<Vec<Issue>> {
     let mut issues = root.errors.iter().map(|error| {
         let (kind, rest) = error.split_once(' ').unwrap_or(("PARSE", error));
         let (id, detail) = rest.split_once(": ").unwrap_or((rest, ""));
@@ -134,7 +140,7 @@ pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>
     let mut books = passages::Books::new(root, &config);
     issues.extend(claims::diagnostics(root, &config)?);
     for (id, card) in &root.cards {
-        check_card(root, id, card, &config, &mut books, &mut issues)?;
+        check_card(root, id, card, &config, &mut books, figures, &mut issues)?;
     }
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
@@ -151,6 +157,7 @@ pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>
 
 fn check_card(
     root: &Root, id: &str, card: &Card, config: &toml::Table, books: &mut passages::Books<'_>,
+    figures: Option<&super::reader::figures::Figures>,
     issues: &mut Vec<Issue>,
 ) -> Result<()> {
     let mut add = |level, code, detail| issues.push(Issue::new(level, code, id, detail));
@@ -239,7 +246,7 @@ fn check_card(
         match root.card(&target) {
             None => add(Err, "UNKNOWN-REF", format!("anchors: {target}")),
             Some(card) if LOCALE.kinds.contains_key(card.kind())
-                && anchor.as_str() != Some(root.fingerprint(&target, card)?.as_str()) => {
+                && anchor.as_str() != Some(root.fingerprint_with_figures(&target, card, figures)?.as_str()) => {
                 add(Warn, "STALE", message("stale_anchor", &[&target]));
             }
             _ => {}

@@ -51,6 +51,30 @@ Included routes appear in their listed order before the route that includes them
 card paths, recorded source locations and available proof and code details. Saved run
 states describe record freshness. Translation and paper coverage require the full edition below.
 
+Figure cards use `image` paths relative to the method harness root. By default these
+paths must stay inside the harness. To permit PNGs in specific sibling directories
+for a route-only build, repeat `--figure-root DIR` for each directory:
+
+```sh
+m reader --route R --figure-root ../figures --figure-root ../../../plots
+```
+
+Pass an existing directory relative to the method root, or an absolute directory
+inside the same local workspace. The workspace is the nearest ancestor (including
+the method root) with `fuzukue.toml`, or the nearest ancestor with `.git` when there
+is no Fuzukue marker. Without either marker, the method root is the boundary.
+Each flag permits PNGs in that directory and its descendants. A workspace marker
+alone grants no figure access. Card paths must be relative, with every component
+inside the workspace and free of symlinks. The reader checks paths across the
+harness and opens image files only for cards reachable from the selected route.
+
+The route-only reader accepts regular files up to 16 MiB, with dimensions up to
+8192 pixels on either side and 16,777,216 pixels total. Sibling images must be
+static PNGs with a `.png` extension. A missing permitted image is shown as
+unavailable. A selected PNG with invalid data aborts the build before publication.
+The reader uses saved run records and writes its generated pages and assets under
+`out/`. Figure grants apply to this edition only.
+
 ## Build the source-ordered reader
 
 Set the outline under `[reader]` in `harness.toml`:
@@ -74,8 +98,8 @@ together. On Linux and macOS, it can replace its own previously generated editio
 if the files still match its manifest. Use a fresh directory for a legacy edition,
 a directory containing other files, or a platform without atomic replacement.
 
-The reader reports unsupported features and unsafe paths. Cards, translation,
-and figure inputs stay within the method root. Source files, code and registered proof
+The reader reports unsupported features and unsafe paths. In the full edition, cards,
+translation and figure inputs stay within the method root. Source files, code and registered proof
 decks can also use sibling paths inside the detected Fuzukue workspace. Local
 raster formats are PNG, JPEG, GIF and WebP. Translation fragments accept safe
 links and static markup. Card TeX displays as escaped source, with a diagnostic.

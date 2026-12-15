@@ -290,6 +290,10 @@ impl Root {
     }
 
     fn fingerprint(&self, id: &str, card: &Card) -> Result<String> {
+        self.fingerprint_with_figures(id, card, None)
+    }
+
+    fn fingerprint_with_figures(&self, id: &str, card: &Card, figures: Option<&reader::figures::Figures>) -> Result<String> {
         let body = card.sections.iter().filter(|(name, _)| *name != LOCALE.fingerprint_skip)
             .map(|(name, text)| format!("{name}\0{}", normalize_space(text)))
             .collect::<Vec<_>>().join("\0");
@@ -297,8 +301,12 @@ impl Root {
             "step" => self.code_hash(card)?.unwrap_or_default(),
             "figure" => {
                 let image = card.get("image");
-                let asset = image.as_str().map(|path| self.path.join(path)).filter(|path| path.is_file())
-                    .map(fs::read).transpose()?.map(hash).unwrap_or_default();
+                let asset = if let Some(figures) = figures {
+                    figures.get(id).map_or("", |figure| &figure.digest).to_owned()
+                } else {
+                    image.as_str().map(|path| self.path.join(path)).filter(|path| path.is_file())
+                        .map(fs::read).transpose()?.map(hash).unwrap_or_default()
+                };
                 json_tokens(&serde_json::to_value((image, asset, card.get("page"), card.get("sources"), card.get("produced_by")))?, false)
             }
             "run" => {
@@ -385,8 +393,8 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "anchor" => Spec::new("ID [--all] [--to ID...]", 1, 1, &[], &["--all"]).variadic("--to"),
         "set-status" => Spec::new("ID STATUS", 2, 2, &[], &[]),
         "run" => Spec::new("ID", 1, 1, &[], &[]),
-        "reader" => Spec::new("--route NAME [--out DIR]", 0, 0, &["--route", "--out"], &[])
-            .requiring("--route"),
+        "reader" => Spec::new("--route NAME [--out DIR] [--figure-root DIR]...", 0, 0, &["--route", "--out"], &[])
+            .requiring("--route").repeatable("--figure-root"),
         "html" => Spec::new("--route NAME [--name NAME] [--out FILE]", 0, 0, &["--route", "--name", "--out"], &[])
             .requiring("--route"),
         "list" => Spec::new("[--kind KIND] [--route ROUTE]", 0, 0, &["--kind", "--route"], &[]),

@@ -3,9 +3,14 @@ use super::*;
 
 const MODE: &str = "ルート読本（Route-only reader）";
 
-pub(super) fn build(root: &Root, route: &str, config: &toml::Table) -> Result<Artifacts> {
+pub(super) fn build(
+    root: &Root,
+    route: &str,
+    config: &toml::Table,
+    figure_roots: &figures::FigureRoots<'_>,
+) -> Result<Artifacts> {
     ensure!(root.errors.is_empty(), "{}", root.errors.join("\n"));
-    paths::preflight(root, config)?;
+    paths::preflight(root, config, Some(figure_roots))?;
 
     let mut routes = Vec::new();
     collect_routes(
@@ -74,7 +79,8 @@ pub(super) fn build(root: &Root, route: &str, config: &toml::Table) -> Result<Ar
     }
 
     let route_names: HashSet<_> = routes.iter().map(|&(name, _)| name).collect();
-    let mut issues = check::diagnostics(root, None)?;
+    let figures = figure_roots.load(root, &ids)?;
+    let mut issues = check::diagnostics_with_figures(root, None, Some(&figures))?;
     for (name, _) in &routes {
         check::check_route(root, name, &mut issues);
     }
@@ -113,7 +119,7 @@ pub(super) fn build(root: &Root, route: &str, config: &toml::Table) -> Result<Ar
     let mut renderer = Renderer {
         root,
         config,
-        preview: Preview::route_reader(root, route, &ids),
+        preview: Preview::route_reader(root, route, &ids, &figures),
         books: Books::new(root, config),
         claims,
         labels,

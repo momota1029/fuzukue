@@ -2805,6 +2805,7 @@ dependencies = [
  "mailparse",
  "markdown",
  "notify",
+ "png",
  "rand 0.10.4",
  "regex",
  "regex-automata",

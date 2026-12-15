@@ -880,3 +880,333 @@ fn method_reader_declared_translation_never_falls_back() {
         assert!(!fixture.root.join("out/paper-route-only").exists());
     }
 }
+
+fn nested_figure_route() -> (Fixture, PathBuf) {
+    let mut fixture = Fixture::new();
+    let entries = fs::read_dir(&fixture.root)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let workspace = fixture.root.join("workspace");
+    let harness = workspace.join("projects/paper/method");
+    fs::create_dir_all(&harness).unwrap();
+    fs::create_dir(workspace.join(".git")).unwrap();
+    for entry in entries {
+        fs::rename(entry.path(), harness.join(entry.file_name())).unwrap();
+    }
+    fixture.root = harness;
+    let config = fixture
+        .read("harness.toml")
+        .replace("translation = \"translation.yaml\"\n", "")
+        .replace(
+            "root = \"local-book\"",
+            "root = \"projects/paper/method/local-book\"",
+        );
+    fixture.write("harness.toml", &config);
+    for dir in ["../near", "../../../far"] {
+        fs::create_dir(fixture.root.join(dir)).unwrap();
+        fs::copy(
+            fixture.root.join("pixels.png"),
+            fixture.root.join(dir).join("pixels.png"),
+        )
+        .unwrap();
+    }
+    let card = fixture.read("pool/toy/fig-toy.md");
+    fixture.write(
+        "pool/toy/fig-toy.md",
+        &card.replace("pixels.png", "../near/pixels.png"),
+    );
+    (fixture, workspace)
+}
+
+#[test]
+fn method_reader_sibling_pngs_are_explicit_and_route_scoped() {
+    let (fixture, workspace) = nested_figure_route();
+    let card = fixture.read("pool/toy/fig-toy.md");
+    fixture.write(
+        "pool/toy/fig-far.md",
+        &card
+            .replace("fig-toy", "fig-far")
+            .replace("../near/pixels.png", "../../../far/pixels.png"),
+    );
+    image::RgbImage::new(3, 4)
+        .save(workspace.join("far/pixels.png"))
+        .unwrap();
+    let map = fixture.read("route/paper/map/map-toy.md");
+    let (front, body) = fuzukue_cards::split_frontmatter(&map).unwrap();
+    let mut meta = fuzukue_cards::legacy_harness_yaml(front).unwrap();
+    let passage = meta["passages"]
+        .as_sequence_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|passage| passage["id"] == "equation")
+        .unwrap();
+    let links = passage["links"].as_sequence_mut().unwrap();
+    let mut link = links
+        .iter()
+        .find(|link| link["role"] == "figure")
+        .unwrap()
+        .clone();
+    link["card"] = "fig-far".into();
+    link["key"] = "far".into();
+    links.push(link);
+    passage["reading"]
+        .as_sequence_mut()
+        .unwrap()
+        .push(serde_yaml::from_str("{ref: far}").unwrap());
+    fixture.write(
+        "route/paper/map/map-toy.md",
+        &format!("---\n{}---\n{body}", serde_yaml::to_string(&meta).unwrap()),
+    );
+    assert_success(fixture.method(&["anchor", "map-toy", "--to", "fig-toy", "fig-far"]));
+
+    fixture.write(
+        "pool/toy/fig-unused.md",
+        &card
+            .replace("fig-toy", "fig-unused")
+            .replace("../near/pixels.png", "../../../far/unused.png"),
+    );
+    fixture.write("../../../far/unused.png", "Malformed synthetic PNG");
+    fixture.write(
+        "route/other/route.yaml",
+        "sections:\n- items: [fig-unused]\n",
+    );
+    fixture.write(
+        "route/other/map/unused.md",
+        "---\nid: unused\nkind: map\ntitle: Unused\nanchors: {fig-unused: '00000000'}\n---\n",
+    );
+
+    assert_failure(fixture.reader(), "READER-PATH");
+    assert_failure(
+        fixture.method(&["reader", "--route", "other"]),
+        "READER-PATH",
+    );
+    assert_failure(
+        fixture.method(&["reader", "--route", "paper", "--figure-root", "../near"]),
+        "requires --figure-root",
+    );
+    #[cfg(unix)]
+    let unused_permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let unused = workspace.join("far/unused.png");
+        let permissions = fs::metadata(&unused).unwrap().permissions();
+        fs::set_permissions(&unused, fs::Permissions::from_mode(0)).unwrap();
+        permissions
+    };
+    let far = workspace.join("far");
+    let args = [
+        "reader",
+        "--route",
+        "paper",
+        "--figure-root",
+        "../near",
+        "--figure-root",
+        far.to_str().unwrap(),
+    ];
+    let start = Instant::now();
+    let output = fixture.method(&args);
+    let elapsed = start.elapsed();
+    let diagnostics = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_success(output);
+    let index = fixture.route_page("index");
+    let code = fixture.route_page("code");
+    eprintln!(
+        "sibling PNG route-only reader, empty PATH: {:.2} ms, {} HTML bytes",
+        elapsed.as_secs_f64() * 1000.0,
+        index.len() + code.len()
+    );
+    assert!(
+        !diagnostics
+            .lines()
+            .any(|line| line.starts_with("STALE map-toy:")),
+        "{diagnostics}"
+    );
+    assert!(index.contains("width=\"3\" height=\"4\""));
+    for (id, input) in [
+        ("fig-toy", fixture.root.join("../near/pixels.png")),
+        ("fig-far", far.join("pixels.png")),
+    ] {
+        let original = fs::read(input).unwrap();
+        let copy = fixture
+            .root
+            .join(format!("out/paper-route-only/assets/route/{id}.png"));
+        assert_eq!(fs::read(copy).unwrap(), original);
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        assert!(code.contains(&format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(original)
+        )));
+    }
+    assert!(!index.contains("unused") && !code.contains("fig-unused"));
+    assert!(!fixture.root.join(".cache").exists());
+    #[cfg(unix)]
+    fs::set_permissions(workspace.join("far/unused.png"), unused_permissions).unwrap();
+    assert_failure(
+        fixture.method(&[
+            "reader",
+            "--route",
+            "other",
+            "--figure-root=../near",
+            "--figure-root=../../../far",
+        ]),
+        "invalid PNG",
+    );
+    assert_eq!(fixture.route_page("index"), index);
+
+    let source = fixture.read("src/src-toy.md");
+    fixture.write(
+        "src/src-toy.md",
+        &source.replace("code_root: implementation", "code_root: ../../../../escape"),
+    );
+    assert_failure(fixture.method(&args), "READER-PATH");
+    fixture.write("src/src-toy.md", &source);
+    let map = fixture.read("route/paper/map/map-toy.md");
+    let (front, body) = fuzukue_cards::split_frontmatter(&map).unwrap();
+    let mut meta = fuzukue_cards::legacy_harness_yaml(front).unwrap();
+    let passages = meta["passages"].as_sequence_mut().unwrap();
+    passages[1]["id"] = passages[0]["id"].clone();
+    fixture.write(
+        "route/paper/map/map-toy.md",
+        &format!("---\n{}---\n{body}", serde_yaml::to_string(&meta).unwrap()),
+    );
+    assert_failure(fixture.method(&args), "READER-PASSAGE");
+    assert_eq!(fixture.route_page("index"), index);
+}
+
+#[test]
+fn method_reader_validates_sibling_image_scope_and_png_contents() {
+    let (fixture, workspace) = nested_figure_route();
+    fs::copy(
+        fixture.root.join("pixels.png"),
+        fixture.root.join("../../../../outside.png"),
+    )
+    .unwrap();
+    let args = ["reader", "--route", "paper", "--figure-root", "../near"];
+    let card = fixture.read("pool/toy/fig-toy.md");
+    let set_image = |path: &str| {
+        fixture.write(
+            "pool/toy/fig-toy.md",
+            &card.replace("../near/pixels.png", path),
+        )
+    };
+    for (path, diagnostic) in [
+        ("../../../far/pixels.png", "requires --figure-root"),
+        ("../../../../outside.png", "leaves"),
+        ("../near/pixels.jpg", "must be PNG"),
+        (
+            "../../../far/../projects/paper/near/pixels.png",
+            "unapproved directory",
+        ),
+        (
+            workspace
+                .join("projects/paper/near/pixels.png")
+                .to_str()
+                .unwrap(),
+            "READER-PATH",
+        ),
+    ] {
+        set_image(path);
+        assert_failure(fixture.method(&args), diagnostic);
+    }
+    set_image("../near/pixels.png");
+    for dir in [
+        "",
+        "../../../far/missing",
+        "../near/pixels.png",
+        "../../../../",
+    ] {
+        assert_failure(
+            fixture.method(&["reader", "--route", "paper", "--figure-root", dir]),
+            "READER-FIGURE-ROOT",
+        );
+    }
+    // A nearer Fuzukue workspace takes precedence over the outer Git marker.
+    fixture.write("../fuzukue.toml", "");
+    assert_failure(
+        fixture.method(&[
+            "reader",
+            "--route",
+            "paper",
+            "--figure-root",
+            "../../../far",
+        ]),
+        "READER-FIGURE-ROOT",
+    );
+
+    let image = fixture.root.join("../near/pixels.png");
+    let valid = fs::read(&image).unwrap();
+    let mut corrupt = valid.clone();
+    let idat = corrupt.windows(4).position(|chunk| chunk == b"IDAT").unwrap();
+    corrupt[idat + 4] ^= 0xff;
+    fs::write(&image, corrupt).unwrap();
+    assert_failure(fixture.method(&args), "invalid PNG");
+    fs::write(&image, &valid[..valid.len() - 12]).unwrap();
+    assert_failure(fixture.method(&args), "invalid PNG");
+    fs::write(&image, [&valid[..], b"trailing data"].concat()).unwrap();
+    assert_failure(fixture.method(&args), "trailing data");
+    fs::File::create(&image)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_failure(fixture.method(&args), "image exceeds 16 MiB");
+    image::GrayImage::new(8193, 1).save(&image).unwrap();
+    assert_failure(fixture.method(&args), "image dimensions exceed");
+    image::GrayImage::new(4097, 4096).save(&image).unwrap();
+    assert_failure(fixture.method(&args), "image dimensions exceed");
+    assert!(!fixture.root.join("out/paper-route-only").exists());
+
+    fs::remove_file(&image).unwrap();
+    assert_success(fixture.method(&args));
+    assert!(fixture.route_page("index").contains("画像なし"));
+    assert!(!fixture
+        .root
+        .join("out/paper-route-only/assets/route/fig-toy.png")
+        .exists());
+
+    let config = fixture.read("harness.toml");
+    for translation in ["false", "\"\"", "\"missing.yaml\"", "\"translation.yaml\""] {
+        fixture.write(
+            "harness.toml",
+            &config.replace(
+                "[reader]",
+                &format!("[reader]\ntranslation = {translation}"),
+            ),
+        );
+        assert_failure(
+            fixture.method(&args),
+            "--figure-root requires the route-only edition",
+        );
+        assert!(!fixture.root.join("out/paper-reader").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn method_reader_rejects_symlink_figure_roots_and_components() {
+    use std::os::unix::fs::symlink;
+    let (fixture, workspace) = nested_figure_route();
+    let near = fixture.root.join("../near");
+    symlink(workspace.join("far"), near.join("alias")).unwrap();
+    symlink(workspace.join("far/pixels.png"), near.join("link.png")).unwrap();
+    symlink(&near, fixture.root.join("../alias")).unwrap();
+    assert_failure(
+        fixture.method(&["reader", "--route", "paper", "--figure-root", "../alias"]),
+        "symlink",
+    );
+    let card = fixture.read("pool/toy/fig-toy.md");
+    for path in [
+        "../near/link.png",
+        "../near/alias/pixels.png",
+        "../near/alias/../pixels.png",
+    ] {
+        fixture.write(
+            "pool/toy/fig-toy.md",
+            &card.replace("../near/pixels.png", path),
+        );
+        assert_failure(
+            fixture.method(&["reader", "--route", "paper", "--figure-root", "../near"]),
+            "symlink",
+        );
+    }
+    assert!(!fixture.root.join("out/paper-route-only").exists());
+}

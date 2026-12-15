@@ -1,3 +1,4 @@
+pub(super) mod figures;
 mod paths;
 mod route_only;
 mod translation;
@@ -57,8 +58,14 @@ pub(super) fn command(path: &Path, args: &Args<'_>) -> Result<i32> {
     };
     let out = paths::out_path(&root.path, route, args.get("--out"), edition)?;
     let artifacts = match edition {
-        paths::Edition::Full => build(&root, route, &config)?,
-        paths::Edition::RouteOnly => route_only::build(&root, route, &config)?,
+        paths::Edition::Full => {
+            ensure!(args.multi.is_empty(), "READER-CONFIG: --figure-root requires the route-only edition");
+            build(&root, route, &config)?
+        }
+        paths::Edition::RouteOnly => {
+            let figures = figures::FigureRoots::new(&root, &args.multi)?;
+            route_only::build(&root, route, &config, &figures)?
+        }
     };
     paths::publish(&out, &artifacts, edition)?;
     println!("-> {}", out.join("index.html").display());
@@ -113,7 +120,7 @@ fn build(root: &Root, route: &str, config: &toml::Table) -> Result<Artifacts> {
         .get("translation")
         .and_then(toml::Value::as_str)
         .context("READER-CONFIG: translation が必要")?;
-    paths::preflight(root, config)?;
+    paths::preflight(root, config, None)?;
     let mut warnings = BTreeSet::new();
     for issue in check::diagnostics(root, Some(route))? {
         let message = format!("{} {}: {}", issue.code, issue.id, issue.message);
@@ -1225,19 +1232,29 @@ impl<'a> Renderer<'a> {
                     .insert(format!("READER-FIGURE {id}: image が未指定"));
                 return Ok(format!("<p>{title}　画像なし · {source}</p>"));
             };
-            let path = paths::local(&self.root.path, &self.root.path, file)?;
-            if !path.is_file() || !translation::is_raster(&path) {
+            let image = if self.route_only {
+                self.preview.route_figure(id).map(|figure| {
+                    (figure.bytes.clone(), figure.format, figure.dimensions)
+                })
+            } else {
+                let path = paths::local(&self.root.path, &self.root.path, file)?;
+                if path.is_file() && translation::is_raster(&path) {
+                    let bytes = fs::read(&path)?;
+                    let format = image::guess_format(&bytes)
+                        .with_context(|| format!("READER-FIGURE {id}: unsupported image bytes"))?;
+                    let dimensions = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
+                        .into_dimensions()
+                        .with_context(|| format!("READER-FIGURE {id}: invalid image"))?;
+                    Some((bytes, format, dimensions))
+                } else {
+                    None
+                }
+            };
+            let Some((bytes, format, (width, height))) = image else {
                 self.warnings
                     .insert(format!("READER-FIGURE {id}: 画像がないか未対応の形式"));
                 return Ok(format!("<p>{title}　画像なし · {source}</p>"));
-            }
-            let bytes = fs::read(&path)?;
-            let format = image::guess_format(&bytes)
-                .with_context(|| format!("READER-FIGURE {id}: unsupported image bytes"))?;
-            let (width, height) =
-                image::ImageReader::with_format(std::io::Cursor::new(&bytes), format)
-                    .into_dimensions()
-                    .with_context(|| format!("READER-FIGURE {id}: invalid image"))?;
+            };
             let ext = match format {
                 image::ImageFormat::Png => "png",
                 image::ImageFormat::Jpeg => "jpg",

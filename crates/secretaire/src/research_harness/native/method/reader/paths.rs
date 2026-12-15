@@ -7,8 +7,18 @@ use anyhow::{bail, ensure, Context, Result};
 
 use super::super::check::passages::local_workspace;
 use super::super::{hash, read, Root, ID};
+use super::figures::FigureRoots;
 
 pub(super) fn local(root: &Path, base: &Path, name: &str) -> Result<PathBuf> {
+    walk_local(root, base, name, checked)
+}
+
+pub(super) fn walk_local(
+    root: &Path,
+    base: &Path,
+    name: &str,
+    mut visit: impl FnMut(&Path) -> Result<()>,
+) -> Result<PathBuf> {
     ensure!(
         !name.is_empty() && !name.contains([':', '\\']),
         "READER-PATH: invalid path {name}"
@@ -23,12 +33,12 @@ pub(super) fn local(root: &Path, base: &Path, name: &str) -> Result<PathBuf> {
             }
             _ => bail!("READER-PATH: path leaves harness: {name}"),
         }
-        checked(&path)?;
+        visit(&path)?;
     }
     Ok(path)
 }
 
-fn checked(path: &Path) -> Result<()> {
+pub(super) fn checked(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) => ensure!(
             !meta.file_type().is_symlink() && (meta.is_dir() || meta.is_file()),
@@ -51,7 +61,7 @@ pub(super) fn tree(path: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn preflight(root: &Root, config: &toml::Table) -> Result<()> {
+pub(super) fn preflight(root: &Root, config: &toml::Table, figures: Option<&FigureRoots<'_>>) -> Result<()> {
     let path = |name: &str| local(&root.path, &root.path, name);
     let workspace = local_workspace(root);
     let workspace_path = |name: &str| local(workspace, &root.path, name);
@@ -96,7 +106,11 @@ pub(super) fn preflight(root: &Root, config: &toml::Table) -> Result<()> {
         for field in ["code_root", "file", "image"] {
             if let Some(name) = card.get(field).as_str().filter(|name| !name.is_empty()) {
                 if field == "image" {
-                    path(name)?;
+                    if let Some(figures) = figures {
+                        figures.resolve(name)?;
+                    } else {
+                        path(name)?;
+                    }
                 } else {
                     workspace_path(name)?;
                 }
