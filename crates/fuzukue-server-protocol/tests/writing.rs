@@ -42,6 +42,10 @@ fn writing_requests_and_replies_round_trip() {
             CITATIONS,
             json!({"op":"search_citations","document":"root","query":"著者","limit":12}),
         ),
+        (
+            CITATION_LOCATIONS,
+            json!({"op":"list_citation_locations","document":"root","key":"a","bib_file":"refs.bib","offset":0}),
+        ),
         (CITATIONS, json!({"op":"check_citations","document":"root"})),
     ] {
         let request: Request = serde_json::from_value(frame.clone()).unwrap();
@@ -57,6 +61,9 @@ fn writing_requests_and_replies_round_trip() {
         json!({"type":"source_pdf_location","page":2,"x":0.0,"y":1.0,"stale":true}),
         json!({"type":"citation_matches","matches":[{"key":"a","title":"題","authors":["A","B"],
             "year":"2026a","bib_file":"refs.bib","span":{"start":0,"end":44}}]}),
+        json!({"type":"citation_locations","root":"main.tex","definitions":["refs.bib"],
+            "locations":[{"file":"part.tex","line":3,"column":4,"preview":"example","listed":false,
+            "revision":"rev","range":{"start":8,"end":9}}]}),
         json!({"type":"citation_diagnostics",
             "undefined":[{"key":"b","file":"章.tex","range":{"start":3,"end":4}}],
             "unused":[{"key":"c","bib_file":"refs.bib","range":{"start":7,"end":8}}]}),
@@ -85,14 +92,22 @@ fn reject_invalid_page_fractions_and_pdf_only_revisions() {
 
 #[test]
 fn writing_requires_v3_and_negotiates_each_feature_independently() {
-    let both = Hello::local(&[SYNCTEX_NAVIGATION, CITATIONS, FILE_STREAM]);
-    for capability in [SYNCTEX_NAVIGATION, CITATIONS] {
+    let both = Hello::local(&[
+        SYNCTEX_NAVIGATION,
+        CITATIONS,
+        CITATION_LOCATIONS,
+        FILE_STREAM,
+    ]);
+    for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS] {
         let peer = Hello::local(&[capability]);
         let ack = both.negotiate(&peer).unwrap();
         assert!(peer.accepts(&ack));
         assert_eq!(ack.enabled_capabilities, [capability]);
         assert!(ack.writing().supports(capability));
     }
+    let previous = Hello::local(&[CITATIONS]);
+    let old = both.negotiate(&previous).unwrap().writing();
+    assert!(old.citations && !old.citation_locations);
     let ack = both.negotiate(&both).unwrap();
     assert!(ack.writing().synctex_navigation && ack.writing().citations);
     let v2 = Hello {
@@ -143,5 +158,8 @@ fn conflict_bytes_require_both_peers_and_legacy_receipts_round_trip() {
     }
     let both = current.negotiate(&current).unwrap();
     assert_eq!(conflict.clone().for_peer(both.writing()), conflict);
-    assert_eq!(serde_json::to_value(conflict).unwrap()["latest"], "external");
+    assert_eq!(
+        serde_json::to_value(conflict).unwrap()["latest"],
+        "external"
+    );
 }

@@ -71,7 +71,7 @@ fn source_path(pdf: &DocumentLocator, source: &DocumentLocator) -> Option<String
     valid_path(file).then(|| file.to_owned())
 }
 
-fn valid_path(file: &str) -> bool {
+pub(super) fn valid_path(file: &str) -> bool {
     !file.contains(['\\', '\0', ':']) && file.split('/').all(|p| !matches!(p, "" | "." | ".."))
 }
 
@@ -509,30 +509,43 @@ impl Viewer {
         let Some(range) = line_range(&text, hit.line) else {
             return self.navigation_notice(Notice::Unmapped, cx);
         };
-        let remote = self.remote.as_mut().unwrap();
-        let owner = remote.navigation.owner.borrow().clone();
-        if let Some(owner) = owner.and_then(|w| w.upgrade()) {
-            let composing = window.has_marked_text(cx);
-            let viewer = owner.read(cx);
-            if viewer.remote.as_ref().is_some_and(|r| r.file == file) && !composing {
-                if let Some(input) = viewer
-                    .workspace
-                    .as_ref()
-                    .and_then(Workspace::source_input)
-                    .cloned()
-                    .filter(|i| i.read(cx).text() == text.as_str())
-                {
-                    input.update(cx, |input, cx| {
-                        input.set_selected_range_with_direction(range, true, cx);
-                        input.focus(window, cx);
-                    });
-                    return;
-                }
+        let mut label = format!("{} · L{}", hit.file, hit.line);
+        if let Some(card) = hit.card {
+            label = format!("{} / {} · {label}", card.id, card.part)
+        }
+        self.open_source_range(file, text, range, label, window, cx);
+    }
+
+    /// Reuse an exact matching editor, otherwise show a read-only snapshot.
+    /// A lookup must never replace the manuscript's working draft.
+    pub(super) fn open_source_range(
+        &mut self,
+        file: DocumentFile,
+        text: String,
+        range: Range<usize>,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = self.remote.as_ref().unwrap().navigation.owner.borrow().clone();
+        let owner = owner.and_then(|w| w.upgrade());
+        let composing = window.has_marked_text(cx);
+        let viewer = owner.as_ref().map_or(&*self, |view| view.read(cx));
+        if !composing && viewer.remote.as_ref().is_some_and(|r| r.file == file) {
+            if let Some(input) = viewer
+                .workspace.as_ref()
+                .and_then(Workspace::source_input)
+                .cloned()
+                .filter(|i| i.read(cx).text() == text.as_str())
+            {
+                input.update(cx, |input, cx| {
+                    input.set_selected_range_with_direction(range, true, cx);
+                    input.focus(window, cx);
+                });
+                return;
             }
         }
-        // Keep unrelated tabs and unsaved manuscript drafts untouched.
-        // The PDF pane can show a selected line even without a parent editor.
-        let language = fuzukue_view::source_language_with_text(&hit.file, &text);
+        let language = fuzukue_view::source_language_with_text(&file.locator.relative_path, &text);
         let input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -545,12 +558,16 @@ impl Viewer {
             input.set_selected_range_with_direction(range, true, cx);
             input.focus(window, cx);
         });
-        let mut label = format!("{} · L{}", hit.file, hit.line);
-        if let Some(card) = hit.card {
-            label = format!("{} / {} · {label}", card.id, card.part)
-        }
-        remote.navigation.source = Some((label, input));
+        self.remote.as_mut().unwrap().navigation.source = Some((label, input));
         cx.notify();
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_location_matches(&self, file: &str, key: &str, cx: &App) -> bool {
+        self.remote.as_ref().and_then(|r| r.navigation.source.as_ref()).is_some_and(|(label, input)| {
+            let input = input.read(cx);
+            label.starts_with(file) && input.value().get(input.selected_range()) == Some(key)
+        })
     }
 
     pub(super) fn located_source(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
@@ -567,9 +584,16 @@ impl Viewer {
                         .child(
                             touch_button("synctex-back")
                                 .ghost()
-                                .label(navigation_text(self.locale(), Notice::Back))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .label(if self.remote.as_ref()?.pdf.is_some() {
+                                    navigation_text(self.locale(), Notice::Back)
+                                } else {
+                                    self.locale().text("citations-back")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.remote.as_mut().unwrap().navigation.source = None;
+                                    if let Some(focus) = this.edit_focus(cx) {
+                                        focus.focus(window, cx);
+                                    }
                                     cx.notify();
                                 })),
                         )

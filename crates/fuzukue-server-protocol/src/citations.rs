@@ -21,6 +21,44 @@ pub struct CitationMatch {
     pub bib_file: String,
     /// Byte span of the whole bibliography entry, including its delimiters.
     pub span: DocumentRange,
+    /// Absent on connections without citation_locations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<CitationUsage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationUsage {
+    /// Occurrences of this key in text, excluding all \nocite directives.
+    pub count: usize,
+    pub listed: bool,
+    /// When true, count is for the ambiguous key, not a unique attribution.
+    pub ambiguous: bool,
+    /// Search also suggests entries outside the manuscript's bibliographies.
+    pub declared: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationLocation {
+    pub file: String,
+    pub revision: String,
+    /// One-based line and Unicode scalar column.
+    pub line: usize,
+    pub column: usize,
+    /// Just the key (or the star in a wildcard listing).
+    pub range: DocumentRange,
+    pub preview: String,
+    pub listed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationLocations {
+    /// Entry file of the requested document, relative to the manuscript directory.
+    pub root: String,
+    /// One path per definition. Empty for unresolved keys, multiple for duplicates.
+    pub definitions: Vec<String>,
+    pub locations: Vec<CitationLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1072,10 +1072,17 @@ impl Server {
                     send(&mut output, response).await?;
                 }
                 Ok(request @ (Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
-                    | Request::SearchCitations { .. } | Request::CheckCitations { .. })) => {
+                    | Request::SearchCitations { .. } | Request::CheckCitations { .. }
+                    | Request::ListCitationLocations { .. })) => {
                     let capability = request.writing_capability().expect("writing request");
                     let response = if writing.supports(capability) {
-                        self.document_request(request).await
+                        let mut response = self.document_request(request).await;
+                        if !writing.citation_locations {
+                            if let Response::CitationMatches { matches } = &mut response {
+                                for hit in matches { hit.usage = None; }
+                            }
+                        }
+                        response
                     } else if negotiation::WritingCapabilities::IMPLEMENTED.supports(capability) {
                         error("unsupported_capability", &format!("Negotiate {capability} before requesting it"))
                     } else {
@@ -1549,6 +1556,7 @@ impl Server {
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
+            | Request::ListCitationLocations { .. }
             | Request::RenameDocument { .. }
             | Request::WatchEditorTabOpenWork { .. } | Request::SubscribeEditorTab { .. }
             | Request::SubscribeEditorTabWithDocumentEvents { .. } | Request::GetThreadPage { .. }
@@ -2116,6 +2124,21 @@ impl FixtureEditorTabs {
                     },
                     None => missing_document(),
                 },
+            Request::SearchCitations { document, query, limit } => match self.document_file(document)? {
+                Some((files, path)) => files.core.search_citations(&files.actor, &files.workspace, &path, query, *limit)
+                    .map_or_else(|_| unavailable(), |matches| Response::CitationMatches { matches }),
+                None => missing_document(),
+            },
+            Request::CheckCitations { document } => match self.document_file(document)? {
+                Some((files, path)) => files.core.check_citations(&files.actor, &files.workspace, &path)
+                    .map_or_else(|_| unavailable(), Response::CitationDiagnostics),
+                None => missing_document(),
+            },
+            Request::ListCitationLocations { document, key, bib_file, offset } => match self.document_file(document)? {
+                Some((files, path)) => files.core.citation_locations(&files.actor, &files.workspace, &path, key, bib_file.as_deref(), *offset)
+                    .map_or_else(|_| unavailable(), Response::CitationLocations),
+                None => missing_document(),
+            },
             _ => return editor_request(&self.store, request),
         };
         Ok(Some(response))

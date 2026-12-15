@@ -79,12 +79,18 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
         let mut io = BufReader::new(tls::authenticate(zno, &device.settings, &seed).await?);
         for request in [
             Request::Hello {
-                offer: Hello::local(&[negotiation::CITATIONS]),
+                offer: Hello::local(&[negotiation::CITATIONS, negotiation::CITATION_LOCATIONS]),
             },
             Request::SearchCitations {
                 document: document.clone(),
                 query: "ocean".into(),
                 limit: 1,
+            },
+            Request::ListCitationLocations {
+                document: document.clone(),
+                key: "known".into(),
+                bib_file: Some("book.bib".into()),
+                offset: 0,
             },
             Request::CheckCitations {
                 document: document.clone(),
@@ -102,6 +108,13 @@ async fn dev_relay_citations_round_trip() -> Result<()> {
                 (Request::SearchCitations { .. }, Response::CitationMatches { matches }) => {
                     assert_eq!(matches.len(), 1);
                     assert_eq!(matches[0].key, "known");
+                    assert_eq!(matches[0].usage.unwrap().count, 1);
+                }
+                (Request::ListCitationLocations { .. }, Response::CitationLocations(list)) => {
+                    assert_eq!(list.root, "main.tex");
+                    assert_eq!(list.definitions, ["book.bib"]);
+                    assert_eq!(list.locations[0].file, "chapter.tex");
+                    assert_eq!(list.locations[0].column, 8);
                 }
                 (Request::CheckCitations { .. }, Response::CitationDiagnostics(result)) => {
                     assert_eq!(result.undefined[0].key, "unknown");

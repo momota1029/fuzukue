@@ -13,6 +13,17 @@ pub struct Entry {
 }
 
 pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
+    let mut entries = BTreeMap::new();
+    visit(input, |key, entry| {
+        ensure!(!entries.contains_key(&key), "duplicate BibTeX key: {key}");
+        entries.insert(key, entry);
+        Ok(())
+    })?;
+    Ok(entries)
+}
+
+/// Keep every definition for citation navigation, including ambiguous keys.
+pub(crate) fn visit(input: &str, mut add: impl FnMut(String, Entry) -> Result<()>) -> Result<()> {
     let mut parser = Parser {
         len: input.len(),
         rest: input,
@@ -23,7 +34,6 @@ pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
         .map(|month| (month.to_owned(), month.to_owned()))
         .collect(),
     };
-    let mut entries = BTreeMap::new();
     while let Some(next) = parser.rest.find(['@', '%']) {
         parser.rest = &parser.rest[next..];
         if parser.rest.starts_with('%') {
@@ -31,13 +41,13 @@ pub fn parse(input: &str) -> Result<BTreeMap<String, Entry>> {
             continue;
         }
         parser.rest = &parser.rest[1..];
-        parser.entry(&mut entries).with_context(|| {
+        parser.entry(&mut add).with_context(|| {
             let offset = input.len() - parser.rest.len();
             let line = 1 + input[..offset].bytes().filter(|&b| b == b'\n').count();
             format!("line {line}")
         })?;
     }
-    Ok(entries)
+    Ok(())
 }
 
 struct Parser<'a> {
@@ -47,7 +57,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn entry(&mut self, entries: &mut BTreeMap<String, Entry>) -> Result<()> {
+    fn entry(&mut self, add: &mut impl FnMut(String, Entry) -> Result<()>) -> Result<()> {
         let start = self.len - self.rest.len() - 1; // consumed @
         let kind = self.token()?.to_ascii_lowercase();
         let end = if self.eat('{') {
@@ -81,7 +91,6 @@ impl<'a> Parser<'a> {
                 let key = self.token()?.to_owned();
                 let key_end = self.len - self.rest.len();
                 let key_span = key_end - key.len()..key_end;
-                ensure!(!entries.contains_key(&key), "duplicate BibTeX key: {key}");
                 let mut fields = BTreeMap::new();
                 while !self.eat(end) {
                     self.expect(',')?;
@@ -93,7 +102,7 @@ impl<'a> Parser<'a> {
                     fields.entry(name).or_insert(value);
                 }
                 let span = start..self.len - self.rest.len();
-                entries.insert(
+                add(
                     key,
                     Entry {
                         kind,
@@ -101,7 +110,7 @@ impl<'a> Parser<'a> {
                         span,
                         key_span,
                     },
-                );
+                )?;
             }
         }
         Ok(())

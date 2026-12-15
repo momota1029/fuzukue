@@ -3,11 +3,12 @@
 use super::{document_path, read_error, read_snapshot_with_limit};
 use crate::{bibtex, ActorId, Error, ToryoCore, WorkspaceId};
 use fuzukue_server_protocol::{
-    CitationDiagnostics, CitationMatch, DocumentRange, UndefinedCitation, UnusedCitation,
+    CitationDiagnostics, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
+    DocumentRange, DocumentSnapshot, UndefinedCitation, UnusedCitation,
 };
 use regex::Regex;
 use std::{
-    collections::{BTreeSet, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     io::Read,
     ops::Range,
@@ -38,6 +39,19 @@ impl ToryoCore {
             .search(query, limit)
     }
 
+    pub fn citation_locations(
+        &self,
+        actor: &ActorId,
+        workspace: &WorkspaceId,
+        relative_path: &str,
+        key: &str,
+        bib_file: Option<&str>,
+        offset: usize,
+    ) -> Result<CitationLocations, Error> {
+        self.citation_root(actor, workspace, relative_path)?
+            .locations(key, bib_file, offset)
+    }
+
     pub fn check_citations(
         &self,
         actor: &ActorId,
@@ -51,9 +65,31 @@ impl ToryoCore {
 
 struct Manuscript {
     root: PathBuf,
-    declared: BTreeSet<String>,
-    sites: Vec<UndefinedCitation>,
-    all: bool,
+    entry: String,
+    sources: HashMap<String, DocumentSnapshot>,
+    declared: BTreeMap<String, Bibliography>,
+    budget: usize,
+    sites: Vec<Site>,
+    // TeX names a key only. Keep its occurrences once and bind them only
+    // to declared definitions in this root, retaining any ambiguity.
+    index: HashMap<String, References>,
+    wildcards: Vec<usize>,
+}
+
+struct Site {
+    key: String,
+    file: String,
+    range: DocumentRange,
+    line: usize,
+    column: usize,
+    listed: bool,
+}
+
+#[derive(Default)]
+struct References {
+    definitions: Vec<String>,
+    sites: Vec<usize>,
+    count: usize,
 }
 
 impl Manuscript {
@@ -65,24 +101,29 @@ impl Manuscript {
             .ok_or(Error::InvalidInput)?;
         let mut paper = Self {
             root,
-            declared: BTreeSet::new(),
+            entry: name.to_owned(),
+            sources: HashMap::new(),
+            declared: BTreeMap::new(),
+            budget: BIB_BYTES,
             sites: Vec::new(),
-            all: false,
+            index: HashMap::new(),
+            wildcards: Vec::new(),
         };
         let mut sources = VecDeque::from([name.to_owned()]);
-        let mut seen = HashSet::new();
+        let mut declared = BTreeSet::new();
         let mut bytes = 0;
         while let Some(file) = sources.pop_front() {
-            if !seen.insert(file.clone()) {
+            if paper.sources.contains_key(&file) {
                 continue;
             }
-            let source = read_snapshot_with_limit(&document_path(&paper.root, &file)?)?.text;
+            let snapshot = read_snapshot_with_limit(&document_path(&paper.root, &file)?)?;
+            let source = &snapshot.text;
             bytes += source.len();
-            if seen.len() > 512 || bytes > 2 * 1024 * 1024 {
+            if paper.sources.len() >= 512 || bytes > 2 * 1024 * 1024 {
                 return Err(Error::DocumentTooLarge);
             }
-            let mut position = key_positions(&source);
-            scan(&source, |command, value, range| {
+            let mut position = key_positions(source);
+            scan(source, |command, value, range| {
                 match command {
                     "input" | "include" => {
                         if let Some(path) = resolve(&paper.root, &file, value, "tex")? {
@@ -91,58 +132,136 @@ impl Manuscript {
                     }
                     "bibliography" | "addbibresource" => {
                         if let Some(path) = resolve(&paper.root, &file, value, "bib")? {
-                            paper.declared.insert(path);
+                            declared.insert(path);
                         }
                     }
-                    "nocite" if value == "*" => paper.all = true,
                     _ => {
                         let (line, column) = position(range.start);
-                        paper.sites.push(UndefinedCitation {
+                        let listed = command == "nocite";
+                        let id = paper.sites.len();
+                        if listed && value == "*" {
+                            paper.wildcards.push(id);
+                        } else {
+                            let refs = paper.index.entry(value.to_owned()).or_default();
+                            refs.count += usize::from(!listed);
+                            refs.sites.push(id);
+                        }
+                        paper.sites.push(Site {
                             key: value.to_owned(),
                             file: file.clone(),
                             range: offsets(range),
-                            line: Some(line),
-                            column: Some(column),
+                            line,
+                            column,
+                            listed,
                         });
                     }
                 }
                 Ok(())
             })?;
+            drop(position);
+            paper.sources.insert(file, snapshot);
+        }
+        for file in declared {
+            let bib = bibliography(&paper.root, &file, &mut paper.budget)?;
+            for (key, _) in &bib.entries {
+                paper
+                    .index
+                    .entry(key.clone())
+                    .or_default()
+                    .definitions
+                    .push(file.clone());
+            }
+            paper.declared.insert(file, bib);
         }
         Ok(paper)
     }
 
-    fn diagnostics(self) -> Result<CitationDiagnostics, Error> {
-        let used: HashSet<_> = self.sites.iter().map(|site| site.key.as_str()).collect();
-        let mut defined = HashSet::new();
-        let mut unused = Vec::new();
-        let mut budget = BIB_BYTES;
-        for bib_file in &self.declared {
-            let bib = bibliography(&self.root, bib_file, &mut budget)?;
-            let first = unused.len();
-            for (key, entry) in bib.entries {
-                if !self.all && !used.contains(key.as_str()) {
-                    unused.push(UnusedCitation {
-                        key: key.clone(),
-                        bib_file: bib_file.clone(),
-                        range: offsets(entry.key_span),
-                        line: None,
-                    });
+    fn usage(&self, key: &str, file: &str) -> CitationUsage {
+        let refs = self
+            .index
+            .get(key)
+            .filter(|r| r.definitions.iter().any(|p| p == file));
+        CitationUsage {
+            count: refs.map_or(0, |r| r.count),
+            listed: refs.is_some_and(|r| !self.wildcards.is_empty() || r.count < r.sites.len()),
+            ambiguous: refs.is_some_and(|r| r.definitions.len() > 1),
+            declared: refs.is_some(),
+        }
+    }
+
+    fn locations(
+        &self,
+        key: &str,
+        bib_file: Option<&str>,
+        offset: usize,
+    ) -> Result<CitationLocations, Error> {
+        let refs = self.index.get(key).ok_or(Error::NotFound)?;
+        // A picker path is a filter on the index, never a path to open.
+        if bib_file.is_some_and(|file| !refs.definitions.iter().any(|p| p == file)) {
+            return Err(Error::NotFound);
+        }
+        let mut sites: Vec<_> = refs.sites.iter().map(|&id| &self.sites[id]).collect();
+        if !refs.definitions.is_empty() {
+            sites.extend(self.wildcards.iter().map(|&id| &self.sites[id]));
+        }
+        sites.sort_by_key(|s| (s.listed, &s.file, s.range.start));
+        // Bound previews and page large books to fit the bridge's 1 MiB frames.
+        let end = sites.len().min(offset.saturating_add(128));
+        let locations = sites
+            .get(offset..end)
+            .ok_or(Error::InvalidInput)?
+            .iter()
+            .map(|site| {
+                let snapshot = &self.sources[&site.file];
+                CitationLocation {
+                    file: site.file.clone(),
+                    revision: snapshot.revision.clone(),
+                    range: site.range.clone(),
+                    line: site.line,
+                    column: site.column,
+                    listed: site.listed,
+                    preview: preview(&snapshot.text, site.range.start),
                 }
-                defined.insert(key);
-            }
-            // Declared files are sorted by path, but the parser returns entries by key.
-            let entries = &mut unused[first..];
-            entries.sort_by_key(|entry| entry.range.start);
-            let mut position = key_positions(&bib.text);
-            for entry in entries {
-                entry.line = Some(position(entry.range.start).0);
+            })
+            .collect();
+        Ok(CitationLocations {
+            root: self.entry.clone(),
+            definitions: refs.definitions.clone(),
+            locations,
+            next_offset: (end < sites.len()).then_some(end),
+        })
+    }
+
+    fn diagnostics(self) -> Result<CitationDiagnostics, Error> {
+        let mut unused = Vec::new();
+        if self.wildcards.is_empty() {
+            for (bib_file, bib) in self.declared {
+                let mut position = key_positions(&bib.text);
+                for (key, entry) in bib.entries {
+                    if self.index[&key].sites.is_empty() {
+                        unused.push(UnusedCitation {
+                            key,
+                            bib_file: bib_file.clone(),
+                            line: Some(position(entry.key_span.start).0),
+                            range: offsets(entry.key_span),
+                        });
+                    }
+                }
             }
         }
         let undefined = self
             .sites
             .into_iter()
-            .filter(|site| !defined.contains(&site.key))
+            .filter(|site| {
+                !(site.listed && site.key == "*") && self.index[&site.key].definitions.is_empty()
+            })
+            .map(|site| UndefinedCitation {
+                key: site.key,
+                file: site.file,
+                range: site.range,
+                line: Some(site.line),
+                column: Some(site.column),
+            })
             .collect();
         Ok(CitationDiagnostics { undefined, unused })
     }
@@ -150,7 +269,7 @@ impl Manuscript {
     fn search(&self, query: &str, limit: u32) -> Result<Vec<CitationMatch>, Error> {
         let query = query.trim().to_lowercase();
         let words: Vec<_> = query.split_whitespace().collect();
-        let mut budget = BIB_BYTES;
+        let mut budget = self.budget;
         let mut results = Vec::new();
         // Rank and limit each tier before looking at other papers' files.
         for declared in [true, false] {
@@ -158,25 +277,31 @@ impl Manuscript {
                 break;
             }
             let files = if declared {
-                self.declared.clone()
+                self.declared.keys().cloned().collect()
             } else {
                 self.other_files()
             };
             let mut matches = Vec::new();
             for file in files {
-                let entries = match bibliography(&self.root, &file, &mut budget) {
-                    Ok(bib) => bib.entries,
-                    Err(error) if declared => return Err(error),
-                    Err(_) => continue, // An unrelated malformed file cannot break the picker.
+                let other;
+                let bib = if let Some(bib) = self.declared.get(&file) {
+                    bib
+                } else {
+                    // An unrelated malformed file cannot break the picker.
+                    let Ok(bib) = bibliography(&self.root, &file, &mut budget) else {
+                        continue;
+                    };
+                    other = bib;
+                    &other
                 };
-                for (key, mut entry) in entries {
-                    let title = entry.fields.remove("title");
+                for (key, entry) in &bib.entries {
+                    let title = entry.fields.get("title").cloned();
                     let authors = entry
                         .fields
                         .get("author")
                         .map(|a| names(a))
                         .unwrap_or_default();
-                    let year = entry.fields.remove("year").or_else(|| {
+                    let year = entry.fields.get("year").cloned().or_else(|| {
                         entry
                             .fields
                             .get("date")?
@@ -210,12 +335,13 @@ impl Manuscript {
                     matches.push((
                         rank,
                         CitationMatch {
-                            key,
+                            usage: Some(self.usage(key, &file)),
+                            key: key.clone(),
                             title,
                             authors,
                             year,
                             bib_file: file.clone(),
-                            span: offsets(entry.span),
+                            span: offsets(entry.span.clone()),
                         },
                     ));
                 }
@@ -271,7 +397,7 @@ impl Manuscript {
                     dirs.push_back(relative);
                 } else if kind.is_file()
                     && name.to_ascii_lowercase().ends_with(".bib")
-                    && !self.declared.contains(&relative)
+                    && !self.declared.contains_key(&relative)
                 {
                     files.insert(relative);
                 }
@@ -279,6 +405,37 @@ impl Manuscript {
         }
         files
     }
+}
+
+// Keep the key visible even in paragraphs written as one long source line.
+fn preview(text: &str, start: usize) -> String {
+    let left = text[..start]
+        .char_indices()
+        .rev()
+        .take(52)
+        .take_while(|&(_, ch)| ch != '\n')
+        .last()
+        .map_or(start, |(pos, _)| pos);
+    let right = text[start..]
+        .char_indices()
+        .take(88)
+        .take_while(|&(_, ch)| ch != '\n')
+        .last()
+        .map_or(start, |(pos, ch)| start + pos + ch.len_utf8());
+    format!(
+        "{}{}{}",
+        if left > 0 && !text[..left].ends_with('\n') {
+            "…"
+        } else {
+            ""
+        },
+        text[left..right].trim(),
+        if right < text.len() && !text[right..].starts_with('\n') {
+            "…"
+        } else {
+            ""
+        },
+    )
 }
 
 // Walk each saved file once in key order, counting Unicode characters, not bytes.
@@ -359,7 +516,7 @@ const BIB_BYTES: usize = 16 * 1024 * 1024;
 
 struct Bibliography {
     text: String,
-    entries: std::collections::BTreeMap<String, bibtex::Entry>,
+    entries: Vec<(String, bibtex::Entry)>,
 }
 
 fn bibliography(root: &Path, file: &str, budget: &mut usize) -> Result<Bibliography, Error> {
@@ -380,7 +537,12 @@ fn bibliography(root: &Path, file: &str, budget: &mut usize) -> Result<Bibliogra
     *budget = budget
         .checked_sub(text.len())
         .ok_or(Error::DocumentTooLarge)?;
-    let entries = bibtex::parse(&text).map_err(|_| Error::InvalidInput)?;
+    let mut entries = Vec::new();
+    bibtex::visit(&text, |key, entry| {
+        entries.push((key, entry));
+        Ok(())
+    })
+    .map_err(|_| Error::InvalidInput)?;
     Ok(Bibliography { text, entries })
 }
 
@@ -457,7 +619,7 @@ fn scan(
                 }
             }
             "input" | "include" | "bibliography" | "addbibresource" | "nocite" | "cite"
-            | "citep" | "citet" | "parencite" | "textcite" | "autocite" => {
+            | "citep" | "citet" | "parencite" | "textcite" | "autocite" | "footcite" => {
                 commands.push((name, cursor))
             }
             "end" if rest.trim_start().starts_with("{document}") => break,
@@ -647,6 +809,137 @@ mod tests {
             .map(|s| (s.key.as_str(), s.line))
             .collect();
         assert_eq!(entries, [("z", Some(3)), ("a", Some(5))]);
+    }
+
+    #[test]
+    fn reverse_index_follows_input_chains_and_tracks_each_key_and_listing() {
+        let dir = paper();
+        let p = dir.path();
+        let main = p.join("main.tex");
+        let mut source = fs::read_to_string(&main).unwrap();
+        source = source.replace(
+            r"\end{document}",
+            r"\footcite*[see][{p. 4}]{a,b}
+\nocite{*}\end{document}",
+        );
+        fs::write(&main, source).unwrap();
+        let root = Manuscript::load(&main).unwrap();
+        let result = root.locations("a", Some("sub/local.bib"), 0).unwrap();
+        assert_eq!(result.root, "main.tex");
+        assert_eq!(result.definitions, ["sub/local.bib"]);
+        assert_eq!(result.locations.len(), 4);
+        assert_eq!(result.locations[2].file, "sub/more.tex");
+        assert_eq!(
+            (result.locations[2].line, result.locations[2].column),
+            (2, 7)
+        );
+        assert!(result.locations[1].preview.contains("footcite*"));
+        for (i, site) in result.locations.iter().enumerate() {
+            let text = fs::read_to_string(p.join(&site.file)).unwrap();
+            assert_eq!(site.listed, i == 3);
+            assert_eq!(
+                &text[site.range.start..site.range.end],
+                if site.listed { "*" } else { "a" }
+            );
+            assert_eq!(site.revision, DocumentSnapshot::new(text).revision);
+        }
+        for (key, count) in [
+            ("a", 3),
+            ("b", 2),
+            ("c", 1),
+            ("d", 1),
+            ("e", 1),
+            ("f", 1),
+            ("g", 0),
+            ("unused", 0),
+        ] {
+            let hit = root.search(key, 1).unwrap().remove(0);
+            assert_eq!(hit.key, key);
+            assert_eq!(
+                hit.usage,
+                Some(CitationUsage {
+                    count,
+                    listed: true,
+                    ambiguous: false,
+                    declared: true
+                })
+            );
+        }
+        let explicit = root.locations("g", None, 0).unwrap();
+        assert_eq!(explicit.locations.len(), 2);
+        assert!(explicit.locations.iter().all(|s| s.listed));
+        let missing = root.locations("不明", None, 0).unwrap();
+        assert!(missing.definitions.is_empty());
+        assert_eq!(missing.locations.len(), 2);
+        assert_eq!(missing.locations[1].column, 2);
+        assert_eq!(
+            root.locations("不明", Some("other.bib"), 0),
+            Err(Error::NotFound)
+        );
+        assert!(!root.search("不明", 1).unwrap()[0].usage.unwrap().declared);
+    }
+
+    #[test]
+    fn reverse_index_scopes_duplicate_definitions_to_the_saved_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        fs::write(p.join("one.bib"), "@misc{same} @misc{same} @misc{unique}").unwrap();
+        fs::write(p.join("two.bib"), "@misc{same}").unwrap();
+        fs::write(
+            p.join("book.tex"),
+            r"\bibliography{one,two}\cite{same,unique}",
+        )
+        .unwrap();
+        fs::write(
+            p.join("note.tex"),
+            r"\addbibresource{two.bib}\citep{same}\citet{same}",
+        )
+        .unwrap();
+        let book = Manuscript::load(&p.join("book.tex")).unwrap();
+        let note = Manuscript::load(&p.join("note.tex")).unwrap();
+        let entries = book.search("same", 10).unwrap();
+        assert_eq!(entries.len(), 3);
+        for hit in entries {
+            let usage = hit.usage.unwrap();
+            assert!(usage.ambiguous);
+            assert_eq!(usage.count, 1);
+            let list = book.locations("same", Some(&hit.bib_file), 0).unwrap();
+            assert_eq!(list.definitions, ["one.bib", "one.bib", "two.bib"]);
+            assert_eq!(list.locations.len(), 1);
+            assert_eq!(list.locations[0].file, "book.tex");
+        }
+        assert!(!book.usage("unique", "one.bib").ambiguous);
+        assert_eq!(
+            note.locations("same", Some("one.bib"), 0),
+            Err(Error::NotFound)
+        );
+        assert_eq!(note.usage("same", "one.bib").count, 0);
+        let list = note.locations("same", Some("two.bib"), 0).unwrap();
+        assert_eq!(list.definitions, ["two.bib"]);
+        assert_eq!(list.root, "note.tex");
+        assert_eq!(list.locations.len(), 2);
+        assert!(list.locations.iter().all(|s| s.file == "note.tex"));
+    }
+
+    #[test]
+    fn reverse_index_pages_long_utf8_lines_without_losing_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.tex");
+        let text = format!("first\r\n{}{}", "あ".repeat(100), r"\cite{海}".repeat(129));
+        fs::write(&main, &text).unwrap();
+        let paper = Manuscript::load(&main).unwrap();
+        let first = paper.locations("海", None, 0).unwrap();
+        let last = paper
+            .locations("海", None, first.next_offset.unwrap())
+            .unwrap();
+        assert_eq!(first.locations.len() + last.locations.len(), 129);
+        assert_eq!(last.next_offset, None);
+        assert_eq!(first.locations[0].column, 107);
+        assert!(first.locations[0].preview.starts_with('…'));
+        assert!(first.locations[0].preview.contains(r"\cite{海}"));
+        let range = &last.locations[0].range;
+        assert_eq!(&text[range.start..range.end], "海");
+        assert_eq!(range.end, text.len() - 1);
     }
 
     #[cfg(unix)]

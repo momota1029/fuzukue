@@ -1,6 +1,27 @@
 fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
     fs::write(introduction, CITATION_SOURCE)?;
     fs::write(
+        dir.join("analysis.tex"),
+        r"\documentclass{article}
+\bibliography{reading}
+\begin{document}
+We compare two reviews \cite{dunlosky2013,cepeda2006}
+\input{chapter}
+\nocite{*}
+\end{document}",
+    )?;
+    fs::write(
+        dir.join("chapter.tex"),
+        r"\section{Spacing and retrieval}
+
+How long should we wait between sessions?
+We follow \citet{cepeda2006} for the spacing schedule.
+
+The first group takes a test after one day.
+The second group returns after one week.
+See also \citep[Table 2]{cepeda2006,roediger2006}.",
+    )?;
+    fs::write(
         dir.join("paper-editor.tex"),
         PAPER.replace(
             r"\begin{document}",
@@ -67,6 +88,10 @@ impl Runner {
         self.key(cx, "ctrl-shift-k")?;
         self.wait_document_button(cx, "citation-result-0").await?;
         self.key(cx, "escape")?;
+        // Leave room for diagnostics above the included example.
+        self.update(cx, |_, window, _| {
+            window.resize(gpui_kit::size(gpui_kit::px(1140.), gpui_kit::px(980.)));
+        })?;
         self.open_editor_file(cx, "paper-editor.tex").await?;
         self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
         self.wait_document_button(cx, "insert-citation").await?;
@@ -124,6 +149,55 @@ impl Runner {
         .await?;
         self.key(cx, "ctrl-z")?;
         self.wait_editor(cx, "raw TeX undo", |v, cx| !v.has_unsaved_changes(cx))
+            .await?;
+        self.open_editor_file(cx, "analysis.tex").await?;
+        self.wait_editor(cx, "citation manuscript", |v, cx| {
+            v.shot_working_source(cx).contains("two reviews")
+        })
+        .await?;
+        self.wait_document_button(cx, "toggle-document-source")
+            .await?;
+        if !self.editor_element(cx, "document-source-editor")? {
+            self.click(cx, "toggle-document-source")?;
+        }
+        self.wait_document_button(cx, "show-citing-locations")
+            .await?;
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..3 {
+            self.key(cx, "down")?;
+        }
+        self.key(cx, "end")?;
+        self.key(cx, "left")?;
+        self.click(cx, "show-citing-locations")?;
+        if let Err(error) = self.wait_document_button(cx, "citation-site-3").await {
+            self.capture(cx, "citation-key-error.png")?;
+            return Err(error);
+        }
+        self.click(cx, "citation-site-0")?;
+        self.wait_editor(cx, "selected key in root", |v, cx| {
+            v.command_context(cx).is_some_and(|context| {
+                context
+                    .selection
+                    .is_some_and(|s| context.base.text.get(s.start..s.end) == Some("cepeda2006"))
+            })
+        })
+        .await?;
+        self.click(cx, "insert-citation")?;
+        self.wait_document_button(cx, "citation-count-0").await?;
+        self.capture(cx, "citation-counts.png")?;
+        self.click(cx, "citation-count-0")?;
+        self.wait_document_button(cx, "citation-site-3").await?;
+        self.capture(cx, "citation-locations.png")?;
+        self.click(cx, "citation-site-1")?;
+        self.wait_editor(cx, "selected key in included chapter", |v, cx| {
+            v.shot_location_matches("chapter.tex · 4:", "cepeda2006", cx)
+                && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        self.wait_document_button(cx, "synctex-back").await?;
+        self.capture(cx, "citation-jump.png")?;
+        self.click(cx, "synctex-back")?;
+        self.wait_document_button(cx, "document-source-editor")
             .await?;
         Ok(())
     }

@@ -577,6 +577,16 @@ impl Viewer {
                                 .on_click(cx.listener(|this, _, window, cx| this.insert_citation(window, cx))),
                         )
                     })
+                    .when(writing.citations && writing.citation_locations, |row| {
+                        row.child(
+                            touch_button("show-citing-locations")
+                                .label(workspace.locale.text("citations-show"))
+                                .ghost()
+                                .tooltip(workspace.locale.text("citations-at-key"))
+                                .disabled(self.saving() || self.rename_pending)
+                                .on_click(cx.listener(|this, _, window, cx| this.show_citing_locations(window, cx))),
+                        )
+                    })
                     .child(
                         touch_button("toggle-document-reference")
                             .label(workspace.locale.text("fuzukue-client-show-reference"))
