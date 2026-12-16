@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 mod launch;
+#[cfg(test)]
+mod directory_tests;
 pub(crate) use launch::stop_agent_group;
 
 const BASE: &str = include_str!("macos/seatbelt_base_policy.sbpl");
@@ -159,20 +161,27 @@ impl Runner for MacosSeatbeltRunner {
     }
 
     fn run(&self, context: RunContext<'_>) -> RunOutcome {
-        self.execute(context, None, false)
+        self.execute(context, None, None, false)
     }
 
     fn run_shared(&self, context: RunContext<'_>, output: &Path) -> RunOutcome {
-        self.execute(context, Some(output), false)
+        self.execute(context, Some(output), None, false)
     }
 
     fn run_configured_test(
         &self,
         context: RunContext<'_>,
         output: &Path,
-        _target: &Path,
+        target: &Path,
     ) -> RunOutcome {
-        self.execute(context, Some(output), true)
+        // The shared cache lease does not make its target writable in Seatbelt.
+        // Only offline configured tests may use the sibling vendor bundle.
+        let cache = if !context.allow_network && !context.allow_local_connections {
+            target.parent()
+        } else {
+            None
+        };
+        self.execute(context, Some(output), cache, true)
     }
 }
 
@@ -181,6 +190,7 @@ impl MacosSeatbeltRunner {
         &self,
         context: RunContext<'_>,
         output: Option<&Path>,
+        offline_cache: Option<&Path>,
         configured_test: bool,
     ) -> RunOutcome {
         if self.unavailable.is_some() {
@@ -207,7 +217,7 @@ impl MacosSeatbeltRunner {
             }
         }
 
-        run(&context, output).unwrap_or(RunOutcome::StartFailed)
+        run(&context, output, offline_cache).unwrap_or(RunOutcome::StartFailed)
     }
 
     fn control_reports(&self, mode: Mode, ip_access: IpAccess) -> Vec<ControlReport> {
@@ -413,9 +423,13 @@ fn macos_startup_probe_diagnostics() {
     );
 }
 
-fn run(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<RunOutcome> {
+fn run(
+    context: &RunContext<'_>,
+    output: Option<&Path>,
+    offline_cache: Option<&Path>,
+) -> io::Result<RunOutcome> {
     fs::DirBuilder::new().mode(0o700).create(context.scratch)?;
-    let outcome = run_in_sandbox(context, output);
+    let outcome = run_in_sandbox(context, output, offline_cache);
     if matches!(outcome, Ok(RunOutcome::Unknown { .. })) {
         return outcome;
     }
@@ -429,7 +443,11 @@ fn run(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<RunOutcome
     outcome
 }
 
-fn run_in_sandbox(context: &RunContext<'_>, output: Option<&Path>) -> io::Result<RunOutcome> {
+fn run_in_sandbox(
+    context: &RunContext<'_>,
+    output: Option<&Path>,
+    offline_cache: Option<&Path>,
+) -> io::Result<RunOutcome> {
     let work = context.working_tree.canonicalize()?;
     let scratch = context.scratch.canonicalize()?;
     let cwd = context.cwd.canonicalize()?;
@@ -441,7 +459,26 @@ fn run_in_sandbox(context: &RunContext<'_>, output: Option<&Path>) -> io::Result
         let relative = cwd.strip_prefix(&work).map_err(io::Error::other)?;
         crate::build_copies::link_outputs(&work, relative, output)?;
     }
-    let env = output.as_ref().map(|output| crate::build_copies::build_env(&output.join("target"), &cwd.join(crate::build_copies::LATEX)));
+    let mut env = Vec::new();
+    if let Some(output) = &output {
+        env.extend(crate::build_copies::build_env(
+            &output.join("target"),
+            &cwd.join(crate::build_copies::LATEX),
+        ));
+    }
+    if let Some(cache) = offline_cache {
+        match crate::offline_cargo::configure(cache, &work, &scratch, &context.command.argv) {
+            Ok(Some(home)) => {
+                env.push(("CARGO_HOME", home.into_os_string()));
+                env.push(("CARGO_NET_OFFLINE", "true".into()));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                fs::write(context.stderr, format!("Could not prepare offline Cargo sources: {error}\n"))?;
+                return Ok(RunOutcome::StartFailed);
+            }
+        }
+    }
     let rules = profile_with_output(
         (context.command.mode == Mode::Writable).then_some(work.as_path()),
         Some(&scratch),
@@ -457,7 +494,7 @@ fn run_in_sandbox(context: &RunContext<'_>, output: Option<&Path>) -> io::Result
     let outcome = launch::run_with_env(
         rules,
         launch::Start::Handshake,
-        env.as_ref().map_or(&[], |env| &env[..]),
+        &env,
         launch::Launch {
             argv: &context.command.argv,
             cwd: &cwd,

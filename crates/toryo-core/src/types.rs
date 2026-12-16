@@ -207,6 +207,15 @@ pub struct ExecutionPolicy {
     pub unavailable: Option<String>,
 }
 
+/// A local server's decision for one directory job. Never a workspace approval.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DirectoryJobPolicy {
+    pub request: RequestId,
+    pub path: String,
+    pub root: String,
+    pub policy: ExecutionPolicy,
+}
+
 /// The current launch policy and whether this workspace has approved it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceExecution {

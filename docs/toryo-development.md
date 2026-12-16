@@ -50,6 +50,30 @@ Bubblewrap 内の `PATH` はサーバーの `PATH` を継承しません。サ�
 
 ### 共有ビルドの設定
 
+### macOS の設定済みテスト用に Cargo の依存ソースを用意する
+
+macOS では、設定済みテストごとに Seatbelt の書き込み範囲内に専用の `HOME` と `CARGO_TARGET_DIR` を用意します。ホスト側の Cargo に依存物があっても、テストはその Cargo キャッシュを自動では使いません。オフラインの `run_tests` と統合テストには、運用者がワークスペースと `Cargo.lock` ごとに用意した vendor ディレクトリを使えます。
+
+テストはプロジェクトの複製のルートで起動します。`cargo test` と `cargo build` では、`--manifest-path <相対パス>` と `--manifest-path=<相対パス>` のどちらでも Cargo のワークスペースを選べます。`/usr/bin/env PATH=… RUSTC=… /…/cargo test` のようにツールチェーンを指定した場合も同じです。`--` より後のテスト引数やシェルのスクリプト内は解析しません。
+
+| テストの指定 | 依存ソースの選択に使うファイル |
+| --- | --- |
+| 指定なし、または `--manifest-path Cargo.toml` | `Cargo.lock` |
+| `--manifest-path crates/toryo-core/Cargo.toml` | 所属先の `Cargo.lock` |
+| `--manifest-path=crates/fuzukue/Cargo.toml` | 独立した `crates/fuzukue/Cargo.lock` |
+
+指定したマニフェストから親をたどり、最初の `[workspace]` で探索を止めます。所属先のない単独パッケージや `workspace.exclude` で除外されたパッケージは、そのパッケージ直下のロックファイルを使います。絶対パス、`..`、指定の重複、マニフェストやロックファイルへのシンボリックリンクは起動前に拒否します。`package.workspace` による参照先の変更や、判定に必要な `workspace.exclude` のワイルドカードには対応していません。
+
+1. Toryo に登録したプロジェクトのルートで `toryo cache worker-path <管理ディレクトリ> "$PWD"` を実行し、表示された `target` の親ディレクトリを確認します。独立した Cargo ワークスペースも同じ配置先を使います。
+2. 対象のロックファイルがあるディレクトリで、`shasum -a 256 Cargo.lock` で SHA-256 を求めます。クライアント用なら `crates/fuzukue` で実行します。必要な crates.io と HTTPS Git の依存物を含む信頼済みの Cargo キャッシュがある環境で、同じディレクトリから `cargo vendor --locked --offline <準備用ディレクトリ>/vendor` を実行します。準備用ディレクトリはロックファイルごとに分けます。
+3. 完成した `vendor` だけを、先ほど確認した親ディレクトリの `offline-cargo/<SHA-256>/vendor` に配置します。配置先には実ディレクトリを使い、信用できる依存ソースだけを置いてください。実行中に中身を書き換えず、準備済みのディレクトリを同じファイルシステムからまとめて移動します。Cargo home、個人の設定、認証ファイル、キャッシュへのリンクは入れません。
+
+Toryo はロックファイルが一致したときに、依存ソースの置換設定をテスト専用の Cargo home に生成します。共有する vendor には Seatbelt の書き込み許可を追加しません。対象のロックファイルや対応する vendor がない場合は、ほかの vendor を使わずに従来どおりの隔離環境で設定済みコマンドを実行します。依存不足は Cargo のテスト失敗として記録されます。テストコマンドには引き続き `--locked --offline` を指定します。Seatbelt の既存のホスト読み取り範囲は [API v0 の実行境界](design/toryo-core-api-v0.md#実行境界と承認) のとおりです。
+
+機能の反映には、この変更を含む macOS の `toryo-server` のビルドと切り替えが必要です。専用のクライアント、fuzukue-server、ランチャーの変更はありません。切り替え後は、ロックファイルを更新するたびに対応する vendor を用意すれば次回のテストから使えます。
+
+### 共有ビルドの実行枠
+
 管理ディレクトリに `build-copies.toml` を置き、サーバーを再起動すると設定が反映されます。以下は既定値です。
 
 ```toml

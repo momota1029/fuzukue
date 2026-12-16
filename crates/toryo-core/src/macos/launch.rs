@@ -205,11 +205,19 @@ pub(crate) async fn stop_agent_group(
         .map_err(|e| format!("could not observe {name} leader: {e}"))?.is_some();
     if !done || !matches!(group.group_members(), GroupMembers::LeaderOnly) {
         if let Err(error) = group.signal_group() {
-            // The child may have exited between waitid and kill. Require
-            // positive evidence of exit, then verify the group below.
-            if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM))
-                || !matches!(group.poll_leader(), Ok(Some(_)))
-            {
+            // A just-interrupted process can stop accepting signals before
+            // Darwin reports its exit to waitid. Give it a bounded window to
+            // become observable without signalling again or releasing its PID.
+            if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) {
+                return Err(format!("could not stop {name} process group: {error}"));
+            }
+            let exited = timeout(Duration::from_millis(100), async {
+                while group.poll_leader()?.is_none() {
+                    sleep(POLL_INTERVAL).await;
+                }
+                Ok::<_, io::Error>(())
+            }).await;
+            if !matches!(exited, Ok(Ok(()))) {
                 return Err(format!("could not stop {name} process group: {error}"));
             }
         }

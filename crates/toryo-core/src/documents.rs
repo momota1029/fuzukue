@@ -190,14 +190,18 @@ impl ToryoCore {
     }
 
     fn load_binary_snapshot(path: PathBuf) -> Result<BinarySnapshot, Error> {
-        if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
-        let media_type = binary_type(&path).ok_or(Error::InvalidInput)?;
+        let file = open_document_file(&path)?;
+        Self::load_open_binary_snapshot(&path, file)
+    }
+
+    fn load_open_binary_snapshot(path: &Path, file: File) -> Result<BinarySnapshot, Error> {
+        let media_type = binary_type(path).ok_or(Error::InvalidInput)?;
         let mut bytes = Vec::new();
-        File::open(&path).map_err(read_error)?.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
         if bytes.len() as u64 > MAX_FILE_BYTES { return Err(Error::DocumentTooLarge); }
         let revision = format!("{:x}", Sha256::digest(&bytes));
         let pdf_revision = (media_type == "application/pdf")
-            .then(|| synctex_navigation::completed_build(&path, &revision)).flatten();
+            .then(|| synctex_navigation::completed_build(path, &revision)).flatten();
         Ok(BinarySnapshot { revision, pdf_revision, bytes, media_type })
     }
 
@@ -207,8 +211,7 @@ impl ToryoCore {
         if binary_type(&path).is_none() {
             return self.text_revision(path);
         }
-        if !fs::symlink_metadata(&path).map_err(read_error)?.is_file() { return Err(Error::InvalidInput); }
-        let mut file = File::open(path).map_err(read_error)?.take(MAX_FILE_BYTES + 1);
+        let mut file = open_document_file(&path)?.take(MAX_FILE_BYTES + 1);
         let mut hash = Sha256::new();
         let mut buffer = [0u8; 32768];
         loop {
@@ -229,7 +232,7 @@ impl ToryoCore {
 
     fn resolve_document_path(&self, actor: &ActorId, workspace: &WorkspaceId, path: &str) -> Result<PathBuf, Error> {
         if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
-            native_path(path)
+            native_document_path(path)
         } else {
             document_path(&self.document_root(actor, workspace)?, path)
         }
@@ -281,13 +284,28 @@ fn native_path(path: &str) -> Result<PathBuf, Error> {
     path.canonicalize().map_err(read_error)
 }
 
+fn native_document_path(path: &str) -> Result<PathBuf, Error> {
+    let canonical = native_path(path)?;
+    // Unix document IDs identify the exact path listed by the owning host.
+    // A symlink inserted after listing must not redirect a registered document.
+    #[cfg(unix)]
+    if canonical.as_os_str() != std::ffi::OsStr::new(path) {
+        return Err(Error::OutsideWorkspace);
+    }
+    Ok(canonical)
+}
+
 fn home_directory() -> Result<PathBuf, Error> {
     let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(variable).map(PathBuf::from).ok_or(Error::Unavailable)
 }
 
 pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
-    let path = if path.is_empty() { home_directory()? } else { native_path(path)? };
+    let path = if path.is_empty() {
+        home_directory()?.canonicalize().map_err(read_error)?
+    } else {
+        native_document_path(path)?
+    };
     let entry = |path: PathBuf, metadata: &Metadata| -> Option<FileEntry> {
         let name = path.file_name()?.to_str()?.to_owned();
         let display = path.to_str()?;
@@ -308,9 +326,15 @@ pub(crate) fn list_native_files(path: &str) -> Result<Vec<FileEntry>, Error> {
     let mut entries = Vec::new();
     for item in fs::read_dir(path).map_err(read_error)? {
         let item = item.map_err(read_error)?;
-        if let Ok(kind) = fs::metadata(item.path()) {
+        #[cfg(unix)]
+        let metadata = fs::symlink_metadata(item.path());
+        #[cfg(not(unix))]
+        let metadata = fs::metadata(item.path());
+        if let Ok(kind) = metadata {
             if kind.is_dir() || kind.is_file() {
-                let path = if kind.is_file() { item.path().canonicalize().map_err(read_error)? } else { item.path() };
+                let path = item.path();
+                #[cfg(not(unix))]
+                let path = if kind.is_file() { path.canonicalize().map_err(read_error)? } else { path };
                 entries.extend(entry(path, &kind));
             }
         }
@@ -375,12 +399,8 @@ fn read_snapshot(path: &Path) -> Result<DocumentSnapshot, Error> {
 }
 
 fn read_snapshot_with_limit(path: &Path) -> Result<DocumentSnapshot, Error> {
-    if !fs::symlink_metadata(path).map_err(read_error)?.is_file() {
-        return Err(Error::InvalidInput);
-    }
     let mut bytes = Vec::new();
-    File::open(path)
-        .map_err(read_error)?
+    open_document_file(path)?
         .take(MAX_DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
@@ -392,6 +412,44 @@ fn read_snapshot_with_limit(path: &Path) -> Result<DocumentSnapshot, Error> {
         return Err(Error::InvalidInput);
     }
     Ok(DocumentSnapshot::new(text))
+}
+
+fn open_document_file(path: &Path) -> Result<File, Error> {
+    #[cfg(unix)]
+    let file: File = {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        use std::path::Component;
+
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let map = |error: rustix::io::Errno| read_error(error.into());
+        let mut directory = open("/", flags | OFlags::DIRECTORY, Mode::empty()).map_err(map)?;
+        let mut parts = path.components();
+        if parts.next() != Some(Component::RootDir) {
+            return Err(Error::OutsideWorkspace);
+        }
+        let mut parts = parts.peekable();
+        loop {
+            let Some(Component::Normal(name)) = parts.next() else {
+                return Err(Error::OutsideWorkspace);
+            };
+            if parts.peek().is_none() {
+                break openat(&directory, name, flags | OFlags::NONBLOCK, Mode::empty())
+                    .map_err(map)?.into();
+            }
+            directory = openat(&directory, name, flags | OFlags::DIRECTORY, Mode::empty()).map_err(map)?;
+        }
+    };
+    #[cfg(not(unix))]
+    let file = {
+        if !fs::symlink_metadata(path).map_err(read_error)?.is_file() {
+            return Err(Error::InvalidInput);
+        }
+        File::open(path).map_err(read_error)?
+    };
+    if !file.metadata().map_err(read_error)?.is_file() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(file)
 }
 
 fn read_error(error: io::Error) -> Error {
