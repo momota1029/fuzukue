@@ -1,6 +1,6 @@
 //! Promote a tested, fast-forwardable candidate without stranding a checked-out
 //! branch's index. The branch(es) and recovery marker share one ref transaction.
-use crate::{CommitId, git, git_result::checked, paths, queue::tip};
+use crate::{CommitId, git, paths, queue::tip};
 use anyhow::{Context, Result, bail, ensure};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -10,7 +10,7 @@ use tempfile::{TempDir, TempPath};
 
 const BUSY: &str =
     "A Git operation or index lock is active in the worktree. Finish it before retrying.";
-const DIRTY: &str = "The worktree has uncommitted tracked changes. Save them before retrying or integrate manually.";
+const DIRTY: &str = "The worktree has uncommitted tracked changes. Commit or stash them before retrying, or integrate manually.";
 
 #[derive(Debug, thiserror::Error)]
 #[error("Checkout would overwrite local or untracked files in {}: {}. Move them before retrying.", root.display(), paths.join(", "))]
@@ -26,18 +26,38 @@ struct Checkout {
     common: PathBuf,
 }
 
+// Promotion failures are shown in the integration receipt. Identify the check
+// without forwarding arbitrary Git stderr or collapsing it to Error::Unavailable.
+fn read_git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git::read_command(root)
+        .args(args)
+        .output()
+        .with_context(|| {
+            format!(
+                "Could not run git {} in {}. Check Git and directory access before retrying.",
+                args[0],
+                root.display()
+            )
+        })?;
+    ensure!(
+        out.status.success(),
+        "`git {}` failed in {} ({}). Run that command there and resolve the error before retrying.",
+        args.join(" "),
+        root.display(),
+        out.status
+    );
+    Ok(out.stdout)
+}
+
 fn git_directory(root: &Path) -> Result<PathBuf> {
-    let out = checked(git::read_command(root).args(["rev-parse", "--absolute-git-dir"]))?;
-    let bytes = out
-        .stdout
-        .strip_suffix(b"\n")
-        .context("Missing Git directory")?;
+    let out = read_git(root, &["rev-parse", "--absolute-git-dir"])?;
+    let bytes = out.strip_suffix(b"\n").context("Missing Git directory")?;
     Ok(paths::git_path(bytes.to_vec())?.canonicalize()?)
 }
 
 // A rebase or bisect can temporarily detach HEAD. The original branch still
 // belongs to that worktree and must not be advanced behind the operation.
-fn detached_operation(directory: &Path, target: &str) -> Result<bool> {
+fn check_branch_reservation(directory: &Path, target: &str) -> Result<()> {
     for name in [
         "rebase-apply/head-name",
         "rebase-merge/head-name",
@@ -49,50 +69,83 @@ fn detached_operation(directory: &Path, target: &str) -> Result<bool> {
                 if branch == target.as_bytes()
                     || branch == target.trim_start_matches("refs/heads/").as_bytes()
                 {
-                    return Ok(true);
+                    bail!(
+                        "Git operation for {target} recorded in {}. Finish the rebase or bisect before retrying.",
+                        directory.display()
+                    );
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Cannot check {}. Restore read access before retrying.",
+                        directory.join(name).display()
+                    )
+                });
+            }
         }
     }
-    Ok(false)
+    Ok(())
+}
+
+// A locked, half-created detached worktree may have no .git file. Running
+// Git there can fail or discover an unrelated parent repository. The operation
+// markers live in the common repository even when the checkout is inaccessible.
+fn check_detached_operations(common: &Path, target: &str) -> Result<()> {
+    check_branch_reservation(common, target)?;
+    let worktrees = common.join("worktrees");
+    let access = || {
+        format!(
+            "Cannot inspect {}. Check directory access before retrying.",
+            worktrees.display()
+        )
+    };
+    let entries = match fs::read_dir(&worktrees) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err).with_context(access),
+    };
+    for entry in entries {
+        let entry = entry.with_context(access)?;
+        if entry.file_type().with_context(access)?.is_dir() {
+            check_branch_reservation(&entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 fn find(root: &Path, target: &str, require_root: bool) -> Result<Option<Checkout>> {
-    let list = checked(git::read_command(root).args(["worktree", "list", "--porcelain", "-z"]))?;
+    let list = read_git(root, &["worktree", "list", "--porcelain", "-z"])?;
+    let common = git::identify(root)?.1.common;
+    check_detached_operations(&common, target)?;
     let mut found = None;
     let mut current = None;
-    for field in list.stdout.split(|b| *b == 0) {
+    for field in list.split(|b| *b == 0) {
         if let Some(path) = field.strip_prefix(b"worktree ") {
-            current = Some(paths::git_path(path.to_vec())?);
-        } else if field == b"detached" {
-            let path = current.as_ref().context("Invalid worktree record")?;
-            if path.try_exists()? {
-                ensure!(
-                    !detached_operation(&git_directory(path)?, target)?,
-                    "{BUSY}"
-                );
-            }
+            current = Some(path);
         } else if field.strip_prefix(b"branch ") == Some(target.as_bytes()) {
             ensure!(
                 found.is_none(),
-                "The promotion branch is also checked out in another worktree."
+                "The promotion branch is also checked out in another worktree. Keep a single checkout before retrying."
             );
-            let path = current.as_ref().context("Invalid worktree record")?;
-            let (path, identity) = git::identify(path)?;
-            let common = git::identify(root)?.1.common;
+            let path = paths::git_path(current.context("Invalid worktree record")?.to_vec())?;
+            let (path, identity) = git::identify(&path).with_context(|| format!(
+                "Cannot verify the target checkout at {}. Inspect `git worktree list` and repair the checkout before retrying.",
+                path.display()
+            ))?;
             let directory = git_directory(&path)?;
             ensure!(
                 common == identity.common
                     && (directory == common
                         || directory.parent() == Some(common.join("worktrees").as_path())),
-                "The target worktree could not be verified."
+                "The target worktree at {} does not match the repository. Check `git worktree list` and repair it before retrying.",
+                path.display()
             );
             found = Some(Checkout {
                 root: path,
                 directory,
-                common,
+                common: identity.common,
             });
         }
     }
@@ -108,11 +161,10 @@ fn find(root: &Path, target: &str, require_root: bool) -> Result<Option<Checkout
 
 impl Checkout {
     fn check_operation(&self, target: &str, locked: bool) -> Result<()> {
-        let head =
-            checked(git::read_command(&self.root).args(["symbolic-ref", "--quiet", "HEAD"]))?;
+        let head = read_git(&self.root, &["symbolic-ref", "--quiet", "HEAD"])?;
         ensure!(
-            head.stdout.trim_ascii_end() == target.as_bytes(),
-            "The worktree changed branches."
+            head.trim_ascii_end() == target.as_bytes(),
+            "The worktree changed branches. Check the current branch before retrying."
         );
         for marker in [
             "MERGE_HEAD",
@@ -129,7 +181,7 @@ impl Checkout {
             "index.lock",
         ] {
             if !(locked && marker == "index.lock") && self.directory.join(marker).try_exists()? {
-                bail!("{BUSY}");
+                bail!("{} ({marker}): {BUSY}", self.root.display());
             }
         }
         Ok(())
@@ -138,20 +190,23 @@ impl Checkout {
     fn check(&self, target: &str, locked: bool) -> Result<()> {
         self.check_operation(target, locked)?;
         // status can hide edits to assume-unchanged or skip-worktree entries.
-        let files = checked(git::read_command(&self.root).args(["ls-files", "-v", "-z"]))?;
+        let files = read_git(&self.root, &["ls-files", "-v", "-z"])?;
         ensure!(
-            !files.stdout.split(|b| *b == 0).any(|entry| entry
+            !files.split(|b| *b == 0).any(|entry| entry
                 .first()
                 .is_some_and(|tag| tag.is_ascii_lowercase() || *tag == b'S')),
             "Cannot verify assume-unchanged or skip-worktree files. Integrate manually."
         );
-        let status = checked(git::read_command(&self.root).args([
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=untracked",
-        ]))?;
-        ensure!(status.stdout.is_empty(), "{DIRTY}");
+        let status = read_git(
+            &self.root,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules=untracked",
+            ],
+        )?;
+        ensure!(status.is_empty(), "{}: {DIRTY}", self.root.display());
         Ok(())
     }
 }
@@ -174,7 +229,9 @@ struct LockedCheckout<'a> {
 impl<'a> LockedCheckout<'a> {
     fn lock(tree: Checkout, target: &'a str, base: &'a CommitId) -> Result<Self> {
         let path = tree.directory.join("index.lock");
-        fs::File::create_new(&path).context(BUSY)?;
+        fs::File::create_new(&path).with_context(|| {
+            format!("Cannot create {}. Check for another Git operation and verify write access before retrying.", path.display())
+        })?;
         let index = TempPath::try_from_path(path)?;
         fs::copy(tree.directory.join("index"), &index)?;
         let private = tempfile::tempdir_in(&tree.directory)?;
@@ -273,7 +330,8 @@ pub(crate) fn promote(
     require_root: bool,
 ) -> Result<()> {
     for (reference, old) in refs {
-        checked(git::command(root).args(["merge-base", "--is-ancestor", &old.0, &candidate.0]))?;
+        read_git(root, &["merge-base", "--is-ancestor", &old.0, &candidate.0])
+            .with_context(|| format!("Cannot verify a fast-forward for {reference}"))?;
         preflight(root, reference, require_root).with_context(|| reference.to_string())?;
     }
 
@@ -379,6 +437,7 @@ pub(crate) fn promote(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git_result::checked;
 
     fn repository() -> TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -416,6 +475,73 @@ mod tests {
         );
         assert_eq!(tip(root, target).unwrap(), base);
         assert_eq!(run(&["show", ":tracked"]).stdout, b"original");
+    }
+
+    #[test]
+    fn incomplete_detached_worktree_still_reserves_a_branch_during_rebase_or_bisect() {
+        let dir = repository();
+        let root = dir.path();
+        let target = "refs/heads/main";
+        checked(git::command(root).args([
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            "--lock",
+            "incomplete",
+        ]))
+        .unwrap();
+        let linked = root.join("incomplete");
+        let admin = git_directory(&linked).unwrap();
+        fs::remove_file(linked.join(".git")).unwrap();
+        preflight(root, target, true).unwrap();
+        for (marker, branch) in [
+            ("rebase-merge/head-name", "refs/heads/main\n"),
+            ("BISECT_START", "main\n"),
+        ] {
+            let path = admin.join(marker);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, branch).unwrap();
+            let reason = preflight(root, target, true).unwrap_err();
+            assert!(format!("{reason:#}").contains("Git operation"));
+            preflight(root, "refs/heads/other", false).unwrap();
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn broken_target_checkout_reports_the_path_and_keeps_the_branch_unchanged() {
+        let dir = repository();
+        let root = dir.path();
+        let target = "refs/heads/main";
+        let base = tip(root, target).unwrap();
+        let run = |args: &[&str]| checked(git::command(root).args(args)).unwrap();
+        run(&["switch", "-qc", "result"]);
+        run(&["commit", "--allow-empty", "-qm", "candidate"]);
+        let candidate = tip(root, "refs/heads/result").unwrap();
+        run(&["worktree", "add", "-q", "--lock", "broken", "main"]);
+        fs::remove_file(root.join("broken/.git")).unwrap();
+        let err = promote(root, &[(target, &base)], &candidate, None, false).unwrap_err();
+        let reason = format!("{err:#}");
+        assert!(
+            reason.contains(target) && reason.contains("broken") && reason.contains("repair"),
+            "{reason}"
+        );
+        assert_eq!(tip(root, target).unwrap(), base);
+    }
+
+    #[test]
+    fn unreadable_index_identifies_the_failed_git_check() {
+        let dir = repository();
+        let root = dir.path();
+        fs::write(root.join(".git/index"), "corrupt index").unwrap();
+        let err = preflight(root, "refs/heads/main", true).unwrap_err();
+        let reason = format!("{err:#}");
+        assert!(
+            reason.contains("git ls-files") && reason.contains("retry"),
+            "{reason}"
+        );
+        assert!(!reason.contains("core or storage unavailable"));
     }
 
     #[test]

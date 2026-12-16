@@ -517,7 +517,7 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
     server.settings = crate::settings::Settings::load_with_routes(root, None)?;
     let serving = tokio::spawn(toryo.serve());
     let test = json!({"argv":["check-candidate"],"timeout_ms":10000});
-    for scenario in ["configured", "no-default", "legacy", "rebase"] {
+    for scenario in ["supplied", "configured", "no-default", "legacy", "rebase"] {
         let project = root.join(scenario);
         fs::create_dir(&project)?;
         let git = |args: &[&str]| -> Result<String> {
@@ -537,13 +537,20 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
         server.store.admit(&thread, "request", "Use the folder")?;
         let mut args = json!({"workspace":"developer", "working_directory":project,
             "instruction":"check environment fixture"});
+        if matches!(scenario, "supplied" | "configured") {
+            // No default project. An interrupted, unrelated detached checkout
+            // still has a directory and a locked registration, but no .git.
+            let stale = format!("../{scenario}-detached");
+            git(&["worktree", "add", "-q", "--detach", "--lock", &stale])?;
+            fs::remove_file(project.join(&stale).join(".git"))?;
+            args["test"] = test.clone();
+        }
         if scenario == "configured" {
             // Clean main may stay checked out. A real local edit must still
             // trigger early guidance and block the tested candidate.
             fs::write(project.join("source.txt"), "staged edit")?;
             git(&["add", "source.txt"])?;
             fs::write(project.join("source.txt"), "original")?;
-            args["test"] = test.clone();
         }
         let id = call(&server, &thread, "delegate", args, None)?["job_id"].clone();
         let dependent = if scenario == "no-default" {
@@ -570,6 +577,20 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
         let result = &completed["integration"]["result"];
         assert_eq!(result["changed_paths"], json!(["candidate.txt"]));
         assert_eq!(completed["integration"]["base"], initial);
+        if scenario == "supplied" {
+            assert_eq!(completed["integration"]["status"], "integrated", "{completed}");
+            assert!(!server.store.get(&thread)?.unwrap().events.iter().any(|event| matches!(
+                &event.body, EventBody::Progress { text, .. } if text.contains("Automatic integration may be blocked")
+            )));
+            assert_eq!(completed["worker_tests"], "passed");
+            assert_eq!(completed["integration"]["tests"], "passed");
+            assert_eq!(git(&["branch", "--show-current"])?, "main");
+            assert_eq!(git(&["rev-parse", "HEAD"])?, result["commit"]);
+            assert_eq!(git(&["show", ":candidate.txt"])?, "worker change");
+            assert_eq!(fs::read_to_string(project.join("candidate.txt"))?, "worker change");
+            assert_eq!(git(&["status", "--porcelain"])?, "");
+            continue;
+        }
         assert_eq!(git(&["rev-parse", "main"])?, initial);
         let mut retry = json!({"job_id": id});
         if scenario == "configured" {
@@ -580,6 +601,7 @@ async fn integration_preflight_and_retry_reuse_the_saved_folder_result() -> Resu
                 EventBody::WorkerStatus { status, .. } if status == "running"));
             assert!(warning.unwrap() < started.unwrap());
             assert_eq!(completed["integration"]["status"], "stopped");
+            assert!(completed["integration"]["reason"].as_str().unwrap().contains("uncommitted tracked changes"));
             assert!(completed["integration"]["guidance"].as_str().unwrap().contains("manually"));
             assert_eq!(completed["integration"]["tests"], "passed");
             assert_eq!(completed["worker_tests"], "passed");

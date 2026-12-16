@@ -586,21 +586,24 @@ impl ToryoCore {
         git::verify(root, &ws.identity)?;
         let checkout = item.config.checkout_branch.as_ref().map(|branch| format!("refs/heads/{branch}"));
         let target = checkout.as_deref().unwrap_or(MAIN);
-        if let Some(trial) = &item.trial {
-            if trial.test_log.is_some() {
-                // A tested candidate on the checkout branch also proves a fast-forward
-                // completed if Toryo exited before saving the receipt.
-                let promoted = if checkout.is_some() {
-                    is_ancestor(root, &trial.candidate, &tip(root, target)?)?
-                } else {
-                    tip(root, &item.marker(entry)).ok().as_ref() == Some(&trial.candidate)
-                };
-                if promoted {
+        // The transaction marker survives even if the branch was subsequently
+        // moved or removed before Toryo could save the promotion receipt.
+        let tested = item.trial.as_ref().filter(|trial| trial.test_log.is_some());
+        if checkout.is_none() && tested.is_some_and(|trial| {
+            tip(root, &item.marker(entry)).ok().as_ref() == Some(&trial.candidate)
+        }) {
+            return self.finish_promotion(ws, &directory, item);
+        }
+        let Ok(base) = tip(root, target) else {
+            item.finish(IntegrationState::NeedsUser, "needs_user", &tip_issue(root, target));
+            return self.save_integration(item);
+        };
+        if checkout.is_some() {
+            if let Some(trial) = tested {
+                if is_ancestor(root, &trial.candidate, &base)? {
                     return self.finish_promotion(ws, &directory, item);
                 }
             }
-        }
-        if checkout.is_some() {
             if let Err(reason) = promotion::preflight(root, target, true) {
                 item.finish(IntegrationState::NeedsUser, "needs_user", &format!("{target}: {reason:#}"));
                 return self.save_integration(item);
@@ -626,7 +629,6 @@ impl ToryoCore {
             .branch
             .as_ref()
             .map(|branch| format!("refs/heads/{branch}"));
-        let base = tip(root, target)?;
         if checkout.is_some() && !is_ancestor(root, &bundle.base, &base)? {
             item.finish(
                 IntegrationState::NeedsUser,
@@ -635,10 +637,15 @@ impl ToryoCore {
             );
             return self.save_integration(item);
         }
-        let staging_base = staging
-            .as_ref()
-            .map(|reference| tip(root, reference))
-            .transpose()?;
+        let staging_base = if let Some(reference) = &staging {
+            let Ok(head) = tip(root, reference) else {
+                item.finish(IntegrationState::NeedsUser, "needs_user", &tip_issue(root, reference));
+                return self.save_integration(item);
+            };
+            Some(head)
+        } else {
+            None
+        };
 
         let mut test_copy = None;
         // A passing trial is reusable only against both exact heads.
@@ -791,7 +798,12 @@ impl ToryoCore {
         drop(rt);
         if let Err(reason) = result {
             for (reference, old) in refs {
-                if tip(root, reference)? != *old {
+                let Ok(head) = tip(root, reference) else {
+                    let issue = format!("{reason:#} {}", tip_issue(root, reference));
+                    item.finish(IntegrationState::NeedsUser, "needs_user", &issue);
+                    return self.save_integration(item);
+                };
+                if head != *old {
                     // Drop the passing checkpoint for these heads and test the new candidate.
                     return Err(Error::StaleVersion);
                 }
@@ -873,6 +885,13 @@ fn valid_target(root: &Path, config: &IntegrationConfig) -> bool {
         })
 }
 
+fn tip_issue(root: &Path, reference: &str) -> String {
+    format!(
+        "{reference} is missing or could not be verified in {}. Check `git branch --list` and restore the intended local branch before retrying.",
+        root.display()
+    )
+}
+
 fn promotion_issue(root: &Path, config: &IntegrationConfig) -> Result<Option<String>, Error> {
     let target = integration_target(config);
     if !valid_target(root, config) {
@@ -881,7 +900,7 @@ fn promotion_issue(root: &Path, config: &IntegrationConfig) -> Result<Option<Str
     let staging = config.branch.as_ref().map(|branch| format!("refs/heads/{branch}"));
     for reference in std::iter::once(&target).chain(staging.as_ref()) {
         if tip(root, reference).is_err() {
-            return Ok(Some(format!("{reference} is missing or could not be verified.")));
+            return Ok(Some(tip_issue(root, reference)));
         }
         if let Err(reason) = promotion::preflight(root, reference, config.checkout_branch.is_some()) {
             return Ok(Some(format!("{reference}: {reason:#}")));

@@ -1,6 +1,6 @@
 # Toryo で実装・テスト・ローカル統合を行う
 
-Linux / WSL で、登録済みの Git リポジトリにあるローカルブランチを統合先にします。たとえば `git branch integration HEAD` で専用の統合先を作れます。Toryo はチェックアウト中のブランチへの反映を保留します。
+Linux / WSL で、登録済みの Git リポジトリにあるローカルブランチを統合先にします。統合先はチェックアウトしたまま使えます。キュー専用のブランチを用意する場合は、たとえば `git branch integration HEAD` で作れます。
 
 サーバーの起動、owner key の渡し方、CLI の形式は [Toryo CLI](toryo-cli.md) を参照してください。以下は `toryo <socket> - agent` に渡す JSON の例です。各行は別の呼び出しです。先に `owner` の `register_workspace`、`open_workspace`、`observe_workspace` を実行し、応答の workspace ID と snapshot ID を使います。
 
@@ -78,6 +78,25 @@ ttl_seconds = 259200
 
 Toryo はエージェントから届いたイベントを管理ディレクトリの `native-events.jsonl` に追記し、同期してから購読者に通知します。進捗報告や状態変更に伴って `state.json` を保存するときに、追記分を取り込んでログを空にします。中断後は起動時にジョブごとのカーソルから未反映分を復元します。バックアップ時は停止した状態で両ファイルを一緒に保管します。追記ログを読めない旧版に戻す場合は、現行版で復元と正常終了を済ませ、追記ログが空であることを確かめます。
 
+## 応対役からの自動統合
+
+既定のプロジェクトがない環境でも、`delegate` に Git リポジトリの `working_directory` とテストを指定すると、書き込みジョブの成果をローカルの `main` に自動統合できます。次は応対役のツールに渡す引数の例です。
+
+```json
+{"workspace":"developer","working_directory":"/path/to/repository","instruction":"Fix the failing parser test.","test":{"argv":["cargo","test","--locked","--workspace"],"timeout_ms":3000000}}
+```
+
+ジョブにも対象プロジェクトにもテストの指定がないと、統合は `not_started` になります。保存済みの成果を使って開始するには、`retry_integration` に元の `job_id` と上記の `test` を渡します。
+
+Toryo は統合先をそのまま fast-forward できる場合は成果のコミットを、履歴が分岐した場合は競合なくマージできたコミットを別のコピーでテストします。テスト後に先端と作業ツリーを再確認し、統合先がチェックアウトされていれば、ブランチ、インデックス、作業ファイルを一緒に更新します。別の作業ツリーにある統合先も同様に扱い、作業中のブランチは切り替えません。
+
+### 統合が止まったとき
+
+`job_status` の `integration.reason` と `integration.conflicting_paths` を確認します。テスト通過後も、次の状態では反映を保留します。原因を解消したら、元の `job_id` で `retry_integration` を呼び出します。
+
+- 追跡中のファイルに変更がある場合は、対象の作業ツリーで `git status` を確認し、ステージ済みの変更も含めて保存します。未追跡ファイルや無視されたファイルは、上書きされるものだけを退避します。
+- 統合先の作業ツリーを検証できない場合は、`git worktree list --porcelain` で場所とブランチを確認し、対象の作業ツリーを修復します。無関係な detached HEAD の作業ツリーは、作成が中断されていても削除する必要はありません。統合先の rebase や bisect が進行中なら、先にその操作を完了します。
+
 ## キューで検証して反映する
 
 ```jsonl
@@ -86,7 +105,7 @@ Toryo はエージェントから届いたイベントを管理ディレクト�
 {"op":"queue","workspace":"WORKSPACE","target":"integration"}
 ```
 
-`enqueue` は結果を登録します。`integrate_next` は先頭の未完了項目を 1 件処理します。所有者が指定した統合テストに通ると、その試行コミットの ID を使ってローカルの統合先を fast-forward します。検証中に先端が動いた場合は `pending` が返り、次の呼び出しで新しい先端を検証します。チェックアウト中の場合は対象を解放して再度呼び出します。試行の ref、テスト結果、ログの場所は `attempts` に残ります。
+`enqueue` は結果を登録します。`integrate_next` は先頭の未完了項目を 1 件処理します。所有者が指定した統合テストに通ると、その試行コミットの ID を使ってローカルの統合先を fast-forward します。検証中に先端が動いた場合は `pending` が返り、次の呼び出しで新しい先端を検証します。チェックアウト中の統合先には、自動統合と同じ作業ツリーの確認を行います。試行の ref、テスト結果、ログの場所は `attempts` に残ります。
 
 `conflict` または `failed` の項目は、次の呼び出しでマージ役に渡せます。
 

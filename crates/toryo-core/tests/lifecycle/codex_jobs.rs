@@ -1742,6 +1742,8 @@ async fn checked_out_linked_main_receives_the_tested_merge_without_switching_the
     let linked = temp.path().join("owner checkout");
     let report = checked_out_trial(temp.path(), None, |root| {
         super::git(root, &["switch", "-qc", "local"]);
+        super::git(root, &["worktree", "add", "-q", "--detach", "--lock", "../incomplete"]);
+        fs::remove_file(temp.path().join("incomplete/.git")).unwrap();
         super::git(root, &["worktree", "add", "-q", "../owner checkout", "main"]);
         fs::write(linked.join("source.txt"), "advance").unwrap();
         super::git(&linked, &["commit", "-qam", "advance main"]);
@@ -1835,6 +1837,20 @@ async fn checked_out_main_and_staging_advance_to_the_same_tested_commit() {
         assert_eq!(fs::read_to_string(root.join("candidate.txt")).unwrap(), "worker change");
         assert!(git_text(&root, &["status", "--porcelain"]).is_empty());
     }
+}
+
+#[tokio::test]
+async fn missing_staging_branch_after_tests_reports_how_to_retry_without_moving_main() {
+    let temp = tempfile::tempdir().unwrap();
+    let report = checked_out_trial(temp.path(), Some("staging"), |root| {
+        super::git(root, &["branch", "staging"]);
+    }, |root| {
+        super::git(root, &["branch", "-d", "staging"]);
+    }).await;
+    assert_eq!(report.state, IntegrationState::NeedsUser);
+    let message = &report.events.last().unwrap().summary;
+    assert!(message.contains("refs/heads/staging") && message.contains("git branch --list"), "{message}");
+    assert!(!temp.path().join("workspace/candidate.txt").exists());
 }
 
 #[tokio::test]
@@ -2193,18 +2209,28 @@ async fn exercise_managed_integration(test_result: RunOutcome, expected: Integra
         report["events"].as_array_mut().unwrap().retain(|event| {
             !matches!(event["outcome"].as_str(), Some("integrated" | "promoted"))
         });
-        fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
         super::git(&root, &["switch", "--detach", "main"]);
         super::git(&root, &["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "--allow-empty", "-qm", "advance after promotion"]);
         super::git(&root, &["update-ref", "refs/heads/main", "HEAD"]);
-        let (core, builds) = super::core(&management);
-        open(&core, &ws, "recover-promotion");
-        let recovered = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
-        assert_eq!(recovered, done);
-        assert!(builds.try_recv().is_err());
-        assert!(!artifact.exists());
-        super::git(&root, &["diff", "--exit-code", "HEAD", "main"]);
-        core.shutdown().unwrap();
+        for removed in [false, true] {
+            // The transaction marker is conclusive even if main was deleted.
+            if removed {
+                super::git(&root, &["branch", "-d", "main"]);
+            }
+            fs::write(&state_file, serde_json::to_vec(&state).unwrap()).unwrap();
+            let (core, builds) = super::core(&management);
+            open(&core, &ws, "recover-promotion");
+            let recovered = wait_for_integration(&core, &job, &config, |report| report.state != IntegrationState::Pending).await;
+            assert_eq!(recovered, done);
+            assert!(builds.try_recv().is_err());
+            assert!(!artifact.exists());
+            if removed {
+                assert_eq!(git_text(&root, &["branch", "--list", "main"]), "");
+            } else {
+                super::git(&root, &["diff", "--exit-code", "HEAD", "main"]);
+            }
+            core.shutdown().unwrap();
+        }
     }
 }
 
