@@ -165,6 +165,18 @@ fn conversational_ending_check() {
 }
 
 #[test]
+fn delegated_job_results_have_distinct_localized_labels() {
+    let mut all_labels = BTreeSet::new();
+    for locale in [Locale::JAPANESE, Locale::supported("en").unwrap()] {
+        for status in ["completed", "undelivered", "unreported", "cancelled", "stale", "failed"] {
+            let label = locale.text(&format!("fuzukue-client-delegation-{status}"));
+            assert_ne!(label, "�");
+            assert!(all_labels.insert(label), "Repeated job result label {label}");
+        }
+    }
+}
+
+#[test]
 fn catalogs_parse_and_match_code_and_each_other() {
     let mut reference = None;
     let mut referenced_messages = BTreeSet::new();

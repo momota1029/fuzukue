@@ -1010,7 +1010,7 @@ esac
         }
         server.store.cancel_worker(&thread, &job_ids[0])?;
         let order = if cancel_first { [0, 1] } else { [1, 0] };
-        let statuses = ["cancelled", "completed"];
+        let statuses = ["cancelled", "unreported"];
         let mut expected = Vec::new();
         for index in order {
             tokio::time::timeout(

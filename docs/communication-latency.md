@@ -48,7 +48,7 @@ Codex の rollout JSONL を複数指定できます。引数なし、または `
 
 | 列 | 件数の読み方 |
 | --- | --- |
-| `status` | サーバー上の終了状態 |
+| `status` | サーバー上の終了状態。入力未達（`undelivered`）、結果を確認できず（`stale`）、結果の報告なし（`unreported`）も個別に数えます |
 | `reported` | 作業者の申告。申告がなければ `unreported`。終了や結果リンクから成功を推定しません |
 | `artifacts` | 結果リンク `linked`、成果物の申告 `reported`、編集記録 `edits`、保存記録 `saved`、Git コミット `git`、変更ファイルあり `changed`、文書作成 `published`。各種類は仕事ごとに最大 1 件で、互いに重なります |
 | `integration` | 統合状態。再試行後の保存状態を優先し、競合による停止は画面と同じ `needs_rebase` に分類します |

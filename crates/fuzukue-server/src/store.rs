@@ -376,6 +376,7 @@ impl Store {
             "CREATE INDEX IF NOT EXISTS runnable_workers ON worker_jobs(id)
              WHERE outcome IS NULL OR json_extract(remote, '$.integration_retry') = 1;",
         )?;
+        jobs::inputs::init(&tx)?;
         compaction::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))

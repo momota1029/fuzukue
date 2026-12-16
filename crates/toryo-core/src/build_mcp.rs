@@ -20,7 +20,8 @@ pub(crate) const REPORT_INSTRUCTIONS: &str = "Call report_milestone at meaningfu
 Call report_outcome exactly once when you finish the job, before your final response, including \
 when no changes were needed (no_change) or work failed (failed, with a reason). Use a unique \
 request_id for each report and reuse it if you retry that report. Give a short summary and an \
-evidence list of {kind, id} references, or an empty list when no evidence is available.";
+evidence list of {kind, id} references, or an empty list when no evidence is available. \
+For a follow-up instruction, report a fresh outcome with a new request_id covering the updated job.";
 
 #[derive(Clone)]
 struct BuildTool {
@@ -35,6 +36,7 @@ struct BuildTool {
 struct WorkerTools {
     inner: Arc<Inner>,
     job: JobId,
+    command: AgentInputId,
     build: Option<BuildTool>,
     bearer: String,
 }
@@ -83,6 +85,7 @@ impl Server {
         let state = WorkerTools {
             inner: run.inner.clone(),
             job: run.entry.job.id.clone(),
+            command: command.id,
             build,
             bearer: bearer.clone(),
         };
@@ -177,7 +180,7 @@ async fn handle(
             let name = name.to_owned();
             let args = input["params"]["arguments"].clone();
             let report = tokio::task::spawn_blocking(move || {
-                tools.inner.record_worker_report(&tools.job, &name, &args)
+                tools.inner.record_worker_report(&tools.job, tools.command, &name, &args)
             })
             .await
             .unwrap_or_else(|_| Err(Error::Unavailable.into()));

@@ -180,3 +180,90 @@ async fn disconnect_preserves_live_jobs_and_cancelling_integrations() -> Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn reconnect_reconciles_submission_and_lost_input_receipt_without_resending() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let reply = r#"
+case "$request" in
+    *'"op":"reconcile_submission"'*)
+        case "$request" in *'"cancel_pending":false'*) ;; *) exit 2 ;; esac
+        echo '{"type":"agent_submission","value":{"accepted":{"id":"agent-existing"}}}' ;;
+    *'"op":"submit"'*) echo submit >> "$2"; exit 2 ;;
+    *'"op":"events"'*)
+        if [ ! -f "$2.input" ]; then
+            # The first reader detaches after losing the input reply.
+            read -r unused || exit 0
+        else
+            echo '{"type":"end"}'
+        fi ;;
+    *'"op":"status"'*) echo '{"type":"agent_status","value":{"job":{"id":"agent-existing"}}}' ;;
+    *'"op":"input"'*)
+        echo input >> "$2"
+        printf '%s' "$request" | python3 -c 'import json,sys; print(json.load(sys.stdin)["call"]["request"])' > "$2.input"
+        exit 0 ;;
+    *'"op":"result"'*)
+        printf '{"type":"agent_result","value":{"job":{"job":"agent-existing","end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"no_change"}}},"input_receipts":{"8":{"request":"%s","delivery":{"state":"delivered"},"outcome":"no_change"}}}}\n' "$(cat "$2.input")" ;;
+    *) exit 2 ;;
+esac"#;
+    let server = fake_server(home.path(), reply)?;
+    let job = checkpoint(&server, false, json!({"job":null}))?;
+    let thread = &job.thread_id;
+    server.store.admit(thread, "correct", "Change direction")?;
+    let queued = jobs::tools::call(&server, thread, "message_worker",
+        json!({"job_id":job.id, "text":"Check the corrected input"}), None)?;
+    assert_eq!(queued["input"]["state"], "queued");
+    let turn = server.store.active_turn(thread)?.unwrap();
+    server.store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    let attempt = jobs::run_worker(&server, &job, watch::channel(false).1);
+    let error = tokio::time::timeout(Duration::from_secs(10), attempt).await?.unwrap_err();
+    assert!(error.to_string().contains("bridge closed"), "{error:#}");
+    drop(server);
+
+    let server = fake_server(home.path(), reply)?;
+    let state = || jobs::tools::call(&server, thread, "job_status", json!({"job_id":job.id}), None);
+    assert_eq!(state()?["inputs"][0]["state"], "unconfirmed");
+    let resumed = server.store.active_workers()?.pop().unwrap();
+    jobs::run_worker(&server, &resumed, watch::channel(false).1).await?;
+    let status = state()?;
+    assert_eq!(status["status"], "completed");
+    assert_eq!(status["inputs"][0]["state"], "applied");
+    assert_eq!(status["inputs"][0]["input_id"], 8);
+    assert_eq!(status["inputs"][0]["message_id"], queued["input"]["message_id"]);
+    assert_eq!(fs::read_to_string(home.path().join("calls"))?, "reconcile\nevents\ninput\nevents\n");
+    assert!(server.store.admit_external_events()?);
+    let notice = server.store.active_turn(thread)?.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&notice.text)?["inputs"], status["inputs"]);
+    server.store.checkpoint(&notice, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    drop(server);
+    let server = fixture(home.path())?;
+    assert!(!server.store.admit_external_events()?);
+    assert!(server.store.active_workers()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn expired_or_misdirected_result_never_completes_a_job() -> Result<()> {
+    for reply in [
+        r#"echo '{"type":"error","value":"ResultExpired"}'"#,
+        r#"echo '{"type":"agent_result","value":{"job":{"job":"other","end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"succeeded"}}}}}'"#,
+    ] {
+        let home = tempfile::tempdir()?;
+        let script = format!(r#"
+case "$request" in
+    *'"op":"events"'*) echo '{{"type":"end"}}' ;;
+    *'"op":"result"'*) {reply} ;;
+    *) exit 2 ;;
+esac"#);
+        let server = fake_server(home.path(), &script)?;
+        let job = checkpoint(&server, false, json!({}))?;
+        jobs::run_worker(&server, &job, watch::channel(false).1).await?;
+        let status = serde_json::to_value(server.store.worker_status(&job.thread_id, Some(&job.id))?)?;
+        assert_eq!(status[0]["status"], "stale");
+        assert!(server.store.active_workers()?.is_empty());
+        assert_eq!(server.store.todo_list(&job.thread_id, true)?[0].state, "todo");
+        assert!(!server.store.get(&job.thread_id)?.unwrap().events.iter().any(|event|
+            matches!(event.body, EventBody::ResultLinked { .. })));
+    }
+    Ok(())
+}

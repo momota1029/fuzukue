@@ -76,6 +76,7 @@ async fn invoke(tool: BuildTool) -> BuildReport {
         State(WorkerTools {
             inner: tool.inner.clone(),
             job: tool.entry.job.id.clone(),
+            command: AgentInputId(1),
             build: Some(tool),
             bearer: "test-only".into(),
         }),

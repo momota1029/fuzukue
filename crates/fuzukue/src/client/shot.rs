@@ -1390,7 +1390,7 @@ impl Runner {
         self.wait(cx, "worker completion as a separate desk reply", |view| {
             view.transcript.as_ref().is_some_and(|t| {
                 !t.active
-                    && t.lines.iter().any(|line| line.text.ends_with(view.locale.text("fuzukue-client-delegation-completed")))
+                    && t.lines.iter().any(|line| line.text.ends_with(view.locale.text("fuzukue-client-delegation-unreported")))
                     && t.lines.last().is_some_and(|line| line.text == "The review has no reported outcome.")
                     && t.lines.iter().any(|line| line.text == view.locale.text("fuzukue-client-outcome-unreported"))
             })

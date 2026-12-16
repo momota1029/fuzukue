@@ -200,6 +200,17 @@ fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+#[cfg(unix)]
+async fn wait_for_core_release(management: &Path) {
+    // The dispatcher and connection tasks can still hold the core after shutdown.
+    // Keep the runtime free to finish dropping them before reopening the store.
+    let store = management.to_owned();
+    tokio::task::spawn_blocking(move || wait_for_store_release(&store).unlock())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 fn wait_for_store_release(management: &Path) -> fs::File {
     let lock = fs::OpenOptions::new()
         .read(true)

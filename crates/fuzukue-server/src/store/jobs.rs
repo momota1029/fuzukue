@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use toryo_core::AgentOutcome;
 
+pub(super) mod inputs;
 mod orchestration;
 
 pub(super) const JOB_STATE: &str = "CASE
@@ -138,6 +139,8 @@ pub(crate) struct JobStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     overlap_warning: Option<String>,
     prompts: Vec<WorkerPrompt>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inputs: Vec<inputs::Input>,
     implementation: Option<String>,
     worker_tests: Option<String>,
     integration: Option<Value>,
@@ -350,7 +353,8 @@ impl Store {
                     None
                 };
                 let worker_tests = view.as_ref().and_then(|state| state["worker_tests"].as_str()).map(str::to_owned);
-                Ok(JobStatus { job_id, workspace, instruction, status, cancellation_reason, prompts,
+                let inputs = if id.is_some() { inputs::list(conn, &job_id)? } else { Vec::new() };
+                Ok(JobStatus { job_id, workspace, instruction, status, cancellation_reason, prompts, inputs,
                     after: serde_json::from_str(&after)?, blocked_by: serde_json::from_str(&blocked)?, overlap_warning,
                     implementation, worker_tests, integration: view,
                 })
@@ -612,36 +616,6 @@ impl Store {
         })
     }
 
-    pub(crate) fn message_worker(&self, thread: &str, id: &str, text: &str) -> Result<()> {
-        self.write(|tx| {
-            let origin = live_origin(tx, thread)?;
-            ensure!(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0)",
-                params![thread, id], |row| row.get::<_, bool>(0),
-            )?, "No active job with that ID in this thread");
-            tx.execute(
-                "INSERT INTO worker_messages(job_id, origin, text) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(job_id, origin, text) DO NOTHING",
-                params![id, origin, text],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn next_worker_message(&self, id: &str) -> Result<Option<(i64, String)>> {
-        self.read(|conn| Ok(conn.query_row(
-            "SELECT id, text FROM worker_messages WHERE job_id = ?1 AND sent = 0 ORDER BY id LIMIT 1",
-            [id], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?))
-    }
-
-    pub(crate) fn worker_message_sent(&self, id: i64) -> Result<()> {
-        self.write(|tx| {
-            tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
     pub(crate) fn checkpoint_worker(
         &self,
         job: &WorkerJob,
@@ -789,14 +763,26 @@ impl Store {
         resolve_conflict: bool,
     ) -> Result<bool> {
         self.write(|tx| {
-            let remote: Option<String> = tx.query_row(
-                "SELECT remote FROM worker_jobs WHERE id = ?1", [&job.id], |row| row.get(0),
+            let (remote, cancelled): (Option<String>, bool) = tx.query_row(
+                "SELECT remote, cancelled FROM worker_jobs WHERE id = ?1", [&job.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let remote = remote.as_deref()
                 .map(serde_json::from_str::<Value>)
                 .transpose()?;
             let reported_outcome = remote.as_ref()
                 .and_then(|checkpoint| checkpoint["reported_outcome"].as_str());
+            // Cancellation may have raced an already queued success. Never
+            // release children or close a TODO for a superseded instruction.
+            let pending = inputs::unresolved(tx, &job.id)?;
+            let status = match (status, reported_outcome) {
+                ("completed", _) if cancelled => "cancelled",
+                ("completed", Some("cancelled")) => "cancelled",
+                ("completed", Some("failed")) => "failed",
+                ("completed", Some("unreported")) => "unreported",
+                ("completed", _) => pending.unwrap_or(status),
+                _ => status,
+            };
             let completed_duration_ms = remote.as_ref()
                 .and_then(|remote| remote["overview"]["started_at_ms"].as_i64())
                 .map(|started| crate::jobs::overview::now_ms().saturating_sub(started).max(0));
@@ -846,7 +832,8 @@ impl Store {
                 || remote.as_ref().is_some_and(|checkpoint| {
                     checkpoint["has_saved_worker_output"] == true
                 });
-            let may_close_todos = !user_cancelled && cancellation_reason.is_none()
+            let may_close_todos = !user_cancelled && cancellation_reason.is_none() && pending.is_none()
+                && !matches!(status, "stale" | "undelivered" | "unreported")
                 && (!matches!(status, "failed" | "interrupted") || has_worker_result);
             let completed_todos = todos::finish_worker_links(tx, &job.id, may_close_todos, &evidence)?;
             let open = tx.prepare(
@@ -878,19 +865,14 @@ impl Store {
                 title: spec["instruction"].as_str().and_then(|instruction| job.title(instruction)),
                 model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
             })?;
-            let unsent: i64 = tx.query_row(
-                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
-                [&job.id], |row| row.get(0),
-            )?;
-            let mut text = if unsent == 0 {
-                report.to_owned()
-            } else {
-                format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
-            };
+            let mut text = report.to_owned();
+            if let Some(issue) = pending {
+                text.push_str(&format!("\n\nWorker input {issue}. Review inputs in job_status before any further action."));
+            }
             if reported_outcome.is_none() {
                 text.push_str("\n\nWorker outcome: unreported. The worker did not report an outcome.");
             }
-            if (!user_cancelled && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
+            if (!user_cancelled && pending.is_none() && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
                 || (job.resolves_job.is_some() && status == "cancelled")
             {
                 return Ok(true);
@@ -1131,6 +1113,10 @@ fn notify(
         event["worker_outcome"] = Value::from(outcome);
     }
     if worker_outcome.is_some() {
+        let inputs = inputs::list(tx, &job.id)?;
+        if !inputs.is_empty() {
+            event["inputs"] = serde_json::to_value(inputs)?;
+        }
         let integration: Option<String> = tx.query_row(
             "SELECT json_extract(remote, '$.integration') FROM worker_jobs WHERE id = ?1",
             [&job.id], |row| row.get(0),

@@ -117,7 +117,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let core = ToryoCore::open(root)?;
-        let entry = job("demo");
+        let mut entry = job("demo");
+        let agent = entry.agent.as_mut().unwrap();
+        agent.active = Some((AgentInputId(1), serde_json::from_value(json!({
+            "revision":1,"permissions":{"mode":"ReadOnly"}
+        }))?));
         let id = &entry.job.id;
         let stop = StopToken::default();
         let run = agent::AgentRun {
@@ -148,6 +152,7 @@ mod tests {
         core.inner
             .record_worker_report(
                 id,
+                AgentInputId(1),
                 "report_milestone",
                 &json!({
                     "request_id":"step", "message":"finished"

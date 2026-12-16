@@ -223,6 +223,9 @@ impl Transcript {
                     "completed" => locale.text("fuzukue-client-delegation-completed"),
                     "cancelled" => locale.text("fuzukue-client-delegation-cancelled"),
                     "failed" => locale.text("fuzukue-client-delegation-failed"),
+                    "unreported" => locale.text("fuzukue-client-delegation-unreported"),
+                    "undelivered" => locale.text("fuzukue-client-delegation-undelivered"),
+                    "stale" => locale.text("fuzukue-client-delegation-stale"),
                     _ => &status,
                 };
                 let mut args = FluentArgs::new();
@@ -675,6 +678,9 @@ fn delegation_updates_one_row_and_keeps_job_metadata() {
         (1, "queued", Some("Review notes"), Some("queued-model"), "Queued"),
         (2, "running", None, Some("actual-model"), "Running"),
         (3, "completed", None, None, "Completed"),
+        (4, "undelivered", None, None, "Input not delivered"),
+        (5, "stale", None, None, "Result unconfirmed"),
+        (6, "unreported", None, None, "No outcome reported"),
     ] {
         transcript.apply(Event {
             cursor,

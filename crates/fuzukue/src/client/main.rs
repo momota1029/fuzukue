@@ -639,7 +639,7 @@ impl Client {
                                     }
                                     if this.right_area == Some(RightArea::History)
                                         && matches!(&event.body, EventBody::WorkerStatus { status, .. }
-                                            if matches!(status.as_str(), "completed" | "failed" | "cancelled"))
+                                            if matches!(status.as_str(), "completed" | "failed" | "cancelled" | "unreported" | "undelivered" | "stale"))
                                     {
                                         this.load_commits(true, cx);
                                     }

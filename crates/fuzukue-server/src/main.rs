@@ -480,14 +480,14 @@ fn delegation_fixture(thread: &mut Thread, text: &str) {
             }),
         });
         emit(thread, E::WorkerStatus {
-            job_id: JOB.into(), workspace: "sample".into(), status: "completed".into(),
+            job_id: JOB.into(), workspace: "sample".into(), status: "unreported".into(),
             title: None, model: None,
         });
         emit(thread, E::ResultLinked {
             toryo_host: "fixture".into(), job_id: JOB.into(), result_id: "fixture-result".into(),
         });
         emit(thread, E::WorkerEvent {
-            job_id: JOB.into(), status: "completed".into(), text: "Worker outcome: unreported.".into(), prompt_id: None,
+            job_id: JOB.into(), status: "unreported".into(), text: "Worker outcome: unreported.".into(), prompt_id: None,
         });
         emit(thread, E::ReplyDelta { text: "The review has no reported outcome.".into(), document_edit: None });
         emit(thread, E::TurnFinished { outcome: "completed".into() });

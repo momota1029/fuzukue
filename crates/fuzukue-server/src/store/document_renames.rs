@@ -40,6 +40,8 @@ pub(crate) enum RenameAdmission {
     ToryoUnavailable,
 }
 
+// Also called on current databases. Store::open sets the final schema
+// version after migrations, so this idempotent check must not lower it.
 pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS document_renames (
@@ -55,8 +57,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
              PRIMARY KEY (document_id, operation_id)
          );
          CREATE UNIQUE INDEX IF NOT EXISTS document_rename_destination ON document_renames (toryo_id, workspace, destination)
-         WHERE outcome IS NULL OR outcome = 'DocumentRenameUnconfirmed';
-         PRAGMA user_version = 14;",
+         WHERE outcome IS NULL OR outcome = 'DocumentRenameUnconfirmed';",
     )?;
     Ok(())
 }
