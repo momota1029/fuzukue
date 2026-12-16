@@ -1,0 +1,10 @@
+{
+  "comment": "架空の論文の対訳と用語、PDF 選択と端末メモ、再表示後の復元",
+  "steps": [
+    {"action": "screenshot", "suite": "files", "name": "files-reading-glossary", "locale": "ja"},
+    {"action": "screenshot", "suite": "files", "name": "files-reading-section", "locale": "ja"},
+    {"action": "screenshot", "suite": "files", "name": "files-reading-restored", "locale": "ja"},
+    {"action": "screenshot", "suite": "files", "name": "files-reading-text", "locale": "ja"},
+    {"action": "screenshot", "suite": "files", "name": "files-reading-narrow", "locale": "ja"}
+  ]
+}

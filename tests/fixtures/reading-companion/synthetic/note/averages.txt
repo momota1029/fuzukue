@@ -1,0 +1,5 @@
+Averages
+
+The input contains two numbers. The output is their arithmetic mean.
+
+The mean of two equal numbers equals each input.

@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "source_sha256": "f7f918a41f6b8fd0e5843c6b10b948b6e3f41a3d9371be6617a29d9a0a624428",
+  "title": "Averages",
+  "sections": [
+    {
+      "id": "inputs",
+      "title": "Averages",
+      "pages": [1, 2],
+      "glossary": [
+        ["算術平均", "数の合計を個数で割った値。ここでは二つの数の中点。", "p. 1", "数学"]
+      ],
+      "paragraphs": [
+        {
+          "id": "mean",
+          "page": 1,
+          "original": "The input contains two numbers. The output is their arithmetic mean.",
+          "translation": "入力は二つの数。出力はその算術平均である。",
+          "explanation": "二つの数を足して 2 で割ると、数直線上でちょうど中間の値が得られる。",
+          "notes": "平均が入力の順序に依存しないことを確かめよう。"
+        },
+        {
+          "id": "equal",
+          "page": 2,
+          "original": "The mean of two equal numbers equals each input.",
+          "translation": "同じ数を二つ与えると、算術平均はその数に等しい。",
+          "explanation": "どちらの数も a なら、(a + a) / 2 = a となる。"
+        }
+      ]
+    },
+    {
+      "id": "examples",
+      "title": "Examples",
+      "pages": [2, 2],
+      "paragraphs": [
+        {
+          "id": "one-three",
+          "page": 2,
+          "y": 0.22,
+          "original": "For the inputs 1 and 3 the result is 2.",
+          "translation": "入力が 1 と 3 のとき、結果は 2 である。",
+          "explanation": "1 と 3 の和は 4。これを 2 で割る。",
+          "glossary": {"和": "数を足して得られる値。"}
+        }
+      ]
+    }
+  ]
+}

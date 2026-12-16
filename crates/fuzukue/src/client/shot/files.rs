@@ -335,7 +335,91 @@ impl Runner {
         self.wait_visible(cx, "files-main-preview-text").await?;
         self.wait_visible(cx, "files-right-preview-text").await?;
         self.capture(cx, "files-font-override.png")?;
-        self.click(cx, "files-right-close")
+        self.click(cx, "files-right-close")?;
+        self.click(cx, "files-main-preview-close")?;
+        self.verify_files_reading(cx).await
+    }
+
+    async fn verify_files_reading(&self, cx: &mut AsyncApp) -> Result<()> {
+        use crate::reading::{Anchor, Color, Notebook};
+        use super::sidebar_resize::mouse_drag;
+
+        self.resize_scenario(cx, 1440., 900.).await?;
+        let open = |cx: &mut AsyncApp| -> Result<()> {
+            self.click(cx, "files-main-row-main.pdf")?;
+            self.key(cx, "enter")
+        };
+        self.wait_visible(cx, "files-main-row-main.pdf").await?;
+        open(cx)?;
+        self.wait_visible(cx, "pdf-page-image-0").await?;
+        self.wait_visible(cx, "reading-term-0").await?;
+        self.click(cx, "reading-term-0")?;
+        self.wait_visible(cx, "reading-definition").await?;
+        self.capture(cx, "files-reading-glossary.png")?;
+
+        self.click(cx, "reading-section-2")?;
+        self.wait_visible(cx, "reading-paragraph-2").await?;
+        self.wait_visible(cx, "pdf-page-image-1").await?;
+        self.capture(cx, "files-reading-section.png")?;
+        self.click(cx, "pdf-prev")?;
+        self.wait_visible(cx, "reading-paragraph-0").await?;
+        self.click(cx, "pdf-next")?;
+        self.wait_visible(cx, "reading-paragraph-1").await?;
+        self.click(cx, "reading-prev")?;
+        self.wait_visible(cx, "pdf-page-image-0").await?;
+
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let page = window.shot_element_bounds("pdf-page-image-0").context("first page")?;
+            // The opening line of the synthetic letter-size note.
+            let at = |x| point(page.left() + page.size.width * (x / 612.0),
+                page.top() + page.size.width * (99.0 / 612.0));
+            mouse_drag(window, cx, at(94_f32), at(210_f32), |_, _| Ok(()))
+        })??;
+        self.wait_visible(cx, "reading-color-2").await?;
+        self.click(cx, "reading-color-2")?;
+        self.wait_visible(cx, "reading-remove").await?;
+        self.wait_visible(cx, "reading-mark-note").await?;
+        self.click(cx, "reading-mark-note")?;
+        self.click(cx, "reading-editor")?;
+        let note = include_str!("../../../../../tests/fixtures/reading-companion/synthetic/note/local-note.txt").trim();
+        self.paste_editor(cx, note)?;
+        self.click(cx, "reading-save")?;
+        self.assert_visible(cx, "reading-editor", false)?;
+        self.click(cx, "files-main-preview-close")?;
+        self.wait_visible(cx, "files-main-row-main.pdf").await?;
+        let path = std::fs::read_dir(crate::client_state_dir().join("reading"))?
+            .filter_map(Result::ok).map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .context("local reading notebook")?;
+        let book: Notebook = serde_json::from_slice(&std::fs::read(path)?)?;
+        let mark = book.entries.first().context("saved highlight")?;
+        ensure!(matches!(&mark.anchor, Anchor::Quote { page: 1, quote, .. } if quote.contains("input")));
+        ensure!(mark.note == note && mark.color == Color::Blue);
+        open(cx)?;
+        let restored = format!("pdf-hl-0-{}-0", mark.id);
+        self.wait_visible(cx, &restored).await?;
+        self.wait_visible(cx, "pdf-page-image-0").await?;
+        self.click(cx, &restored)?;
+        self.wait_visible(cx, "reading-selected").await?;
+        self.capture(cx, "files-reading-restored.png")?;
+
+        self.click(cx, "files-main-preview-close")?;
+        self.wait_visible(cx, "files-main-row-text-averages.txt").await?;
+        self.click(cx, "files-main-row-text-averages.txt")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "reading-source-paragraph-1").await?;
+        self.click(cx, "reading-source-paragraph-1")?;
+        self.wait_visible(cx, "reading-paragraph-1").await?;
+        self.click(cx, "reading-paragraph-note")?;
+        self.click(cx, "reading-editor")?;
+        self.paste_editor(cx, "a = b = 3")?;
+        self.click(cx, "reading-save")?;
+        self.assert_visible(cx, "reading-editor", false)?;
+        self.capture(cx, "files-reading-text.png")?;
+        self.resize_scenario(cx, 900., 950.).await?;
+        self.wait_visible(cx, "reading-source-paragraph-1").await?;
+        self.capture(cx, "files-reading-narrow.png")
     }
 
     fn capture_font_settings(&self, cx: &mut AsyncApp) -> Result<()> {

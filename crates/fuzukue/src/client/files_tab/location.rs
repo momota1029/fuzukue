@@ -44,7 +44,7 @@ pub(super) struct FileKey {
 
 pub(super) type Row = Entry<FileKey>;
 
-fn row(entry: FileEntry) -> Row {
+pub(super) fn row(entry: FileEntry) -> Row {
     Row {
         key: FileKey {
             path: entry.relative_path,

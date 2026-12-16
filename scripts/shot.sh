@@ -302,6 +302,11 @@ BROWSER
         export FUZUKUE_SHOT_FILES_DIR="観測 Notes"
         notes="$fixture_documents/$FUZUKUE_SHOT_FILES_DIR"
         mkdir -p "$notes/Archive"
+        fixture="$root/tests/fixtures/reading-companion/synthetic/note"
+        cp "$fixture/main.pdf" "$notes/main.pdf"
+        cp "$fixture/main.study.json" "$notes/main.study.json"
+        cp "$fixture/averages.txt" "$notes/text-averages.txt"
+        cp "$fixture/averages.study.json" "$notes/text-averages.study.json"
         printf 'Field notes
 
 The north ridge survey is complete.
