@@ -1,5 +1,5 @@
 {
-  "comment": "同時進行の作業、承認待ちと追加の指示",
+  "comment": "作業中の入力欄の送信・停止アイコンと、承認待ち・送信待ちの一覧",
   "steps": [
     {"action": "screenshot", "suite": "followups", "name": "desk-activity"},
     {"action": "screenshot", "suite": "followups", "name": "desk-followups"},

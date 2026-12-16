@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{bail, ensure, Context as _, Result};
-use gpui_kit::{px, size, AppContext as _, AsyncApp};
+use gpui_kit::{px, size, AppContext as _, AsyncApp, Focusable as _};
 
 use super::{posted_messages, Runner};
 use crate::appearance::{select, Appearance};
@@ -67,11 +67,13 @@ impl Runner {
             })?
             .context("Missing conversation")?;
         self.capture(cx, "composer-empty-light.png")?;
+        self.click(cx, "send")?;
+        ensure!(posted_messages(address, &id).await?.is_empty());
         let draft = |cx: &mut AsyncApp, text| {
             self.update(cx, |v, window, cx| {
-                v.drafts[&id]
-                    .input
-                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                let input = &v.drafts[&id].input;
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                input.read(cx).focus_handle(cx).focus(window, cx);
             })
         };
         draft(cx, REQUEST)?;
@@ -79,6 +81,9 @@ impl Runner {
         self.wait_visible(cx, "decline").await?;
         ensure!(posted_messages(address, &id).await? == [REQUEST]);
         draft(cx, DRAFT)?;
+        // This fixture does not offer follow-ups. Clicking a populated
+        // composer during approval must leave the active turn alone.
+        self.click(cx, "send")?;
         self.capture(cx, "chat-light.png")?;
         self.update(cx, |_, window, cx| select(Appearance::Dark, window, cx))?;
         self.capture(cx, "chat-dark.png")?;
@@ -90,7 +95,60 @@ impl Runner {
         })
         .await?;
         ensure!(self.update(cx, |v, _, cx| v.drafts[&id].input.read(cx).value() == DRAFT)?);
-        self.capture(cx, "chat-approval-resolved.png")
+        self.capture(cx, "chat-approval-resolved.png")?;
+
+        draft(cx, "A question to answer. [question]")?;
+        self.key(cx, "ctrl-enter")?;
+        self.wait(cx, "question ready to answer", |v| {
+            v.transcript.as_ref().is_some_and(|t| t.active && t.pending.is_some())
+                && v.drafts[&id].post.is_none()
+        }).await?;
+        draft(cx, "Yes")?;
+        self.click(cx, "send")?;
+        self.wait(cx, "question answered", |v| {
+            !v.drafts[&id].action_pending && v.transcript.as_ref().is_some_and(|t| {
+                !t.active && t.lines.iter().any(|line| line.text == "Yes")
+            })
+        }).await?;
+
+        draft(cx, "A turn to stop. [question]")?;
+        self.key(cx, "ctrl-enter")?;
+        self.wait(cx, "active turn with an empty composer", |v| {
+            v.transcript.as_ref().is_some_and(|t| t.active && t.pending.is_some())
+                && v.drafts[&id].post.is_none()
+        }).await?;
+        self.key(cx, "ctrl-enter")?;
+        draft(cx, "An unsent answer")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            use gpui_kit::{MouseDownEvent, MouseUpEvent, PlatformInput};
+
+            window.draw(cx).clear(cx);
+            let position = window.shot_element_bounds("send").context("Missing composer button")?.center();
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                position, click_count: 1, ..Default::default()
+            }), cx);
+            self.view.update(cx, |v, cx| {
+                v.drafts[&id].input.update(cx, |input, cx| input.set_value("", window, cx));
+            });
+            window.draw(cx).clear(cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                position, click_count: 1, ..Default::default()
+            }), cx);
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                position, click_count: 2, ..Default::default()
+            }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                position, click_count: 2, ..Default::default()
+            }), cx);
+            Ok::<_, anyhow::Error>(())
+        })??;
+        ensure!(!self.update(cx, |v, _, _| v.drafts[&id].action_pending)?);
+        self.click(cx, "send")?;
+        self.wait(cx, "cancelled turn", |v| {
+            v.transcript.as_ref().is_some_and(|t| {
+                !t.active && t.lines.iter().any(|line| line.text == "Cancelled")
+            })
+        }).await
     }
 
     async fn verify_chat_sidebar(&self, cx: &mut AsyncApp) -> Result<()> {

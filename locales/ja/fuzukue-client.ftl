@@ -454,7 +454,7 @@ dev-head-verify-error = ビルドの照合に失敗しました。HEAD と更新
 
 fuzukue-client-desk-approval = あなたの承認待ち
 fuzukue-client-worker-approval = 承認待ち
-fuzukue-client-followup-queue = 次に送る
+fuzukue-client-followup-queue = 送信待ちに追加
 fuzukue-client-followup-pending = 送信待ち · 今の応答が終わったら順番にまとめて送信
 fuzukue-client-followup-cancel = 取り消す
 fuzukue-client-followup-editing = 送信待ちのメッセージを編集

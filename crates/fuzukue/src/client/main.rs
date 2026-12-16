@@ -1009,11 +1009,18 @@ impl Client {
         }
     }
 
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel(&mut self, turn: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        if !self.transcript.as_ref().is_some_and(|t| t.active) {
+        let draft = &self.drafts[&id];
+        // The turn or the draft may have changed since the Stop button was drawn.
+        if !self.transcript.as_ref().is_some_and(|t| t.active && t.turn_cursor() == turn)
+            || !draft.input.read(cx).value().trim().is_empty()
+            || !draft.attachments.pending.is_empty()
+            || draft.post.as_ref().is_some_and(|post| post.sending)
+            || composing(&draft.input, window, cx)
+        {
             return;
         }
         self.action(
@@ -1438,19 +1445,25 @@ impl Client {
                 let answering_worker = self.worker_answer(draft).is_some();
                 let has_text = !input.read(cx).value().trim().is_empty();
                 let files = &draft.attachments.pending;
+                let has_content = has_text || !files.is_empty();
                 let ready = files.iter().all(|file| file.ready_attachment().is_some());
                 let enabled = self.can_send(draft) && if answering {
                     has_text
                 } else {
-                    ready && (has_text || !files.is_empty())
+                    ready && has_content
                 };
                 let sending = draft.post.as_ref().is_some_and(|post| post.sending);
                 let active = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
-                let queueing = !answering && self.followup_cursor().is_some() && (has_text || !files.is_empty());
-                // Keep Stop available alongside Queue and preserve question routing.
-                let stopping = active && !(answering && has_text) && !queueing;
+                let turn = self.transcript.as_ref().and_then(Transcript::turn_cursor);
+                let stopping = active && !has_content;
+                // A press belongs to the action and turn shown when it started.
+                let action_scope = if stopping {
+                    ("composer-stop", turn.unwrap_or_default())
+                } else {
+                    ("composer-send", 0)
+                };
                 let send_disabled = if stopping {
-                    self.stream_error.is_some() || draft.action_pending
+                    self.stream_error.is_some() || draft.action_pending || sending
                 } else {
                     !enabled
                 };
@@ -1458,14 +1471,32 @@ impl Client {
                     self.locale.text("chat-stop-reply")
                 } else if sending {
                     self.locale.text("chat-sending")
-                } else if answering
-                {
+                } else if answering {
                     self.locale.text("chat-answer")
-                } else if queueing {
+                } else if self.followup_cursor().is_some() {
                     self.locale.text("fuzukue-client-followup-queue")
                 } else {
                     self.locale.text("chat-send")
                 };
+                let thread = id.clone();
+                let send_button = touch_button("send")
+                    .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .primary()
+                    .disabled(send_disabled)
+                    .when(send_disabled, |button| button.bg(send_tint))
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        if this.selected.as_ref() != Some(&thread) {
+                            return;
+                        }
+                        if !stopping {
+                            this.send(window, cx);
+                        } else if event.standard_click() && event.click_count() == 1 {
+                            // A second click after a quick send must not stop the turn.
+                            this.cancel(turn, window, cx);
+                        }
+                    }));
                 v_flex()
                     .id("chat-composer")
                     .w_full()
@@ -1555,28 +1586,7 @@ impl Client {
                                             }),
                                     ),
                             )
-                            .when(queueing, |row| row.child(
-                                touch_button("stop-turn").icon(IconName::Square).outline()
-                                    .tooltip(self.locale.text("chat-stop-reply"))
-                                    .accessibility_label(self.locale.text("chat-stop-reply"))
-                                    .disabled(self.stream_error.is_some() || draft.action_pending)
-                                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
-                            ))
-                            .child(
-                                touch_button("send")
-                                    .when(queueing, |button| button.label(label))
-                                    .when(!queueing, |button| button.icon(if stopping { IconName::Square } else { IconName::ArrowUp }))
-                                    .tooltip(label)
-                                    .accessibility_label(label)
-                                    .primary()
-                                    .disabled(send_disabled)
-                                    .when(send_disabled, |button| button.bg(send_tint))
-                                    .on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            if stopping { this.cancel(window, cx) } else { this.send(window, cx) }
-                                        }),
-                                    ),
-                            ),
+                            .child(div().id(action_scope).child(send_button)),
                     )
             }))
     }
