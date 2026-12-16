@@ -466,7 +466,7 @@ fn finish(hash: Sha256) -> String {
 // ---------------------------------------------------------------------------------------
 // Book sections
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BookSection {
     pub key: String,
     pub title: String,
@@ -499,6 +499,10 @@ pub fn book_sections(book: &Path) -> Result<Vec<BookSection>> {
 pub fn book_sections_from(path: &Path) -> Result<Vec<BookSection>> {
     let text = fs::read_to_string(path).with_context(|| format!("{} を読めない", path.display()))?;
     let value: serde_yaml::Value = serde_yaml::from_str(&text)?;
+    sections_in(&value)
+}
+
+pub(crate) fn sections_in(value: &serde_yaml::Value) -> Result<Vec<BookSection>> {
     let sections = value["sections"].as_sequence().context("structure.yaml に sections がない")?;
     let mut out: Vec<BookSection> = Vec::new();
     for (index, section) in sections.iter().enumerate() {
@@ -521,7 +525,12 @@ pub fn book_sections_from(path: &Path) -> Result<Vec<BookSection>> {
         }
         let mut cards = Vec::new();
         for item in section["items"].as_sequence().into_iter().flatten() {
-            let id = item.as_str().or_else(|| item["proof"].as_str());
+            // In older harness outlines, {card: id, proof: later} names a
+            // rendering policy. Only a standalone {proof: id} is a card ID.
+            let id = item.as_str()
+                .or_else(|| item["card"].as_str())
+                .or_else(|| item["proof_of"].as_str())
+                .or_else(|| item["proof"].as_str());
             if let Some(id) = id {
                 if !cards.iter().any(|c| c == id) {
                     cards.push(id.to_owned());

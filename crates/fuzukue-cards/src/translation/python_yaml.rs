@@ -94,7 +94,7 @@ fn tagged(repr: &str) -> Result<String> {
     Ok(format!("{REPR_TAG} {}", serde_json::to_string(repr)?))
 }
 
-fn implicit_type(value: &str) -> &'static str {
+pub(crate) fn implicit_type(value: &str) -> &'static str {
     static INT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^[+-]?(?:0b[01_]+|0[0-7_]+|0|[1-9][0-9_]*|0x[0-9a-fA-F_]+|[1-9][0-9_]*(?::[0-5]?[0-9])+)$").unwrap()
     });
@@ -117,7 +117,7 @@ fn implicit_type(value: &str) -> &'static str {
     }
 }
 
-fn integer(value: &str) -> Result<BigInt> {
+pub(crate) fn integer(value: &str) -> Result<BigInt> {
     let value = value.replace('_', "");
     let digits = value.strip_prefix(['+', '-']).unwrap_or(&value);
     let number = if digits.contains(':') {
@@ -144,11 +144,24 @@ fn integer(value: &str) -> Result<BigInt> {
 }
 
 fn float(value: &str) -> Result<String> {
+    let n = float_value(value)?;
+    if n.is_nan() {
+        return Ok("nan".into());
+    }
+    let repr = format!("{n:?}");
+    if let Some((mantissa, exp)) = repr.split_once('e') {
+        Ok(format!("{mantissa}e{:+03}", exp.parse::<i32>()?))
+    } else {
+        Ok(repr)
+    }
+}
+
+pub(crate) fn float_value(value: &str) -> Result<f64> {
     let value = value.replace('_', "").to_ascii_lowercase();
     let digits = value.strip_prefix(['+', '-']).unwrap_or(&value);
     let n = match digits {
         ".inf" => f64::INFINITY,
-        ".nan" => return Ok("nan".into()),
+        ".nan" => f64::NAN,
         _ if digits.contains(':') => {
             let mut number = 0.0;
             let mut base = 1.0;
@@ -160,13 +173,7 @@ fn float(value: &str) -> Result<String> {
         }
         _ => digits.parse()?,
     };
-    let n = if value.starts_with('-') { -n } else { n };
-    let repr = format!("{n:?}");
-    if let Some((mantissa, exp)) = repr.split_once('e') {
-        Ok(format!("{mantissa}e{:+03}", exp.parse::<i32>()?))
-    } else {
-        Ok(repr)
-    }
+    Ok(if value.starts_with('-') { -n } else { n })
 }
 
 static TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| {

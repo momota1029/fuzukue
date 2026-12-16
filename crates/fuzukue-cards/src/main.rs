@@ -14,12 +14,20 @@ use fuzukue_cards::{Graph, Severity};
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut root = PathBuf::from(".");
+    let mut root_selected = false;
     let mut dirs = Vec::new();
     let mut rules = Vec::new();
     let mut only = None;
     while let Some(flag) = args.first().cloned() {
         match flag.as_str() {
-            "--root" => { args.remove(0); root = PathBuf::from(args.remove(0)); }
+            "--root" => {
+                args.remove(0);
+                if args.first().is_none_or(|arg| arg.is_empty() || arg.starts_with('-')) {
+                    bail!("--root requires a directory");
+                }
+                root = PathBuf::from(args.remove(0));
+                root_selected = true;
+            }
             "--cards" => { args.remove(0); dirs.push(PathBuf::from(args.remove(0))); }
             "--rules" => {
                 args.remove(0);
@@ -43,6 +51,29 @@ fn main() -> Result<()> {
         }
     }
     match args.first().map(String::as_str) {
+        Some("slide") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() { bail!("slide accepts only --root before the subcommand"); }
+            if !fuzukue_cards::slide_harness::run(&root, &args[1..])? { std::process::exit(1); }
+            return Ok(());
+        }
+        Some("book") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
+                bail!("book accepts only --root before the subcommand");
+            }
+            if !fuzukue_cards::book_harness::run(&root, &args[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some("literature") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
+                bail!("literature accepts only --root before the subcommand");
+            }
+            if !fuzukue_cards::literature::cli::run(&root, root_selected, &args[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Some("prh") => {
             let dictionary = match args.as_slice() {
                 [_, source] | [_, source, _] => fuzukue_cards::prh::Dictionary::read(&root.join(source))?,

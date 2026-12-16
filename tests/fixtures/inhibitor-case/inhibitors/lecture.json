@@ -1,0 +1,661 @@
+{
+  "version": 1,
+  "title": "合成講義　誘導前に加えた虚構阻害剤 Z と芽の応答",
+  "sample_id": "DEMO-SAMPLE",
+  "run_id": "DEMO-RUN",
+  "product": {
+    "label": "虚構阻害剤 Z（架空製品番号 DEMO）",
+    "manufacturer": "架空試薬工房",
+    "target": "架空のキナーゼ Q",
+    "claims": [
+      {
+        "statement": "架空の製品ラベルはキナーゼ Q の阻害を標榜している。",
+        "label_evidence": "label-q",
+        "related_evidence": [
+          "background-q",
+          "use-z"
+        ]
+      }
+    ],
+    "compound": "虚構阻害剤 Z"
+  },
+  "current": {
+    "species": {
+      "status": "observed",
+      "value": "架空種ノマ"
+    },
+    "tissue": {
+      "status": "observed",
+      "value": "架空の芽組織"
+    },
+    "cell": {
+      "status": "observed",
+      "value": "芽由来細胞"
+    },
+    "cell_model": {
+      "status": "observed",
+      "value": "初代細胞"
+    },
+    "drug": {
+      "status": "observed",
+      "value": "虚構阻害剤 Z"
+    },
+    "supplier": {
+      "status": "observed",
+      "value": "架空試薬工房"
+    },
+    "solvent": {
+      "status": "observed",
+      "value": "架空溶媒"
+    },
+    "stock": {
+      "status": "not_applicable"
+    },
+    "final_concentration": {
+      "status": "observed",
+      "value": "架空濃度 1 目盛"
+    },
+    "medium": {
+      "status": "observed",
+      "value": "架空の増殖用培地"
+    },
+    "serum": {
+      "status": "not_applicable"
+    },
+    "density": {
+      "status": "not_applicable"
+    },
+    "control": {
+      "status": "observed",
+      "value": "架空溶媒群"
+    },
+    "addition_stage": {
+      "status": "observed",
+      "value": "増殖中"
+    },
+    "addition_timing": {
+      "status": "observed",
+      "value": "増殖中に添加し、その後に分化を誘導"
+    },
+    "addition_minute": {
+      "status": "observed",
+      "value": -12
+    },
+    "duration_minutes": {
+      "status": "observed",
+      "value": 42
+    },
+    "stimulus": {
+      "status": "not_applicable"
+    },
+    "stimulus_minute": {
+      "status": "not_applicable"
+    },
+    "wash_removal": {
+      "status": "observed",
+      "value": "操作なし"
+    },
+    "removal_minute": {
+      "status": "not_applicable"
+    },
+    "replating": {
+      "status": "not_applicable"
+    },
+    "replating_minute": {
+      "status": "not_applicable"
+    },
+    "sampling": {
+      "status": "observed",
+      "value": "芽の応答"
+    },
+    "sampling_minutes": {
+      "status": "observed",
+      "value": [
+        30
+      ]
+    },
+    "continued_exposure": {
+      "status": "observed",
+      "value": "採取まで継続"
+    }
+  },
+  "sources": [
+    {
+      "id": "demo-label",
+      "role": "product",
+      "kind": "manufacturer",
+      "title": "虚構阻害剤 Z ラベル（架空）",
+      "authors": [
+        "架空試薬工房"
+      ],
+      "year": 2090,
+      "url": "https://example.invalid/demo-label",
+      "provenance": "この説明用に作った架空のラベル。",
+      "rights": "permitted",
+      "rights_note": "このリポジトリの合成例として収録可。",
+      "evidence": [
+        {
+          "id": "label-q",
+          "measure": "label",
+          "summary": "キナーゼ Q が表示標的である。",
+          "location": {
+            "other": "架空ラベルの標的欄"
+          },
+          "experiment": null,
+          "verified": true,
+          "strength": "direct",
+          "blocks": [
+            {
+              "original": "The label identifies Q as the intended target of inhibitor Z.",
+              "translation": "このラベルでは、Q を阻害剤 Z の標的としている。"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "demo-background",
+      "role": "background",
+      "kind": "secondary",
+      "title": "芽細胞の培地と経路（架空）",
+      "authors": [
+        "架空 著者ア"
+      ],
+      "year": 2091,
+      "provenance": "この説明用に作った架空の解説。",
+      "rights": "restricted",
+      "evidence": [
+        {
+          "id": "background-q",
+          "measure": "pathway",
+          "summary": "培地変更に伴って経路の応答を比較する方法が紹介されている。",
+          "location": {
+            "methods": "比較法の紹介"
+          },
+          "experiment": null,
+          "verified": true,
+          "strength": "indirect"
+        }
+      ]
+    },
+    {
+      "id": "invented",
+      "title": "架空の芽で誘導前の処置を比べる",
+      "kind": "primary",
+      "role": "citation",
+      "authors": [
+        "架空 著者エ"
+      ],
+      "year": 2093,
+      "pmid": "000000000",
+      "url": "https://example.invalid/invented",
+      "provenance": "掲載情報も実験も架空。URL は説明用で照会しない。",
+      "rights": "permitted",
+      "rights_note": "合成例として収録可。",
+      "tocris": {
+        "product": "虚構阻害剤 Z",
+        "page": "https://www.tocris.com/products/fictional-demo-z",
+        "locator": "架空の掲載欄 第イ項",
+        "verified": true
+      },
+      "experiments": [
+        {
+          "id": "bud",
+          "title": "芽の誘導と Z",
+          "fit": "matched",
+          "fit_reason": "モデル、添加、対照、採取条件が共通。",
+          "conditions": {
+            "species": {
+              "status": "observed",
+              "value": "架空種ノマ"
+            },
+            "tissue": {
+              "status": "observed",
+              "value": "架空の芽組織"
+            },
+            "cell": {
+              "status": "observed",
+              "value": "芽由来細胞"
+            },
+            "cell_model": {
+              "status": "observed",
+              "value": "初代細胞"
+            },
+            "drug": {
+              "status": "observed",
+              "value": "虚構阻害剤 Z"
+            },
+            "supplier": {
+              "status": "observed",
+              "value": "架空試薬工房"
+            },
+            "solvent": {
+              "status": "observed",
+              "value": "架空溶媒"
+            },
+            "stock": {
+              "status": "not_applicable"
+            },
+            "final_concentration": {
+              "status": "observed",
+              "value": "架空濃度 1 目盛"
+            },
+            "medium": {
+              "status": "observed",
+              "value": "架空の増殖用培地"
+            },
+            "serum": {
+              "status": "not_applicable"
+            },
+            "density": {
+              "status": "not_applicable"
+            },
+            "control": {
+              "status": "observed",
+              "value": "架空溶媒群"
+            },
+            "addition_stage": {
+              "status": "observed",
+              "value": "増殖中"
+            },
+            "addition_timing": {
+              "status": "observed",
+              "value": "増殖中に添加し、その後に分化を誘導"
+            },
+            "addition_minute": {
+              "status": "observed",
+              "value": -12
+            },
+            "duration_minutes": {
+              "status": "observed",
+              "value": 42
+            },
+            "stimulus": {
+              "status": "not_applicable"
+            },
+            "stimulus_minute": {
+              "status": "not_applicable"
+            },
+            "wash_removal": {
+              "status": "observed",
+              "value": "操作なし"
+            },
+            "removal_minute": {
+              "status": "not_applicable"
+            },
+            "replating": {
+              "status": "not_applicable"
+            },
+            "replating_minute": {
+              "status": "not_applicable"
+            },
+            "sampling": {
+              "status": "observed",
+              "value": "芽の応答"
+            },
+            "sampling_minutes": {
+              "status": "observed",
+              "value": [
+                30
+              ]
+            },
+            "continued_exposure": {
+              "status": "observed",
+              "value": "採取まで継続"
+            }
+          },
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "use_evidence": "use-z"
+        }
+      ],
+      "evidence": [
+        {
+          "id": "use-z",
+          "experiment": "bud",
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "measure": "target_activity",
+          "strength": "direct",
+          "verified": true,
+          "summary": "Z 群で Q 活性が低かった。",
+          "location": {
+            "methods": "架空の処置 §イと測定 use-z",
+            "results": "芽の比較 use-z",
+            "figure": "イ",
+            "panel": "A"
+          },
+          "lecture_notes": "同じ時刻に採った二群を左から順に見ます。",
+          "blocks": [
+            {
+              "original": "We compared the two invented groups.\n\nThe signal was lower with Z.",
+              "translation": "架空の二群を比較した。\n\nZ 群の信号は低かった。",
+              "translation_notes": "ここでの信号は Q 活性の指標。"
+            }
+          ],
+          "panel": {
+            "search": "図イ A と図説明、処置と集計の節、結果イ、補足一覧の順に照合。",
+            "question": {
+              "status": "observed",
+              "value": {
+                "text": "Z を加えると Q の働きは変わるか。",
+                "locator": "結果イ 第1段落"
+              }
+            },
+            "purpose": {
+              "status": "observed",
+              "value": {
+                "text": "標的の反応を確かめる。",
+                "locator": "結果イ 第1段落"
+              }
+            },
+            "results": {
+              "status": "observed",
+              "value": {
+                "text": "Z 群の活性が低い。",
+                "locator": "結果イ 第1段落"
+              }
+            },
+            "interpretation": {
+              "status": "observed",
+              "value": {
+                "text": "著者は Q の抑制と解釈した。",
+                "locator": "結果イ 第1段落"
+              }
+            },
+            "x_axis": {
+              "status": "observed",
+              "value": {
+                "text": "左は溶媒、右は Z",
+                "locator": "図イ A"
+              }
+            },
+            "y_axis": {
+              "status": "observed",
+              "value": {
+                "text": "Q の相対活性",
+                "locator": "図イ A"
+              }
+            },
+            "values": {
+              "status": "observed",
+              "value": {
+                "text": "左 1、右 0.6",
+                "locator": "図イ A"
+              }
+            },
+            "units": {
+              "status": "observed",
+              "value": {
+                "text": "比（無次元）",
+                "locator": "図イ A"
+              }
+            },
+            "scale_reference": {
+              "status": "observed",
+              "value": {
+                "text": "縦軸は 0 から始まり、1 が対照の平均。",
+                "locator": "図イ A"
+              }
+            },
+            "observation": {
+              "status": "observed",
+              "value": {
+                "text": "右の平均は左を下回る。",
+                "locator": "図イ A"
+              }
+            },
+            "limitations": {
+              "status": "observed",
+              "value": {
+                "text": "この図だけでは転写の変化はわからない。",
+                "locator": "図イ A"
+              }
+            },
+            "oral": {
+              "status": "observed",
+              "value": {
+                "text": "左の溶媒群を 1 とすると、右の Z 群は 0.6 です。ここで測ったのは Q の働きです。",
+                "locator": "図イ A"
+              }
+            },
+            "groups": {
+              "status": "observed",
+              "value": {
+                "text": "誘導後 30 分の Z 群と架空溶媒群",
+                "locator": "図イ A 説明 第2文"
+              }
+            },
+            "symbols": {
+              "status": "observed",
+              "value": {
+                "text": "点は独立した試料、横線は平均",
+                "locator": "図イ A 説明 第2文"
+              }
+            },
+            "color_key": {
+              "status": "observed",
+              "value": {
+                "text": "白は溶媒、青は Z",
+                "locator": "図イ A 説明 第2文"
+              }
+            },
+            "sample_size": {
+              "status": "observed",
+              "value": {
+                "text": "各群 4 試料",
+                "locator": "図イ A 説明 第2文"
+              }
+            },
+            "legend": {
+              "status": "observed",
+              "value": {
+                "text": "点の色で群を分け、横線で平均を示す。",
+                "locator": "図イ A 説明 第2文"
+              }
+            },
+            "normalization": {
+              "status": "observed",
+              "value": {
+                "text": "溶媒群の平均で割った。",
+                "locator": "Methods 集計イ"
+              }
+            },
+            "statistics": {
+              "status": "observed",
+              "value": {
+                "text": "群ごとの算術平均",
+                "locator": "Methods 集計イ"
+              }
+            },
+            "methods": {
+              "status": "observed",
+              "value": {
+                "text": "Z は誘導の 12 分前に加えた。",
+                "locator": "Methods 集計イ"
+              }
+            },
+            "cutoffs": {
+              "status": "unreported"
+            },
+            "supplement_figure": {
+              "status": "not_applicable"
+            },
+            "supplement_table": {
+              "status": "not_applicable"
+            },
+            "supplement_row": {
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "id": "signal",
+          "experiment": "bud",
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "measure": "pathway",
+          "strength": "direct",
+          "verified": true,
+          "summary": "下流の架空信号が小さかった。",
+          "location": {
+            "methods": "架空の処置 §イと測定 signal",
+            "results": "芽の比較 signal"
+          }
+        },
+        {
+          "id": "message",
+          "experiment": "bud",
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "measure": "transcription",
+          "strength": "direct",
+          "verified": true,
+          "summary": "架空芽 X の転写指標が低かった。",
+          "location": {
+            "methods": "架空の処置 §イと測定 message",
+            "results": "芽の比較 message"
+          },
+          "gene": "架空芽 X"
+        },
+        {
+          "id": "rna",
+          "experiment": "bud",
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "measure": "mrna",
+          "strength": "direct",
+          "verified": true,
+          "summary": "架空芽 X の mRNA 量が低かった。",
+          "location": {
+            "methods": "架空の処置 §イと測定 rna",
+            "results": "芽の比較 rna"
+          },
+          "gene": "架空芽 X",
+          "deg_search": "補足表ロで架空芽 X の行と比較欄、脚注を照合。",
+          "deg": {
+            "status": "observed",
+            "value": [
+              {
+                "gene": "架空芽 X",
+                "comparison": {
+                  "drug": "虚構阻害剤 Z",
+                  "treated": "Z 群",
+                  "control": "架空溶媒群",
+                  "minute": 30
+                },
+                "metric": "log2_fold_change",
+                "effect": -1.0,
+                "direction": "decrease",
+                "statistics": "調整済み p = 0.02、架空の判定基準は 0.05 未満",
+                "locator": "補足表ロ 行ニ Z 対溶媒 列ホ"
+              }
+            ]
+          }
+        },
+        {
+          "id": "bud-count",
+          "experiment": "bud",
+          "comparison": {
+            "drug": "虚構阻害剤 Z",
+            "treated": "Z 群",
+            "control": "架空溶媒群",
+            "minute": 30
+          },
+          "measure": "differentiation",
+          "strength": "direct",
+          "verified": true,
+          "summary": "芽の指標は群による差が不明瞭だった。",
+          "location": {
+            "methods": "架空の処置 §イと測定 bud-count",
+            "results": "芽の比較 bud-count"
+          }
+        }
+      ]
+    }
+  ],
+  "report": {
+    "links": [
+      {
+        "step": "target_activity",
+        "strength": "direct",
+        "evidence": [
+          "use-z"
+        ],
+        "reasoning": "Q の働きが弱まったことは、活性の測定で確かめました。"
+      },
+      {
+        "step": "pathway",
+        "strength": "direct",
+        "evidence": [
+          "signal"
+        ],
+        "reasoning": "同じ群で下流の信号も弱くなりました。Q が原因かどうかは、この比較だけではわかりません。"
+      },
+      {
+        "step": "transcription",
+        "strength": "direct",
+        "evidence": [
+          "message"
+        ],
+        "reasoning": "新しく作られる転写物の指標も下がりました。"
+      },
+      {
+        "step": "mrna",
+        "strength": "direct",
+        "evidence": [
+          "rna"
+        ],
+        "reasoning": "採取した時点で残っていた mRNA の量も少なくなりました。"
+      },
+      {
+        "step": "differentiation",
+        "strength": "direct",
+        "evidence": [
+          "bud-count"
+        ],
+        "reasoning": "芽の形の変化までは、はっきり読み取れません。"
+      }
+    ],
+    "mrna": {
+      "gene": "架空芽 X",
+      "outcome": "架空芽 X の mRNA",
+      "direction": "decrease",
+      "rationale": "同じ条件なら、転写指標と残った量の両方が低かったので、今回も少なくなると予想します。"
+    },
+    "phenotype": {
+      "outcome": "芽の形",
+      "direction": "uncertain",
+      "rationale": "形の指標には明確な差がありません。"
+    }
+  },
+  "glossary": [
+    {
+      "term": "キナーゼ Q",
+      "aliases": [
+        "kinase Q"
+      ],
+      "definition": "この合成例だけで用いる架空の標的。"
+    }
+  ]
+}
