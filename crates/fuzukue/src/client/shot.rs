@@ -618,7 +618,8 @@ impl Runner {
                 ..Default::default()
             }), cx);
             window.draw(cx).clear(cx);
-            for _ in 0..12 {
+            // Each of the five roles has a second row for effort and Fast.
+            for _ in 0..20 {
                 if ["notification-sounds", "test-notification-sound"].iter().all(|id| {
                     window.shot_element_bounds(id).is_some_and(|bounds| {
                         bounds.size.width >= crate::sizes::TOUCH_TARGET
@@ -1421,6 +1422,10 @@ impl Runner {
         }
         self.scroll_settings_to(cx, &["global-model-front-model"])?;
         self.capture(cx, "fuzukue-client-global-models.png")?;
+        self.click(cx, "global-model-front-fast")?;
+        self.wait_visible(cx, "global-model-front-fast-option-2").await?;
+        self.capture(cx, "fast-unavailable.png")?;
+        self.key(cx, "escape")?;
         self.scroll_settings_to(cx, &["global-model-heavy-model"])?;
         self.choose_model_option(cx, "global-model-heavy-model", 1).await?;
         self.wait_role_model(cx, None, "heavy", "fixture-consult", None).await?;
@@ -1443,7 +1448,17 @@ impl Runner {
             self.assert_visible(cx, &format!("chat-model-{role}-effort"), false)?;
         }
         self.scroll_area_to(cx, "chat-settings-content", &["chat-model-front-model"])?;
+        self.choose_model_option(cx, "chat-model-front-fast", 1).await?;
+        self.wait_fast(cx, &delegated, "on", false).await?;
         self.capture(cx, "fuzukue-client-chat-settings.png")?;
+        self.choose_model_option(cx, "chat-model-front-model", 3).await?;
+        self.wait_fast(cx, &delegated, "on", true).await?;
+        self.click(cx, "chat-model-front-fast")?;
+        self.wait_visible(cx, "chat-model-front-fast-option-2").await?;
+        self.capture(cx, "fast-menu.png")?;
+        self.click(cx, "chat-model-front-fast-option-2")?;
+        self.wait_fast(cx, &delegated, "auto", true).await?;
+        self.capture(cx, "fast-auto.png")?;
         self.capture(cx, "dogfood-chat-model.png")?;
         ensure!(matches!(wire::command(address, &Request::GetConversationModel { thread_id: review.clone() }).await?,
             Response::ConversationModel { model: None, .. }));
@@ -1693,6 +1708,24 @@ impl Runner {
         let option = format!("{field}-option-{index}");
         self.wait_visible(cx, &option).await?;
         self.click(cx, &option)
+    }
+
+    async fn wait_fast(
+        &self, cx: &mut AsyncApp, thread: &str, fast: &str, automatic: bool,
+    ) -> Result<()> {
+        let address = self.update(cx, |view, _, _| view.address)?;
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let request = Request::GetRoleModelSettings { thread_id: Some(thread.to_owned()), discover: false };
+        loop {
+            let response = serde_json::to_value(wire::command(address, &request).await?)?;
+            let front = &response["overrides"]["front"];
+            if front["fast"] == fast && front["automatic"].as_bool().unwrap_or(false) == automatic {
+                smol::Timer::after(Duration::from_millis(50)).await;
+                return Ok(());
+            }
+            ensure!(Instant::now() < deadline, "Waiting for Fast {fast}: {response}");
+            smol::Timer::after(Duration::from_millis(15)).await;
+        }
     }
 
     async fn wait_role_model(

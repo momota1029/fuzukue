@@ -42,6 +42,14 @@ impl Default for CodexAdapter {
 }
 
 impl CodexAdapter {
+    /// Recognize the two priority capability formats returned by Codex model/list.
+    pub fn advertises_priority(model: &serde_json::Value) -> bool {
+        model["serviceTiers"].as_array()
+            .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+            || model["additionalSpeedTiers"].as_array()
+                .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"))
+    }
+
     /// Use an executable selected by the trusted embedding host.
     pub fn new(executable: impl Into<OsString>) -> Self {
         Self {
@@ -322,16 +330,8 @@ async fn native_model(
             .iter()
             .find(|model| model["id"] == requested || model["model"] == requested)
         {
-            if fast {
-                let advertises_fast = model["serviceTiers"]
-                    .as_array()
-                    .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
-                    || model["additionalSpeedTiers"]
-                        .as_array()
-                        .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority"));
-                if !advertises_fast {
-                    return Err(format!("Codex model {requested} does not advertise Fast"));
-                }
+            if fast && !CodexAdapter::advertises_priority(model) {
+                return Err(format!("Codex model {requested} does not advertise Fast"));
             }
             if let Some(effort) = effort {
                 let supported = model["supportedReasoningEfforts"].as_array()

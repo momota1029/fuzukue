@@ -18,6 +18,18 @@ use toryo_core::{CodexApproval, CodexTransport};
 
 pub const RUNTIME: &str = "codex";
 
+fn service_tier(fast: bool) -> &'static str {
+    if fast { "priority" } else { "default" }
+}
+
+fn verify_tier(opened: &Value, fast: bool) -> Result<()> {
+    // Older CLIs omit the default tier. Never infer priority from an absent echo.
+    let tier = &opened["serviceTier"];
+    ensure!(tier == service_tier(fast) || (!fast && tier.is_null()),
+        "Codex did not acknowledge the requested service tier {}", service_tier(fast));
+    Ok(())
+}
+
 pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
     let mut rpc = CodexTransport::start_resident(&executable(), home).map_err(anyhow::Error::msg)?;
     rpc.initialize_as("fuzukue-server").await.map_err(anyhow::Error::msg)?;
@@ -38,6 +50,7 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
                 continue;
             }
             models.push(ConversationModelOption {
+                supports_fast: toryo_core::CodexAdapter::advertises_priority(row),
                 backend: ConversationBackend::Codex,
                 model: model.to_owned(),
                 label: row["displayName"].as_str().unwrap_or(model).to_owned(),
@@ -122,7 +135,7 @@ pub struct Connection {
     disabled_mcp: Arc<Map<String, Value>>,
 }
 
-type IdleThreads = Arc<StdMutex<HashMap<String, (Instant, PermissionMode)>>>;
+type IdleThreads = Arc<StdMutex<HashMap<String, (Instant, PermissionMode, bool)>>>;
 type Reply = oneshot::Sender<Result<Value, Rejected>>;
 
 #[derive(Debug)]
@@ -158,6 +171,7 @@ pub struct ThreadSettings<'a> {
     pub developer: &'a str,
     pub model: &'a str,
     pub effort: Option<&'a str>,
+    pub fast: bool,
     pub ephemeral: bool,
     pub summary_only: bool,
     pub mode: PermissionMode,
@@ -295,7 +309,7 @@ impl Connection {
         let approval_policy = approval_policy(settings.mode);
         let (sandbox, sandbox_type) = sandbox(settings.mode);
         let mut params = json!({
-            "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
+            "model":model, "serviceTier":service_tier(settings.fast), "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
             "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":sandbox,
             "developerInstructions":settings.developer,
             "config":{
@@ -317,9 +331,11 @@ impl Connection {
         let expected_approval = params["approvalPolicy"].clone();
         let (opened, resumed) = if let Some(saved) = saved {
             let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
-            if let Some((_, mode)) = idle {
-                if mode == settings.mode {
-                    return Ok(Opened { conversation: saved.clone(), resumed: true });
+            if let Some((_, mode, fast)) = idle {
+                if mode == settings.mode && fast == settings.fast {
+                    return Ok(Opened {
+                        conversation: Conversation { fast, ..saved.clone() }, resumed: true,
+                    });
                 }
                 self.disconnect(saved.id.clone()).await;
             }
@@ -338,6 +354,7 @@ impl Connection {
 
         let id = field(&opened["thread"], "id")?;
         let verified = async {
+            verify_tier(&opened, settings.fast)?;
             ensure!(
                 opened["cwd"] == json!(settings.cwd)
                     && opened["runtimeWorkspaceRoots"] == json!([settings.cwd])
@@ -365,6 +382,7 @@ impl Connection {
             conversation: Conversation {
                 id: id.to_owned(),
                 runtime: RUNTIME.to_owned(),
+                fast: settings.fast,
                 model_provider: opened["modelProvider"].as_str().map(str::to_owned),
                 model: Some(model.to_owned()),
                 // Preserve the requested setting so an omitted effort can resume with the CLI default.
@@ -413,11 +431,11 @@ impl Connection {
         Ok(())
     }
 
-    pub fn keep(&self, id: String, mode: PermissionMode) {
+    pub fn keep(&self, id: String, mode: PermissionMode, fast: bool) {
         self.idle
             .lock()
             .expect("idle threads")
-            .insert(id, (Instant::now(), mode));
+            .insert(id, (Instant::now(), mode, fast));
     }
 
     fn release_closed(&self, store: &crate::store::Store) -> Result<()> {
@@ -442,10 +460,11 @@ impl Connection {
         &self, saved: &Conversation, settings: ThreadSettings<'_>,
     ) -> Result<Outcome> {
         let mode = settings.mode;
+        let fast = settings.fast;
         self.open_session(settings, Some(saved), false).await?;
         let result = self.compact_open_thread(&saved.id).await;
         if result.is_ok() {
-            self.keep(saved.id.clone(), mode);
+            self.keep(saved.id.clone(), mode, fast);
         } else {
             self.disconnect(saved.id.clone()).await;
         }
@@ -488,6 +507,7 @@ impl Connection {
         let started = tokio::time::timeout_at(deadline, self.call("turn/start", json!({
             "threadId":thread,
             "input":[{"type":"text","text":input,"text_elements":[]}],
+            "serviceTier":service_tier(conversation.fast),
             "effort":conversation.effort,
             "approvalPolicy":"never",
             "sandboxPolicy":{"type":"readOnly","networkAccess":false},
@@ -529,7 +549,7 @@ impl Connection {
             sandbox_policy["writableRoots"] = json!([server.home]);
         }
         let mut params = json!({
-            "threadId":thread,"input":input,
+            "threadId":thread,"input":input,"serviceTier":service_tier(conversation.fast),
             "approvalPolicy":approval_policy(mode),"approvalsReviewer":"user","sandboxPolicy":sandbox_policy,
             "collaborationMode":{
                 "mode":if mode == PermissionMode::Plan {"plan"} else {"default"},
@@ -960,7 +980,7 @@ async fn dispatch(
                 pending.retain(|_, (_, reply)| !reply.is_closed());
                 streams.retain(|_, stream| !stream.is_closed());
                 let mut expired = Vec::new();
-                idle.lock().expect("idle threads").retain(|id, (last_used, _)| {
+                idle.lock().expect("idle threads").retain(|id, (last_used, ..)| {
                     let keep = last_used.elapsed() < IDLE_TIMEOUT;
                     if !keep {
                         expired.push(id.clone());
@@ -1055,9 +1075,9 @@ mod tab_cleanup_tests {
         for (thread, native_id) in [(&thread, "native-closed"), (&other, "native-open")] {
             store.set_conversation(thread, &Conversation {
                 id: native_id.into(), runtime: RUNTIME.into(),
-                model: None, model_provider: None, effort: None,
+                model: None, model_provider: None, effort: None, fast: false,
             })?;
-            connection.keep(native_id.into(), PermissionMode::Confirm);
+            connection.keep(native_id.into(), PermissionMode::Confirm, false);
         }
 
         let target = EditorTabTarget::Conversation { thread_id: thread.clone() };
@@ -1161,5 +1181,23 @@ mod compaction_tests {
         interrupted["params"]["turn"]["status"] = json!("interrupted");
         assert!(response([start.clone(), boundary.clone(), interrupted]).await.is_err());
         assert_eq!(response([start, boundary, usage, completed]).await.unwrap(), Outcome::Completed(None));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fast_requires_catalog_support_and_a_matching_native_tier() {
+    assert!(toryo_core::CodexAdapter::advertises_priority(&json!({"serviceTiers":[{"id":"priority"}]})));
+    assert!(toryo_core::CodexAdapter::advertises_priority(&json!({"additionalSpeedTiers":["priority"]})));
+    assert!(!toryo_core::CodexAdapter::advertises_priority(&json!({"displayName":"fast","serviceTiers":[{"id":"default"}]})));
+    assert!(!toryo_core::CodexAdapter::advertises_priority(&json!({"serviceTiers":"priority"})));
+    for (echo, fast, ok) in [
+        (json!({}), true, false), (json!({}), false, true),
+        (json!({"serviceTier":"priority"}), true, true),
+        (json!({"serviceTier":"priority"}), false, false),
+        (json!({"serviceTier":"default"}), true, false),
+        (json!({"serviceTier":"default"}), false, true),
+    ] {
+        assert_eq!(verify_tier(&echo, fast).is_ok(), ok);
     }
 }

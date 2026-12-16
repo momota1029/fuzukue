@@ -6,6 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ConversationBackend;
 
+/// Below this level the client warns and automatic routing conserves quota.
+pub const WARNING_PERCENT: u8 = 20;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimits {
     pub provider: ConversationBackend,
