@@ -1141,6 +1141,11 @@ impl PdfView {
         self.page_screen_bounds(field.page, nrect)
     }
 
+    /// Share the parsed source for a background render without view overlays.
+    pub fn loaded_document(&self) -> Option<Arc<Document>> {
+        self.pdf.clone()
+    }
+
     pub fn loaded_bytes(&self) -> Option<&[u8]> {
         self.pdf.as_ref()?;
         self.bytes.as_deref().map(Vec::as_slice)

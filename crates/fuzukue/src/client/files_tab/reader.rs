@@ -1,5 +1,6 @@
 //! Read-only Files reader. The view owns the PDF and the note editor so
 //! switching files also drops pending callbacks for the previous source.
+mod studio;
 mod view;
 
 use std::{ops::Range, rc::Rc};
@@ -40,6 +41,9 @@ struct Draft {
 
 pub(super) struct Reader {
     locale: Locale,
+    source: Source,
+    studio: Option<Entity<studio::Studio>>,
+    showing_studio: bool,
     document: Document,
     study: Study,
     invalid_study: bool,
@@ -151,7 +155,7 @@ impl Reader {
                 let weak = cx.weak_entity();
                 let pdf = cx.new(|cx| {
                     let mut pdf = PdfView::from_bytes(
-                        source.locator.relative_path.into(),
+                        source.locator.relative_path.clone().into(),
                         bytes,
                         Rc::new(move || style),
                         Rc::new(|| 1.),
@@ -277,6 +281,9 @@ impl Reader {
             || book.as_ref().is_none_or(|b| !b.entries.is_empty());
         Self {
             locale,
+            source,
+            showing_studio: false,
+            studio: None,
             document,
             study,
             invalid_study,

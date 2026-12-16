@@ -635,6 +635,15 @@ impl FilesTab {
                                 .child(file.name.clone()),
                         )
                         .when(matches!(preview, Preview::Reader(_)), |row| row.child(
+                            touch_button(self.pane.id("slides"))
+                                .ghost()
+                                .child(self.locale.text("fuzukue-client-slides"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some((_, Preview::Reader(reader))) = &this.preview {
+                                        reader.update(cx, |reader, cx| reader.toggle_slides(cx));
+                                    }
+                                })),
+                        ).child(
                             touch_button(self.pane.id("reading-toggle"))
                                 .ghost()
                                 .child(self.locale.text("fuzukue-client-reading-toggle"))

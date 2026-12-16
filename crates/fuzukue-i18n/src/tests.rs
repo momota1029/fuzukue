@@ -451,6 +451,33 @@ fn project_labels_use_localized_copy() {
 }
 
 #[test]
+fn slide_review_distinguishes_pasted_images_from_optional_pdf_backgrounds() {
+    let mut args = FluentArgs::new();
+    args.set("count", 3);
+    args.set("images", 2);
+    args.set("pages", 1);
+    for (tag, summary, omit, include) in [
+        (
+            "ja",
+            "全 3 枚・貼り付け画像 2 点・PDF 背景 1 点",
+            "PDF 画像なし",
+            "全 PDF 画像を含める",
+        ),
+        (
+            "en",
+            "Slides to export (3) · Pasted images (2) · Available PDF backgrounds (1)",
+            "Omit PDF images",
+            "Include all PDF images",
+        ),
+    ] {
+        let locale = Locale::supported(tag).unwrap();
+        assert_eq!(locale.format("fuzukue-client-slides-summary", &args), summary);
+        assert_eq!(locale.text("fuzukue-client-slides-excluded"), omit);
+        assert_eq!(locale.text("fuzukue-client-slides-included"), include);
+    }
+}
+
+#[test]
 fn pdf_page_count_uses_locale_plural_rules() {
     let en = Locale::supported("en").unwrap();
     let ja = Locale::supported("ja").unwrap();
