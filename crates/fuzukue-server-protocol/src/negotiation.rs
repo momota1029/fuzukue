@@ -34,6 +34,7 @@ pub const CONVERSATION_ALERTS: &str = "conversation_alerts";
 pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";
 /// Optional live fields on OpenWork.desk, independent of replayed history.
 pub const DESK_ACTIVITY: &str = "desk_activity";
+pub const BATCH_WORK_ACTIONS: &str = "batch_work_actions";
 pub const CHAT_FOLLOWUPS: &str = "chat_followups";
 pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 /// SubscribeEditorTabWithDocumentEvents also carries OpenWork snapshots.
@@ -41,6 +42,8 @@ pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 pub const TAB_WORK_EVENTS: &str = "tab_work_events";
 /// The host can select a per-directory policy for a particular worker mode.
 pub const DIRECTORY_MODE: &str = "directory_mode";
+/// A local owner can submit one offline agent job without a workspace grant.
+pub const DIRECTORY_JOB: &str = "directory_job";
 pub const FILE_STREAM: &str = "file_stream";
 /// Additive on the Dev relay, independent of the Workbench protocol number.
 pub const CREATE_FILE_PROTOCOL: &str = "create_file_v1";

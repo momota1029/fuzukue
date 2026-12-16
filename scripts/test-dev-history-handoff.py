@@ -134,10 +134,10 @@ name="windows"
                       interrupted_closed=0, verified_attachment_bytes=0, pending_work=0)
         for schema, marker, subscriptions in ((23, 23, 0), (24, 14, 2), (24, 24, 1),
                                                (23, 23, 1), (23, 24, 0), (24, 23, 0),
-                                               (23, 14, 0), (23, 14, 1), (22, 22, 0), (25, 25, 0)):
+                                               (23, 14, 0), (23, 14, 1), (22, 22, 0), (25, 25, 0), (26, 26, 0)):
             fields.update(schema=schema, marker=marker, source_subscriptions=subscriptions)
             output = " ".join(f"{k}={v}" for k, v in fields.items())
-            if (schema, marker, subscriptions) in {(23, 23, 0), (24, 14, 2), (24, 24, 1)}:
+            if (schema, marker, subscriptions) in {(23, 23, 0), (24, 14, 2), (24, 24, 1), (25, 25, 0)}:
                 self.assertEqual(h.inventory(output, False)["schema"], schema)
             else:
                 self.assertRaises(h.Stop, h.inventory, output, False)

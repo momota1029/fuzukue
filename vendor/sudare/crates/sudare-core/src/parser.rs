@@ -4,7 +4,10 @@ use std::{
     ops::Range,
 };
 
-use ratex_parser::{Mode, macro_expander::MacroExpander};
+use ratex_parser::{
+    Mode,
+    macro_expander::{MacroDefinition, MacroExpander},
+};
 
 use crate::{
     CommandId, Diagnostic, DiagnosticKind, HeadingLevel, MathKind, Node, NodeKind, OpaqueReason,
@@ -292,17 +295,7 @@ impl<'a> Parser<'a> {
                     ),
                 };
             }
-            "\\begin" => {
-                return match self.environment_end(index, limit) {
-                    Some(end) => self.opaque(index, end, OpaqueReason::UnknownEnvironment),
-                    None => self.problem(
-                        index,
-                        limit,
-                        OpaqueReason::UnknownEnvironment,
-                        DiagnosticKind::UnclosedEnvironment,
-                    ),
-                };
-            }
+            "\\begin" => return self.environment(index, limit, context),
             "\\end" => {
                 return self.problem(
                     index,
@@ -523,14 +516,6 @@ impl<'a> Parser<'a> {
         };
         let name = self.text(name_index);
         let defined = macros::lookup(&self.scopes, name).is_some();
-        let known = || {
-            command_spec(name, true).is_some()
-                || command_spec(name, false).is_some()
-                || self
-                    .renderer_names
-                    .get_or_init(|| MacroExpander::new("", Mode::Math))
-                    .is_defined(name)
-        };
         let structural = matches!(
             name,
             "\\newcommand"
@@ -550,7 +535,12 @@ impl<'a> Parser<'a> {
         // Plain `\newcommand` must not shadow a name another reader already gives
         // a meaning to. A renewal or `\def` may, as the user macro wins everywhere.
         let accepted = if matches!(command, "\\newcommand") {
-            !defined && !known()
+            let renderer = self.renderer_names.get_or_init(|| MacroExpander::new("", Mode::Math));
+            !defined
+                && command_spec(name, true).is_none()
+                && command_spec(name, false).is_none()
+                && (!renderer.is_defined(name)
+                    || arity == 0 && self.same_mathbb_alias(renderer, name, body.clone()))
         } else {
             !structural
         };
@@ -564,6 +554,29 @@ impl<'a> Parser<'a> {
             return None;
         }
         Some((name_index, arity, body, end))
+    }
+
+    // RaTeX provides some blackboard-bold shortcuts that LaTeX documents
+    // define themselves. Accept only the renderer's own letter, in either
+    // the braced or the single-token spelling.
+    fn same_mathbb_alias(&self, renderer: &MacroExpander<'_>, name: &str, body: Range<usize>) -> bool {
+        let Some(MacroDefinition::Text(value)) = renderer.get_macro(name) else {
+            return false;
+        };
+        let Some(letter) = value.strip_prefix("\\mathbb{").and_then(|s| s.strip_suffix('}')) else {
+            return false;
+        };
+        let mut tokens = self.tokens[body]
+            .iter()
+            .filter(|t| !t.kind.is_trivia())
+            .filter_map(|t| t.span.slice(self.source));
+        letter.len() == 1
+            && tokens.next() == Some("\\mathbb")
+            && match tokens.next() {
+                Some("{") => tokens.eq([letter, "}"]),
+                Some(atom) => atom == letter && tokens.next().is_none(),
+                None => false,
+            }
     }
 
     fn bind(&mut self, name: usize, arity: usize, body: Range<usize>) {
@@ -693,7 +706,10 @@ impl<'a> Parser<'a> {
         for argument in spec {
             let next = self.skip_trivia(end, limit);
             if !self.at(next, limit, argument.token_kind()) {
-                if matches!(argument, Argument::Required) {
+                if matches!(argument, Argument::MathAtom) && next < limit {
+                    break;
+                }
+                if matches!(argument, Argument::Required | Argument::MathAtom) {
                     return Err((end, DiagnosticKind::MissingArgument));
                 }
                 continue;
@@ -711,6 +727,47 @@ impl<'a> Parser<'a> {
         Ok((arguments, end))
     }
 
+    // A matching ']' can belong to a later formula. Only guess an option when
+    // its brackets do not cross a math/environment boundary after a half-open
+    // interval. Keep delimiters inside genuine opaque options such as \cmd[$].
+    // Commands with a declared optional argument use scan_arguments instead.
+    fn unknown_option_close(&self, open: usize, limit: usize) -> Option<usize> {
+        let close = self.paired_close(open, limit)?;
+        let mut index = open + 1;
+        let mut parentheses = 0;
+        let mut comma = false;
+        let mut half_open = false;
+        while index < close {
+            match self.tokens[index].kind {
+                TokenKind::OpenBrace | TokenKind::OpenBracket => {
+                    index = self.paired_close(index, close)?;
+                }
+                TokenKind::Text if !half_open => {
+                    for byte in self.text(index).bytes() {
+                        match byte {
+                            b'(' => parentheses += 1,
+                            b')' if parentheses > 0 => parentheses -= 1,
+                            b',' if parentheses == 0 => comma = true,
+                            b')' if comma => {
+                                half_open = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                TokenKind::Dollar | TokenKind::ControlSymbol | TokenKind::ControlWord
+                    if matches!(self.text(index), "$" | "\\)" | "\\]" | "\\end") =>
+                {
+                    return (!half_open).then_some(close);
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        Some(close)
+    }
+
     fn unknown_arguments(&self, mut end: usize, limit: usize) -> Option<usize> {
         loop {
             let next = self.skip_trivia(end, limit);
@@ -720,9 +777,7 @@ impl<'a> Parser<'a> {
                 return Some(end);
             }
             if self.at(next, limit, TokenKind::OpenBracket) {
-                // A lone `[` after an unknown command is a bracket atom such as
-                // the start of `[0,1)`, not an optional argument.
-                let Some(close) = self.paired_close(next, limit) else {
+                let Some(close) = self.unknown_option_close(next, limit) else {
                     return Some(end);
                 };
                 end = close + 1;
@@ -732,7 +787,72 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn environment_end(&self, index: usize, limit: usize) -> Option<usize> {
+    fn environment(&mut self, index: usize, limit: usize, context: Context) -> (Node, usize) {
+        let Some((close, end)) = self.environment_end(index, limit) else {
+            return self.problem(
+                index,
+                limit,
+                OpaqueReason::UnknownEnvironment,
+                DiagnosticKind::UnclosedEnvironment,
+            );
+        };
+        let (name, start) = self.environment_name(index + 1, limit).unwrap();
+        let display = !context.math
+            && matches!(name, "equation" | "equation*" | "align" | "align*" | "gather" | "gather*");
+        let nested = context.math && matches!(name, "split" | "gathered" | "cases" | "aligned");
+        let prose = !context.math
+            && matches!(
+                name,
+                "abstract"
+                    | "proof"
+                    | "theorem"
+                    | "lemma"
+                    | "proposition"
+                    | "corollary"
+                    | "definition"
+                    | "example"
+                    | "remark"
+                    | "description"
+                    | "enumerate"
+                    | "itemize"
+                    | "thebibliography"
+            );
+        if !(display || nested || prose) {
+            return self.opaque(index, end, OpaqueReason::UnknownEnvironment);
+        }
+        if context.depth == MAX_NESTING {
+            return self.nesting_limit(index, end);
+        }
+        let inner = context.nested();
+        if display || nested {
+            let kind = if display {
+                NodeKind::Math(MathKind::Environment {
+                    open: self.tokens[start].span.start - self.tokens[index].span.start,
+                    close: self.tokens[end - 1].span.end - self.tokens[close].span.start,
+                })
+            } else {
+                NodeKind::Environment
+            };
+            let children = self.scoped_nodes(start, close, Context { math: true, ..inner });
+            return self.node(index, end, kind, children);
+        }
+
+        let args: &[_] = match name {
+            "thebibliography" => &[Argument::Required],
+            "abstract" => &[],
+            _ => &[Argument::Optional],
+        };
+        let Ok((groups, body)) = self.scan_arguments(start, close, args) else {
+            return self.opaque(index, end, OpaqueReason::Malformed);
+        };
+        let options = groups.into_iter().map(|i| self.group(i, body, inner).0).collect();
+        let mut children = vec![self.node(index, body, NodeKind::Command(CommandId::Begin), options).0];
+        children.extend(self.scoped_nodes(body, close, inner));
+        children.push(self.node(close, end, NodeKind::Command(CommandId::End), Vec::new()).0);
+        self.node(index, end, NodeKind::Environment, children)
+    }
+
+    fn environment_end(&self, index: usize, limit: usize) -> Option<(usize, usize)> {
         let (name, mut next) = self.environment_name(index + 1, limit)?;
         let mut names = vec![name];
         while next < limit {
@@ -751,11 +871,16 @@ impl<'a> Parser<'a> {
                             return None;
                         }
                         if names.is_empty() {
-                            return Some(end);
+                            return Some((next, end));
                         }
                         next = end;
                     }
-                    _ => next = self.protected_command_end(next, limit, false)?,
+                    // A math symbol followed by an interval (e.g. \in [0,1))
+                    // has no optional argument spanning later environments.
+                    word => {
+                        next =
+                            self.protected_command_end(next, limit, command_spec(word, true).is_some())?
+                    }
                 },
                 _ => next += 1,
             }
@@ -843,7 +968,7 @@ impl<'a> Parser<'a> {
                         (Parentheses, "\\)") | (Brackets, "\\]") => {
                             return Some((index, index + 1));
                         }
-                        (_, "\\begin") => self.environment_end(index, limit)?,
+                        (_, "\\begin") => self.environment_end(index, limit)?.1,
                         (_, "\\end") => return None,
                         (_, "\\def" | "\\gdef" | "\\edef" | "\\xdef") => {
                             if let Some((name, arity, body, end)) =
@@ -1001,6 +1126,8 @@ pub(crate) enum Argument {
     Star,
     Optional,
     Required,
+    // A braced math argument is a child. RaTeX consumes unbraced atoms.
+    MathAtom,
 }
 
 impl Argument {
@@ -1008,7 +1135,7 @@ impl Argument {
         match self {
             Self::Star => TokenKind::Star,
             Self::Optional => TokenKind::OpenBracket,
-            Self::Required => TokenKind::OpenBrace,
+            Self::Required | Self::MathAtom => TokenKind::OpenBrace,
         }
     }
 }
@@ -1031,13 +1158,32 @@ pub(crate) fn command_spec(name: &str, math: bool) -> Option<CommandSpec> {
         "\\subsubsection" if !math => (Heading(Subsubsection), &[Star, Optional, Required]),
         "\\paragraph" if !math => (Heading(Paragraph), &[Star, Optional, Required]),
         "\\subparagraph" if !math => (Heading(Subparagraph), &[Star, Optional, Required]),
-        "\\textbf" | "\\textit" | "\\emph" | "\\texttt" => (Command(TextFormatting), &[Required]),
+        "\\textbf" | "\\textit" | "\\emph" | "\\texttt" | "\\textup" | "\\hbox" =>
+            (Command(TextFormatting), &[Required]),
+        "\\texorpdfstring" if !math => (Command(TextFormatting), &[Required, Required]),
+        "\\url" if !math => (Command(TextFormatting), &[Required]),
+        "\\numberwithin" | "\\newaliascnt" if !math =>
+            (Command(Declaration), &[Required, Required]),
+        "\\newtheorem" if !math =>
+            (Command(Declaration), &[Star, Required, Optional, Required, Optional]),
+        "\\ref" | "\\autoref" | "\\eqref" | "\\cref" if !math =>
+            (Command(Reference), &[Required]),
+        "\\cite" | "\\bibitem" if !math => (Command(Reference), &[Optional, Required]),
+        "\\item" if !math => (Command(Item), &[Optional]),
+        "\\label" if !math => (Command(Reference), &[Required]),
+        "\\label" | "\\tag" if math => (Command(MathMetadata), &[Required]),
+        "\\notag" | "\\nonumber" if math => (Command(MathMetadata), &[]),
         "\\%" | "\\$" | "\\&" | "\\#" | "\\_" | "\\{" | "\\}" | "\\ " | "\\\\" => {
             (Command(TextSymbol), &[])
         }
-        "\\frac" | "\\dfrac" | "\\tfrac" if math => (Command(Fraction), &[Required, Required]),
+        // RaTeX consumes single-token arguments as well as braced ones.
+        // Leave atoms such as \frac12 and \mathbf x in the math token stream.
+        "\\frac" | "\\dfrac" | "\\tfrac" if math => (Command(Fraction), &[MathAtom, MathAtom]),
         "\\sqrt" if math => (Command(Root), &[Optional, Required]),
-        "\\mathbf" | "\\mathrm" | "\\mathit" | "\\mathcal" | "\\text" if math => {
+        "\\mathbf" | "\\mathcal" | "\\mathbb" | "\\mathsf" | "\\bar" | "\\widehat"
+        | "\\widetilde" if math => (Command(MathFormatting), &[MathAtom]),
+        "\\rm" if math => (Command(MathFormatting), &[]),
+        "\\mathrm" | "\\mathit" | "\\text" | "\\operatorname" | "\\mathop" if math => {
             (Command(MathFormatting), &[Required])
         }
         "\\alpha" | "\\beta" | "\\gamma" | "\\delta" | "\\epsilon" | "\\theta" | "\\lambda"
@@ -1047,6 +1193,14 @@ pub(crate) fn command_spec(name: &str, math: bool) -> Option<CommandSpec> {
         | "\\leq" | "\\geq" | "\\neq" | "\\to" | "\\in" | "\\ldots" | "\\sin" | "\\cos"
         | "\\lVert" | "\\rVert" | "\\Vert" | "\\|"
         | "\\tan" | "\\log" | "\\ln" | "\\exp" | "\\lim" | "\\," | "\\;" | "\\!"
+        | "\\tau" | "\\ell" | "\\varepsilon" | "\\langle" | "\\rangle" | "\\partial"
+        | "\\xi" | "\\nu" | "\\eta" | "\\Xi" | "\\downarrow" | "\\zeta" | "\\kappa"
+        | "\\lfloor" | "\\rfloor" | "\\longrightarrow" | "\\rightharpoonup" | "\\nabla"
+        | "\\ni" | "\\tanh" | "\\equiv" | "\\subset" | "\\Longleftrightarrow"
+        | "\\cdots" | "\\longmapsto" | "\\mapsto" | "\\notin" | "\\setminus"
+        | "\\Subset" | "\\ne" | "\\quad" | "\\qquad" | "\\left" | "\\right"
+        | "\\bigl" | "\\bigr" | "\\liminf" | "\\limsup" | "\\min" | "\\max"
+        | "\\sup" | "\\displaystyle"
             if math =>
         {
             (Command(MathSymbol), &[])

@@ -3,7 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use fuzukue_server_protocol::{ConversationBackend, ConversationModelOption, PermissionMode};
 use serde_json::{json, Map, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StdMutex},
@@ -16,9 +16,18 @@ use tokio::{
 };
 use toryo_core::{CodexApproval, CodexTransport};
 
-pub const RUNTIME: &str = "codex";
+mod steering;
+mod turn_tasks;
+use steering::Steering;
 
-pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> {
+#[cfg(all(test, unix))]
+mod steering_tests;
+
+pub const RUNTIME: &str = "codex";
+#[path = "codex_measurement.rs"]
+mod measurement;
+
+pub(super) async fn models(home: &Path) -> Result<super::ModelList> {
     let mut rpc = CodexTransport::start_resident(&executable(), home).map_err(anyhow::Error::msg)?;
     rpc.initialize_as("fuzukue-server").await.map_err(anyhow::Error::msg)?;
     let account = rpc.call("account/read", json!({"refreshToken":false}), None)
@@ -26,7 +35,7 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
     if !account["account"].is_object() {
         return Ok(Vec::new());
     }
-    let mut models: Vec<ConversationModelOption> = Vec::new();
+    let mut models: super::ModelList = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
         let page = rpc.call("model/list", json!({"cursor":cursor, "includeHidden":false}), None)
@@ -34,17 +43,21 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
         for row in page["data"].as_array().context("Codex omitted the model catalog")? {
             let Some(model) = row["model"].as_str().or_else(|| row["id"].as_str())
                 .filter(|model| crate::store::valid_model_id(model)) else { continue };
-            if models.iter().any(|option| option.model == model) {
+            if models.iter().any(|entry| entry.option.model == model) {
                 continue;
             }
-            models.push(ConversationModelOption {
+            models.push(super::Candidate::from_cli(ConversationModelOption {
                 backend: ConversationBackend::Codex,
                 model: model.to_owned(),
                 label: row["displayName"].as_str().unwrap_or(model).to_owned(),
+                supports_fast: row["serviceTiers"].as_array()
+                    .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+                    || row["additionalSpeedTiers"].as_array()
+                        .is_some_and(|tiers| tiers.iter().any(|tier| tier == "priority")),
                 efforts: row["supportedReasoningEfforts"].as_array().into_iter().flatten()
                     .filter_map(|effort| effort["reasoningEffort"].as_str().map(str::to_owned))
                     .collect(),
-            });
+            }, row));
         }
         let next = page["nextCursor"].as_str().map(str::to_owned);
         if next.is_none() || next == cursor {
@@ -60,6 +73,23 @@ fn executable() -> OsString {
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const TURN_TIMEOUT: Duration = Duration::from_secs(300);
+const INTERACTIVE_BUDGET: Duration = Duration::from_secs(2 * 60 * 60);
+const ACTIVE_WORK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const RESUME_CUE: &str = "Continue the interrupted work in this conversation. Check what already completed before taking any action; do not repeat tools or changes. Report the result or a blocking uncertainty.";
+
+#[derive(Debug)]
+struct DeskIdleTimeout { unfinished_tool: bool }
+impl std::fmt::Display for DeskIdleTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Codex desk turn timed out after no progress") }
+}
+impl std::error::Error for DeskIdleTimeout {}
+
+#[derive(Debug)]
+struct DeskHardTimeout;
+impl std::fmt::Display for DeskHardTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Codex desk turn reached its hard time limit") }
+}
+impl std::error::Error for DeskHardTimeout {}
 
 #[derive(Default)]
 pub struct CodexDesk {
@@ -149,8 +179,10 @@ enum Command {
 }
 
 pub struct Opened {
+    text_only: bool,
     pub conversation: Conversation,
     pub resumed: bool,
+    pub effort_changed: bool,
 }
 
 pub struct ThreadSettings<'a> {
@@ -158,6 +190,7 @@ pub struct ThreadSettings<'a> {
     pub developer: &'a str,
     pub model: &'a str,
     pub effort: Option<&'a str>,
+    pub fast: bool,
     pub ephemeral: bool,
     pub summary_only: bool,
     pub mode: PermissionMode,
@@ -276,14 +309,26 @@ impl Connection {
     async fn open_session(
         &self, settings: ThreadSettings<'_>, saved: Option<&Conversation>, allow_new: bool,
     ) -> Result<Opened> {
-        let model = saved
-            .and_then(|c| c.model.as_deref())
-            .unwrap_or(settings.model);
+        let model = settings.model;
         let model_provider = saved.and_then(|c| c.model_provider.as_deref());
-        let effort = match saved.filter(|c| c.model.is_some()) {
-            Some(c) => c.effort.as_deref(),
-            None => settings.effort,
-        };
+        let effort = settings.effort;
+        let effort_changed = saved.is_some_and(|c| c.effort.as_deref() != effort);
+        if let Some(saved) = saved {
+            ensure!(saved.runtime == RUNTIME && saved.model.as_deref() == Some(model)
+                && saved.fast == settings.fast, "Codex desk session changed");
+            ensure!(!effort_changed || (allow_new && effort.is_some()), "Codex effort cannot be reset in place");
+            // A resident thread already passed policy and MCP verification.
+            // Check its permission mode before rebuilding the launch config.
+            let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
+            if let Some((_, mode)) = idle {
+                if mode == settings.mode {
+                    let mut conversation = saved.clone();
+                    conversation.effort = effort.map(str::to_owned);
+                    return Ok(Opened { text_only: false, conversation, resumed: true, effort_changed });
+                }
+                self.disconnect(saved.id.clone()).await;
+            }
+        }
         let mut mcp = self.disabled_mcp.as_ref().clone();
         for (name, config) in settings.mcp_servers.into_iter().flatten() {
             let mut config = serde_json::to_value(config)?;
@@ -294,8 +339,9 @@ impl Connection {
         }
         let approval_policy = approval_policy(settings.mode);
         let (sandbox, sandbox_type) = sandbox(settings.mode);
+        let service_tier = if settings.fast { "priority" } else { "default" };
         let mut params = json!({
-            "model":model, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
+            "model":model, "serviceTier":service_tier, "cwd":settings.cwd, "runtimeWorkspaceRoots":[settings.cwd],
             "approvalPolicy":approval_policy, "approvalsReviewer":"user", "sandbox":sandbox,
             "developerInstructions":settings.developer,
             "config":{
@@ -305,7 +351,14 @@ impl Connection {
             }
         });
         if settings.summary_only {
-            params["config"]["features"] = json!({"shell_tool":false,"apply_patch_freeform":false});
+            // A per-thread features table replaces the resident launch flags
+            // on some CLIs. Keep every isolation flag when removing shell tools.
+            params["config"]["features"] = json!({
+                "shell_tool":false, "unified_exec":false, "apply_patch_freeform":false,
+                "apps":false, "plugins":false, "code_mode":false, "code_mode_only":false,
+                "codex_hooks":false, "computer_use":false, "shell_snapshot":false,
+                "multi_agent":false, "multi_agent_v2":false, "skill_mcp_dependency_install":false
+            });
             params["approvalPolicy"] = json!("never");
         }
         if let Some(provider) = model_provider {
@@ -316,16 +369,18 @@ impl Connection {
         }
         let expected_approval = params["approvalPolicy"].clone();
         let (opened, resumed) = if let Some(saved) = saved {
-            let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
-            if let Some((_, mode)) = idle {
-                if mode == settings.mode {
-                    return Ok(Opened { conversation: saved.clone(), resumed: true });
-                }
-                self.disconnect(saved.id.clone()).await;
-            }
             let mut resume = params.clone();
             resume["threadId"] = json!(saved.id);
             resume["excludeTurns"] = json!(true);
+            // Reattach with the saved settings, then change effort in
+            // turn/start. A missing rollout must start with the NEW effort.
+            if effort_changed {
+                if let Some(previous) = &saved.effort {
+                    resume["config"]["model_reasoning_effort"] = json!(previous);
+                } else {
+                    resume["config"].as_object_mut().unwrap().remove("model_reasoning_effort");
+                }
+            }
             match self.call("thread/resume", resume, None).await {
                 Ok(opened) => (opened, true),
                 Err(error) if allow_new && error.is::<Rejected>() => (self.start(params, false).await?, false),
@@ -337,6 +392,7 @@ impl Connection {
         };
 
         let id = field(&opened["thread"], "id")?;
+        let expected_effort = if resumed { saved.and_then(|c| c.effort.as_deref()) } else { effort };
         let verified = async {
             ensure!(
                 opened["cwd"] == json!(settings.cwd)
@@ -349,9 +405,15 @@ impl Connection {
             ensure!(
                 opened["model"] == model
                     && model_provider.is_none_or(|provider| opened["modelProvider"] == provider)
-                    && effort.is_none_or(|effort| opened["reasoningEffort"] == effort)
+                    && expected_effort.is_none_or(|effort| opened["reasoningEffort"] == effort)
                     && (!resumed || saved.is_some_and(|saved| saved.id == id)),
                 "Codex did not confirm the desk conversation settings"
+            );
+            // Older CLIs can omit the tier entirely. Only accept that for
+            // ordinary service, and reject any explicitly conflicting tier.
+            ensure!(
+                opened["serviceTier"] == service_tier || (!settings.fast && opened["serviceTier"].is_null()),
+                "Codex did not acknowledge the requested service tier {service_tier}"
             );
             self.verify_mcp(id, &mcp, settings.summary_only).await
         }
@@ -362,6 +424,7 @@ impl Connection {
         }
 
         Ok(Opened {
+            text_only: settings.summary_only,
             conversation: Conversation {
                 id: id.to_owned(),
                 runtime: RUNTIME.to_owned(),
@@ -369,8 +432,10 @@ impl Connection {
                 model: Some(model.to_owned()),
                 // Preserve the requested setting so an omitted effort can resume with the CLI default.
                 effort: effort.map(str::to_owned),
+                fast: settings.fast,
             },
             resumed,
+            effort_changed: resumed && effort_changed,
         })
     }
 
@@ -424,14 +489,16 @@ impl Connection {
         if self.idle.lock().expect("idle threads").is_empty() {
             return Ok(());
         }
-        store.release_closed_desk_threads(RUNTIME, |id| {
-            let mut idle = self.idle.lock().expect("idle threads");
-            if idle.contains_key(&id)
-                && self.commands.try_send(Command::Disconnect(id.clone())).is_ok()
-            {
-                idle.remove(&id);
-            }
-        })
+        store.release_closed_desk_threads(RUNTIME, |id| self.release_idle(&id))
+    }
+
+    // Once an automatic switch replaces the saved session, it cannot be
+    // resumed. Leave the idle timeout in charge if the command queue is full.
+    pub(super) fn release_idle(&self, id: &str) {
+        let mut idle = self.idle.lock().expect("idle threads");
+        if idle.contains_key(id) && self.commands.try_send(Command::Disconnect(id.to_owned())).is_ok() {
+            idle.remove(id);
+        }
     }
 
     pub async fn disconnect(&self, id: String) {
@@ -494,7 +561,7 @@ impl Connection {
         }), Some(tx))).await.context("Model summary start timed out")??;
         let turn = field(&started["turn"], "id")?;
         let remaining = deadline.saturating_duration_since(TokioInstant::now());
-        let result = follow(&mut events, thread, turn, &|| Ok(false), None, remaining, &mut Default::default()).await;
+        let result = follow(&mut events, thread, turn, conversation.fast, &|| Ok(false), None, remaining, &mut Default::default(), None).await;
         if result.is_err() {
             let _ = self.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}), None).await;
         }
@@ -503,12 +570,23 @@ impl Connection {
 
     pub async fn turn(
         &self,
-        conversation: &Conversation,
+        opened: &Opened,
         text: String,
         server: &Server,
         desk_turn: &Turn,
         mcp_servers: Option<&BTreeMap<String, toml::Table>>,
+        allow_steering: bool,
+        allow_recovery: bool,
     ) -> Result<Option<String>> {
+        self.turn_inner(opened, text, server, desk_turn, mcp_servers, allow_steering, allow_recovery, true).await
+    }
+
+    async fn turn_inner(
+        &self, opened: &Opened, text: String, server: &Server, desk_turn: &Turn,
+        mcp_servers: Option<&BTreeMap<String, toml::Table>>, allow_steering: bool,
+        may_resume: bool, first_attempt: bool,
+    ) -> Result<Option<String>> {
+        let conversation = &opened.conversation;
         let cancelled = || server.store.cancel_requested(desk_turn);
         if cancelled()? {
             return Ok(None);
@@ -516,9 +594,11 @@ impl Connection {
         let thread = &conversation.id;
         let (tx, mut events) = mpsc::unbounded_channel();
         let mut input = vec![json!({"type":"text","text":text,"text_elements":[]})];
-        input.extend(desk_turn.attachments.iter().filter(|file| file.is_image()).map(|file| {
-            json!({"type":"localImage","path":crate::attachments::path(&server.home, file)})
-        }));
+        if first_attempt {
+            input.extend(desk_turn.attachments.iter().filter(|file| file.is_image()).map(|file| {
+                json!({"type":"localImage","path":crate::attachments::path(&server.home, file)})
+            }));
+        }
         let mode = desk_turn.permission_mode;
         let (_, sandbox_type) = sandbox(mode);
         let mut sandbox_policy = json!({"type":sandbox_type});
@@ -536,15 +616,45 @@ impl Connection {
                 "settings":{"model":conversation.model,"reasoning_effort":conversation.effort,"developer_instructions":null}
             }
         });
+        if opened.text_only {
+            // Do not load the interactive planning instructions or widen the
+            // isolated thread's approval policy when sending a text-only turn.
+            params.as_object_mut().unwrap().remove("collaborationMode");
+            params["approvalPolicy"] = json!("never");
+        }
         if let Some(effort) = &conversation.effort {
             params["effort"] = json!(effort);
         }
+        let posts = server.store.subscribe_chat_posts();
+        let mut recovery_posts = posts.resubscribe();
+        let mut usage = ContextUsage::measured(&server.home);
+        if let Some(measurement) = usage.measurement.as_mut() {
+            // Measure the serialized text sent in turn/start. This excludes
+            // session instructions, images and any provider-side history.
+            measurement.turn_text_bytes = params["input"][0]["text"].as_str().map(str::len);
+        }
         let started = self.call("turn/start", params, Some(tx)).await?;
         let turn = field(&started["turn"], "id")?;
+        let terminal = matches!(started["turn"]["status"].as_str(), Some("completed" | "interrupted" | "failed"));
+        // A worker notification can occupy the front desk while the user is
+        // correcting the plan. Only chat posts can steer it. The original
+        // source and permission checks on the turn stay in force.
+        let mut steering = (allow_steering && !terminal && matches!(desk_turn.source(), "user" | "worker_event"))
+            .then(|| Steering::new(server, desk_turn, self, thread, turn, posts));
         let approval = McpApproval { connection: self, server, turn: desk_turn, mcp_servers };
-        let mut usage = ContextUsage::default();
-        let result = follow(&mut events, thread, turn, &cancelled, Some(&approval), TURN_TIMEOUT, &mut usage).await;
+        let result = async {
+            // Only an acknowledged native turn has applied the override.
+            // Failed persistence goes through normal interruption and drain.
+            if first_attempt && opened.effort_changed {
+                server.store.update_conversation_effort(&desk_turn.thread_id, conversation)?;
+            }
+            follow_with_idle(&mut events, thread, turn, conversation.fast, &cancelled,
+                Some(&approval), TURN_TIMEOUT, INTERACTIVE_BUDGET, &mut usage, steering.as_mut()).await
+        }.await;
         if let Ok(output) = result {
+            if let Some(steering) = &mut steering {
+                steering.settle(&mut usage).await?;
+            }
             // Failed and interrupted are terminal. Never turn them into empty
             // successful replies (which would send a follow-up), or interrupt twice.
             let output = output.context("Codex desk turn did not complete")?;
@@ -554,11 +664,17 @@ impl Connection {
                 server.store.set_desk_context_usage(&desk_turn.thread_id, usage.percent())?;
                 server.announce_changes();
             }
+            if !may_resume && output.trim().is_empty() {
+                bail!("Codex recovery ended without a reply")
+            }
             return Ok(Some(output));
         }
 
         // Drain the terminal event so only this turn is interrupted and the
         // next message on this thread can safely reuse the conversation.
+        if let Some(steering) = &mut steering {
+            steering.stop_sending();
+        }
         let interrupted = self
             .call(
                 "turn/interrupt",
@@ -569,14 +685,47 @@ impl Connection {
         // Completion can race with the interrupt request.
         if let Err(error) = interrupted {
             if !error.is::<Rejected>() {
+                if let Some(steering) = &mut steering {
+                    steering.settle(&mut usage).await?;
+                }
                 return Err(error);
             }
         }
-        follow(&mut events, thread, turn, &|| Ok(false), None, RPC_TIMEOUT, &mut usage)
-            .await
-            .context("Codex did not finish its interrupted desk turn")?;
+        let mut terminal_status = None;
+        let mut drain_uncertain = false;
+        let drained = follow_loop(&mut events, thread, turn, false, &|| Ok(false), None,
+            RPC_TIMEOUT, None, &mut usage, steering.as_mut(), Some(&mut terminal_status),
+            Some(&mut drain_uncertain)).await;
+        if let Some(steering) = &mut steering {
+            steering.settle(&mut usage).await?;
+        }
+        let drained = drained.context("Codex did not finish its interrupted desk turn")?;
         if cancelled()? {
             return Ok(None);
+        }
+        if result.as_ref().err().and_then(|error| error.downcast_ref::<DeskIdleTimeout>())
+            .is_some_and(|idle| !idle.unfinished_tool) {
+            if let Some(reply) = drained {
+                ensure!(!reply.trim().is_empty(), "Codex completed during recovery without a confirmed reply");
+                return Ok(Some(reply));
+            }
+            let steer_pending = steering.as_ref().is_some_and(|steering| steering.has_pending());
+            let mut fresh_input = false;
+            loop {
+                match recovery_posts.try_recv() {
+                    Ok(id) => fresh_input |= id == desk_turn.thread_id,
+                    Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => { fresh_input = true; break; }
+                    Err(_) => break,
+                }
+            }
+            if terminal_status.as_deref() == Some("interrupted") && !drain_uncertain && !terminal && may_resume && !steer_pending && !fresh_input && !server.store.has_chat_followup(desk_turn)?
+                && server.store.conversation(&desk_turn.thread_id)?.as_ref() == Some(conversation) {
+                // This follow-up cannot recover again, but a new user correction
+                // can still reach its own native turn while recovery is running.
+                return Box::pin(self.turn_inner(opened, RESUME_CUE.to_owned(), server,
+                    desk_turn, mcp_servers, allow_steering, false, false)).await;
+            }
+            bail!("Codex desk turn stopped after inactivity; recovery requires a fresh user message")
         }
         result
     }
@@ -701,9 +850,20 @@ fn approval_policy(mode: PermissionMode) -> Value {
 struct ContextUsage {
     tokens: Option<u64>,
     window: Option<u64>,
+    measurement: Option<measurement::TurnMeasurement>,
 }
 
 impl ContextUsage {
+    fn measured(home: &Path) -> Self {
+        Self { measurement: measurement::TurnMeasurement::new(home), ..Self::default() }
+    }
+
+    fn measure_event(&mut self, frame: &Value, turn: &str) {
+        if let Some(measurement) = &mut self.measurement {
+            measurement.observe(frame, turn);
+        }
+    }
+
     fn observe(&mut self, update: &Value) {
         let last = &update["last"];
         let tokens = last["totalTokens"].as_u64().or_else(|| {
@@ -767,34 +927,181 @@ async fn follow(
     events: &mut mpsc::UnboundedReceiver<Value>,
     thread: &str,
     turn: &str,
+    fast: bool,
     cancelled: &impl Fn() -> Result<bool>,
     approval: Option<&McpApproval<'_>>,
     budget: Duration,
     usage: &mut ContextUsage,
+    steering: Option<&mut Steering<'_>>,
+) -> Result<Option<String>> {
+    follow_loop(events, thread, turn, fast, cancelled, approval, budget, None, usage, steering, None, None).await
+}
+
+async fn follow_with_idle(
+    events: &mut mpsc::UnboundedReceiver<Value>, thread: &str, turn: &str, fast: bool,
+    cancelled: &impl Fn() -> Result<bool>, approval: Option<&McpApproval<'_>>,
+    idle: Duration, overall: Duration, usage: &mut ContextUsage,
+    steering: Option<&mut Steering<'_>>,
+) -> Result<Option<String>> {
+    follow_loop(events, thread, turn, fast, cancelled, approval, idle, Some(overall), usage, steering, None, None).await
+}
+
+// Publish each item's first token immediately. Adjacent deltas that have
+// already arrived can share a checkpoint. Never read ahead past a boundary:
+// cancellation and recovery still need the remaining events in the channel.
+#[derive(Default)]
+struct ReplyStream {
+    item: Option<String>,
+    text: String,
+    shown: usize,
+    pending: usize,
+}
+
+impl ReplyStream {
+    fn flush(&mut self, desk: Option<&McpApproval<'_>>) -> Result<()> {
+        if self.pending > 0 {
+            if let Some(desk) = desk {
+                super::preview(desk.server, desk.turn, &self.text[self.shown..], self.shown == 0)?;
+            }
+            self.shown = self.text.len();
+            self.pending = 0;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, item: &str, delta: &str, queued: bool, desk: Option<&McpApproval<'_>>) -> Result<()> {
+        let replace = self.item.as_deref() != Some(item);
+        if replace {
+            self.item = Some(item.to_owned());
+            self.text.clear();
+            self.shown = 0;
+        }
+        self.text.push_str(delta);
+        self.pending += 1;
+        if replace || !queued || self.pending >= 32 || self.text.len() - self.shown >= 4096 {
+            self.flush(desk)?;
+        }
+        Ok(())
+    }
+}
+
+async fn follow_loop(
+    events: &mut mpsc::UnboundedReceiver<Value>, thread: &str, turn: &str, fast: bool,
+    cancelled: &impl Fn() -> Result<bool>, approval: Option<&McpApproval<'_>>,
+    budget: Duration, overall: Option<Duration>, usage: &mut ContextUsage,
+    mut steering: Option<&mut Steering<'_>>,
+    mut terminal_status: Option<&mut Option<String>>,
+    mut drain_uncertain: Option<&mut bool>,
 ) -> Result<Option<String>> {
     let mut deadline = TokioInstant::now() + budget;
+    let mut overall_deadline = overall.map(|duration| TokioInstant::now() + duration);
+    let mut active_work_deadline = None;
+    let mut active_items = HashSet::new();
+    let mut tracking_uncertain = false;
     let mut tick = interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut tracking = approval.filter(|a| a.mcp_servers.is_some())
         .map(|a| super::activity::Tracking::new(a.server, a.turn));
     let mut final_text = None;
-    let mut draft = String::new();
-    let mut draft_id = None;
-    let mut preview = String::new();
+    let mut preview = ReplyStream::default();
+    let desk = approval.filter(|a| a.mcp_servers.is_some());
+    let mut tasks = desk.map(turn_tasks::Progress::new);
     loop {
+        // A stream of deltas must not starve a stop or a new correction.
+        // During a submission, consume queued client-ID evidence before an
+        // RPC rejection can put that same message back on the regular queue.
+        let observe_first = !events.is_empty() && steering.as_ref().is_some_and(|s| s.awaiting_user_item());
         let frame = tokio::select! {
-            frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
-            _ = sleep_until(deadline) => bail!("Codex desk turn timed out"),
+            biased;
             _ = tick.tick() => {
                 ensure!(!cancelled()?, "Codex desk turn cancelled");
                 continue;
             }
+            ready = Steering::ready(&mut steering), if !observe_first => {
+                preview.flush(desk)?;
+                if let Some(steering) = steering.as_mut() {
+                    steering.process(ready, usage)?;
+                }
+                continue;
+            }
+            frame = events.recv() => frame.context("Codex stopped delivering desk turn events")?,
+            _ = sleep_until(if active_items.is_empty() { deadline } else {
+                active_work_deadline.unwrap_or(deadline)
+            }.min(overall_deadline.unwrap_or(deadline))) => {
+                if overall_deadline.is_some_and(|end| TokioInstant::now() >= end) {
+                    return Err(DeskHardTimeout.into());
+                }
+                if overall.is_some() { return Err(DeskIdleTimeout { unfinished_tool: tracking_uncertain || !active_items.is_empty() }.into()); }
+                bail!("Codex desk turn timed out")
+            },
         };
         let params = &frame["params"];
+        if preview.pending > 0 && !(frame["method"] == "item/agentMessage/delta"
+            && params["threadId"] == thread && params["turnId"] == turn
+            && params["itemId"].as_str() == preview.item.as_deref()
+            && params["delta"].as_str().is_some_and(|delta| !delta.is_empty())) {
+            preview.flush(desk)?;
+        }
         if params["threadId"] != thread {
             continue;
         }
+        if let Some(uncertain) = drain_uncertain.as_mut() {
+            if params["turnId"] == turn &&
+                (native_request(frame["method"].as_str().unwrap_or(""))
+                    || matches!(frame["method"].as_str(), Some("item/started" | "item/completed"))
+                        && matches!(params["item"]["type"].as_str(),
+                            Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall"))) {
+                **uncertain = true;
+            }
+        }
+        let completed_now = frame["method"] == "turn/completed" && params["turn"]["id"] == turn;
+        if !completed_now && overall_deadline.is_some_and(|end| TokioInstant::now() >= end) {
+            return Err(DeskHardTimeout.into());
+        }
+        let mut lifecycle_progress = false;
+        if overall.is_some() && params["turnId"] == turn {
+            let item = &params["item"];
+            if matches!(item["type"].as_str(), Some(
+                "commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall")) {
+                if let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) {
+                    match frame["method"].as_str() {
+                        Some("item/started") => {
+                            if active_items.len() >= 32 && !active_items.contains(id) {
+                                tracking_uncertain = true;
+                            } else if active_items.insert(id.to_owned()) {
+                                lifecycle_progress = true;
+                                active_work_deadline = Some(TokioInstant::now() + ACTIVE_WORK_TIMEOUT);
+                            }
+                        }
+                        Some("item/completed") => {
+                            lifecycle_progress = active_items.remove(id);
+                            if !lifecycle_progress { tracking_uncertain = true; }
+                            if active_items.is_empty() { active_work_deadline = None; }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    tracking_uncertain = true;
+                }
+            }
+        }
+        let matching_turn = params["turnId"] == turn || params["turn"]["id"] == turn;
+        let item = &params["item"];
+        let meaningful = match frame["method"].as_str() {
+            Some("item/agentMessage/delta") => params["delta"].as_str().is_some_and(|delta| !delta.is_empty()),
+            Some("item/completed") if item["type"] == "agentMessage" =>
+                item["error"].is_null() && item["text"].as_str().is_some_and(|text| !text.trim().is_empty()),
+            Some("item/started" | "item/completed") => lifecycle_progress,
+            _ => false,
+        };
+        if overall.is_some() && matching_turn && meaningful {
+            deadline = TokioInstant::now() + budget;
+        }
+        usage.measure_event(&frame, turn);
         if params["turnId"] == turn {
+            if let Some(tasks) = &mut tasks {
+                tasks.observe(&frame)?;
+            }
             if let (Some(tracking), Some(method @ ("item/started" | "item/completed"))) =
                 (&mut tracking, frame["method"].as_str())
             {
@@ -802,12 +1109,36 @@ async fn follow(
             }
         }
         match frame["method"].as_str() {
+            Some("item/completed") if params["item"]["type"] == "userMessage" => {
+                if let Some(steering) = &mut steering {
+                    // A matching user item is actual progress, unlike an RPC
+                    // acknowledgment. Keep the overall and tool limits intact.
+                    if steering.observe_user(params, usage)? && overall.is_some() {
+                        deadline = TokioInstant::now() + budget;
+                    }
+                }
+            }
+            Some("model/rerouted") if fast && (params["turnId"].is_null() || params["turnId"] == turn) => {
+                // The original model's Fast acknowledgement no longer applies.
+                // The caller interrupts this turn and discards the connection.
+                bail!("Codex rerouted the Fast request to a different model")
+            }
             Some("error" | "item/completed") if params["turnId"] == turn
                 && (missing_helper(&params["error"]) || missing_helper(&params["item"]["error"])) =>
             {
                 bail!("Codex could not start codex-code-mode-host")
             }
+            Some("error") if params["turnId"] == turn => {
+                bail!("Codex desk turn reported an error")
+            }
+            Some("item/completed") if params["turnId"] == turn
+                && !params["item"]["error"].is_null() => {
+                bail!("Codex desk tool reported an error")
+            }
             Some(method) if native_request(method) && (params["turnId"].is_null() || params["turnId"] == turn) => {
+                // A response can authorize work whose lifecycle has not arrived yet.
+                // Never reconcile an idle turn after such a request.
+                if overall.is_some() { tracking_uncertain = true; }
                 if let Some(approval) = approval {
                     let started = TokioInstant::now();
                     tokio::select! {
@@ -815,16 +1146,20 @@ async fn follow(
                         _ = approval.connection.commands.closed() => bail!("Codex stopped awaiting approval"),
                     }
                     deadline += started.elapsed();
+                    if let Some(end) = &mut overall_deadline { *end += started.elapsed(); }
+                    if let Some(end) = &mut active_work_deadline { *end += started.elapsed(); }
                 }
             }
             Some("thread/tokenUsage/updated") if params["turnId"].is_null() || params["turnId"] == turn => {
                 usage.observe(&params["tokenUsage"]);
             }
             Some("turn/completed") if params["turn"]["id"] == turn => {
+                if let Some(status) = &mut terminal_status {
+                    **status = params["turn"]["status"].as_str().map(str::to_owned);
+                }
                 return match params["turn"]["status"].as_str() {
                     Some("completed") => Ok(Some(final_text.filter(|text: &String| !text.trim().is_empty())
-                        .or_else(|| (!preview.trim().is_empty()).then_some(preview))
-                        .unwrap_or(draft))),
+                        .unwrap_or(preview.text))),
                     _ => Ok(None),
                 };
             }
@@ -841,18 +1176,7 @@ async fn follow(
                 if delta.is_empty() {
                     continue;
                 }
-                let item_id = field(params, "itemId")?;
-                let replace = draft_id.as_deref() != Some(item_id);
-                if replace {
-                    draft.clear();
-                    preview.clear();
-                }
-                draft_id = Some(item_id.to_owned());
-                draft.push_str(delta);
-                preview.push_str(delta);
-                if let Some(approval) = approval.filter(|a| a.mcp_servers.is_some()) {
-                    super::preview(approval.server, approval.turn, delta, replace)?;
-                }
+                preview.push(field(params, "itemId")?, delta, !events.is_empty(), desk)?;
             }
             Some("item/completed")
                 if params["turnId"] == turn && params["item"]["type"] == "agentMessage" =>
@@ -861,9 +1185,8 @@ async fn follow(
                 if item["phase"] != "commentary" {
                     final_text = Some(field(item, "text")?.to_owned());
                 }
-                if draft_id.as_deref() == item["id"].as_str() {
-                    draft.clear();
-                    draft_id = None;
+                if preview.item.as_deref() == item["id"].as_str() {
+                    preview.item = None;
                 }
             }
             _ => {}
@@ -884,8 +1207,6 @@ async fn drive(
     idle: IdleThreads,
     usage: Arc<crate::rate_limits::Usage>,
 ) -> Result<()> {
-    // An older app-server or an account without quotas may decline this read.
-    let _ = timeout(Duration::from_secs(1), rpc.call("account/rateLimits/read", json!({}), None)).await;
     if let Some(limits) = rpc.take_rate_limits() {
         usage.record(None, limits);
     }
@@ -905,6 +1226,11 @@ async fn dispatch(
     let mut pending: HashMap<u64, (&'static str, Reply)> = HashMap::new();
     let mut streams: HashMap<String, mpsc::UnboundedSender<Value>> = HashMap::new();
     let mut sequence = rpc.request_sequence();
+    // Quota telemetry must never gate thread/start. Multiplex this optional
+    // request and ignore its snapshot if a newer push arrives first.
+    sequence += 1;
+    let mut quota_request = Some(sequence);
+    send(rpc, json!({"id":sequence, "method":"account/rateLimits/read", "params":{}})).await?;
     let mut clean = interval(Duration::from_secs(15));
     clean.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -931,15 +1257,28 @@ async fn dispatch(
             frame = rpc.read() => {
                 let frame = frame.map_err(|_| anyhow::anyhow!("Codex app-server stream closed"))?;
                 if let Some(limits) = rpc.take_rate_limits() {
+                    quota_request = None;
                     usage.record(None, limits);
                 }
                 if let Some(method) = frame["method"].as_str() {
                     let native = native_request(method) && frame.get("id").is_some();
-                    if native || matches!(method, "error" | "turn/started" | "thread/compacted" | "turn/completed" | "item/agentMessage/delta" | "item/completed" | "thread/tokenUsage/updated") {
+                    let forwarded = if native {
+                        Some(frame.clone())
+                    } else if frame.get("id").is_none() {
+                        if matches!(method, "error" | "model/rerouted" | "thread/compacted"
+                            | "item/agentMessage/delta" | "thread/tokenUsage/updated") {
+                            Some(frame.clone())
+                        } else {
+                            turn_tasks::public_frame(method, &frame["params"])
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(frame) = forwarded {
                         if let Some(thread) = frame["params"]["threadId"].as_str().map(str::to_owned) {
                             if let Some(stream) = streams.get(&thread) {
-                                // A desk may be persisting deltas or waiting on an approval.
-                                if stream.send(frame.clone()).is_ok() {
+                                // A desk may be waiting on an approval.
+                                if stream.send(frame).is_ok() {
                                     continue;
                                 }
                                 streams.remove(&thread);
@@ -951,8 +1290,20 @@ async fn dispatch(
                             "code":-32601,"message":"The desk cannot handle this native request"
                         }})).await?;
                     }
+                } else if quota_request.is_some_and(|id| frame["id"] == id) {
+                    use fuzukue_server_protocol::rate_limits::{self, RateLimits};
+                    quota_request = None;
+                    if let Some(result) = frame.get("result") {
+                        usage.record(None, RateLimits::codex_account(result, rate_limits::now()));
+                    }
                 } else if let Some((method, reply)) = frame["id"].as_u64().and_then(|id| pending.remove(&id)) {
-                    let value = frame.get("result").cloned().ok_or_else(|| Rejected(method, frame["error"]["code"].as_i64()));
+                    let value = frame.get("result").map(|result| {
+                        if method == "turn/start" {
+                            json!({"turn":turn_tasks::turn_identity(&result["turn"])})
+                        } else {
+                            result.clone()
+                        }
+                    }).ok_or_else(|| Rejected(method, frame["error"]["code"].as_i64()));
                     let _ = reply.send(value);
                 }
             }
@@ -1012,9 +1363,238 @@ async fn only_a_successful_matching_thread_and_turn_can_supply_the_reply() -> Re
             "threadId":"desk", "turn":{"id":"current","status":status}
         }}))?;
         drop(tx);
-        let reply = follow(&mut events, "desk", "current", &|| Ok(false), None,
-            RPC_TIMEOUT, &mut ContextUsage::default()).await?;
+        let reply = follow(&mut events, "desk", "current", false, &|| Ok(false), None,
+            RPC_TIMEOUT, &mut ContextUsage::default(), None).await?;
         assert_eq!(reply.as_deref(), (status == "completed").then_some("new"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn interactive_progress_outlives_five_minutes_but_noise_does_not() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            Duration::from_secs(300), Duration::from_secs(1800), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        tokio::time::advance(Duration::from_secs(100)).await;
+        tx.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"desk","turnId":"active","itemId":"reply","delta":"."}}))?;
+        tx.send(json!({"method":"item/started","params":{"threadId":"other","turnId":"active"}}))?;
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+    }
+    tx.send(json!({"method":"turn/completed","params":{"threadId":"desk","turn":{"id":"active","status":"completed"}}}))?;
+    assert_eq!(waiter.await??, Some("......".into()));
+
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            Duration::from_secs(300), Duration::from_secs(1800), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(75)).await;
+        tx.send(json!({"method":"item/started","params":{"threadId":"other","turnId":"active"}}))?;
+        tokio::task::yield_now().await;
+    }
+    assert!(waiter.await?.unwrap_err().is::<DeskIdleTimeout>());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn worker_completion_verification_can_finish_after_five_minutes() -> Result<()> {
+    let worker_event = Turn {
+        thread_id: "front".into(), cursor: 1, text: "worker receipt".into(),
+        attachments: Vec::new(), request_id: "worker:receipt".into(), work: None,
+        cancel: false, permission_mode: PermissionMode::Confirm,
+    };
+    assert_eq!(worker_event.source(), "worker_event");
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "front", "verify", false, &|| Ok(false), None,
+            TURN_TIMEOUT, INTERACTIVE_BUDGET, &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    let projected = turn_tasks::public_frame("item/started", &json!({
+        "threadId":"front", "turnId":"verify", "item":{"id":"tool-1", "type":"mcpToolCall",
+            "arguments":{"private":"value"}}
+    })).context("Tool lifecycle was not forwarded")?;
+    assert!(projected["params"]["item"]["arguments"].is_null());
+    tx.send(projected)?;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(360)).await;
+    assert!(!waiter.is_finished());
+    tx.send(turn_tasks::public_frame("item/completed", &json!({
+        "threadId":"front", "turnId":"verify", "item":{"id":"tool-1", "type":"mcpToolCall"}
+    })).context("Tool completion was not forwarded")?)?;
+    tx.send(json!({"method":"item/completed","params":{"threadId":"front","turnId":"verify",
+        "item":{"type":"agentMessage","text":"Verified worker result"}}}))?;
+    tx.send(json!({"method":"turn/completed","params":{"threadId":"front",
+        "turn":{"id":"verify","status":"completed"}}}))?;
+    assert_eq!(waiter.await??.as_deref(), Some("Verified worker result"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn manual_cancellation_precedes_idle_recovery() -> Result<()> {
+    let (_tx, mut events) = mpsc::unbounded_channel();
+    let result = follow_with_idle(&mut events, "desk", "active", false, &|| Ok(true), None,
+        Duration::from_secs(300), Duration::from_secs(1800), &mut ContextUsage::default(), None).await;
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn overall_budget_stops_continuous_progress() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            Duration::from_secs(300), Duration::from_secs(650), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    for _ in 0..6 {
+        tokio::time::advance(Duration::from_secs(100)).await;
+        tx.send(json!({"method":"item/agentMessage/delta","params":{"threadId":"desk","turnId":"active","itemId":"reply","delta":"."}}))?;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(51)).await;
+    assert!(waiter.await?.unwrap_err().is::<DeskHardTimeout>());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn queued_terminal_completion_wins_before_idle_timeout() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    tx.send(json!({"method":"item/completed","params":{"threadId":"desk","turnId":"active",
+        "item":{"type":"agentMessage","text":"Finished"}}}))?;
+    tx.send(json!({"method":"turn/completed","params":{"threadId":"desk",
+        "turn":{"id":"active","status":"completed"}}}))?;
+    tokio::time::advance(Duration::from_secs(500)).await;
+    assert_eq!(follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+        Duration::from_secs(1), Duration::from_secs(2), &mut ContextUsage::default(), None).await?, Some("Finished".into()));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn isolated_follow_keeps_its_original_deadline_despite_progress() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow(&mut events, "desk", "isolated", false, &|| Ok(false), None,
+            Duration::from_secs(300), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(75)).await;
+        tx.send(json!({"method":"item/agentMessage/delta","params":{
+            "threadId":"desk","turnId":"isolated","itemId":"reply","delta":"progress"}}))?;
+        tokio::task::yield_now().await;
+    }
+    assert!(waiter.await?.unwrap_err().to_string().contains("timed out"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn unfinished_tool_cannot_become_a_safe_idle_recovery() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            Duration::from_secs(300), Duration::from_secs(4000), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    tx.send(json!({"method":"item/started","params":{"threadId":"desk","turnId":"active",
+        "item":{"id":"tool-1","type":"mcpToolCall"}}}))?;
+    tokio::task::yield_now().await;
+    tokio::time::advance(ACTIVE_WORK_TIMEOUT + Duration::from_secs(1)).await;
+    assert!(waiter.await?.unwrap_err().downcast_ref::<DeskIdleTimeout>()
+        .is_some_and(|idle| idle.unfinished_tool));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn lifecycle_tracking_overflow_blocks_idle_recovery() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            TURN_TIMEOUT, Duration::from_secs(4000), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    for id in 0..33 {
+        tx.send(json!({"method":"item/started","params":{"threadId":"desk","turnId":"active",
+            "item":{"id":format!("tool-{id}"),"type":"mcpToolCall"}}}))?;
+    }
+    tokio::task::yield_now().await;
+    for id in 0..32 {
+        tx.send(json!({"method":"item/completed","params":{"threadId":"desk","turnId":"active",
+            "item":{"id":format!("tool-{id}"),"type":"mcpToolCall"}}}))?;
+    }
+    tokio::task::yield_now().await;
+    tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+    assert!(waiter.await?.unwrap_err().downcast_ref::<DeskIdleTimeout>()
+        .is_some_and(|idle| idle.unfinished_tool));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn approval_request_blocks_idle_recovery() -> Result<()> {
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let waiter = tokio::spawn(async move {
+        follow_with_idle(&mut events, "desk", "active", false, &|| Ok(false), None,
+            TURN_TIMEOUT, Duration::from_secs(4000), &mut ContextUsage::default(), None).await
+    });
+    tokio::task::yield_now().await;
+    tx.send(json!({"method":"item/commandExecution/requestApproval","id":"approval",
+        "params":{"threadId":"desk","turnId":"active","command":"test"}}))?;
+    tokio::task::yield_now().await;
+    tokio::time::advance(TURN_TIMEOUT + Duration::from_secs(1)).await;
+    assert!(waiter.await?.unwrap_err().downcast_ref::<DeskIdleTimeout>()
+        .is_some_and(|idle| idle.unfinished_tool));
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_drain_distinguishes_interrupted_failed_and_unknown() -> Result<()> {
+    for status in ["interrupted", "failed", "completed"] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        tx.send(json!({"method":"turn/completed","params":{"threadId":"desk",
+            "turn":{"id":"active","status":status}}}))?;
+        drop(tx);
+        let mut observed = None;
+        let _ = follow_loop(&mut events, "desk", "active", false, &|| Ok(false), None,
+            RPC_TIMEOUT, None, &mut ContextUsage::default(), None, Some(&mut observed), None).await?;
+        assert_eq!(observed.as_deref(), Some(status));
+    }
+    let (tx, mut events) = mpsc::unbounded_channel();
+    drop(tx);
+    let mut observed = None;
+    assert!(follow_loop(&mut events, "desk", "active", false, &|| Ok(false), None,
+        RPC_TIMEOUT, None, &mut ContextUsage::default(), None, Some(&mut observed), None).await.is_err());
+    assert!(observed.is_none());
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fast_never_accepts_a_rerouted_model_for_the_current_turn() -> Result<()> {
+    for (fast, id, rejected) in [(true, "t1", true), (true, "t0", false), (false, "t1", false)] {
+        let (tx, mut events) = mpsc::unbounded_channel();
+        tx.send(json!({"method":"model/rerouted","params":{"threadId":"desk","turnId":id,"toModel":"other"}}))?;
+        tx.send(json!({"method":"turn/completed","params":{"threadId":"desk","turn":{"id":"t1","status":"completed"}}}))?;
+        drop(tx);
+        let reply = follow(&mut events, "desk", "t1", fast, &|| Ok(false), None,
+            RPC_TIMEOUT, &mut ContextUsage::default(), None).await;
+        assert_eq!(reply.is_err(), rejected);
     }
     Ok(())
 }
@@ -1055,7 +1635,7 @@ mod tab_cleanup_tests {
         for (thread, native_id) in [(&thread, "native-closed"), (&other, "native-open")] {
             store.set_conversation(thread, &Conversation {
                 id: native_id.into(), runtime: RUNTIME.into(),
-                model: None, model_provider: None, effort: None,
+                model: None, model_provider: None, effort: None, fast: false,
             })?;
             connection.keep(native_id.into(), PermissionMode::Confirm);
         }

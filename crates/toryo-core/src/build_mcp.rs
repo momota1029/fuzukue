@@ -24,6 +24,9 @@ evidence list of {kind, id} references, or an empty list when no evidence is ava
 
 #[derive(Clone)]
 struct BuildTool {
+    // Cloned by every request for one job attempt. Other jobs keep their
+    // independent build slots and candidate verification is never skipped.
+    running: Arc<tokio::sync::Mutex<()>>,
     inner: Arc<Inner>,
     entry: JobEntry,
     test: TestSpec,
@@ -70,6 +73,7 @@ impl Server {
             rand::thread_rng().gen::<u128>()
         );
         let build = test.map(|test| BuildTool {
+            running: Arc::default(),
             inner: run.inner.clone(),
             entry: run.entry.clone(),
             test: test.clone(),
@@ -195,10 +199,34 @@ async fn handle(
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
 }
 
+fn admit_test(running: Arc<tokio::sync::Mutex<()>>) -> Result<tokio::sync::OwnedMutexGuard<()>, Value> {
+    // A second call could see different files. Never reuse a pass from the
+    // first one, or enqueue another copy while the first call still runs.
+    running.try_lock_owned().map_err(|_| json!({"isError":true, "content":[{"type":"text","text":
+        "Tests are already running for this job. Wait for that result. If files changed, run tests again afterwards."}]}))
+}
+
+#[test]
+fn duplicate_test_skips_only_the_same_inflight_job() {
+    let running: Arc<tokio::sync::Mutex<()>> = Arc::default();
+    let guard = admit_test(running.clone()).unwrap();
+    let duplicate = admit_test(running.clone()).unwrap_err();
+    assert_eq!(duplicate["isError"], true);
+    assert!(admit_test(Arc::default()).is_ok());
+    drop(guard);
+    assert!(admit_test(running).is_ok());
+}
+
 async fn run_tests(tool: BuildTool) -> Value {
+    let guard = match admit_test(tool.running.clone()) {
+        Ok(guard) => guard,
+        Err(message) => return message,
+    };
     let inner = tool.inner.clone();
     let job = tool.entry.job.id.clone();
     let task = tokio::task::spawn_blocking(move || {
+        // A disconnected client must not release the slot mid-build.
+        let _guard = guard;
         let dir = tool.inner.store.job(&tool.entry);
         let report = tool.inner.test_tree(
             &tool.entry,

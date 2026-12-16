@@ -430,7 +430,7 @@ mod tests {
         let todo = db.todo_add(&thread, "Implement")?;
         let (draft, _) =
             db.delegate_with_start(&thread, "p", &json!({"instruction":"draft", "refs":[todo]}), 3, false, None)?;
-        let (id, _) = db.delegate(&thread, "p", &json!({"instruction":"A","closes":[todo]}), 3)?;
+        let (id, _) = db.delegate(&thread, "p", &json!({"instruction":"A","closes":[todo],"allow_duplicate":true}), 3)?;
         let job = db.active_workers()?.pop().unwrap();
         for state in ["queued", "running", "approval"] {
             if state == "running" {

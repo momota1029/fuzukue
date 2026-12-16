@@ -6,6 +6,9 @@ chat-auto-approved-count = { $count } automatically allowed
 chat-plan-only = Plan only
 chat-send = Send
 chat-stop-reply = Stop reply
+chat-queue-message = Send after this reply
+chat-post-busy = Message not sent. Check for a pending question or approval, or retry when the desk is ready.
+chat-queued-files = Files ({ $count })
 chat-tool-calls = { $calls ->
     [one] { $calls } tool call
    *[other] { $calls } tool calls

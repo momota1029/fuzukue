@@ -114,13 +114,13 @@ impl Viewer {
         viewer
     }
 
-    pub(super) fn read_only_file(
+    pub(crate) fn read_only_file<T: 'static>(
         address: SocketAddr,
         file: DocumentFile,
         locale: Locale,
         fragment: Option<String>,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<T>,
     ) -> Entity<Self> {
         cx.new(|cx| {
             let mut viewer = Self::remote(address, file, locale, px(0.));

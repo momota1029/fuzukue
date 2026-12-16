@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 
 mod markdown;
 mod translation;
+pub mod book_harness;
+pub mod slide_harness;
 pub mod latex_book;
+pub mod literature;
 pub mod course;
 pub mod reading_sync;
 pub use markdown::{card_sections, section_range};
@@ -168,6 +171,8 @@ pub struct Card {
     /// リポジトリ根からの相対パス。
     pub path: PathBuf,
     pub body: String,
+    #[serde(skip)]
+    body_line: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statement: Option<CardPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -861,6 +866,12 @@ fn parse_card_document(root: &Path, path: &Path, text: &str) -> Result<Option<Ca
 fn parse_card_with_tex(root: &Path, path: &Path, text: &str, tex_dir: Option<&Path>) -> Result<Card> {
     let (front, body) = split_frontmatter(text).context("frontmatter (--- ... ---) がない")?;
     let f: Front = serde_yaml::from_str(front).context("frontmatter を読めない")?;
+    card_from_front(root, path, text, tex_dir, front, body, f)
+}
+
+fn card_from_front(
+    root: &Path, path: &Path, text: &str, tex_dir: Option<&Path>, front: &str, body: &str, f: Front,
+) -> Result<Card> {
     let step = if f.kind.as_deref() == Some("step") {
         let mut step: step_ledger::StepMetadata =
             serde_yaml::from_str(front).context("step card metadata could not be read")?;
@@ -914,6 +925,7 @@ fn parse_card_with_tex(root: &Path, path: &Path, text: &str, tex_dir: Option<&Pa
         tex: Vec::new(),
         path: path.strip_prefix(root).unwrap_or(path).to_path_buf(),
         body: body.to_string(),
+        body_line: text[..text.len() - body.len()].bytes().filter(|&b| b == b'\n').count() as u64 + 1,
         statement: markdown::section(text, body, "Statement"),
         proof: markdown::section(text, body, "Proof"),
         prose: explanation.then(|| markdown::prose(text, body)),
@@ -1113,6 +1125,13 @@ impl Graph {
     }
 
     fn load_cards_with_bodies(root: &Path, card_dirs: &[PathBuf], workspace: Option<&Path>, retain_bodies: bool) -> Result<Self> {
+        Self::load_cards_with_parser(root, card_dirs, workspace, retain_bodies, parse_card_document)
+    }
+
+    fn load_cards_with_parser(
+        root: &Path, card_dirs: &[PathBuf], workspace: Option<&Path>, retain_bodies: bool,
+        mut parse: impl FnMut(&Path, &Path, &str) -> Result<Option<Card>>,
+    ) -> Result<Self> {
         let root = root.canonicalize().with_context(|| format!("{} がない", root.display()))?;
         let mut g = Graph { root: root.clone(), ..Default::default() };
         let mut seen = BTreeSet::new();
@@ -1140,7 +1159,7 @@ impl Graph {
                     validate_card_tex(workspace, &root, p)?;
                 }
                 let rel = p.strip_prefix(&root).unwrap_or(p).to_path_buf();
-                let parsed = parse_card_document(&root, p, &std::fs::read_to_string(p)?);
+                let parsed = parse(&root, p, &std::fs::read_to_string(p)?);
                 match parsed {
                     Ok(None) => continue, // README などカードでない Markdown
                     Ok(Some(mut card)) => {

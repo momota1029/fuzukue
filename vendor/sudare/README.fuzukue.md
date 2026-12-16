@@ -11,6 +11,14 @@ layout hit testing, explicit formula activation after a confirmed click or tap,
 and host validation of edits and history operations before the buffer changes.
 Fuzukue maps those edits to the original files. The core also recognizes double
 vertical delimiters in math macros.
+The manuscript preview reads literal theorem declarations, shared counters,
+section numbering, equation tags and bibliography items from the expanded
+document. It projects supported environments recursively and resolves forward
+references before layout. Generated numbers and labels retain the source
+ranges of their commands. Only the renderer receives the numbered math rows.
+Unknown environments, unresolved references and failed formula layouts stay
+visible as source. The preview runs no TeX engine or external bibliography tool.
+
 The desktop clients also use `sudare-math` for math embedded elsewhere.
 
 The manuscript projection in `sudare-gpui` counts headings, display equations,

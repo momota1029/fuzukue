@@ -31,7 +31,7 @@ async fn folder_approval_is_required_even_in_allow_all_and_archiving_ends_access
             .context("Missing folder approval")?;
         assert!(id.starts_with("folder-access-"));
         server.store.approve(&thread, id, true)?;
-        server.activity_changed();
+        server.announce_work();
         Ok::<_, anyhow::Error>(())
     };
     let (grant, ()) = tokio::time::timeout(Duration::from_secs(3), async {

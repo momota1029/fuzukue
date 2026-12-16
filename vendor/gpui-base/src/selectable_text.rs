@@ -1,3 +1,4 @@
+// Modified by the fuzukue contributors. See VENDORED.md for details.
 use std::ops::Range;
 
 use gpui::{
@@ -24,12 +25,19 @@ pub struct SelectableText {
     document_order: u64,
     text_style: Option<TextStyleRefinement>,
     selection_color: Option<Hsla>,
+    verbatim: bool,
 }
 
 impl SelectableText {
     /// Creates a run that owns its own selection.
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         Self::build(id.into(), None, text.into())
+    }
+
+    /// An independent source run. Keep indentation, line endings and even
+    /// whitespace-only selections when the window handles Copy.
+    pub fn verbatim(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self { verbatim: true, ..Self::new(id, text) }
     }
 
     /// Creates a run that joins the document `handle` belongs to.
@@ -50,6 +58,7 @@ impl SelectableText {
             document_order: 0,
             text_style: None,
             selection_color: None,
+            verbatim: false,
         }
     }
 
@@ -179,6 +188,9 @@ impl Element for SelectableText {
                 |retained: Option<OwnedSelection>, window| {
                     let retained = retained.unwrap_or_else(|| {
                         let handle = TextSelectionHandle::new(self.text.clone(), cx);
+                        if self.verbatim {
+                            handle.copy_verbatim_run(cx);
+                        }
                         let refresh = handle.refresh_window_on_change(window, cx);
                         OwnedSelection {
                             handle,

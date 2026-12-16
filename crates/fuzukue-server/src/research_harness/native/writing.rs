@@ -20,12 +20,15 @@ use crate::research_harness::ASSETS;
 mod anchor;
 mod build;
 mod check;
+mod editor;
 mod html;
+mod hook;
 mod load;
 mod paper;
 mod render;
 mod structure;
 mod style;
+mod typeset;
 mod xref;
 
 const FACTS: &[&str] = &["definition", "theorem", "proposition", "lemma", "corollary", "remark"];
@@ -39,6 +42,31 @@ struct Harness {
     root: PathBuf,
     workspace: PathBuf,
     cfg: toml::Table,
+    hook_outputs: Option<hook::Outputs>,
+}
+
+// Recognize only the historical Method fingerprint invocation. Convert
+// it to data, never execute the configured interpreter or script. The
+// existing method_root resolver still applies the workspace boundary.
+fn normalize_method_sources(cfg: &mut toml::Table) {
+    let Some(sources) = cfg.get_mut("evidence").and_then(toml::Value::as_table_mut) else { return };
+    for source in sources.iter_mut().filter_map(|(_, value)| value.as_table_mut()) {
+        if source.len() != 1 { continue; }
+        let Some(argv) = source.get("command").and_then(toml::Value::as_array) else { continue };
+        let Some(words) = argv.iter().map(toml::Value::as_str).collect::<Option<Vec<_>>>() else { continue };
+        let (script, dir) = match words.as_slice() {
+            ["{python}", "-B", script, "--root", dir, "fingerprints"]
+            | ["{python}", script, "--root", dir, "fingerprints"] => (*script, *dir),
+            _ => continue,
+        };
+        if !Path::new(script).ends_with("method-harness/scripts/method.py")
+            || dir.is_empty() || Path::new(dir).is_absolute() || dir.starts_with('-') {
+            continue;
+        }
+        let value = toml::Value::String(dir.to_owned());
+        source.remove("command");
+        source.insert("method_root".into(), value);
+    }
 }
 
 impl Harness {
@@ -50,14 +78,15 @@ impl Harness {
                 .context("no harness.toml here or above; pass --root or run \x60fuzukue-server research-harness writing init DIR\x60")?,
         };
         let config = root.join("harness.toml");
-        let cfg: toml::Table = if config.exists() { read_toml(&config)? } else { toml::Table::new() };
+        let mut cfg: toml::Table = if config.exists() { read_toml(&config)? } else { toml::Table::new() };
+        normalize_method_sources(&mut cfg);
         let workspace = match cfg.get("workspace").and_then(toml::Value::as_str).filter(|value| !value.is_empty()) {
             Some(path) => resolve(&root.join(path))?,
             None => root.ancestors().find(|path| path.join("fuzukue.toml").is_file())
                 .or_else(|| root.ancestors().find(|path| path.join(".git").exists()))
                 .unwrap_or(&root).to_path_buf(),
         };
-        Ok(Self { root, workspace, cfg })
+        Ok(Self { root, workspace, cfg, hook_outputs: None })
     }
 
     fn path(&self, key: &str, default: &str) -> PathBuf {
@@ -79,15 +108,19 @@ impl Harness {
             .unwrap_or(default)
     }
 
-    fn publish(&self, path: &Path, output: &str, text: &str, source: &str) -> Result<()> {
-        fs::create_dir_all(path.parent().context("output has no parent directory")?)?;
-        fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
-        self.write_stamp(output, source, None)?;
+    fn publish(&self, path: &Path, output: &str, text: &str, source: &str, sections: Option<i64>) -> Result<()> {
+        if let Some(outputs) = &self.hook_outputs {
+            hook::publish(self, outputs, path, text.as_bytes(), source)?;
+        } else {
+            fs::create_dir_all(path.parent().context("output has no parent directory")?)?;
+            fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+        }
+        self.write_stamp(output, source, None, Some(hash(text)), sections)?;
         println!("-> {}", self.relative(path)?);
         Ok(())
     }
 
-    fn write_stamp(&self, output: &str, source: &str, ok: Option<bool>) -> Result<()> {
+    fn write_stamp(&self, output: &str, source: &str, ok: Option<bool>, digest: Option<String>, sections: Option<i64>) -> Result<()> {
         #[derive(Serialize)]
         struct Stamp<'a> {
             output: &'a str,
@@ -95,13 +128,31 @@ impl Harness {
             time: String,
             #[serde(skip_serializing_if = "Option::is_none")]
             ok: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            digest: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            sections: Option<i64>,
         }
+        let time = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        self.save_stamp(output, &Stamp { output, source, time, ok, digest, sections })
+    }
+
+    fn save_stamp(&self, output: &str, stamp: &impl Serialize) -> Result<()> {
         let directory = self.path("paper_dir", "paper").join(".build-stamps");
         fs::create_dir_all(&directory)?;
         let path = directory.join(format!("{}.json", hash(output)));
         let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-        let time = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        serde_json::to_writer(&mut temporary, &Stamp { output, source, time, ok })?;
+        serde_json::to_writer(&mut temporary, stamp)?;
+        if let Some(outputs) = &self.hook_outputs {
+            editor::scoped(&self.root, path.strip_prefix(&self.root)?)?;
+            match outputs.get(&path).context("unexpected build stamp")? {
+                Some(previous) => ensure!(&hash(fs::read(&path)?) == previous, "stamp changed during build"),
+                None => {
+                    temporary.persist_noclobber(&path).with_context(|| format!("write {}", path.display()))?;
+                    return Ok(());
+                }
+            }
+        }
         temporary.persist(&path).with_context(|| format!("write {}", path.display()))?;
         Ok(())
     }
@@ -116,11 +167,17 @@ impl Harness {
     }
 
     fn cards(&self) -> Result<(Vec<WritingCard>, Vec<String>)> {
+        self.parse_cards(self.card_files()?, read)
+    }
+
+    fn parse_cards(
+        &self, paths: Vec<PathBuf>, mut source: impl FnMut(&Path) -> Result<String>,
+    ) -> Result<(Vec<WritingCard>, Vec<String>)> {
         let mut seen = HashSet::new();
         let mut cards = Vec::new();
         let mut errors = Vec::new();
-        for path in self.card_files()? {
-            let card = match read(&path).and_then(|text| WritingCard::parse(&path, &text)) {
+        for path in paths {
+            let card = match source(&path).and_then(|text| WritingCard::parse(&path, &text)) {
                 Ok(card) => card,
                 Err(error) => {
                     errors.push(error.to_string());
@@ -159,7 +216,7 @@ impl Harness {
     fn source_hash(&self) -> Result<String> {
         let mut paths = self.card_files()?;
         for (key, default) in [
-            ("structure", "structure.yaml"), ("", "harness.toml"),
+            ("structure", "structure.yaml"), ("", "harness.toml"), ("", "style.toml"),
             ("preamble", ""), ("macros", "macros.tex"), ("bibliography", ""),
         ] {
             let path = self.path(key, default);
@@ -177,6 +234,19 @@ impl Harness {
         }
         Ok(format!("{:x}", digest.finalize())[..16].to_owned())
     }
+}
+
+pub(super) fn fingerprints(path: &Path) -> Result<BTreeMap<String, String>> {
+    ensure!(editor::scoped(path, Path::new("harness.toml"))?.is_file(), "missing writing harness.toml");
+    let h = Harness::load(Some(path))?;
+    let directory = editor::configured_path(&h, "cards_dir", "cards")?;
+    ensure!(directory == h.root.join("cards"), "literature export requires the cards directory");
+    let (cards, errors) = h.parse_cards(editor::card_paths(&directory)?, read)?;
+    ensure!(errors.is_empty(), "cannot fingerprint unreadable or ambiguous cards");
+    Ok(cards.into_iter().filter(|c| c.is_fact()).map(|c| {
+        let value = c.fingerprint();
+        (c.id, value)
+    }).collect())
 }
 
 fn locale(language: &str) -> &'static toml::Table {
@@ -304,20 +374,25 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "init" => Spec::new("DIR", 1, 1, &[], &[]),
         "check" => Spec::new("[--json]", 0, 0, &[], &["--json"]),
         "render" => Spec::new("[--sections N] [--out NAME]", 0, 0, &["--sections", "--out"], &[]),
-        "build" => Spec::new("[--no-pdf]", 0, 0, &[], &["--no-pdf"]),
-        "anchor" => Spec::new("ID", 1, 1, &[], &[]),
+        "build" => Spec::new("[--no-pdf | --typeset ENGINE [--incremental] | --verify-pdf]", 0, 0, &["--typeset"], &["--no-pdf", "--verify-pdf", "--incremental"]),
+        "watch" => Spec::new("--no-pdf [--once]", 0, 0, &[], &["--no-pdf", "--once"]),
+        "hook" => Spec::new("--no-pdf", 0, 0, &[], &["--no-pdf"]),
+        "anchor" => Spec::new("ID [--revision SHA256]", 1, 1, &["--revision"], &[]),
         "load" => Spec::new("[--json]", 0, 0, &[], &["--json"]),
         "exemplar" => Spec::new("[FILES...] [-n N] [--min COUNT]", 0, usize::MAX, &["-n", "--min"], &[]),
-        "graph" | "status" | "read" | "html" => Spec::new("", 0, 0, &[], &[]),
+        "fingerprints" | "graph" | "status" | "read" | "html" => Spec::new("", 0, 0, &[], &[]),
         "impact" => Spec::new("ID...", 1, usize::MAX, &[], &[]),
         "terms" => Spec::new("[FILE] [--assumed PROFILE] [--json]", 0, 1, &["--assumed"], &["--json"]),
         "new" => Spec::new("KIND ID [--title TITLE] [--requires IDS] [--explains IDS]",
             2, 2, &["--title", "--requires", "--explains"], &[]),
-        _ => return None,
+        _ => return editor::spec(command),
     })
 }
 
 pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result<i32> {
+    if editor::spec(command).is_some() {
+        return editor::run(command, root, args);
+    }
     if command == "init" {
         init(Path::new(args.pos[0]))?;
         return Ok(0);
@@ -326,6 +401,23 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
         eprintln!("Usage: fuzukue-server research-harness writing new KIND ID [--title TITLE] [--requires IDS] [--explains IDS]");
         eprintln!("Invalid card kind {:?}. Choose: corollary, definition, explanation, lemma, proposition, remark, theorem.", args.pos[0]);
         return Ok(2);
+    }
+    if command == "hook" {
+        ensure!(root.is_some() && args.flags.contains("--no-pdf"),
+            "use an explicit --root and hook --no-pdf for a trusted writing project");
+        return hook::run(root);
+    }
+    if command == "watch" {
+        ensure!(root.is_some() && args.flags.contains("--no-pdf"),
+            "use an explicit --root and watch --no-pdf for a trusted writing project");
+        return hook::watch(root, args.flags.contains("--once"));
+    }
+    let incremental = args.flags.contains("--incremental");
+    ensure!(!incremental || args.get("--typeset").is_some(), "--incremental requires --typeset ENGINE");
+    if command == "build" && (args.get("--typeset").is_some() || args.flags.contains("--verify-pdf")) {
+        ensure!(!args.flags.contains("--no-pdf") && !(args.get("--typeset").is_some() && args.flags.contains("--verify-pdf")),
+            "choose only one of --no-pdf, --typeset ENGINE and --verify-pdf");
+        return typeset::run(root.context("use an explicit --root for a trusted writing project")?, args.get("--typeset"), incremental);
     }
     let h = Harness::load(root)?;
     if command == "terms" {
@@ -353,9 +445,18 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
         "build" => return build::build(&h, &cards, errors, args.flags.contains("--no-pdf"), &source),
         "read" => html::reader(&h, &cards, &structure::Structure::load(&h)?.context("no structure.yaml")?, &source)?,
         "html" => html::viewer(&h, &cards, errors, structure::Structure::load(&h)?.as_ref(), &source)?,
-        "anchor" => anchor::anchor(&h, &cards, args.pos[0])?,
+        "anchor" => {
+            ensure!(errors.is_empty(), "cannot anchor with unreadable or ambiguous cards: {}", errors.join(", "));
+            anchor::anchor(&h, &cards, args.pos[0], args.get("--revision"))?;
+        }
         "load" => load::command(&cards, args.flags.contains("--json"))?,
         "exemplar" => return style::compare(&h, &cards, args),
+        "fingerprints" => {
+            ensure!(errors.is_empty(), "cannot fingerprint unreadable or ambiguous cards");
+            let values: BTreeMap<_, _> = cards.iter().filter(|card| card.is_fact())
+                .map(|card| (&card.id, card.fingerprint())).collect();
+            println!("{}", serde_json::to_string_pretty(&values)?);
+        }
         "status" => status(&h, &cards)?,
         "graph" => graph(&h, &cards)?,
         "impact" => impact(&cards, &args.pos)?,
@@ -487,6 +588,14 @@ fn impact(cards: &[WritingCard], ids: &[&str]) -> Result<()> {
     for id in ids {
         ensure!(present.contains(id), "unknown card {id}");
     }
+    let (facts, explanations) = affected(cards, ids);
+    println!("facts to recheck: {}", facts.into_iter().collect::<Vec<_>>().join(", "));
+    let explanations = explanations.into_iter().collect::<Vec<_>>().join(", ");
+    println!("explanations to reread: {}", if explanations.is_empty() { "-" } else { &explanations });
+    Ok(())
+}
+
+fn affected<'a>(cards: &'a [WritingCard], ids: &[&'a str]) -> (BTreeSet<&'a str>, BTreeSet<&'a str>) {
     let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
     for entry in cards {
         for id in entry.declared("requires") {
@@ -498,10 +607,7 @@ fn impact(cards: &[WritingCard], ids: &[&str]) -> Result<()> {
     let explanations = cards.iter().filter(|entry| entry.kind == "explanation"
         && entry.declared("explains").any(|id| facts.contains(id)))
         .map(|entry| entry.id.as_str()).collect::<BTreeSet<_>>();
-    println!("facts to recheck: {}", facts.into_iter().collect::<Vec<_>>().join(", "));
-    let explanations = explanations.into_iter().collect::<Vec<_>>().join(", ");
-    println!("explanations to reread: {}", if explanations.is_empty() { "-" } else { &explanations });
-    Ok(())
+    (facts, explanations)
 }
 
 fn kind_dir(kind: &str) -> Option<&'static str> {
@@ -529,7 +635,13 @@ fn new_card(h: &Harness, cards: &[WritingCard], args: &Args<'_>) -> Result<()> {
     }
     let anchors = explains.iter().map(|target| {
         let card = cards.get(target).with_context(|| format!("unknown explained card {target}"))?;
-        Ok(format!("{target}: {}", card.fingerprint()))
+        let fingerprint = card.fingerprint();
+        // Legacy YAML resolves all-digit hashes as numbers, including octal.
+        if fingerprint.bytes().all(|b| b.is_ascii_digit()) {
+            Ok(format!("{target}: '{fingerprint}'"))
+        } else {
+            Ok(format!("{target}: {fingerprint}"))
+        }
     }).collect::<Result<Vec<_>>>()?.join(", ");
     let path = h.path("cards_dir", "cards").join(directory).join(format!("{id}.md"));
     let title = args.get("--title").unwrap_or("").replace('\'', "''");

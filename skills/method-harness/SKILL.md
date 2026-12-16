@@ -1,11 +1,67 @@
 ---
 name: method-harness
-description: Build a local Japanese reader for a mathematical method paper in paper order, with appendices for proofs and for the correspondence between theorems and code. Use for continuous reading and a second pass that follows figures, derivations, and code together from the source passage; the same cards and layout serve writing a method paper.
+description: Read a Method route, prepare lessons and focused readings, compare a proof with code, or pin a local Japanese reader. Use the same evidence cards to read or write a mathematical method paper.
 ---
 
 # Read a mathematical method paper
 
-Run `fuzukue-server research-harness method --help` for card creation, browsing, checks, run records and evidence fingerprints. Use the bundled `scripts/method.py reader` for the full reading edition. See [the harness reference](references/harness.md) for commands, requirements and schemas. For a proof-only review on a fuzukue deck, use the native reading-proof-review workflow. Add the method reader when the paper-to-code route is part of the work.
+Set `project` to the method harness root and `route` to the reading route. For an exported skill, use the executable recorded in `fuzukue-server-path.txt` when the launcher leaves it off PATH. See [the harness reference](references/harness.md) for schemas and reader diagnostics.
+
+```sh
+m() { fuzukue-server research-harness method --root "$project" "$@"; }
+m status --route "$route"
+m check --route "$route"
+```
+
+For a focused reading, resolve a goal on the selected route. A lecture label such as `定理7.2の証明`, an equation caption, or a code anchor such as `line-step-a-12` can identify a target. Check the suggested IDs and use a specific address if a name is ambiguous. Keep the full route and its reviews unchanged.
+
+```sh
+m excerpt --route "$route" --target "$query" --suggest
+m excerpt --route "$route" --target "$query" --mode standard --max-cards 12 --plan
+```
+
+Review `target`, `cards`, `why`, `omitted`, `proofs`, `calculations` and `source_locations`. Check any missing evidence in the complete reader. The selection is a preview. For an existing local review job, use `fuzukue-server research-harness method --root WORKSPACE rounds --job JOB` to inspect the next stage without changing a receipt. See [selection and review planning](references/harness.md#selection-and-review-planning).
+
+Use `rounds --job JOB --next` for one budget-aware proposal. Keep fixed roles and re-evaluate automatic routing on each task. Stop on `HOLD`. The job, plan and receipt commands are previews until explicitly confirmed. Never generate a passing receipt on another worker’s behalf. See [local review jobs](references/harness.md#inspect-a-local-review-job).
+
+Use `textbook --lecture` for a continuous course. After reviewing a selection, use `excerpt --reader PLAN_ID` for the reading edition or `--bundle PLAN_ID` for code ranges. Review the source file list separately before adding `--with-sources`. Use `--check` to verify published copies and `--catalog` to link them to a pinned textbook. See [lecture and verified excerpts](references/harness.md#lecture-and-verified-excerpts).
+
+To read a reviewed selection locally, repeat the same options with `--reader "$plan_id"` in place of `--plan`. Stop if the selection changed or exceeds the budget. Read the selected cards in `index.html` and their supporting evidence in `code.html`.
+
+For a lesson, check the prerequisite report first. Use the initial reading alone to answer the question. After recording the answer, compare the argument with the implementation using the trace. The [lesson reference](references/harness.md#prepare-a-lesson) covers the preparation file and how to resume a reading.
+
+```sh
+m textbook --route "$route" --prerequisites
+m textbook --route "$route" --blind "$step"
+m textbook --route "$route" --trace "$step"
+m textbook --route "$route"
+```
+
+To keep a separate copy of a reviewed lesson or reader, inspect `m textbook --route "$route" --plan-pins` or the same option on `reader`. Repeat the chosen command with `--pin-new "$pin_id"` in place of `--plan-pins`. This saves the exact rendered files. Verify any linked external originals separately.
+
+Start with the stale or missing evidence reported by the check. Set `id` to a changed card and inspect its prerequisites, users and passage references. Open the reported source locations and affected passages.
+
+```sh
+m show "$id"
+m closure "$id"
+m impact "$id"
+rg -n -F -- "$id" "$project/route"
+```
+
+When fresh execution evidence is needed, select one run card. Inspect it with `m show "$run_id"`, then obtain a non-executing preview with `m run "$run_id" --preview`. Review the resolved argument list, working directory, declared inputs and existing record with the user. Only after approval of that exact plan, pass its token to `m run "$run_id" --approved-plan "$token"`. A changed plan needs a fresh preview and approval. Never fall back to an unguarded run after an error.
+
+Check the exit status and `runs/$run_id.json`. Compare the affected sources, output and cited passages before refreshing a map with `m anchor "$map_id" --to "$id"`. Check the route again and generate the reading edition in one build.
+
+```sh
+m check --route "$route"
+m reader --route "$route"
+```
+
+- With `[reader].translation` absent, open `out/$route-route-only/index.html`. Follow the route's declared sections and cards and use `code.html` for the linked evidence. Treat the source locations and proof text as recorded annotations. Saved run states describe the freshness of existing records. Use a fresh directory under `out/` for a custom route-only destination.
+- For figure cards in route-only readers and rendered textbooks with harness-relative `image` paths to sibling PNGs, pass each approved directory explicitly, for example `m reader --route "$route" --figure-root ../figures --figure-root ../../../plots`. Each directory must exist inside the enclosing local workspace (`fuzukue.toml` or `.git`). Only regular static PNGs without symlink components are accepted from sibling directories. Route-only images are limited to 16 MiB, 8192 pixels per side and 16,777,216 pixels total. [Figure path rules](references/harness.md#read-an-existing-route)
+- With `[reader].translation` declared, open `out/$route-reader/index.html` and compare the affected sections against `faithful.html` and their evidence in `code.html`. Fix manifest and source errors when the full edition fails.
+
+Report reader diagnostics and open proof obligations. For a proof-only review on a Fuzukue deck, use the native reading-proof-review workflow. The steps below apply when authoring a source-aligned translation.
 
 Start from the requested source and fix its version. Record every heading and source location in the route. Keep one continuous Japanese translation aligned with the source. Preserve the abstract, statements, equations, algorithms and references in source order. Place source corrections beside the affected passage as notes.
 
@@ -13,7 +69,7 @@ Produce 忠実訳 and 通読（詳読つき） from one source-aligned Japanese 
 
 Write each long text once: the key statement and its point in the main text, the proof in Appendix A, the computation in Appendix B. Elsewhere give only a short guide that links to it: after a key statement its proof outline (the point) and the code flow (the titles of its Appendix B steps in order); at the head of each Appendix A passage its code flow; at the head of each Appendix B step the proof outlines of the statements it uses. Do not repeat the intent in a separate box. Use Appendix C for additional figures, independent diagnostics and hand calculations, and place translated implementations such as R or Python beside the code they port in Appendix B.
 
-Add 原文画像 links under each heading in 通読（詳読つき） when the local source is a PDF; each link opens one cropped region by itself. Record the version-pinned PDF regions in reading order. For a passage that crosses pages or columns, include each continuation and label it with its physical PDF page. Check the first heading, the last line and figures or equations at the joins. Keep page facsimiles local and omit them from 忠実訳.
+For a local PDF, record physical page numbers on source locators so the reader can link to the corresponding pages. Preserve any version-pinned region manifest in order, including continuations across pages or columns. Set `[reader].source_regions` to the [JSON manifest](references/harness.md#source-facsimiles-per-section) and verify that its SHA-256 matches the source card and local PDF. Review the ordered crops in the reader and keep the rendered files local. For a focused lesson, `textbook` skips the paper-wide images. Route-only paragraph records still require a translation to verify coverage.
 
 Use descriptive titles and factual sentences in the detailed reading. State quantities, assumptions and conclusions explicitly. Show what is plotted, where an observation is used again, and how a formula or operation appears in the code. Keep judgments about what matters and optional hand exercises in separate reading notes. Preserve the attribution of any question supplied by the reader.
 
@@ -36,7 +92,7 @@ Keep shared evidence in cards and let the source map supply the reading order an
 - Use a toy calculation for a finite identity or failure before interpreting a data figure. Record actual executions with their inputs and versions. Give source figures and unexecuted code their own provenance. For a large-data approximation, document what is preserved, the assumptions needed, and what a finite diagnostic can establish.
 - When a result may be reused, record its owner, locator, version and applicable assumptions. Keep a possible extension as a question until its new obligations have evidence.
 
-Run the harness checks and rebuild the full reader. Compare both Japanese views against the same source-aligned text. Verify source order against the paper-order outline, paragraph coverage with current fingerprints, the origin of every cited statement, that the main text and Appendices A and B fold only by section, the numbering of key statements in text order, the proof outlines and code flows, original-image coverage, captions, lead, statement and proof of every item in Appendix A, the parts and correspondence rows of every step in Appendix B and the list outside the theory, code ranges and current run records. Read each connection to check that the coding claim implies the claimed mathematical correspondence. Review substantial revisions for precise claims, an explicit proof route and clear code correspondence. Report the covered source scope and open mathematical checks.
+Compare both Japanese views for the affected sections against the same source-aligned text. Verify paragraph fingerprints, source locators, figure panels, related statements and their proofs, correspondence rows, code ranges and current run records. Read each affected connection to check that the coding claim implies the mathematical correspondence. Report the covered source scope and open mathematical checks.
 
 For a whole reader, review the statement inventory against the source passages, captions and implementation. Enable `[reader].require_code_walkthroughs`, `require_points` and `require_realizations` to check that every code reference has a walkthrough with a correspondence table and every definition and proposition has a point. Record the scope of any unfinished justification beside the statement. Verify coverage of passage IDs, the order of prerequisites and the evidence targets. Judge substantive omissions by reading, including statements buried in prose and prerequisites supplied by the companion.
 

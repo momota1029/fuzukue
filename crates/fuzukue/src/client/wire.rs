@@ -42,6 +42,10 @@ impl Connection {
             remote.wait(address).await?;
         }
         let connect = async {
+            #[cfg(all(test, unix))]
+            if let Some(stream) = socket_fixture::connect(address)? {
+                return Ok(stream);
+            }
             let stream = TcpStream::connect(address)
                 .await
                 .with_context(|| format!("Connecting to {address}"))?;
@@ -92,6 +96,7 @@ impl Connection {
             negotiation::CREATE_FILE_PROTOCOL,
             negotiation::TAB_WORK_EVENTS,
             negotiation::DESK_REPLY_PREVIEW,
+            negotiation::BATCH_WORK_ACTIONS,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
             negotiation::CLIENT_PUSH_UPDATE,
@@ -155,6 +160,11 @@ impl Connection {
     }
 
     fn append_request(&mut self, buffer: &mut Vec<u8>, request: &Request) -> Result<()> {
+        if matches!(request, Request::ApproveBatch { .. } | Request::RetryIntegrationBatch { .. })
+            && self.supports(negotiation::BATCH_WORK_ACTIONS) != Some(true)
+        {
+            anyhow::bail!("Server update required for batch work actions");
+        }
         if matches!(request, Request::ChangeFollowup { .. })
             && self.supports(negotiation::CHAT_FOLLOWUPS) != Some(true)
         {
@@ -224,6 +234,47 @@ impl Connection {
             }
         }
         Ok(response)
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod socket_fixture {
+    use super::*;
+    use std::{cell::RefCell, os::unix::net::UnixStream};
+
+    type Accept = Box<dyn Fn(smol::Async<UnixStream>)>;
+    thread_local! {
+        static FIXTURE: RefCell<Option<(SocketAddr, Accept)>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn run<T>(
+        address: SocketAddr,
+        accept: impl Fn(smol::Async<UnixStream>) + 'static,
+        test: impl FnOnce() -> T,
+    ) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FIXTURE.with(|fixture| fixture.replace(None));
+            }
+        }
+        assert!(FIXTURE.with(|fixture| fixture.replace(Some((address, Box::new(accept)))).is_none()));
+        let _reset = Reset;
+        test()
+    }
+
+    pub(super) fn connect(address: SocketAddr) -> Result<Option<Box<dyn WireStream>>> {
+        FIXTURE.with(|fixture| {
+            let fixture = fixture.borrow();
+            let Some((bound, accept)) = fixture.as_ref() else { return Ok(None) };
+            if *bound != address {
+                return Ok(None);
+            }
+            let (client, server) = UnixStream::pair()?;
+            accept(smol::Async::new(server)?);
+            let stream: Box<dyn WireStream> = Box::new(smol::Async::new(client)?);
+            Ok(Some(stream))
+        })
     }
 }
 

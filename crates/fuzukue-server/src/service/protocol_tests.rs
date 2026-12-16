@@ -232,6 +232,51 @@ async fn hello(
 }
 
 #[tokio::test]
+async fn literature_review_todos_are_atomic_idempotent_and_thread_scoped() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let target = server.store.create("Review target")?.id;
+    let other = server.store.create("Other conversation")?.id;
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let mut client = BufReader::new(client);
+    let exercise = async {
+        let item = json!({"key": "a".repeat(64), "text": "Review lit:reader"});
+        let request_frame = json!({
+            "op": "add_literature_review_todos", "thread_id": target, "items": [item],
+        });
+        let mut invalid = request_frame.clone();
+        invalid["items"].as_array_mut().unwrap().push(json!({"key": "invalid", "text": "Other"}));
+        request(&mut client, invalid).await?;
+        assert_eq!(reply(&mut client).await?["type"], "error");
+        assert!(server.store.todo_list(&target, true)?.is_empty());
+
+        let mut missing = request_frame.clone();
+        missing["thread_id"] = json!("unknown");
+        request(&mut client, missing).await?;
+        assert_eq!(reply(&mut client).await?["type"], "error");
+
+        for count in [1, 0] {
+            request(&mut client, request_frame.clone()).await?;
+            let result = reply(&mut client).await?;
+            assert_eq!(result["type"], "literature_review_todos_added");
+            assert_eq!(result["thread_id"], target);
+            assert_eq!(result["created"], count);
+        }
+        let todos = server.store.todo_list(&target, true)?;
+        assert_eq!(todos.len(), 1);
+        assert_eq!(todos[0].text, "Review lit:reader");
+        assert!(server.store.todo_list(&other, true)?.is_empty());
+        assert!(server.store.active_turn(&target)?.is_none());
+        assert!(server.store.get(&target)?.unwrap().events.is_empty());
+        drop(client);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(server.client(input, output), exercise)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn writing_queries_require_negotiation_before_document_resolution() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = fixture(home.path())?;
@@ -361,6 +406,47 @@ async fn desk_text_reaches_the_subscriber_before_turn_completion() -> Result<()>
 }
 
 #[tokio::test]
+async fn chat_followup_delivery_and_stop_are_bound_to_the_original_turn() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let id = server.store.create("Follow-ups")?.id;
+    server.store.admit(&id, "first", "Start")?;
+    let first = server.store.active_turn(&id)?.unwrap();
+    let (client, transport) = tokio::io::duplex(4096);
+    let (input, output) = tokio::io::split(transport);
+    let serving = Arc::clone(&server);
+    let task = tokio::spawn(async move { serving.client(input, output).await });
+    let mut io = BufReader::new(client);
+    let mut post = json!({"op":"post_message", "thread_id":id, "client_request_id":"next", "text":"Follow up"});
+    request(&mut io, post.clone()).await?;
+    assert_eq!(reply(&mut io).await?["code"], "busy");
+    post["queue_if_busy"] = true.into();
+    request(&mut io, post.clone()).await?;
+    assert_eq!(reply(&mut io).await?, json!({
+        "type":"message_queued", "thread_id":id, "client_request_id":"next"
+    }));
+    assert!(!server.store.cancel_requested(&first)?);
+    let stop = json!({"op":"cancel", "thread_id":id, "expected_cursor":1});
+    request(&mut io, stop.clone()).await?;
+    assert_eq!(reply(&mut io).await?["type"], "accepted");
+    assert!(server.store.cancel_requested(&first)?);
+    server.checkpoint(&first, None, None, &[EventBody::TurnFinished { outcome: "cancelled".into() }])?;
+    request(&mut io, stop).await?;
+    assert_eq!(reply(&mut io).await?["code"], "conflict");
+    let next = server.store.active_turn(&id)?.unwrap();
+    assert_eq!(next.request_id, "next");
+    assert!(!next.cancel);
+    request(&mut io, post).await?;
+    assert_eq!(reply(&mut io).await?["cursor"], next.cursor);
+    request(&mut io, json!({"op":"subscribe", "thread_id":id, "after":2})).await?;
+    assert_eq!(reply(&mut io).await?["event"]["type"], "turn_finished");
+    assert_eq!(reply(&mut io).await?["event"]["client_request_id"], "next");
+    drop(io);
+    task.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn protocol_replay_and_request_dedup_survive_reopening_the_server_database() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);
@@ -466,6 +552,7 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
     let first = server.store.create("first")?;
     let second = server.store.create("second")?;
     server.store.set_conversation(&first.id, &crate::store::Conversation {
+        fast: false,
         id: "old-session".into(),
         runtime: crate::desk::Desk::runtime(server.settings.desk.adapter).into(),
         model_provider: None,
@@ -523,6 +610,9 @@ async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()
 
     let legacy_front = server.resolve_role_model(&first, ModelRole::Front)?;
     let changed_front = ConversationModelSelection {
+        auto_fast: false,
+        fast: false,
+        automatic: false,
         backend: Some(fuzukue_server_protocol::ConversationBackend::Claude),
         model: "fixture-sonnet".into(),
         effort: Some("high".into()),
@@ -596,6 +686,11 @@ async fn conversation_alerts_follow_live_completion_and_approvals_across_threads
     }])?;
     assert_eq!(reply(&mut io).await?["type"], "conversation_alert");
 
+    server.checkpoint(&first_turn, None, None, &[EventBody::WorkerStatus {
+        job_id: "other".into(), workspace: "workspace".into(), status: "completed".into(),
+        title: None, model: None,
+    }])?;
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(100), reply(&mut io)).await.is_err());
     let before_progress = server.store.conversation_event_tail()?;
     server.checkpoint(&first_turn, None, None, &[
         EventBody::Progress { text: "Still waiting".into(), worker_report: None },

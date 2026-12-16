@@ -136,6 +136,7 @@ pub(super) enum WorkSelection {
 
 impl Client {
     pub(super) fn set_open_work(&mut self, mut work: serde_json::Value) {
+        if work.is_null() { self.batch_review = None; }
         self.work_clock = work["server_now_ms"].as_i64().map(ServerClock::sample);
         self.followups = work.get_mut("desk").and_then(serde_json::Value::as_object_mut)
             .and_then(|desk| desk.remove("followups"))

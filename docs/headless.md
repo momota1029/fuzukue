@@ -26,6 +26,18 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ## 個別の検証を直接実行する
 
+`CARGO_NET_OFFLINE=true FUZUKUE_SHOT_LITERATURE=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/fuzukue-literature-shots` は、架空の図書館の索引を Files から開き、日本語検索、分類・査読状態の絞り込み、証拠比較、原本の閲覧と索引の再読み込みを検証します。`literature-compare.png`、`literature-original.png`、`literature-gaps.png` を保存します。主張から選んだ範囲で調査と独立査読の下書きを編集し、別々の会話に送る操作も検証します。置換案を貼り付けて差分を開き、却下と明示的な保存を試します。対応する画像は `literature-research-draft.png`、`literature-review-draft.png`、`literature-proposal-diff.png` です。[文献索引の仕様と運用](literature-index.md)も参照してください。
+
+文献シナリオでは、全体マップから領域のマップへ移動し、ノードに関連する記録とタグによる絞り込みを確認します。ルートの節と主張の選択範囲を一時的な読書タブに追加します。画像は `literature-map.png` と `literature-reading.png` です。
+
+合成原稿カードから方法カードへ進み、逆参照から原稿へ戻って、変更の影響を受けた候補を選びます。追加先の会話を選んだ状態で確認ボタンを表示します。画像は `literature-evidence-trace.png` と `literature-review-todos.png` です。
+
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-research /tmp/research-shots` は、一時ディレクトリ内の実サーバー、棟梁と `fuzukue-server research-harness`を使用します。確認対象は架空の資料と専用の会話です。外部 AI への送信はありません。
+
+- 方法カードに親会話がなく、直前の会話タブも開いていない場合は実行を拒否します（`method-unbound.png`）。実行前に会話、コマンド、作業場所を表示します。準備後に会話を Plan に変えると実行を拒否します。確認モードに戻して再度準備し、明示的に承認した一回だけ実行します。リーダーの生成後に `code.html` の結果、保存した実行記録の同一性、実行回数を検査します。画像は `method-approval.png`、`method-plan-denied.png`、`method-saved-run.png`、`method-reader.png` です。
+- 方法のカードから参照元の原稿を開き、原稿から元の方法に戻ります。タブのパスを照合してから、文献の根拠をたどって索引を開きます（`method-to-writing.png`、`writing-to-method.png`、`method-to-literature.png`）。
+- 文献の根拠記録に不正な変更を加えても旧版を保つこと、修正して新版を生成すると旧版の選択からは TODO を登録できないことを検査します。再読込後に未査読の候補を選択解除し、選んだ要再査読の一件だけが会話の TODO に残ることをサーバーで確かめます。画像は `literature-review-preserved.png`、`literature-review-outdated.png`、`literature-review-selected.png`、`literature-review-created.png` です。
+
 リッチ文書の試作は `bash scripts/shot.sh --rich-document <出力先>` で確認できます。専用 Xvfb で `fuzukue-client` を起動し、コピーした架空の文書を使って資料への移動、固定図、左右入替、狭幅表示、ノード位置の保存を検証します。
 
 `bash scripts/shot.sh --fuzukue-client <出力先>` は、取り込みが止まったジョブカードと再試行ボタンを `fuzukue-client-integration-stopped.png` に撮影します。利用枠については、Claude が警告色になるタイトルバーを `fuzukue-client-rate-limits.png` に、タップして開く詳細を `fuzukue-client-rate-limit-details.png` に保存します。
@@ -34,9 +46,11 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_SHOT_DIRECTORY_REVIEW=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、Mac の作業先の承認カードを `mac-directory-review.png` に保存します。架空のパスと作業先 ID を使い、承認・却下の両方が表示されるまで待ちます。実際の実行許可は変更しません。
 
-`FUZUKUE_SHOT_FOLLOWUPS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話で進行中の作業と承認待ちの作業を `desk-activity.png` に、ツール実行中の送信待ち一覧を `desk-followups.png` に保存します。先頭のメッセージを開いた編集欄は `desk-followup-edit.png`、狭い画面での受付の承認待ちは `desk-approval.png` で確認できます。未対応の接続先での送信抑止、編集をやめた後の表示、応答終了時の表示の消去も検査します。プロバイダーには接続しません。
+`FUZUKUE_SHOT_FOLLOWUPS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話で進行中の作業と承認待ちの作業を `desk-activity.png` に、ツール実行中の送信待ち一覧を `desk-followups.png` に保存します。先頭のメッセージを開いた編集欄は `desk-followup-edit.png`、狭い画面での受付の承認待ちは `desk-approval.png` で確認できます。割り込み後も作業の一覧と停止対象が変わらず、通常幅と狭い画面で各行が重ならないことを検査します（`desk-steering.png`、`desk-steering-narrow.png`）。狭い画面で完了時の一覧の消去（`desk-complete-narrow.png`）と、次の作業の実行中、停止中、停止後の状態（`desk-running-narrow.png`、`desk-stopping-narrow.png`、`desk-stopped-narrow.png`）も確認します。承認と取り込み再試行の対象選択は `desk-batch-approval.png` と `desk-batch-integration.png` に保存します。プロバイダーには接続しません。
 
 `FUZUKUE_SHOT_CONTEXT=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話の使用率をタップし、手動圧縮のメニュー、処理中、失敗、圧縮後の使用率待ちを `context-menu.png`、`context-running.png`、`context-failed.png`、`context-awaiting.png` に保存します。選択前の送信抑止、履歴・TODO・下書きの保持、圧縮中と完了後の Dev の再起動保留理由も確認します。プロバイダーには接続しません。
+
+`FUZUKUE_SHOT_CHAT_FOLLOWUP=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/fuzukue-chat` は、架空のユーザー発言と AI の返信の一部をドラッグして Ctrl+C でコピーします。ユーザー発言では日本語と前後の空白を含む原文、返信では選択した太字の Markdown 記法を照合し、`chat-user-selection.png` と `chat-reply-selection.png` に保存します。ユーザー発言の全文は右クリックメニューからコピーできます。返信中は入力欄のボタンが 1 つだけ表示されます。文字や添付があれば送信、空欄や空白だけなら停止に切り替わります。対応する接続先では、送信ボタンを右クリックし「返答のあとに送信」を選ぶと、編集や取り消しのできる送信待ち一覧に追加できます。添付のアップロード中や失敗時は送信が無効になります。空白だけの Ctrl+Enter、IME 変換中の Ctrl+Enter、送信の連打で返信が止まらず、重複も発生しないことを検査します。Ctrl+Enter とクリックで追記を 2 件送信し、入力を消してから現在の返信を停止します。送信待ちの順序と停止後に書いた下書きも照合します。入力中、空欄、配信後の画面は順に `chat-followups-queued.png`、`chat-followups-stop.png`、`chat-followups-delivered.png` です。受付の応答だけを模擬し、送信待ちには実際の会話ストアを使います。英語は `FUZUKUE_HARNESS_LANG=en` で確認します。実機では Mac の Cmd+C と Cmd+Enter、Windows の Ctrl+C と Ctrl+Enter、両方の IME 変換中の送信抑止も確認します。
 
 通常のシナリオでは、チャットの入力欄と履歴、読み取り専用文書に上下キーの押下とリピートを送ります。1 回ごとにウィンドウの行高とスクロール量を照合し、入力欄のフォーカス、改行・折り返し、選択、IME の変換中、末尾の追従と過去の履歴を追加した後の表示位置を検査します。チャットで上に 3 行移動する前後を `arrows-chat-before.png` と `arrows-chat-after.png` に、文書で下に 2 行移動する前後を `arrows-document-before.png` と `arrows-document-after.png` に保存します。
 
@@ -56,6 +70,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 `files-main.png` に、右ペインの一覧を `files-right-listing.png` に保存します。
 右ペインで別のファイルを選択し、Enter で開いて両方のプレビューを `files-right.png` に保存します。
 全体設定で UI フォントを 14 px、編集用フォントを 18 px に変更して `global-font-settings.png` に、メインペインを 20 px、右ペインを 12 px に設定した一覧とプレビューを `files-font-override.png` に保存します。
+
+標準のクライアントシナリオでは、送信直後の表示を `fuzukue-client-thinking-before-reply.png` に、狭幅で作業中・未着手・完了の手順と承認待ちのワーカーを同時に表示した例を `fuzukue-client-thinking-tasks-narrow.png` に保存します。後者は架空の進捗スナップショットを使い、作業の行が入力欄や操作ボタンの領域にはみ出さないことを確認します。
 
 `bash scripts/shot.sh --fuzukue-client <出力先>` は、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。新着 Issue の受信設定、受信箱、転送前の確認画面は、それぞれ `fuzukue-client-github-intake.png`、`fuzukue-client-github-inbox.png`、`fuzukue-client-github-review.png` に保存します。
 
@@ -153,7 +169,17 @@ sudo apt install git xvfb xauth x11-utils imagemagick python3 libvulkan1 mesa-vu
 
 `FUZUKUE_SHOT_SETTINGS_ONLY=1 FUZUKUE_HARNESS_LANG=ja scripts/shot.sh --fuzukue-client <出力先>` で「全体設定」を開き、両方オフ（`resident-server-settings.png`）、常駐だけオン（`resident-server-settings-on.png`）、ログイン時の起動もオン（`resident-login-on.png`）、停止の確認（`resident-stop-confirm.png`）を撮影し、停止をキャンセルします。表示用の状態だけを切り替え、実際のプロファイルやログイン項目は変更しません。
 
-`python3 -I -B scripts/test-dev-resident.py` と `python3 -I -B scripts/test-dev-mac.py` は一時ホームで監督プロセスの動作と plist の作成・削除を検証します。Finder からの再接続やログイン時の起動は [Mac 実機での確認](install-mac.md#mac-実機での常駐の確認)を参照してください。
+`python3 -I -B scripts/test-dev-resident.py` と `python3 -I -B scripts/test-dev-mac.py` は一時ホームで監督プロセスの動作と plist の作成・削除を検証します。実際のログイン項目やウィンドウは操作しません。
+
+Mac 実機ではテスト用の標準ユーザーで次を確認します。
+
+最初に常駐をオフにした状態で Finder から開きます。起動から 30 秒後にも履歴を開けること、`sh scripts/doctor-mac.sh` で `Toryo listening` と表示されること、`~/.fuzukue-dev/launcher.log` で接続拒否が増え続けていないことを確認します。⌘Q で終了し、両サーバーが停止したらもう一度開いて同じ確認を繰り返します。バンドル内のスクリプトを直接実行すると Finder 経由の起動と終了を検証できません。
+
+1. インストール直後は「全体設定」の「常駐する」がオフで、開発版のログイン項目がないことを確認します。「常駐する」と「ログイン時に Dev を起動する」をオンにして設定を開き直し、登録がそのユーザーに限られていることを確認します。
+2. ログアウトして再ログインします。ウィンドウが開かず、アクティビティモニタで開発版の `fuzukue-server` と `toryo-server` が各 1 プロセスだけ動いていることを確認し、PID を記録します。
+3. Finder から開き、テスト用の仕事を開始して最後のウィンドウを閉じます。Dock から開き直し、同じ PID で仕事の進捗・結果が見えることを確認します。⌘Q でも繰り返し、連続して開いても画面とプロセスが重複しないことを確認します。
+4. 「新版で再起動」と「前の版に戻す」では、ウィンドウを閉じた後、作業完了を待って指定した版に一度だけ切り替わることを確認します。再起動を選ばずに閉じた場合は、画面が勝手に開かないことも確認します。
+5. 作業中に両方をオフにして閉じ、仕事の完了後に両プロセスが終了すること、次のログインでは自動起動しないことを確認します。
 
 ## Windows の常駐設定
 

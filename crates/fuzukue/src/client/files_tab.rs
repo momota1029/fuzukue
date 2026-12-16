@@ -97,6 +97,28 @@ impl FilesPanes {
 }
 
 impl Client {
+    pub(super) fn show_literature_reference(
+        &mut self, file: DocumentFile, window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.open_files(Pane::Right, window, cx);
+        if let Some(tab) = self.files_panes.right() {
+            tab.update(cx, |tab, cx| {
+                tab.reference_only = true;
+                let name = file.locator.relative_path.rsplit('/').next().unwrap_or_default().to_owned();
+                if matches!(file.media(), Media::Pdf) {
+                    let viewer = super::rich_document::Viewer::read_only_file(
+                        tab.address, file.clone(), tab.locale, None, window, cx,
+                    );
+                    tab.preview_task = None;
+                    tab.preview = Some((PreviewFile { name, file: Some(file), size: None }, Preview::Pdf(viewer)));
+                    cx.notify();
+                } else {
+                    tab.open_preview(PreviewFile { name, file: Some(file), size: None }, cx);
+                }
+            });
+        }
+    }
+
     pub(super) fn preview_chat_file(
         &mut self,
         file: DocumentFile,
@@ -149,6 +171,7 @@ impl Client {
             .clone();
         match pane {
             Pane::Main => {
+                self.clear_literature_passage(cx);
                 self.activating = None;
                 self.files_panes.main_active = true;
                 self.sidebar_search.visible = false;
@@ -159,7 +182,15 @@ impl Client {
             }
             Pane::Right => self.select_right_area(Some(RightArea::Files), cx),
         }
-        tab.read(cx).focus.clone().focus(window, cx);
+        tab.update(cx, |tab, cx| {
+            if tab.reference_only {
+                tab.reference_only = false;
+                tab.preview_task = None;
+                tab.preview = None;
+                cx.notify();
+            }
+            tab.focus.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -202,6 +233,7 @@ struct PreviewFile {
 enum Preview {
     Loading,
     Text(gpui_kit::SharedString),
+    Pdf(Entity<super::rich_document::Viewer>),
     Image(Arc<RenderImage>),
     Unsupported,
     TooLarge,
@@ -210,6 +242,7 @@ enum Preview {
 
 pub(super) struct FilesTab {
     client: WeakEntity<Client>,
+    reference_only: bool,
     pane: Pane,
     address: SocketAddr,
     locale: Locale,
@@ -252,6 +285,7 @@ impl FilesTab {
         .detach();
         let mut tab = Self {
             client,
+            reference_only: false,
             pane,
             address,
             locale,
@@ -399,6 +433,11 @@ impl FilesTab {
                 relative_path: row.key.path.clone(),
             },
         });
+        if let Some(index) = file.as_ref().filter(|file| super::literature::is_index(&file.locator.relative_path)) {
+            let id = index.id.clone();
+            let _ = self.client.update(cx, |client, cx| client.open_document_id(id, window, cx));
+            return;
+        }
         self.open_preview(
             PreviewFile {
                 name: row.name.clone(),

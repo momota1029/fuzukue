@@ -209,8 +209,50 @@ async fn tab_work_shares_an_opted_in_stream_without_using_event_cursors() -> Res
     server.store.set_permission_mode(&thread, mode)?;
     server.announce_changes();
     assert_eq!(frame(&mut peer).await?.unwrap()["event"]["cursor"], 3);
+    use fuzukue_server_protocol::turn_tasks::{DeskActivity, DeskTasks, PlanStatus, PlanStep};
+    server.store.admit(&thread, "original", "Synthetic request")?;
+    server.announce_changes();
+    let origin = frame(&mut peer).await?.unwrap();
+    assert_eq!(origin["event"]["cursor"], 4);
+    let fallback = frame(&mut peer).await?.unwrap();
+    assert_eq!(fallback["work"]["desk"]["cursor"], 4);
+    assert!(fallback["work"]["desk"]["tasks"].is_null());
+
+    let turn = server.store.active_turn(&thread)?.context("Missing active turn")?;
+    let tasks = DeskTasks {
+        plan: vec![PlanStep { step: "Read examples".into(), status: PlanStatus::InProgress }],
+        activities: vec![(DeskActivity::Edit, 1)],
+    };
+    let started = std::time::Instant::now();
+    assert!(server.store.publish_desk_tasks(&turn, &tasks)?);
+    server.announce_work();
+    let update = frame(&mut peer).await?.unwrap();
+    eprintln!("active_task_update publish_to_receive_ms={:.3} task_payload_bytes={}",
+        started.elapsed().as_secs_f64() * 1000., serde_json::to_vec(&tasks)?.len());
+    assert_eq!(update["thread_id"], thread);
+    assert_eq!(update["work"]["desk"]["request_id"], "original");
+    assert_eq!(update["work"]["desk"]["tasks"], serde_json::to_value(&tasks)?);
+    assert_eq!(server.store.last_cursor(&thread)?, Some(4));
+    assert!(!server.store.publish_desk_tasks(&turn, &tasks)?);
+
+    server.store.cancel_turn(&thread, Some(4))?;
+    server.announce_changes();
+    assert_eq!(frame(&mut peer).await?.unwrap()["event"]["cursor"], 5);
+    let cancelled = frame(&mut peer).await?.unwrap();
+    assert_eq!(cancelled["work"]["desk"]["cancelling"], true);
+    assert!(cancelled["work"]["desk"]["tasks"].is_null());
+    assert!(!server.store.publish_desk_tasks(&turn, &tasks)?);
+    server.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "cancelled".into() }])?;
+    assert_eq!(frame(&mut peer).await?.unwrap()["event"]["cursor"], 6);
+    assert!(frame(&mut peer).await?.unwrap()["work"]["desk"].is_null());
     close(&server, &tab, "close").await?;
     assert!(frame(&mut peer).await?.is_none());
+    server.store.admit(&thread, "next", "Synthetic follow-up")?;
+    assert!(!server.store.publish_desk_tasks(&turn, &tasks)?);
+    let mut next = server.store.active_turn(&thread)?.context("Missing follow-up")?;
+    next.request_id = "wrong-request".into();
+    assert!(!server.store.publish_desk_tasks(&next, &tasks)?);
+
     Ok(())
 }
 

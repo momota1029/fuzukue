@@ -1,0 +1,479 @@
+{
+  "version": 1,
+  "title": "架空の阻害剤 Z と分化誘導",
+  "sample_id": "DEMO-SAMPLE",
+  "run_id": "DEMO-RUN",
+  "product": {
+    "label": "虚構阻害剤 Z",
+    "manufacturer": "架空試薬工房",
+    "target": "架空のキナーゼ Q",
+    "claims": [
+      {
+        "statement": "架空の製品ラベルはキナーゼ Q の阻害を標榜している。",
+        "label_evidence": "label-q",
+        "related_evidence": [
+          "background-q",
+          "switch-q",
+          "switch-protein"
+        ]
+      }
+    ]
+  },
+  "current": {
+    "species": {
+      "status": "observed",
+      "value": "架空種ノマ"
+    },
+    "tissue": {
+      "status": "observed",
+      "value": "架空の芽組織"
+    },
+    "cell": {
+      "status": "observed",
+      "value": "芽由来細胞"
+    },
+    "cell_model": {
+      "status": "observed",
+      "value": "初代細胞"
+    },
+    "drug": {
+      "status": "observed",
+      "value": "虚構阻害剤 Z"
+    },
+    "supplier": {
+      "status": "observed",
+      "value": "架空試薬工房"
+    },
+    "solvent": {
+      "status": "not_checked"
+    },
+    "stock": {
+      "status": "not_checked"
+    },
+    "final_concentration": {
+      "status": "not_checked"
+    },
+    "medium": {
+      "status": "observed",
+      "value": "架空の増殖用培地"
+    },
+    "serum": {
+      "status": "not_checked"
+    },
+    "density": {
+      "status": "not_checked"
+    },
+    "control": {
+      "status": "not_checked"
+    },
+    "addition_stage": {
+      "status": "observed",
+      "value": "増殖中"
+    },
+    "addition_timing": {
+      "status": "observed",
+      "value": "増殖中に添加し、その後に分化を誘導"
+    },
+    "addition_minute": {
+      "status": "not_checked"
+    },
+    "duration_minutes": {
+      "status": "not_checked"
+    },
+    "stimulus": {
+      "status": "not_applicable"
+    },
+    "stimulus_minute": {
+      "status": "not_applicable"
+    },
+    "wash_removal": {
+      "status": "not_checked"
+    },
+    "removal_minute": {
+      "status": "not_checked"
+    },
+    "replating": {
+      "status": "not_checked"
+    },
+    "replating_minute": {
+      "status": "not_checked"
+    },
+    "sampling": {
+      "status": "not_checked"
+    },
+    "sampling_minutes": {
+      "status": "not_checked"
+    },
+    "continued_exposure": {
+      "status": "not_checked"
+    }
+  },
+  "sources": [
+    {
+      "id": "demo-label",
+      "role": "product",
+      "kind": "manufacturer",
+      "title": "虚構阻害剤 Z ラベル（架空）",
+      "authors": [
+        "架空試薬工房"
+      ],
+      "year": 2090,
+      "url": "https://example.invalid/demo-label",
+      "provenance": "この説明用に作った架空のラベル。",
+      "rights": "permitted",
+      "rights_note": "このリポジトリの合成例として収録可。",
+      "evidence": [
+        {
+          "id": "label-q",
+          "measure": "label",
+          "summary": "キナーゼ Q が表示標的である。",
+          "location": {
+            "other": "架空ラベルの標的欄"
+          },
+          "experiment": null,
+          "verified": true,
+          "strength": "direct",
+          "blocks": [
+            {
+              "original": "The label identifies Q as the intended target of inhibitor Z.",
+              "translation": "このラベルでは、Q を阻害剤 Z の標的としている。"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "demo-background",
+      "role": "background",
+      "kind": "secondary",
+      "title": "芽細胞の培地と経路（架空）",
+      "authors": [
+        "架空 著者ア"
+      ],
+      "year": 2091,
+      "provenance": "この説明用に作った架空の解説。",
+      "rights": "restricted",
+      "evidence": [
+        {
+          "id": "background-q",
+          "measure": "pathway",
+          "summary": "培地変更に伴って経路の応答を比較する方法が紹介されている。",
+          "location": {
+            "methods": "比較法の紹介"
+          },
+          "experiment": null,
+          "verified": true,
+          "strength": "indirect"
+        }
+      ]
+    },
+    {
+      "id": "demo-switch",
+      "role": "citation",
+      "kind": "primary",
+      "title": "架空の芽細胞における培地切替",
+      "authors": [
+        "架空 著者イ",
+        "架空 著者ウ"
+      ],
+      "year": 2092,
+      "doi": "10.0000/synthetic.switch",
+      "url": "https://example.invalid/demo-switch",
+      "provenance": "この説明用に作った架空の一次研究。",
+      "rights": "permitted",
+      "rights_note": "このリポジトリの合成例として収録可。",
+      "experiments": [
+        {
+          "id": "switch",
+          "title": "増殖用培地からの切替",
+          "fit": "mismatched",
+          "fit_reason": "モデルは一致するが、培地の切替だけを調べた実験で処置が異なる。",
+          "conditions": {
+            "species": {
+              "status": "observed",
+              "value": "架空種ノマ"
+            },
+            "tissue": {
+              "status": "observed",
+              "value": "架空の芽組織"
+            },
+            "cell": {
+              "status": "observed",
+              "value": "芽由来細胞"
+            },
+            "cell_model": {
+              "status": "observed",
+              "value": "初代細胞"
+            },
+            "drug": {
+              "status": "not_applicable"
+            },
+            "supplier": {
+              "status": "not_applicable"
+            },
+            "solvent": {
+              "status": "not_applicable"
+            },
+            "stock": {
+              "status": "not_applicable"
+            },
+            "final_concentration": {
+              "status": "not_applicable"
+            },
+            "medium": {
+              "status": "observed",
+              "value": "架空の切替用培地"
+            },
+            "serum": {
+              "status": "unreported"
+            },
+            "density": {
+              "status": "unreported"
+            },
+            "control": {
+              "status": "observed",
+              "value": "元の培地を維持した群"
+            },
+            "addition_stage": {
+              "status": "observed",
+              "value": "分化誘導時に培地を切替"
+            },
+            "addition_timing": {
+              "status": "observed",
+              "value": "分化誘導と同時に培地を切替"
+            },
+            "addition_minute": {
+              "status": "not_applicable"
+            },
+            "duration_minutes": {
+              "status": "not_applicable"
+            },
+            "stimulus": {
+              "status": "not_applicable"
+            },
+            "stimulus_minute": {
+              "status": "not_applicable"
+            },
+            "wash_removal": {
+              "status": "not_applicable"
+            },
+            "removal_minute": {
+              "status": "not_applicable"
+            },
+            "replating": {
+              "status": "unreported"
+            },
+            "replating_minute": {
+              "status": "unreported"
+            },
+            "sampling": {
+              "status": "observed",
+              "value": "キナーゼ活性とタンパク質を採取時点で測定"
+            },
+            "sampling_minutes": {
+              "status": "unreported"
+            },
+            "continued_exposure": {
+              "status": "not_applicable"
+            }
+          }
+        },
+        {
+          "id": "alternate",
+          "title": "別モデルの培地切替",
+          "fit": "mismatched",
+          "fit_reason": "別モデルを使用し、処置も異なる。",
+          "conditions": {
+            "species": {
+              "status": "observed",
+              "value": "架空種ノマ"
+            },
+            "tissue": {
+              "status": "observed",
+              "value": "架空の芽組織"
+            },
+            "cell": {
+              "status": "observed",
+              "value": "芽由来細胞"
+            },
+            "cell_model": {
+              "status": "observed",
+              "value": "架空細胞株アメ"
+            },
+            "drug": {
+              "status": "not_applicable"
+            },
+            "supplier": {
+              "status": "not_applicable"
+            },
+            "solvent": {
+              "status": "not_applicable"
+            },
+            "stock": {
+              "status": "not_applicable"
+            },
+            "final_concentration": {
+              "status": "not_applicable"
+            },
+            "medium": {
+              "status": "observed",
+              "value": "架空の切替用培地"
+            },
+            "serum": {
+              "status": "unreported"
+            },
+            "density": {
+              "status": "unreported"
+            },
+            "control": {
+              "status": "observed",
+              "value": "元の培地を維持した群"
+            },
+            "addition_stage": {
+              "status": "observed",
+              "value": "分化誘導時に培地を切替"
+            },
+            "addition_timing": {
+              "status": "observed",
+              "value": "分化誘導と同時に培地を切替"
+            },
+            "addition_minute": {
+              "status": "not_applicable"
+            },
+            "duration_minutes": {
+              "status": "not_applicable"
+            },
+            "stimulus": {
+              "status": "not_applicable"
+            },
+            "stimulus_minute": {
+              "status": "not_applicable"
+            },
+            "wash_removal": {
+              "status": "not_applicable"
+            },
+            "removal_minute": {
+              "status": "not_applicable"
+            },
+            "replating": {
+              "status": "unreported"
+            },
+            "replating_minute": {
+              "status": "unreported"
+            },
+            "sampling": {
+              "status": "observed",
+              "value": "キナーゼ活性とタンパク質を採取時点で測定"
+            },
+            "sampling_minutes": {
+              "status": "unreported"
+            },
+            "continued_exposure": {
+              "status": "not_applicable"
+            }
+          }
+        }
+      ],
+      "evidence": [
+        {
+          "id": "switch-q",
+          "measure": "target_activity",
+          "summary": "培地を切り替えた群でキナーゼ Q の活性を測定した。",
+          "location": {
+            "figure": "1",
+            "panel": "A",
+            "methods": "培地切替と活性測定",
+            "results": "切替群の活性比較"
+          },
+          "experiment": "switch",
+          "verified": true,
+          "strength": "direct",
+          "lecture_notes": "同じ細胞モデルでも、培地切替と薬剤添加では介入が異なる。",
+          "blocks": [
+            {
+              "original": "We measured kinase activity after changing the medium.\n\nThe design isolates the medium change as the intervention.",
+              "translation": "培地を切り替えた後にキナーゼ活性を測定した。\n\n介入として培地変更だけを取り上げた実験設計である。",
+              "translation_notes": "medium はここでは培地。"
+            }
+          ]
+        },
+        {
+          "id": "switch-protein",
+          "measure": "protein",
+          "summary": "切替群で架空タンパク質 R を測定した。",
+          "location": {
+            "figure": "1",
+            "panel": "B",
+            "methods": "タンパク質測定",
+            "results": "切替群のタンパク質比較"
+          },
+          "experiment": "switch",
+          "verified": true,
+          "strength": "direct"
+        },
+        {
+          "id": "alternate-q",
+          "measure": "target_activity",
+          "summary": "別モデルでもキナーゼ活性を測定した。",
+          "location": {
+            "figure": "2",
+            "panel": "A",
+            "methods": "別モデルの条件",
+            "results": "別モデルの活性比較"
+          },
+          "experiment": "alternate",
+          "verified": true,
+          "strength": "direct"
+        }
+      ]
+    }
+  ],
+  "report": {
+    "links": [
+      {
+        "step": "target_activity",
+        "strength": "indirect",
+        "evidence": [
+          "switch-q"
+        ],
+        "reasoning": "同じモデルで標的活性を測る先行例。今回の薬剤による活性変化を確かめるには薬剤処置群の測定が要る。"
+      },
+      {
+        "step": "pathway",
+        "strength": "indirect",
+        "evidence": [
+          "background-q",
+          "switch-protein"
+        ],
+        "reasoning": "培地切替時のタンパク質測定は比較の手掛かりになる。薬剤処置での経路の応答は未確認。"
+      },
+      {
+        "step": "transcription",
+        "strength": "unknown",
+        "reasoning": "転写の測定が見つかっていない。"
+      },
+      {
+        "step": "mrna",
+        "strength": "unknown"
+      },
+      {
+        "step": "differentiation",
+        "strength": "unknown"
+      }
+    ],
+    "mrna": {
+      "outcome": "架空遺伝子 R の mRNA 量",
+      "direction": "uncertain",
+      "rationale": "タンパク質の測定に対応する転写の根拠がなく、添加後の曝露も未確認。"
+    }
+  },
+  "glossary": [
+    {
+      "term": "キナーゼ Q",
+      "aliases": [
+        "kinase Q"
+      ],
+      "definition": "この合成例だけで用いる架空の標的。"
+    }
+  ]
+}

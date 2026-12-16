@@ -4,6 +4,8 @@ mod harness;
 #[cfg(unix)]
 mod cancellation;
 #[cfg(unix)]
+mod confined_fs;
+#[cfg(unix)]
 mod durable;
 #[cfg(unix)]
 mod mail;
@@ -38,3 +40,6 @@ mod running_work;
 
 #[cfg(all(target_os = "linux", feature = "dev-history-import"))]
 pub use store::history_import::import_history;
+
+#[cfg(all(unix, feature = "dev-todo-complete"))]
+pub use store::todos::complete::dev_todo_complete;

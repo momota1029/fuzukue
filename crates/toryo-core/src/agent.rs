@@ -4,6 +4,7 @@ mod claude;
 mod codex;
 mod common;
 mod history;
+mod input;
 mod model;
 mod session;
 
@@ -130,10 +131,13 @@ pub struct AgentPermissionRevision {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct AgentInputId(pub u64);
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentInput {
     Instruction {
+        text: String,
+    },
+    /// Prefer the current turn, falling back to the normal command queue.
+    Steer {
         text: String,
     },
     Answer {
@@ -304,6 +308,11 @@ impl AgentOutcome {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct AgentEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) directory_job: Option<DirectoryJobPolicy>,
+    /// A queued job needs a fresh server check after a Toryo restart.
+    #[serde(skip)]
+    pub(crate) directory_ready: bool,
     /// Position of the terminal checkpoint, independent of slot and polling order.
     #[serde(default)]
     pub(crate) completion_order: u64,
@@ -322,6 +331,9 @@ pub(crate) struct AgentEntry {
     permissions: AgentPermissionRevision,
     sequence: u64,
     inputs: BTreeMap<AgentInputId, (AgentInput, InputDelivery)>,
+    /// Wake only this job's current turn. The durable queue is authoritative.
+    #[serde(skip)]
+    steer_ready: Arc<tokio::sync::Notify>,
     pub(crate) questions: BTreeMap<AgentInputId, AgentQuestion>,
     pub(crate) events: history::History,
     last_state: Option<(JobState, Option<SlotRef>)>,
@@ -342,6 +354,8 @@ impl AgentEntry {
                 permissions: request.permissions,
             },
             request,
+            directory_job: None,
+            directory_ready: false,
             selection: None,
             model,
             codex_thread_id: None,
@@ -351,6 +365,7 @@ impl AgentEntry {
             configured_test: None,
             sequence: 0,
             inputs: BTreeMap::new(),
+            steer_ready: Arc::default(),
             questions: BTreeMap::new(),
             events: vec![AgentEvent::State {
                 state: JobState::Queued,
@@ -399,6 +414,7 @@ impl AgentEntry {
     }
 
     pub(crate) fn finish(&mut self, end: JobEnd) {
+        self.directory_job = None;
         let reason = format!("job ended with {end:?}");
         if let Some((command, permissions)) = self.active.take() {
             self.complete(AgentCommandResult {
@@ -465,12 +481,13 @@ impl AgentEntry {
             })
     }
 
-    fn next_instruction(&self) -> Option<(AgentInputId, String)> {
+    fn next_instruction(&self) -> Option<(AgentInputId, &str)> {
         self.inputs
             .iter()
             .find_map(|(id, (input, status))| match input {
-                AgentInput::Instruction { text } if *status == InputDelivery::Accepted => {
-                    Some((*id, text.clone()))
+                AgentInput::Instruction { text } | AgentInput::Steer { text }
+                    if *status == InputDelivery::Accepted => {
+                    Some((*id, text.as_str()))
                 }
                 _ => None,
             })
@@ -593,7 +610,7 @@ impl ToryoCore {
         skills: SkillSnapshot,
         connection: Option<AgentMcpConnection>,
     ) -> Result<Receipt<Job>, Error> {
-        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None)
+        self.submit_configured_agent(actor, request, input, skills, connection, None, None, None, None)
     }
 
     /// Replace the embedding host's named model configuration.
@@ -640,7 +657,7 @@ impl ToryoCore {
         };
         input.model = selection.model.clone();
         self.submit_configured_agent(
-            actor, request, input, skills, connection, None, None, Some(selection),
+            actor, request, input, skills, connection, None, None, Some(selection), None,
         )
     }
 
@@ -654,7 +671,15 @@ impl ToryoCore {
         test: Option<TestSpec>,
         repair: Option<(&str, &CommitId)>,
         selection: Option<AgentModel>,
+        directory_job: Option<DirectoryJobPolicy>,
     ) -> Result<Receipt<Job>, Error> {
+        if let Some(scope) = &directory_job {
+            if test.is_some() || request != &scope.request || input.permissions.mode != Mode::Writable
+                || input.permissions.allow_network || input.workspace != scope.policy.workspace
+            {
+                return Err(Error::InvalidInput);
+            }
+        }
         if let Some(test) = &test {
             test.validate()?;
             if input.mcp_tools.is_some() || connection.is_some() {
@@ -724,6 +749,7 @@ impl ToryoCore {
         }
         match workspace.workspace.state {
             WorkspaceState::Open => {}
+            WorkspaceState::Closed if directory_job.is_some() => {}
             WorkspaceState::RecoveryRequired => return Err(Error::RecoveryRequired),
             _ => return Err(Error::WorkspaceClosed),
         }
@@ -735,7 +761,7 @@ impl ToryoCore {
             };
             return Err(Error::AgentSettings(format!("{runtime} jobs require a separate working tree")));
         }
-        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode)?;
+        self.inner.agent_execution(workspace, input.adapter, input.permissions.mode, directory_job.as_ref())?;
         let (staging, directory, version) = if let Some((id, commit)) = repair {
             let item = runtime.state.queue.get(id).ok_or(Error::NotFound)?;
             if item.workspace != input.workspace
@@ -793,7 +819,7 @@ impl ToryoCore {
                 },
                 skills,
                 mcp: Default::default(),
-                agent: Some(AgentEntry { shared_test: test, selection, ..AgentEntry::new(input, model) }),
+                agent: Some(AgentEntry { directory_job, shared_test: test, selection, ..AgentEntry::new(input, model) }),
                 directory,
                 input_policy: git::INPUT_POLICY,
                 runner: None,
@@ -822,6 +848,33 @@ impl ToryoCore {
         }
         self.inner.schedule_dispatch();
         Ok(receipt.job())
+    }
+
+    /// The server checkpoints the accepted job ID and checks permission again
+    /// after catalog lookup and input pinning, before allowing dispatch.
+    pub(crate) fn start_directory_job(
+        &self, actor: &ActorId, job: &JobId, scope: &DirectoryJobPolicy,
+    ) -> Result<(), Error> {
+        {
+            let runtime = self.inner.lock()?;
+            let entry = runtime.state.job(actor, job)?;
+            if entry.job.state != JobState::Queued {
+                return Ok(());
+            }
+            if agent(entry)?.directory_job.as_ref() != Some(scope) {
+                return Err(Error::RequestConflict);
+            }
+        }
+        self.open_job_directory(actor, &scope.policy.workspace, Some(scope))?;
+        let mut runtime = self.inner.lock()?;
+        let entry = runtime.state.job(actor, job)?;
+        if entry.job.state == JobState::Queued {
+            let workspace = runtime.state.workspace(actor, &entry.job.ws)?;
+            self.inner.validate_directory_job(workspace, Mode::Writable, scope)?;
+            agent_mut(&mut runtime.state, job).directory_ready = true;
+            self.inner.schedule_dispatch();
+        }
+        Ok(())
     }
 
     /// Look up the original scoped submission without its transient MCP credentials.
@@ -892,7 +945,7 @@ impl ToryoCore {
             return Err(Error::AgentInputClosed);
         }
         match &input {
-            AgentInput::Instruction { text } if text.trim().is_empty() => {
+            AgentInput::Instruction { text } | AgentInput::Steer { text } if text.trim().is_empty() => {
                 return Err(Error::InvalidInput)
             }
             AgentInput::Answer { question, .. } | AgentInput::Approval { question, .. } => {
@@ -914,13 +967,14 @@ impl ToryoCore {
             }
             _ => {}
         }
+        let wake = matches!(input, AgentInput::Steer { .. }).then(|| current.steer_ready.clone());
         let mut state = runtime.state.clone();
         let id = agent_mut(&mut state, job).accept(input);
         let accepted = Accepted::AgentInput(AgentInputReceipt {
             job: job.clone(),
             input: id,
         });
-        accept(
+        let receipt = accept(
             &self.inner,
             &mut runtime,
             state,
@@ -928,8 +982,11 @@ impl ToryoCore {
             request,
             operation,
             accepted,
-        )
-        .map(input_receipt)
+        )?;
+        if let Some(wake) = wake {
+            wake.notify_one();
+        }
+        Ok(input_receipt(receipt))
     }
 
     /// Change permissions from the host's authenticated user side. The running
@@ -956,7 +1013,7 @@ impl ToryoCore {
         if current.request.plan && (permissions.mode != Mode::ReadOnly || permissions.allow_network) {
             return Err(Error::InvalidInput);
         }
-        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode)?;
+        self.inner.agent_execution(workspace, current.request.adapter, permissions.mode, current.directory_job.as_ref())?;
         let updated = AgentPermissionRevision {
             revision: current.permissions.revision + 1,
             permissions,
@@ -1159,7 +1216,8 @@ impl AgentRun<'_> {
             continue_job &= result.end == JobEnd::Exit(0);
             saved.complete(result);
         }
-        let command = if let (true, Some((id, mut text))) = (continue_job, saved.next_instruction()) {
+        let command = if let (true, Some((id, text))) = (continue_job, saved.next_instruction()) {
+            let mut text = text.to_owned();
             if id.0 == 1 && !saved.request.attachments.is_empty() {
                 let files: Vec<_> = self.attachments().into_iter().map(|(file, path)| {
                     serde_json::json!({"name":file.name, "media_type":file.media_type, "path":path})
@@ -1170,7 +1228,7 @@ impl AgentRun<'_> {
             let grant = saved.permissions;
             let denied = allowed(&workspace.workspace, grant.permissions)
                 .and_then(|()| self.inner.agent_execution(
-                    &workspace, saved.request.adapter, grant.permissions.mode,
+                    &workspace, saved.request.adapter, grant.permissions.mode, saved.directory_job.as_ref(),
                 ))
                 .err()
                 .map(|error| error.to_string());
@@ -1254,6 +1312,36 @@ impl AgentRun<'_> {
 
     pub(crate) fn delivered(&self, input: AgentInputId) -> Result<(), Error> {
         self.update(|saved| saved.delivery(input, InputDelivery::Delivered))
+    }
+
+    #[cfg(any(unix, windows))]
+    fn pending_steer(&self, command: AgentInputId) -> Result<Option<(AgentInputId, String)>, Error> {
+        let runtime = self.inner.lock()?;
+        let entry = &runtime.state.jobs[&self.entry.job.id];
+        let saved = agent(entry)?;
+        let Some((id, text)) = saved.next_instruction() else {
+            return Ok(None);
+        };
+        // Never jump an earlier ordinary instruction, carry a new permission
+        // revision into an old process, or steer a job that is stopping.
+        if !matches!(saved.inputs[&id].0, AgentInput::Steer { .. })
+            || entry.job.state != JobState::Running || runtime.shutting_down
+            || saved.active != Some((command, saved.permissions))
+            || !saved.questions.is_empty() || self.stop.reason().is_some()
+        {
+            return Ok(None);
+        }
+        let workspace = &runtime.state.workspaces[&entry.job.ws];
+        let grant = saved.permissions.permissions;
+        if allowed(&workspace.workspace, grant).is_err()
+            || self.inner.agent_execution(
+                workspace, saved.request.adapter, grant.mode, saved.directory_job.as_ref(),
+            ).is_err()
+        {
+            // Recheck in the normal queue, which can report changed conditions.
+            return Ok(None);
+        }
+        Ok(Some((id, text.to_owned())))
     }
 
     pub(crate) fn question(

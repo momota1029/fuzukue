@@ -31,12 +31,13 @@ python3 -I scripts/dev-history-handoff.py "${CARGO_TARGET_DIR:-target}/debug/dev
 - 入力は Windows の自己更新版の状態ルート（通常は `%LOCALAPPDATA%\fuzukue`）。`scripts/dogfood-windows.ps1` の `server/conversations.sqlite3` とその WAL、`server/attachments`、`scripts/start-self-update-windows.ps1` の `client-state` が対象です。WSL の従来版の Toryo 状態や、別プロファイルの `client` は読みません。
 - **停止済みで変更されない、本人が管理する入力だけ**を使います。作業と更新の完了を待ち、クライアント、常駐サーバー、バックグラウンド起動、ファイル同期を含めて書き手がいないことを確かめ、同時点のバックアップを確保します。途中で起動しないでください。DB だけのコピー、WAL の削除、動作中のファイルの順次コピーは不可です。停止を自動判定したり Windows 側のロックを取得したりはしません。
 - WSL のローカルディスクに本人専用の作業場所を用意します。DB と WAL の一時コピー、新しい DB、参照添付の合計以上の空きが必要です。入力の親子関係にある保存先、共有フォルダー、リンク、ジャンクション、第三者が変更できる場所は避けます。ドライブの再解析ポイントは Windows 側でも確認します。
-- 入力は dogfood 版（`2bc2275e`）のスキーマ 23 と開発版のスキーマ 24 に対応します。出力は常に新規のスキーマ 24 です。入力の `application_id=0x5445424b`、`user_version`、テーブルと列の構成を確認します。入力にマイグレーションを適用しません。
+- 入力は dogfood 版（`2bc2275e`）のスキーマ 23 と開発版のスキーマ 24、25 に対応します。出力は常に新規のスキーマ 25 です。入力の `application_id=0x5445424b`、`user_version`、テーブルと列の構成を確認します。入力にマイグレーションを適用しません。
 
 | 出力の `schema`（入力形式） | `marker`（入力の `user_version`） | GitHub 関連の検査 |
 | --- | --- | --- |
 | 23 | 23 または旧版と確認した 14 | `github_issue_links`、`github_inbox`、`github_posted_comments` の 3 テーブルを要求し、`github_intake` がないことを確認します。`source_subscriptions=0` とします。 |
 | 24 | 24 または 14 | 4 テーブルすべてを要求し、`github_intake` の行数を `source_subscriptions` に表示します。 |
+| 25 | 25 | 24 と同じ検査に加え、`chat_followups` の構成を確認します。送信待ちのメッセージは履歴に含まれず、移行先で実行されません。 |
 
 `document_renames::migrate` は 23 と 24 のどちらでも再オープン時にマーカーを 14 に戻すことがあります。`self-update` の手順では `update-install/state.json` の `current.server.revision` が旧版 `2bc2275e` の完全なコミット ID と一致し、更新中でない場合に `--source-v23` を付けて 23 の構成を要求します。このファイルはバックアップや配置先にコピーしません。
 

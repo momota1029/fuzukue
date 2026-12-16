@@ -1,12 +1,12 @@
 //! View-only reads. Writes and edit validation always reopen the original file.
-use super::{binary_type, read_error, BinarySnapshot};
+use super::{binary_type, open_document_file, read_error, BinarySnapshot};
 use crate::{git::FileStamp, ActorId, Error, ToryoCore, WorkspaceId};
 use fuzukue_server_protocol::{
     DocumentChunk, DocumentSnapshot, FileChunk, DOCUMENT_CHUNK_BYTES, MAX_DOCUMENT_VIEW_BYTES, MAX_FILE_BYTES,
 };
 use std::{
     collections::VecDeque,
-    fs::{self, File},
+    fs,
     io::Read,
     path::PathBuf,
     sync::Arc,
@@ -63,10 +63,8 @@ impl ToryoCore {
         revision: Option<&str>,
         reuse: bool,
     ) -> Result<Arc<Snapshot>, Error> {
-        let metadata = fs::symlink_metadata(&path).map_err(read_error)?;
-        if !metadata.is_file() {
-            return Err(Error::InvalidInput);
-        }
+        let file = open_document_file(&path)?;
+        let metadata = file.metadata().map_err(read_error)?;
         let size = metadata.len();
         let binary = binary_type(&path).is_some();
         let limit = if binary {
@@ -99,14 +97,12 @@ impl ToryoCore {
         }
 
         let snapshot = if binary {
-            let mut file = Self::load_binary_snapshot(path.clone())?;
+            let mut file = Self::load_open_binary_snapshot(&path, file)?;
             file.bytes.shrink_to_fit();
             Snapshot::Binary(file)
         } else {
             let mut text = String::with_capacity(size as usize);
-            let count = File::open(&path)
-                .map_err(read_error)?
-                .take(size)
+            let count = file.take(size)
                 .read_to_string(&mut text)
                 .map_err(read_error)?;
             if count as u64 != size {

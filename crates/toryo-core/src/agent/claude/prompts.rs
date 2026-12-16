@@ -102,7 +102,7 @@ impl Prompts {
                     input["answers"] = json!(answers);
                     json!({"behavior":"allow", "updatedInput":input})
                 }
-                AgentInput::Instruction { .. } => continue,
+                AgentInput::Instruction { .. } | AgentInput::Steer { .. } => continue,
             };
             respond(process, request_id, response).await?;
             run.resolve(pending.id, Some(answer)).map_err(failed)?;

@@ -5,24 +5,32 @@ use std::ops::Range;
 use anyhow::{ensure, Result};
 use unsafe_libyaml as yaml;
 
-pub(super) struct Scalar<'a> {
+pub(crate) struct Scalar<'a> {
     pub value: &'a str,
     pub anchor: Option<&'a str>,
     pub tag: Option<&'a str>,
     pub plain: bool,
 }
 
-pub(super) enum Event<'a> {
+pub(crate) enum Event<'a> {
     Scalar(Scalar<'a>),
-    Alias,
-    Mapping { flow: bool },
-    Sequence,
+    Alias(&'a str),
+    Mapping {
+        flow: bool,
+        anchor: Option<&'a str>,
+        tagged: bool,
+    },
+    Sequence {
+        anchor: Option<&'a str>,
+        tagged: bool,
+    },
+    DocumentStart,
     End,
 }
 
 // serde_yaml uses the same parser but does not expose scalar styles or byte ranges.
 // The parser borrows input. Each event owns its decoded strings through the visit.
-pub(super) fn visit(
+pub(crate) fn visit(
     input: &str,
     mut visit: impl FnMut(Event<'_>, Range<usize>) -> Result<()>,
 ) -> Result<()> {
@@ -55,6 +63,11 @@ pub(super) fn visit(
             let mut event = event.assume_init();
             let end = event.type_ == yaml::YAML_STREAM_END_EVENT;
             let span = event.start_mark.index as usize..event.end_mark.index as usize;
+            let optional_name = |ptr: *const u8| -> Result<Option<&str>> {
+                Ok((!ptr.is_null())
+                    .then(|| CStr::from_ptr(ptr.cast()).to_str())
+                    .transpose()?)
+            };
             let event_result = match event.type_ {
                 yaml::YAML_SCALAR_EVENT => {
                     let scalar = event.data.scalar;
@@ -78,14 +91,36 @@ pub(super) fn visit(
                         _ => Err(anyhow::anyhow!("invalid UTF-8 in card YAML")),
                     }
                 }
-                yaml::YAML_ALIAS_EVENT => visit(Event::Alias, span),
-                yaml::YAML_MAPPING_START_EVENT => visit(
-                    Event::Mapping {
-                        flow: event.data.mapping_start.style == yaml::YAML_FLOW_MAPPING_STYLE,
-                    },
-                    span,
-                ),
-                yaml::YAML_SEQUENCE_START_EVENT => visit(Event::Sequence, span),
+                yaml::YAML_ALIAS_EVENT => CStr::from_ptr(event.data.alias.anchor.cast())
+                    .to_str()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|name| visit(Event::Alias(name), span)),
+                yaml::YAML_MAPPING_START_EVENT => {
+                    let mapping = event.data.mapping_start;
+                    optional_name(mapping.anchor).and_then(|anchor| {
+                        visit(
+                            Event::Mapping {
+                                flow: mapping.style == yaml::YAML_FLOW_MAPPING_STYLE,
+                                anchor,
+                                tagged: !mapping.tag.is_null(),
+                            },
+                            span,
+                        )
+                    })
+                }
+                yaml::YAML_SEQUENCE_START_EVENT => {
+                    let sequence = event.data.sequence_start;
+                    optional_name(sequence.anchor).and_then(|anchor| {
+                        visit(
+                            Event::Sequence {
+                                anchor,
+                                tagged: !sequence.tag.is_null(),
+                            },
+                            span,
+                        )
+                    })
+                }
+                yaml::YAML_DOCUMENT_START_EVENT => visit(Event::DocumentStart, span),
                 yaml::YAML_MAPPING_END_EVENT | yaml::YAML_SEQUENCE_END_EVENT => {
                     visit(Event::End, span)
                 }
@@ -103,6 +138,14 @@ pub(super) fn visit(
 // A node's collection start event covers only the opening delimiter. Track
 // its matching end so edits can replace a full block or flow value.
 pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<String> {
+    edit_field(input, name, name, value)
+}
+
+pub(crate) fn replace_quoted_field(input: &str, name: &str, value: &str) -> Result<String> {
+    edit_field(input, name, &serde_json::to_string(name)?, value)
+}
+
+fn edit_field(input: &str, name: &str, encoded: &str, value: &str) -> Result<String> {
     let mut root = None;
     let mut depth = 0;
     let mut key = true;
@@ -113,7 +156,7 @@ pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<Stri
     let mut members = 0;
     visit(input, |event, span| {
         if depth == 0 {
-            if let Event::Mapping { flow } = event {
+            if let Event::Mapping { flow, .. } = event {
                 root = Some((span.clone(), flow));
             }
         } else if depth == 1 && !matches!(event, Event::End) {
@@ -122,7 +165,7 @@ pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<Stri
                 selected = matches!(&event, Event::Scalar(scalar) if scalar.value == name);
             } else if selected {
                 match event {
-                    Event::Mapping { .. } | Event::Sequence => {
+                    Event::Mapping { .. } | Event::Sequence { .. } => {
                         field_start = Some(span.start);
                         field_end = span.end;
                     }
@@ -139,7 +182,7 @@ pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<Stri
             }
         }
         match event {
-            Event::Mapping { .. } | Event::Sequence => depth += 1,
+            Event::Mapping { .. } | Event::Sequence { .. } => depth += 1,
             Event::End => depth -= 1,
             _ => {}
         }
@@ -157,14 +200,18 @@ pub(super) fn replace_field(input: &str, name: &str, value: &str) -> Result<Stri
         } else {
             ""
         };
-        let trailing = if input[span.clone()].ends_with('\n') { "\n" } else { "" };
+        let trailing = if input[span.clone()].ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         output.replace_range(span, &format!("{leading}{value}{trailing}"));
     } else if flow {
         let comma = if members > 0 { ", " } else { "" };
-        output.insert_str(root.end, &format!("{name}: {value}{comma}"));
+        output.insert_str(root.end, &format!("{encoded}: {value}{comma}"));
     } else {
         let indent = input[..root.start].rsplit('\n').next().unwrap_or_default();
-        output.insert_str(root.start, &format!("{name}: {value}\n{indent}"));
+        output.insert_str(root.start, &format!("{encoded}: {value}\n{indent}"));
     }
     Ok(output)
 }

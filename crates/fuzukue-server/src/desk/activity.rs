@@ -60,7 +60,7 @@ impl<'a> Tracking<'a> {
             entries.remove(&self.turn.thread_id);
         }
         drop(entries);
-        self.server.activity_changed();
+        self.server.announce_work();
     }
 }
 

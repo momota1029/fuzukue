@@ -18,6 +18,9 @@ use super::{create, display_path, files, hash, normalize_space, read, reachable,
 mod check;
 mod edit;
 mod html;
+mod reader;
+pub(super) use reader::local_fingerprints;
+mod planning;
 mod run;
 
 const FACT: &[&str] = &["claim", "step", "figure", "term", "api", "run"];
@@ -146,6 +149,12 @@ struct Root {
     index: HashMap<String, usize>,
     routes: BTreeMap<String, Yaml>,
     errors: Vec<String>,
+}
+
+enum AnchorStatus {
+    Current,
+    Changed,
+    LegacyFigure,
 }
 
 impl Root {
@@ -289,15 +298,20 @@ impl Root {
     }
 
     fn fingerprint(&self, id: &str, card: &Card) -> Result<String> {
-        let body = card.sections.iter().filter(|(name, _)| *name != LOCALE.fingerprint_skip)
-            .map(|(name, text)| format!("{name}\0{}", normalize_space(text)))
-            .collect::<Vec<_>>().join("\0");
+        self.fingerprint_with_figures(id, card, None)
+    }
+
+    fn fingerprint_with_figures(&self, id: &str, card: &Card, figures: Option<&reader::figures::Figures>) -> Result<String> {
         let extra = match card.kind() {
             "step" => self.code_hash(card)?.unwrap_or_default(),
             "figure" => {
                 let image = card.get("image");
-                let asset = image.as_str().map(|path| self.path.join(path)).filter(|path| path.is_file())
-                    .map(fs::read).transpose()?.map(hash).unwrap_or_default();
+                let asset = if let Some(figures) = figures {
+                    figures.get(id).map_or("", |figure| &figure.digest).to_owned()
+                } else {
+                    image.as_str().map(|path| self.path.join(path)).filter(|path| path.is_file())
+                        .map(fs::read).transpose()?.map(hash).unwrap_or_default()
+                };
                 json_tokens(&serde_json::to_value((image, asset, card.get("page"), card.get("sources"), card.get("produced_by")))?, false)
             }
             "run" => {
@@ -311,8 +325,34 @@ impl Root {
             }
             _ => String::new(),
         };
+        Ok(Self::card_digest(card, &extra))
+    }
+
+    // Old figure stamps covered only the card text. Recognize them for a
+    // review warning, never as verification of the image or its source.
+    fn anchor_status(
+        &self,
+        id: &str,
+        card: &Card,
+        figures: Option<&reader::figures::Figures>,
+        stamp: Option<&str>,
+    ) -> Result<AnchorStatus> {
+        let current = self.fingerprint_with_figures(id, card, figures)?;
+        if stamp == Some(current.as_str()) {
+            Ok(AnchorStatus::Current)
+        } else if card.kind() == "figure" && stamp == Some(Self::card_digest(card, "").as_str()) {
+            Ok(AnchorStatus::LegacyFigure)
+        } else {
+            Ok(AnchorStatus::Changed)
+        }
+    }
+
+    fn card_digest(card: &Card, extra: &str) -> String {
+        let body = card.sections.iter().filter(|(name, _)| *name != LOCALE.fingerprint_skip)
+            .map(|(name, text)| format!("{name}\0{}", normalize_space(text)))
+            .collect::<Vec<_>>().join("\0");
         let text = format!("{}\0{}\0{body}\0{extra}", card.kind(), card.text("variant", ""));
-        Ok(hash(text)[..8].to_owned())
+        hash(text)[..8].to_owned()
     }
 }
 
@@ -383,7 +423,17 @@ pub(super) fn spec(command: &str) -> Option<Spec> {
         "status" => Spec::new("[--route NAME]", 0, 0, &["--route"], &[]),
         "anchor" => Spec::new("ID [--all] [--to ID...]", 1, 1, &[], &["--all"]).variadic("--to"),
         "set-status" => Spec::new("ID STATUS", 2, 2, &[], &[]),
-        "run" => Spec::new("ID", 1, 1, &[], &[]),
+        "run" => Spec::new("ID [--preview | --approved-plan SHA256]", 1, 1, &["--approved-plan"], &["--preview"]),
+        "excerpt" => Spec::new("--route NAME (--target QUERY (--suggest | --plan | --reader PLAN_ID | --bundle PLAN_ID) [--mode MODE] [--max-cards N] [--with-sources] | --catalog TEXTBOOK_PIN EDITION...) [--figure-root DIR]... [--check] [--compare-output RUN=FILE]", 0, 32,
+            &["--route", "--target", "--mode", "--max-cards", "--reader", "--bundle", "--catalog", "--compare-output"],
+            &["--suggest", "--plan", "--with-sources", "--check"]).requiring("--route").repeatable("--figure-root"),
+        "textbook" => Spec::new("--route NAME [--lecture] [--prerequisites | --tex | --paper-report | --verify-paper AUX | --trace STEP | --blind STEP [--after STEP] | --plan-pins | --pin-new SHA256] [--figure-root DIR]...", 0, 0,
+            &["--route", "--trace", "--blind", "--after", "--pin-new", "--verify-paper"], &["--prerequisites", "--plan-pins", "--tex", "--paper-report", "--lecture"]).requiring("--route").repeatable("--figure-root"),
+        "rounds" => Spec::new("--job DIR [--next [--assist locate|compare] | --start PDF [--meter FILE] | --plan-file FILE | --accept RECEIPT] [--confirm SHA256]", 0, 0,
+            &["--job", "--assist", "--start", "--meter", "--plan-file", "--accept", "--confirm"], &["--next"]).requiring("--job"),
+        "reader" => Spec::new("--route NAME [--out DIR | --plan-pins | --pin-new SHA256] [--figure-root DIR]...", 0, 0,
+            &["--route", "--out", "--pin-new"], &["--plan-pins"])
+            .requiring("--route").repeatable("--figure-root"),
         "html" => Spec::new("--route NAME [--name NAME] [--out FILE]", 0, 0, &["--route", "--name", "--out"], &[])
             .requiring("--route"),
         "list" => Spec::new("[--kind KIND] [--route ROUTE]", 0, 0, &["--kind", "--route"], &[]),
@@ -414,6 +464,15 @@ pub(super) fn run(command: &str, root: Option<&Path>, args: &Args<'_>) -> Result
         return Ok(0);
     }
 
+    if matches!(command, "excerpt" | "rounds") {
+        return planning::command(command, path, args);
+    }
+    if command == "textbook" {
+        return reader::textbook::command(path, args);
+    }
+    if command == "reader" {
+        return reader::command(path, args);
+    }
     let root = Root::load(path)?;
     let route = args.get("--route").filter(|value| !value.is_empty());
     let kind = args.get("--kind").filter(|value| !value.is_empty());

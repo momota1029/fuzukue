@@ -466,7 +466,7 @@ impl Client {
         controls.into_any_element()
     }
 
-    fn document_has_local_changes(&self, id: &str, cx: &Context<Self>) -> bool {
+    pub(super) fn document_has_local_changes(&self, id: &str, cx: &gpui_kit::App) -> bool {
         self.tabs.iter().any(|tab| {
             matches!(&tab.opening.target, EditorTabTarget::Document { document_id } if document_id == id)
                 && tab.viewer.as_ref().is_some_and(|viewer| {

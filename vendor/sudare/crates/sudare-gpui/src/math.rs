@@ -326,6 +326,18 @@ impl Formula {
         window: &Window,
         fonts: &mut GlyphFonts,
     ) -> Option<Self> {
+        Self::with_width(body, font_size, rgba, display, None, window, fonts)
+    }
+
+    pub(super) fn with_width(
+        body: &str,
+        font_size: f32,
+        rgba: Rgba,
+        display: bool,
+        width: Option<Pixels>,
+        window: &Window,
+        fonts: &mut GlyphFonts,
+    ) -> Option<Self> {
         let nodes = ratex_parser::parse(body).ok()?;
         let options = LayoutOptions {
             style: if display {
@@ -339,6 +351,13 @@ impl Formula {
         let laid_out = layout(&nodes, &options);
         validate_layout(&laid_out).ok()?;
         let list = to_display_list(&laid_out);
+        // Leave room for tags. Very wide equations can still scroll instead
+        // of shrinking the glyphs below a readable size.
+        let font_size = if let Some(width) = width.filter(|_| display && list.width > 0.) {
+            font_size.min(((f32::from(width) - 4.) / list.width as f32).max(12.))
+        } else {
+            font_size
+        };
         let em = |value: f64| px(value as f32 * font_size);
         // Leave room for italic overhang and subpixel antialiasing.
         let padding = px((font_size / 16.0).max(1.0));

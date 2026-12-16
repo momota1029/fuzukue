@@ -23,8 +23,25 @@ pub(super) fn render(
     harness: &Harness, cards: &[WritingCard], structure: &Structure,
     output: &str, sections: Option<i64>, source: &str,
 ) -> Result<()> {
-    ensure!(output != "main.tex", "refusing to write main.tex: it would clash with a hand-written root; choose another name");
+    let (path, text) = document(harness, cards, structure, output, sections)?;
+    let stamp = format!("tex:{}", path.file_name().unwrap_or_default().to_string_lossy());
+    harness.publish(&path, &stamp, &text, source, sections)
+}
+
+pub(super) fn document(
+    harness: &Harness, cards: &[WritingCard], structure: &Structure, output: &str, sections: Option<i64>,
+) -> Result<(std::path::PathBuf, String)> {
     let output = if output.is_empty() { "cards.tex" } else { output };
+    let target = std::path::Path::new(output);
+    ensure!(!target.file_name().is_some_and(|name| name.eq_ignore_ascii_case("main.tex")),
+        "refusing to write main.tex: it would clash with a hand-written root; choose another name");
+    ensure!(target.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tex")), "expected a .tex output");
+    let directory = harness.path("paper_dir", "paper");
+    let path = super::editor::scoped(&directory, target)?;
+    let destination = resolve(&path)?;
+    for (key, default) in [("preamble", ""), ("macros", "macros.tex"), ("bibliography", "")] {
+        ensure!(destination != resolve(&harness.path(key, default))?, "refusing to overwrite {key}");
+    }
     let paper = Paper::new(cards, structure);
     let lang = harness.language();
     let ref_command = harness.setting("ref_command", "ref");
@@ -77,9 +94,7 @@ pub(super) fn render(
         writeln!(text, "\n\\bibliographystyle{{amsplain}}\n\\bibliography{{{}}}", super::portable_path(&bibliography))?;
     }
     text.push_str("\\end{document}\n");
-    let path = harness.path("paper_dir", "paper").join(output);
-    let stamp = format!("tex:{}", path.file_name().unwrap_or_default().to_string_lossy());
-    harness.publish(&path, &stamp, &text, source)
+    Ok((path, text))
 }
 
 fn preamble(harness: &Harness, title: &str) -> Result<String> {

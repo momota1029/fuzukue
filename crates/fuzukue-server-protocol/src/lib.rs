@@ -8,6 +8,7 @@ pub mod signed_update;
 pub mod server_home;
 pub mod resident;
 pub mod rate_limits;
+pub mod turn_tasks;
 mod document_edit;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
@@ -194,12 +195,16 @@ pub enum DocumentParentExpectation {
     Thread { thread_id: String },
 }
 
+pub const MAX_DOCUMENT_PASSAGE_REQUEST_BYTES: usize = 128 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DocumentRoute {
     Parent { expected_parent: DocumentParentExpectation },
     /// An instruction from an existing conversation leaves the document's parent alone.
     Thread { thread_id: String },
+    /// Start a new, isolated passage conversation without changing the document parent.
+    Passage { locator: DocumentLocator, title: String },
 }
 
 /// Stable identity of a tab across close, restore, and restart.
@@ -395,6 +400,8 @@ pub enum Request {
     ForwardGitHubIssue { thread_id: String, issue_id: u64 },
     ListGitHubInbox { thread_id: String },
     ForwardGitHubComment { thread_id: String, comment_id: u64 },
+    ApproveBatch { thread_id: String, prompt_ids: Vec<String>, approved: bool },
+    RetryIntegrationBatch { thread_id: String, jobs: Vec<(String, u64)> },
     RetryIntegration { thread_id: String, job_id: String, stopped_at: u64 },
     RunningWorkChallenge,
     RunningWorkStatus { query: RunningWorkQuery, proof: Vec<u8> },
@@ -431,6 +438,7 @@ pub enum Request {
     Hello { #[serde(flatten)] offer: negotiation::Hello },
     UpdateStatus,
     ListThreads,
+    AddLiteratureReviewTodos { thread_id: String, items: Vec<LiteratureReviewTodo> },
     /// The durable open tab set, in display order.
     ListEditorTabs,
     /// Dedicated connection for one draft-capable editor window.
@@ -554,6 +562,11 @@ pub enum Request {
         thread_id: String,
         client_request_id: String,
         text: String,
+        /// Opt in to MessageQueued when another turn is running. Eligible text
+        /// may be delivered to that turn before it finishes. Older
+        /// clients still receive busy and never discard a pending draft.
+        #[serde(default)]
+        queue_if_busy: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachment_ids: Vec<String>,
     },
@@ -614,6 +627,8 @@ pub enum Request {
     /// UTF-8 byte offsets. A continuation must name the first chunk's revision.
     ReadDocumentRange {
         document_id: DocumentId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_locator: Option<DocumentLocator>,
         offset: usize,
         length: usize,
         revision: Option<String>,
@@ -696,6 +711,14 @@ pub enum Request {
         expected_revision: String,
         text: String,
     },
+    /// Save only while both the registered location and content revision match.
+    WriteDocumentAtLocation {
+        document_id: DocumentId,
+        locator: DocumentLocator,
+        operation_id: String,
+        expected_revision: String,
+        text: String,
+    },
     ReconnectDocument {
         document_id: DocumentId,
         client_request_id: String,
@@ -756,6 +779,9 @@ pub enum Request {
     },
     Cancel {
         thread_id: String,
+        /// Restrict Stop to the turn displayed when the button was clicked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_cursor: Option<u64>,
     },
 }
 
@@ -807,6 +833,15 @@ impl ConversationBackend {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelSelection {
+    /// Allow Fast decisions per request. Requires automatic Codex selection and fast=false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_fast: bool,
+    /// Force Fast for this role, independent of model and reasoning effort.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
+    /// When automatic, model and effort are retained only for switching back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     // A model saved by an older client uses the configured desk backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<ConversationBackend>,
@@ -816,7 +851,37 @@ pub struct ConversationModelSelection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoModelDecision {
+    pub selection: ConversationModelSelection,
+    pub reason: AutoModelReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast_reason: Option<AutoFastReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFastReason {
+    Urgent,
+    Standard,
+    Economy,
+    Delegated,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoModelReason {
+    Delegated,
+    Quick,
+    Complex,
+    Standard,
+    Fallback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelOption {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_fast: bool,
     pub backend: ConversationBackend,
     pub model: String,
     pub label: String,
@@ -961,6 +1026,12 @@ pub struct WorkerEvidence {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Steering {
+    pub turn_cursor: u64,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventBody {
     UserMessage {
@@ -971,6 +1042,8 @@ pub enum EventBody {
         /// The first user message for this request, when this turn replaces its reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         regenerates: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        steering: Option<Steering>,
     },
     ReplyDelta {
         text: String,
@@ -1064,6 +1137,14 @@ pub enum EventBody {
     },
 }
 
+pub const MAX_LITERATURE_REVIEW_TODOS: usize = 24;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiteratureReviewTodo {
+    pub key: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
@@ -1092,8 +1173,13 @@ pub enum Response {
     ConversationAlert,
     ChatDefaults { settings: ChatDefaults },
     RoleModelSettings {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_auto_fast: bool,
         defaults: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
         overrides: std::collections::BTreeMap<ModelRole, ConversationModelSelection>,
+        /// Absent on servers that do not support automatic selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_auto: Option<std::collections::BTreeMap<ModelRole, AutoModelDecision>>,
         catalog: Option<Vec<ConversationModelOption>>,
     },
     RoleModelCatalog {
@@ -1126,6 +1212,7 @@ pub enum Response {
     CursorExpired { code: String, thread: Thread, cursor: u64 },
     ChatModels { front: String, workers: Vec<WorkerModel> },
     Threads { threads: Vec<ThreadSummary> },
+    LiteratureReviewTodosAdded { thread_id: String, created: usize },
     EditorTabs {
         tabs: Vec<EditorTab>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1205,6 +1292,9 @@ pub enum Response {
     DocumentParentChanged { document_id: DocumentId, thread_id: String },
     Result { result: serde_json::Value },
     Accepted { thread_id: String, cursor: u64 },
+    /// Stored durably. The UserMessage arrives when delivery is resolved or a
+    /// queued follow-up starts a new turn.
+    MessageQueued { thread_id: String, client_request_id: String },
     ExternalEventAccepted { thread_id: String },
     Event { thread_id: String, event: Event },
     Error { code: String, message: String },

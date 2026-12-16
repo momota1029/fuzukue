@@ -91,6 +91,52 @@ fn boundaries_and_recovery_match_full_parse() {
 }
 
 #[test]
+fn editing_a_later_bracket_leaves_the_earlier_formula_and_following_text_intact() {
+    let first = r"$v\unknown[a,b)$";
+    let source =
+        format!(r"先 \begin{{proof}}{first}\end{{proof}} {} $w\in(c,d)$ 終 $z$", PARAGRAPH.repeat(8));
+    let mut snapshot = Snapshot::parse(source);
+    for (old, new) in [("c,d)", "c,d]"), ("c,d]", "c,d)")] {
+        replace(&mut snapshot, old, new);
+        assert!(snapshot.diagnostics().is_empty());
+        let text = snapshot.source();
+        let node = snapshot.math_at(text.find(first).unwrap()).unwrap();
+        assert_eq!(node.span.slice(text), Some(first));
+        assert_eq!(snapshot.formula_input(text.rfind("$z$").unwrap()).unwrap().latex(), "z");
+    }
+}
+
+#[test]
+fn nested_math_keeps_macro_origins_and_recovers_after_a_broken_end() {
+    let source = concat!(
+        r"\newcommand{\R}{\mathbb{R}}\newcommand{\vpair}[1]{\langle #1\rangle}",
+        r"\begin{proof}例 $x\in [0,1)$ ",
+        r"\begin{equation}\vpair{q}\in\R\end{equation}\end{proof} tail $y$",
+    );
+    let mut snapshot = Snapshot::parse(source.into());
+    for symbol in ["q", "界"] {
+        assert!(snapshot.diagnostics().is_empty());
+        let at = snapshot.source().find(r"\begin{equation}").unwrap();
+        let node = snapshot.math_at(at + 3).unwrap();
+        let spans = node.math_spans().unwrap();
+        assert_eq!(spans.whole.start, at);
+        assert_eq!(spans.body.slice(snapshot.source()).unwrap(), format!(r"\vpair{{{symbol}}}\in\R"));
+        let input = snapshot.formula_input(at).unwrap();
+        assert!(ratex_parser::parse(input.latex()).is_ok());
+        let pos = input.latex().find(symbol).unwrap();
+        let origin = input.source_range(SourceRange::new(pos, pos + symbol.len())).unwrap();
+        assert_eq!(origin.slice(snapshot.source()), Some(symbol));
+        if symbol == "q" {
+            replace(&mut snapshot, "{q}", "{界}");
+        }
+    }
+    replace(&mut snapshot, r"\end{proof}", r"\end{other}");
+    assert!(snapshot.diagnostics().iter().any(|d| d.kind == DiagnosticKind::UnclosedEnvironment));
+    replace(&mut snapshot, r"\end{other}", r"\end{proof}");
+    assert!(snapshot.diagnostics().is_empty());
+}
+
+#[test]
 fn definitions_and_budget_changes_reach_the_end_of_the_document() {
     let argument = "x ".repeat(80);
     let call = format!("$\\dup{{{argument}}}$\n");

@@ -714,6 +714,70 @@ mod manuscript_tests {
     }
 
     #[gpui::test]
+    fn nested_display_and_short_reference_hits_open_original_ranges(cx: &mut TestAppContext) {
+        let source = concat!(
+            "前\\begin{proof}あ\n",
+            r"\begin{equation}\label{row}u=1\end{equation}",
+            "\n後\\eqref{row}\\end{proof}",
+        );
+        let target = |needle: &str| {
+            let start = source.find(needle).unwrap();
+            SourceRange::new(start, start + needle.len())
+        };
+        let equation = target(r"\begin{equation}\label{row}u=1\end{equation}");
+        let reference = target(r"\eqref{row}");
+        cx.open_window(size(px(480.), px(280.)), |window, cx| {
+            let view = SudaRe::manuscript(
+                source.into(),
+                SourceRange::new(0, source.len()),
+                SudaReOptions::default(),
+                |_, _, _, _| true,
+                cx,
+            );
+            window.focus(&view.focus, cx);
+            view
+        })
+        .update(cx, |view, window, cx| {
+            for span in [equation, reference] {
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
+                let layout = Rc::new(view.measure(bounds.size.width, window));
+                view.geometry = Some(Geometry { bounds, layout: Some(layout.clone()) });
+                let rect = view.source_bounds(span).unwrap();
+                let position = point(rect.left() + rect.size.width / 4., rect.center().y);
+                assert_eq!(view.source_at(position).unwrap().1, span);
+                let right = point(rect.right() - rect.size.width / 4., position.y);
+                assert_eq!(layout.point_at(position, true).byte, span.start);
+                assert_eq!(layout.point_at(right, true).byte, span.end);
+                view.set_head(SourcePoint::new(span.start, Affinity::Before), false, cx);
+                view.move_horizontally(true, true, window, cx);
+                assert_eq!(view.selection.range(), span);
+                assert_eq!(view.active_formula(), None);
+                view.mouse_down(
+                    &MouseDownEvent { position, click_count: 1, ..Default::default() },
+                    window,
+                    cx,
+                );
+                view.mouse_up(
+                    &MouseUpEvent { position, click_count: 1, ..Default::default() },
+                    window,
+                    cx,
+                );
+                assert!(view.display_parts().iter().any(|p| p.span == span
+                    && matches!(p.kind, PartKind::Text(crate::projection::TextStyle::Source))));
+                if span == equation {
+                    assert_eq!(view.active_formula(), Some(equation));
+                    view.replace_range(target("u=1"), "z=2".into(), cx).unwrap();
+                    assert_eq!(view.active_formula(), Some(equation));
+                    view.history(false, cx);
+                    assert_eq!(view.source(), source);
+                }
+                view.close_formula(cx);
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn drag_crossing_math_and_returning_to_origin_never_activates(cx: &mut TestAppContext) {
         manuscript(cx)
             .update(cx, |view, window, cx| {

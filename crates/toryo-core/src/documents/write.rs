@@ -26,7 +26,7 @@ impl ToryoCore {
             .lock()
             .map_err(|_| Error::Unavailable)?;
         if workspace.0 == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
-            match super::native_path(relative_path) {
+            match super::native_document_path(relative_path) {
                 Ok(path) => {
                     let parent = path.parent().ok_or(Error::InvalidInput)?;
                     return write_recoverably(parent, &path, expected_revision, text, || {}, || {});

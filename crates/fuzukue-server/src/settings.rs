@@ -2,7 +2,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use fuzukue_server_protocol::{
     server_home::{default_home, DEFAULT_PORT, USER_HOME_VAR},
-    ChatDefaults, DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD, DevelopmentEnvironment,
+    ChatDefaults, DEFAULT_MAX_ACTIVE_JOBS_PER_THREAD, DevelopmentEnvironment, DocumentRoot,
     EnvironmentConnection, PermissionMode, RunningWorkLanguage,
     TORYO_SLOTS_PER_WORKSPACE_RANGE, default_toryo_slots_per_workspace,
 };
@@ -10,7 +10,9 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
+use tokio::time::{timeout_at, Instant};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +36,8 @@ pub struct Settings {
     added: std::sync::RwLock<Vec<(DevelopmentEnvironment, Toryo)>>,
     #[serde(skip)]
     environment_registry: Option<PathBuf>,
+    #[serde(skip)]
+    desk_environments: std::sync::Mutex<Option<EnvironmentProbes>>,
     #[serde(default)]
     pub recurring: Vec<Recurring>,
     #[serde(default = "default_active_jobs")]
@@ -373,7 +377,7 @@ impl Settings {
 
     pub fn consult_model(&self) -> &str {
         self.models.consult.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or(
-            if self.desk.adapter == Some(toryo_core::AgentAdapter::Claude) { "opus" } else { "gpt-6.2-astra" }
+            if self.desk.adapter == Some(toryo_core::AgentAdapter::Claude) { "opus" } else { "gpt-6.3-astra" }
         )
     }
 
@@ -386,6 +390,9 @@ impl Settings {
             ConversationBackend::Codex => "gpt-6-luna",
         };
         ConversationModelSelection {
+            auto_fast: false,
+            fast: false,
+            automatic: false,
             backend: Some(backend),
             model: self.models.chat_title.as_deref().map(str::trim)
                 .filter(|name| !name.is_empty()).unwrap_or(default).to_owned(),
@@ -437,35 +444,34 @@ impl Settings {
             .collect()
     }
 
-    pub(crate) async fn available_environments(&self) -> Vec<fuzukue_server_protocol::DocumentRoot> {
-        use fuzukue_server_protocol::{DocumentRoot, ENVIRONMENT_DOCUMENT_ROOT};
-        use serde_json::json;
-        let mut probes = tokio::task::JoinSet::new();
-        for (index, route) in self.workspaces().into_iter().enumerate() {
-            probes.spawn(async move {
-                tokio::time::timeout(std::time::Duration::from_secs(5), async move {
-                    let (root_id, identity) = match route.agent(json!({"op":"environment_info"}), "environment_ready").await {
-                        Ok(identity) => (ENVIRONMENT_DOCUMENT_ROOT.into(), identity.as_str().map(str::to_owned)),
-                        Err(_) if !route.project_workspace.is_empty() => {
-                            route.agent(json!({"op":"list_files", "workspace":route.project_workspace, "relative_path":""}), "file_entries").await.ok()?;
-                            (route.project_workspace.clone(), None)
-                        }
-                        Err(_) => return None,
-                    };
-                    Some((index, (DocumentRoot { toryo_id: route.host.clone(), root_id, name: route.name().into() }, identity)))
-                }).await.ok().flatten()
-            });
-        }
-        let mut roots = BTreeMap::new();
-        while let Some(result) = probes.join_next().await {
-            if let Ok(Some((index, root))) = result {
-                roots.insert(index, root);
+    pub(crate) async fn available_environments(&self) -> Vec<DocumentRoot> {
+        // Explicit document selection always runs fresh, complete probes.
+        let mut probes = EnvironmentProbes::start(self.workspaces());
+        while probes.pending.join_next().await.is_some() {}
+        let roots = probes.confirmed.borrow();
+        unique_roots(&roots).cloned().collect()
+    }
+
+    pub(crate) async fn desk_environment_names(&self) -> Vec<String> {
+        // The prompt is a hint only. Concurrent turns share one short wait, then
+        // read only confirmed results, including any late replies on later turns.
+        let (deadline, mut confirmed) = {
+            let mut cache = self.desk_environments.lock().unwrap();
+            let count = self.toryo.as_slice().len() + self.added.read().unwrap().len();
+            if cache.as_ref().is_some_and(|p| p.route_count != count || p.started.elapsed() >= DESK_ENVIRONMENT_TTL) {
+                *cache = None;
             }
+            let probes = cache.get_or_insert_with(|| EnvironmentProbes::start(self.workspaces()));
+            (probes.started + DESK_ENVIRONMENT_WAIT, probes.confirmed.clone())
+        };
+        if Instant::now() < deadline {
+            // Each probe owns a sender until it finishes, including on failure.
+            let _ = timeout_at(deadline, async {
+                while confirmed.changed().await.is_ok() {}
+            }).await;
         }
-        let mut seen = HashSet::new();
-        roots.into_values().filter_map(|(root, identity)| {
-            identity.is_none_or(|id| seen.insert(id)).then_some(root)
-        }).collect()
+        let roots = confirmed.borrow();
+        unique_roots(&roots).map(|root| root.name.clone()).collect()
     }
 
     pub fn workspace(&self, name: Option<&str>) -> Result<Toryo> {
@@ -553,6 +559,57 @@ fn write_environment_registry(path: &Path, environments: &[&DevelopmentEnvironme
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+const DESK_ENVIRONMENT_WAIT: Duration = Duration::from_millis(100);
+const DESK_ENVIRONMENT_TTL: Duration = Duration::from_secs(15);
+
+type EnvironmentRoots = BTreeMap<usize, (DocumentRoot, Option<String>)>;
+
+fn unique_roots(roots: &EnvironmentRoots) -> impl Iterator<Item = &DocumentRoot> {
+    let mut seen = HashSet::new();
+    roots.values().filter_map(move |(root, identity)| {
+        identity.as_ref().is_none_or(|id| seen.insert(id)).then_some(root)
+    })
+}
+
+struct EnvironmentProbes {
+    started: Instant,
+    route_count: usize,
+    pending: tokio::task::JoinSet<()>,
+    confirmed: tokio::sync::watch::Receiver<EnvironmentRoots>,
+}
+
+impl EnvironmentProbes {
+    fn start(routes: Vec<Toryo>) -> Self {
+        let started = Instant::now();
+        let route_count = routes.len();
+        let (sender, confirmed) = tokio::sync::watch::channel(EnvironmentRoots::new());
+        let mut pending = tokio::task::JoinSet::new();
+        for (index, route) in routes.into_iter().enumerate() {
+            let sender = sender.clone();
+            pending.spawn(async move {
+                if let Ok(Some(root)) = tokio::time::timeout(Duration::from_secs(5), Self::probe(route)).await {
+                    sender.send_modify(|roots| { roots.insert(index, root); });
+                }
+            });
+        }
+        Self { started, route_count, pending, confirmed }
+    }
+
+    async fn probe(route: Toryo) -> Option<(DocumentRoot, Option<String>)> {
+        use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
+        use serde_json::json;
+        let (root_id, identity) = match route.agent(json!({"op":"environment_info"}), "environment_ready").await {
+            Ok(identity) => (ENVIRONMENT_DOCUMENT_ROOT.into(), identity.as_str().map(str::to_owned)),
+            Err(_) if !route.project_workspace.is_empty() => {
+                route.agent(json!({"op":"list_files", "workspace":route.project_workspace, "relative_path":""}), "file_entries").await.ok()?;
+                (route.project_workspace.clone(), None)
+            }
+            Err(_) => return None,
+        };
+        Some((DocumentRoot { toryo_id: route.host.clone(), root_id, name: route.name().into() }, identity))
+    }
 }
 
 impl Toryo {
@@ -782,6 +839,80 @@ fn snapshot_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desk_environment_wait_is_bounded_and_only_confirmed_names_are_cached() -> Result<()> {
+        use serde_json::json;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let home = tempfile::tempdir()?;
+        let key = home.path().join("key");
+        fs::write(&key, "test-key")?;
+        let route = |host: &str| json!({
+            "host": host, "owner_key_file": key, "project_model": "worker",
+            "connection": { "kind": "this_pc", "endpoint": home.path().join(host) },
+        });
+        let settings: Settings = serde_json::from_value(json!({
+            "models": { "front": "desk" },
+            "toryo": [route("slow"), route("fast"), route("alias"), route("offline")],
+        }))?;
+        let delay = Duration::from_millis(500);
+        let mut peers = tokio::task::JoinSet::new();
+        for (host, identity) in [("slow", "one"), ("fast", "two"), ("alias", "two")] {
+            let listener = UnixListener::bind(home.path().join(host))?;
+            peers.spawn(async move {
+                // One round for desk hints, another for explicit document selection.
+                for _ in 0..2 {
+                    let (mut stream, _) = listener.accept().await?;
+                    stream.write_all(b"{\"type\":\"authenticated\"}\n").await?;
+                    let mut frame = String::new();
+                    BufReader::new(&mut stream).read_line(&mut frame).await?;
+                    let request: serde_json::Value = serde_json::from_str(&frame)?;
+                    assert_eq!(request["call"]["op"], "environment_info");
+                    if host == "slow" {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let reply = json!({"type":"environment_ready", "value":identity});
+                    stream.write_all(format!("{reply}\n").as_bytes()).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            });
+        }
+
+        let started = Instant::now();
+        let live = settings.available_environments().await;
+        let full = started.elapsed();
+        assert_eq!(live.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["slow", "fast"]);
+        assert!(full >= delay);
+        let started = Instant::now();
+        let (a, b) = tokio::join!(settings.desk_environment_names(), settings.desk_environment_names());
+        assert_eq!(a, ["fast"]);
+        assert_eq!(b, a);
+        let first = started.elapsed();
+        assert!(first < delay);
+        assert_eq!(settings.desk_environment_names().await, ["fast"]);
+        let mut confirmed = settings.desk_environments.lock().unwrap().as_ref().unwrap().confirmed.clone();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(peer) = peers.join_next().await {
+                peer??;
+            }
+            while confirmed.changed().await.is_ok() {}
+            Ok::<_, anyhow::Error>(())
+        }).await??;
+        let started = Instant::now();
+        let names = settings.desk_environment_names().await;
+        let warm = started.elapsed();
+        assert_eq!(names, ["slow", "fast"]);
+        eprintln!("environment hints: full={full:?} first={first:?} cached={warm:?}");
+
+        // Disconnected peers must not be returned by explicit reads or after expiry.
+        assert!(settings.available_environments().await.is_empty());
+        settings.desk_environments.lock().unwrap().as_mut().unwrap().started -= DESK_ENVIRONMENT_TTL;
+        assert!(settings.desk_environment_names().await.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn listen_address_validation() {

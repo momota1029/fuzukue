@@ -18,6 +18,49 @@ fn formula_prose(value: &Yaml) -> bool {
     text(value).is_some_and(|text| !NOTATION.is_match(text))
 }
 
+// A structured bridge follows the explanation's order, which can differ from
+// source order. It may skip lines, but never describe a line twice.
+fn structured_bridge(passage: &Yaml, link: &Yaml) -> Result<()> {
+    let walk = &link["walkthrough"];
+    ensure!(formula_prose(&walk["purpose"]), "walkthrough.purpose に目的の本文が必要");
+    let math = walk["math"].as_sequence().context("walkthrough.math に言明の配列が必要")?;
+    let reading = walk["reading"].as_mapping().context("walkthrough.reading に言明ごとの説明が必要")?;
+    ensure!(reading.len() == math.len() && math.iter().all(|id| {
+        id.is_string() && reading.get(id).is_some_and(formula_prose)
+    }), "walkthrough.reading に math の各言明の説明を過不足なく指定する");
+    let span = |item: &Yaml| -> Result<(i64, i64)> {
+        let start = item["line"].as_i64().context("line に開始行が必要")?;
+        let end = item.get("through").unwrap_or(&item["line"]).as_i64().context("through に終了行が必要")?;
+        ensure!(0 < start && start <= end, "行範囲が不正");
+        Ok((start, end))
+    };
+    let (first, last) = span(link)?;
+    let rows = walk["bridge"].as_sequence().filter(|rows| !rows.is_empty())
+        .context("walkthrough.bridge に行ごとの証明が必要")?;
+    let mut ids = HashSet::new();
+    let mut ranges = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let n = index + 1;
+        ensure!(only_fields(row, &["id", "line", "through", "text", "math", "book"])
+            && row["id"].as_str().is_some_and(|id| ID.is_match(id) && ids.insert(id))
+            && formula_prose(&row["text"]), "bridge の{n}件目の欄・ID・本文が不正");
+        let (start, end) = span(row)?;
+        ensure!(first <= start && end <= last, "bridge の{n}件目が参照行の範囲外");
+        ranges.push((start, end));
+        if let Some(target) = row.get("math") {
+            ensure!(math.contains(target), "bridge の{n}件目の math が未登録");
+        }
+        if let Some(key) = row.get("book") {
+            ensure!(key.as_str().is_some_and(|s| ID.is_match(s)) && sequence(&passage["links"])
+                .filter(|l| l["key"] == *key && l["role"] == "book").count() == 1,
+                "bridge の{n}件目に同じ詳読の書籍参照が必要");
+        }
+    }
+    ranges.sort_unstable();
+    ensure!(ranges.windows(2).all(|w| w[0].1 < w[1].0), "bridge の行範囲が重複");
+    Ok(())
+}
+
 pub(in crate::research_harness::native::method) struct ClaimReadings {
     entries: Yaml,
     enabled: bool,
@@ -28,6 +71,10 @@ pub(in crate::research_harness::native::method) struct ClaimReadings {
 }
 
 impl ClaimReadings {
+    pub fn entries(&self, passage: &str) -> impl Iterator<Item = &Yaml> {
+        sequence(&self.entries[passage])
+    }
+
     pub fn load(root: &Root, config: &toml::Table) -> Result<Self> {
         let reader = config.get("reader");
         let manifest = reader.and_then(|reader| reader.get("claim_readings"));
@@ -134,7 +181,13 @@ impl ClaimReadings {
             if !link["design"].is_null() && !link["design"].as_str().is_some_and(|design| ID.is_match(design)) {
                 errors.push(message("walk_variant", &[&key]));
             }
-            if !only_fields(walk, &["claim", "bridge", "math", "realization", "fingerprint"]) {
+            let structured = walk["bridge"].is_sequence();
+            let fields: &[&str] = if structured {
+                &["claim", "bridge", "math", "realization", "fingerprint", "purpose", "reading"]
+            } else {
+                &["claim", "bridge", "math", "realization", "fingerprint"]
+            };
+            if !only_fields(walk, fields) {
                 errors.push(message("walk_fields", &[&key]));
             }
             let code = walk["claim"].as_str().and_then(|id| claims.get(id).map(|(_, entry)| (id, *entry)));
@@ -148,7 +201,11 @@ impl ClaimReadings {
             } else {
                 errors.push(message("walk_code", &[&key]));
             }
-            if !formula_prose(&walk["bridge"]) {
+            if structured {
+                if let Err(error) = structured_bridge(passage, link) {
+                    errors.push(format!("{key}: {error}"));
+                }
+            } else if !formula_prose(&walk["bridge"]) {
                 errors.push(message("walk_bridge", &[&key]));
             }
             let math = walk["math"].as_sequence().filter(|terms| !terms.is_empty()).and_then(|terms| {
@@ -219,8 +276,10 @@ impl ClaimReadings {
             ("line", &link["line"]), ("through", &link["through"]), ("card", &link["card"]), ("bridge", &walk["bridge"]),
         ]))?;
         data["claims"] = serde_json::to_value(claims)?;
-        if let Some(realization) = walk.get("realization") {
-            data["realization"] = serde_json::to_value(realization)?;
+        for key in ["realization", "purpose", "reading"] {
+            if let Some(field) = walk.get(key) {
+                data[key] = serde_json::to_value(field)?;
+            }
         }
         Ok(hash(json_tokens(&data, false))[..8].to_owned())
     }

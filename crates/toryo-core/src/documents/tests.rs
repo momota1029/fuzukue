@@ -11,6 +11,47 @@ use std::process::Command;
 const BASE: &str = "opening\n\nshared\n\nclosing\n";
 
 #[cfg(unix)]
+#[test]
+fn literature_environment_reads_refuse_symlink_replacements() -> anyhow::Result<()> {
+    use crate::{CopyBackend, ProcessRunner};
+    use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
+    use std::{os::unix::fs::symlink, sync::Arc};
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let shelf = root.join("研究 資料");
+    let card = shelf.join("図書.md");
+    fs::create_dir(&shelf)?;
+    fs::write(&card, BASE)?;
+    let outside = root.join("outside.md");
+    fs::write(&outside, "synthetic outside file")?;
+    symlink(&outside, shelf.join("alias.md"))?;
+
+    let core = ToryoCore::with_components(
+        root.join("toryo"), Arc::new(CopyBackend), Arc::new(ProcessRunner), Default::default(),
+    )?;
+    let actor = ActorId("fixture".into());
+    let environment = WorkspaceId(ENVIRONMENT_DOCUMENT_ROOT.into());
+    let entries = core.list_files(&actor, &environment, shelf.to_str().unwrap())?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "図書.md");
+    let read = || core.read_document_range(&actor, &environment, card.to_str().unwrap(), 0, 4096, None);
+    assert_eq!(read()?.text, BASE);
+    fs::remove_file(&card)?;
+    symlink(&outside, &card)?;
+    assert!(matches!(read(), Err(Error::OutsideWorkspace)));
+    assert!(open_document_file(&card).is_err());
+    fs::remove_file(&card)?;
+    fs::write(&card, BASE)?;
+    let moved = root.join("moved");
+    fs::rename(&shelf, &moved)?;
+    symlink(&moved, &shelf)?;
+    assert!(matches!(read(), Err(Error::OutsideWorkspace)));
+    assert!(open_document_file(&card).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn read_document_uses_the_authenticated_toryo_workspace() -> anyhow::Result<()> {
     use crate::{local, CopyBackend, ProcessRunner, RequestId, Retention, RunSettings};

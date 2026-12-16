@@ -48,39 +48,45 @@ def linux_entry(launcher):
 
 def mac_bundle(launcher):
     app = Path.home() / "Applications" / (NAME + ".app")
-    info = plistlib.dumps({
+    metadata = {
         "CFBundleIdentifier": "com.fuzukue.developer",
         "CFBundleName": NAME,
         "CFBundleDisplayName": NAME,
         "CFBundlePackageType": "APPL",
         "CFBundleExecutable": "fuzukue-dev",
         "CFBundleVersion": "1",
-    })
-    entry = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
-    script = (entry + " --finder\n").encode()
+    }
+    previous_info = plistlib.dumps(metadata)
+    # Only this short-lived opener is an agent. The separate client owns the
+    # GUI. Otherwise loginwindow can reap the supervisor when the opener exits.
+    info = plistlib.dumps(dict(metadata, CFBundleVersion="2", LSUIElement=True))
+    # LaunchServices may send subsequent opens to the existing bundle
+    # process. This entry must exit even when the supervisor stays resident.
+    command = f"#!/bin/sh\nexec {shlex.quote(str(launcher))}"
+    legacy = ((command + "\n").encode(), (command + " --finder\n").encode())
+    script = (command + " --open\n").encode()
     plist = Path("Contents/Info.plist")
     executable = Path("Contents/MacOS/fuzukue-dev")
     app.parent.mkdir(parents=True, exist_ok=True)
     if app.is_symlink():
         occupied(app)
     if app.exists():
-        for relative in (plist, executable):
+        for relative, expected in ((plist, (info, previous_info)), (executable, (script, *legacy))):
             path = app / relative
-            if not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative:
+            if (not path.is_file() or path.resolve() != app.parent.resolve() / app.name / relative
+                    or path.read_bytes() not in expected):
                 occupied(app)
-        path = app / executable
-        if (app / plist).read_bytes() != info or not os.access(path, os.X_OK):
+        if not os.access(app / executable, os.X_OK):
             occupied(app)
-        current = path.read_bytes()
-        if current == (entry + "\n").encode():
-            # Only migrate our exact old entry for this profile.
-            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-                staged = Path(tmp) / path.name
-                staged.write_bytes(script)
-                staged.chmod(0o700)
-                staged.replace(path)
-        elif current != script:
-            occupied(app)
+        for relative, data, mode in ((executable, script, 0o700), (plist, info, 0o600)):
+            if (app / relative).read_bytes() == data:
+                continue
+            with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+                staged = Path(tmp) / relative.name
+                staged.write_bytes(data)
+                staged.chmod(mode)
+                staged.replace(app / relative)
+            os.utime(app, None)  # Let LaunchServices refresh cached bundle metadata.
     else:
         with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
             staged = Path(tmp) / app.name

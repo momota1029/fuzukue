@@ -11,11 +11,15 @@ use toryo_core::AgentOutcome;
 mod orchestration;
 
 pub(super) const JOB_STATE: &str = "CASE
+    WHEN job.outcome = 'failed' AND json_extract(job.remote, '$.reported_outcome') = 'succeeded'
+         AND json_extract(job.remote, '$.integration.status') = 'integrated' THEN 'completed'
     WHEN job.outcome IS NOT NULL THEN job.outcome
     WHEN draft.job_id IS NOT NULL AND draft.start_origin IS NULL THEN 'draft'
     WHEN job.cancelled THEN 'cancelling'
     WHEN EXISTS (SELECT 1 FROM worker_prompts prompt WHERE prompt.job_id = job.id
                  AND NOT prompt.closed AND prompt.kind = 'approval') THEN 'approval'
+    WHEN EXISTS (SELECT 1 FROM worker_prompts prompt WHERE prompt.job_id = job.id
+                 AND NOT prompt.closed AND prompt.kind = 'question') THEN 'question'
     WHEN json_extract(job.remote, '$.dependency_state') IS NOT NULL THEN json_extract(job.remote, '$.dependency_state')
     WHEN json_extract(job.remote, '$.started') = 1 OR json_extract(job.remote, '$.overview.queued') = 0 THEN 'running'
     ELSE 'queued' END";
@@ -141,6 +145,10 @@ pub(crate) struct JobStatus {
     implementation: Option<String>,
     worker_tests: Option<String>,
     integration: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    followups: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -238,6 +246,53 @@ pub(crate) fn worker_title(instruction: &str) -> Option<String> {
 }
 
 impl Store {
+    // A direct list reply bypasses the resident model. Preserve references such
+    // as "the second one" without replaying titles, specs or the whole chat.
+    pub(crate) fn previous_local_status(&self, turn: &Turn) -> Result<Option<Value>> {
+        self.read(|conn| {
+            let status: Option<String> = conn.query_row(
+                "SELECT json_extract(work, '$.local_status') FROM turns
+                 WHERE thread_id = ?1 AND cursor < ?2 AND finished
+                 ORDER BY cursor DESC LIMIT 1",
+                params![turn.thread_id, turn.cursor], |row| row.get(0),
+            ).optional()?.flatten();
+            Ok(status.map(|s| serde_json::from_str(&s)).transpose()?)
+        })
+    }
+
+    pub(crate) fn dispatch_context(&self, thread: &str, defaults: &fuzukue_server_protocol::ChatDefaults) -> Result<Value> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT job.id, job.workspace, {JOB_STATE},
+                        json_extract(job.spec, '$.closes'), json_extract(job.spec, '$.refs')
+                 FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+                 WHERE job.thread_id = ?1 AND job.outcome IS NULL ORDER BY job.rowid"
+            ))?;
+            let mut rows = stmt.query([thread])?;
+            let mut jobs = Vec::new();
+            while let Some(row) = rows.next()? {
+                let mut job = serde_json::json!({
+                    "id":row.get::<_, String>(0)?, "workspace":row.get::<_, String>(1)?,
+                    "state":row.get::<_, String>(2)?,
+                });
+                for (index, field) in [(3, "closes"), (4, "refs")] {
+                    if let Some(ids) = row.get::<_, Option<String>>(index)? {
+                        job[field] = serde_json::from_str(&ids)?;
+                    }
+                }
+                jobs.push(job);
+            }
+            let occupied = jobs.iter().filter(|row| {
+                !matches!(row["state"].as_str(), Some("waiting_dependency" | "dependency_held"))
+            }).count() as u32;
+            Ok(serde_json::json!({
+                "thread_queue_free": defaults.max_active_jobs_per_thread.saturating_sub(occupied),
+                "workspace_concurrency_limit": defaults.toryo_slots_per_workspace,
+                "jobs": jobs,
+            }))
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn delegate(
         &self,
@@ -249,6 +304,7 @@ impl Store {
         self.delegate_with_start(thread, workspace, spec, limit, true, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn delegate_with_start(
         &self,
         thread: &str,
@@ -258,8 +314,23 @@ impl Store {
         start: bool,
         model: Option<String>,
     ) -> Result<(String, bool)> {
+        let turn = self.active_turn(thread)?.context("No active desk turn")?;
+        self.delegate_for_turn(&turn, workspace, spec, limit, start, model)
+    }
+
+    pub(crate) fn delegate_for_turn(
+        &self,
+        turn: &Turn,
+        workspace: &str,
+        spec: &Value,
+        limit: u32,
+        start: bool,
+        model: Option<String>,
+    ) -> Result<(String, bool)> {
+        let thread = &turn.thread_id;
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
+            ensure!(origin == turn.cursor, "The desk turn changed before the job could be queued");
             let encoded_spec = serde_json::to_string(spec)?;
             if let Some((id, is_draft)) = tx.query_row(
                 "SELECT id, EXISTS(SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id) FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
@@ -276,6 +347,10 @@ impl Store {
             )?;
             let dependent = start && spec["after"].as_array().is_some_and(|ids| !ids.is_empty());
             ensure!(count < limit || dependent, "This thread has reached its limit of {limit} active jobs");
+            todos::check_ready_to_close(tx, thread, spec)?;
+            if start && turn.source() == "worker_event" {
+                todos::check_continuation(tx, turn, spec)?;
+            }
             let id: String = tx.query_row(
                 "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
                  VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
@@ -323,6 +398,30 @@ impl Store {
                 let prompts = prompts.query_map([&job_id], |row| {
                     Ok(WorkerPrompt { prompt_id: row.get(0)?, kind: row.get(1)?, text: row.get(2)? })
                 })?.collect::<rusqlite::Result<_>>()?;
+                // A targeted lookup can recover the completion report even after
+                // compaction. Do not repeat the entire history in list_jobs.
+                let handoff = if id.is_some() {
+                    let notice = conn.query_row(
+                        "SELECT text FROM external_events WHERE thread_id = ?1 AND event_key = ?2 AND worker",
+                        params![thread, format!("\0worker:{job_id}")], |row| row.get::<_, String>(0),
+                    ).optional()?;
+                    notice.as_deref().map(serde_json::from_str).transpose()?
+                } else {
+                    None
+                };
+                let followups = if id.is_some() {
+                    conn.query_row(
+                        "SELECT (SELECT count(*) FROM worker_messages WHERE job_id = job.id AND sent = 0),
+                            coalesce(json_array_length(job.remote, '$.pending_instructions'), 0),
+                            coalesce(json_array_length(job.remote, '$.undelivered_instructions'), 0)
+                         FROM worker_jobs job WHERE job.id = ?1 AND job.outcome IS NULL
+                            AND EXISTS(SELECT 1 FROM worker_messages WHERE job_id = job.id)",
+                        [&job_id], |row| Ok(serde_json::json!({
+                            "unsent": row.get::<_, i64>(0)?, "pending": row.get::<_, i64>(1)?,
+                            "undelivered": row.get::<_, i64>(2)?,
+                        })),
+                    ).optional()?
+                } else { None };
                 let view = if let Some(encoded) = &integration {
                     let state: Value = serde_json::from_str(encoded)?;
                     let mut summary = integration_summary(&state);
@@ -350,7 +449,7 @@ impl Store {
                     None
                 };
                 let worker_tests = view.as_ref().and_then(|state| state["worker_tests"].as_str()).map(str::to_owned);
-                Ok(JobStatus { job_id, workspace, instruction, status, cancellation_reason, prompts,
+                Ok(JobStatus { job_id, workspace, instruction, status, cancellation_reason, prompts, handoff, followups,
                     after: serde_json::from_str(&after)?, blocked_by: serde_json::from_str(&blocked)?, overlap_warning,
                     implementation, worker_tests, integration: view,
                 })
@@ -415,47 +514,135 @@ impl Store {
     pub(crate) fn queue_integration(
         &self, thread: &str, job: &str, expected: Option<u64>, test: Option<&crate::settings::ProjectTest>,
     ) -> Result<Action> {
-        self.write(|tx| {
-            let Some((remote, outcome)) = tx.query_row(
-                "SELECT remote, outcome FROM worker_jobs WHERE thread_id = ?1 AND id = ?2",
-                params![thread, job],
-                |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
-            ).optional()? else {
-                return Ok(Action::Missing);
-            };
-            let mut remote: Value = match (remote, outcome.as_deref()) {
-                (Some(encoded), Some(_)) => serde_json::from_str(&encoded)?,
-                (None, Some("completed")) if expected.is_none() => {
-                    let Some(legacy) = legacy_result(tx, thread, job)? else { return Ok(Action::Conflict) };
-                    legacy
-                }
-                _ => return Ok(Action::Conflict),
-            };
-            let integration = &mut remote["integration"];
-            let Some(cursor) = integration["after"].as_u64() else { return Ok(Action::Conflict) };
-            if expected.is_some_and(|expected| cursor != expected) {
+        self.write(|tx| Self::queue_integration_in(tx, thread, job, expected, test, None))
+    }
+
+    pub(crate) fn queue_integration_batch(&self, thread: &str, jobs: &[(String, u64)]) -> Result<Action> {
+        self.write_batch(|tx| {
+            if jobs.is_empty() {
                 return Ok(Action::Conflict);
             }
-            if cursor == 0 && matches!(integration["status"].as_str(), Some("not_started" | "stopped")) {
-                ensure!(super::permission_mode(tx, thread)? != fuzukue_server_protocol::PermissionMode::Plan,
-                    "Starting integration requires a writable permission mode");
-                if let Some(test) = test {
-                    ensure!(integration["config"]["test"].is_null(), "This job already has a configured test");
-                    integration["start_test"] = serde_json::to_value(test)?;
+            let mut cursor = None;
+            let mut seen = std::collections::HashSet::new();
+            for (id, after) in jobs {
+                if !seen.insert(id) {
+                    return Ok(Action::Conflict);
                 }
-            } else if integration["status"] != "stopped" || test.is_some() {
-                return Ok(Action::Conflict);
+                let Some(integrated) = tx.query_row(
+                    "SELECT json_extract(remote, '$.integration.status') IS 'integrated'
+                     FROM worker_jobs WHERE thread_id = ?1 AND id = ?2",
+                    params![thread, id], |row| row.get::<_, bool>(0),
+                ).optional()? else { return Ok(Action::Missing) };
+                if integrated {
+                    continue;
+                }
+                // One durable cursor identifies this selection across restarts.
+                // Each job still uses its own stopped_at on Toryo.
+                let batch = match cursor {
+                    Some(cursor) => cursor,
+                    None => append(tx, thread, &EventBody::Progress {
+                        text: "Toryo integration retries queued.".into(), worker_report: None,
+                    })?,
+                };
+                cursor = Some(batch);
+                let result = Self::queue_integration_in(tx, thread, id, Some(*after), None, Some(batch))?;
+                if !matches!(result, Action::Accepted(_)) {
+                    return Ok(result);
+                }
             }
-            integration["status"] = "pending".into();
-            integration["reason"] = Value::Null;
-            let cursor = append(tx, thread, &EventBody::Progress {
-                text: "Toryo integration retry queued.".into(), worker_report: None,
-            })?;
-            remote["integration_retry"] = true.into();
-            remote["integration_retry_cursor"] = cursor.into();
-            tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1", params![job, remote.to_string()])?;
-            Ok(Action::Accepted(cursor.try_into()?))
+            Ok(Action::Accepted(super::last_cursor(tx, thread)?.try_into()?))
         })
+    }
+
+    fn queue_integration_in(
+        tx: &Transaction<'_>, thread: &str, job: &str, expected: Option<u64>,
+        test: Option<&crate::settings::ProjectTest>, batch: Option<i64>,
+    ) -> Result<Action> {
+        let Some((remote, outcome)) = tx.query_row(
+            "SELECT remote, outcome FROM worker_jobs WHERE thread_id = ?1 AND id = ?2",
+            params![thread, job],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+        ).optional()? else {
+            return Ok(Action::Missing);
+        };
+        let mut remote: Value = match (remote, outcome.as_deref()) {
+            (Some(encoded), Some(_)) => serde_json::from_str(&encoded)?,
+            (None, Some("completed")) if expected.is_none() => {
+                let Some(legacy) = legacy_result(tx, thread, job)? else { return Ok(Action::Conflict) };
+                legacy
+            }
+            _ => return Ok(Action::Conflict),
+        };
+        // The model may resume a previously authorized integration, but a
+        // stream of automatic results must not restart the same retry forever.
+        // A new test, a user turn, live steering or a UI retry is independent.
+        if let Some(previous) = remote["integration_retry_cursor"].as_i64()
+            .filter(|_| expected.is_none() && test.is_none())
+        {
+            let automatic: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?1 AND NOT finished
+                    AND request_id LIKE 'worker:%') AND NOT EXISTS (
+                    SELECT 1 FROM events WHERE thread_id = ?1 AND cursor > ?2
+                    AND json_extract(body, '$.type') = 'user_message'
+                    AND coalesce(json_extract(body, '$.steering.confirmed'), 1))",
+                params![thread, previous], |row| row.get(0),
+            )?;
+            if automatic {
+                return Ok(Action::Conflict);
+            }
+        }
+        let integration = &mut remote["integration"];
+        if batch.is_some() && integration["status"] != "stopped" {
+            return Ok(Action::Conflict);
+        }
+        let Some(cursor) = integration["after"].as_u64() else { return Ok(Action::Conflict) };
+        if expected.is_some_and(|expected| cursor != expected) {
+            return Ok(Action::Conflict);
+        }
+        if cursor == 0 && matches!(integration["status"].as_str(), Some("not_started" | "stopped")) {
+            ensure!(super::permission_mode(tx, thread)? != fuzukue_server_protocol::PermissionMode::Plan,
+                "Starting integration requires a writable permission mode");
+            if let Some(test) = test {
+                ensure!(integration["config"]["test"].is_null(), "This job already has a configured test");
+                integration["start_test"] = serde_json::to_value(test)?;
+            }
+        } else if integration["status"] != "stopped" || test.is_some() {
+            return Ok(Action::Conflict);
+        }
+        integration["status"] = "pending".into();
+        integration["reason"] = Value::Null;
+        let cursor = match batch {
+            Some(cursor) => cursor,
+            None => append(tx, thread, &EventBody::Progress {
+                text: "Toryo integration retry queued.".into(), worker_report: None,
+            })?,
+        };
+        remote["integration_retry"] = true.into();
+        remote["integration_retry_cursor"] = cursor.into();
+        remote["integration_batch"] = batch.is_some().into();
+        remote.as_object_mut().context("Invalid worker checkpoint")?.remove("batch_completed_todo_ids");
+        if batch.is_some() {
+            // The user already selected these stopped results. Keep the original
+            // handoff available to job_status and replace only unsent notices.
+            tx.execute(
+                "UPDATE external_events SET delivered = 1 WHERE thread_id = ?1 AND worker AND delivered = 0
+                 AND event_key = ?2",
+                params![thread, format!("\0worker:preflight-{job}")],
+            )?;
+            let closed: Option<String> = tx.query_row(
+                "UPDATE external_events SET delivered = 1 WHERE thread_id = ?1 AND worker AND delivered = 0
+                 AND event_key = ?2 AND json_extract(text, '$.status') IN ('failed', 'integration_stopped')
+                 AND json_extract(text, '$.worker_outcome') = 'succeeded'
+                 AND json_extract(text, '$.followups') IS NULL
+                 RETURNING json_extract(text, '$.completed_todo_ids')",
+                params![thread, format!("\0worker:{job}")], |row| row.get(0),
+            ).optional()?.flatten();
+            if let Some(ids) = closed {
+                remote["batch_completed_todo_ids"] = serde_json::from_str(&ids)?;
+            }
+        }
+        tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1", params![job, remote.to_string()])?;
+        Ok(Action::Accepted(cursor.try_into()?))
     }
 
     /// Pin the recovered workspace and test before sending the first enqueue.
@@ -490,12 +677,16 @@ impl Store {
                 job_id: job.id.clone(), event: event.clone(),
             });
             append(tx, &job.thread_id, &EventBody::Progress { text: reason.into(), worker_report })?;
-            if resolve_conflict && queue_conflict_resolution(tx, job, &[])? {
+            let resolving = resolve_conflict && queue_conflict_resolution(tx, job, &[])?;
+            if checkpoint["integration_batch"] == true {
+                return notify_integration_batch(tx, &job.thread_id, retry_cursor);
+            }
+            if resolving {
                 return Ok(());
             }
             notify(
                 tx, job, &format!("integration-retry-{retry_cursor}"), &format!("integration_{status}"),
-                reason, None, &[], checkpoint["reported_outcome"].as_str(),
+                reason, None, &[], checkpoint["reported_outcome"].as_str(), None,
             )
         })
     }
@@ -565,6 +756,7 @@ impl Store {
             ensure!(tx.execute("UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL", params![origin, id])? == 1, "Job is not a draft");
             let spec: Value = serde_json::from_str(&spec)?;
             orchestration::validate(tx, thread, &spec)?;
+            todos::check_ready_to_close(tx, thread, &spec)?;
             orchestration::enqueue(tx, thread, id, &spec)?;
             append(tx, thread, &EventBody::WorkerStatus {
                 job_id: id.to_owned(), workspace, status: "queued".into(),
@@ -599,7 +791,9 @@ impl Store {
                 )?, "No active job with that ID in this thread");
             }
             Ok(())
-        })
+        })?;
+        let _ = self.3.send(id.to_owned());
+        Ok(())
     }
 
     pub(crate) fn worker_cancelled(&self, id: &str) -> Result<bool> {
@@ -612,20 +806,29 @@ impl Store {
         })
     }
 
+    pub(crate) fn subscribe_worker_controls(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.3.subscribe()
+    }
+
     pub(crate) fn message_worker(&self, thread: &str, id: &str, text: &str) -> Result<()> {
         self.write(|tx| {
             let origin = live_origin(tx, thread)?;
             ensure!(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0)",
+                "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0
+                    AND NOT coalesce(json_extract(remote, '$.input_closed'), 0)
+                    AND json_extract(remote, '$.integration') IS NULL
+                    AND json_extract(remote, '$.publication_report') IS NULL)",
                 params![thread, id], |row| row.get::<_, bool>(0),
-            )?, "No active job with that ID in this thread");
+            )?, "No job accepting instructions with that ID in this thread");
             tx.execute(
                 "INSERT INTO worker_messages(job_id, origin, text) VALUES (?1, ?2, ?3)
                  ON CONFLICT(job_id, origin, text) DO NOTHING",
                 params![id, origin, text],
             )?;
             Ok(())
-        })
+        })?;
+        let _ = self.3.send(id.to_owned());
+        Ok(())
     }
 
     pub(crate) fn next_worker_message(&self, id: &str) -> Result<Option<(i64, String)>> {
@@ -635,9 +838,14 @@ impl Store {
         ).optional()?))
     }
 
-    pub(crate) fn worker_message_sent(&self, id: i64) -> Result<()> {
+    // Commit transport acceptance and the input ID together. A restart before
+    // this transaction reuses the same request key, never a second instruction.
+    pub(crate) fn worker_message_sent(&self, job: &WorkerJob, id: i64, remote: &str) -> Result<()> {
         self.write(|tx| {
-            tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1", [id])?;
+            ensure!(tx.execute("UPDATE worker_messages SET sent = 1 WHERE id = ?1 AND job_id = ?2 AND sent = 0",
+                params![id, job.id])? == 1, "Unexpected worker message receipt");
+            ensure!(tx.execute("UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND outcome IS NULL",
+                params![job.id, remote])? == 1, "Worker job already finished");
             Ok(())
         })
     }
@@ -684,7 +892,7 @@ impl Store {
             )?;
             ensure!(changed == 1, "Worker job already finished");
             if let Some(warning) = warning {
-                notify(tx, job, &format!("preflight-{}", job.id), "integration_preflight", warning, None, &[], None)?;
+                notify(tx, job, &format!("preflight-{}", job.id), "integration_preflight", warning, None, &[], None, None)?;
             }
             for event in events {
                 match event {
@@ -707,7 +915,7 @@ impl Store {
                         append(tx, &job.thread_id, event)?;
 
                         if job.resolves_job.is_none() {
-                            notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
+                            notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None, None)?;
                         }
                     }
                     EventBody::PromptClosed { prompt_id } => {
@@ -750,6 +958,39 @@ impl Store {
             "SELECT id FROM worker_prompts WHERE job_id = ?1 AND closed = 0 AND id LIKE 'directory-%'",
             [job], |row| row.get(0),
         ).optional()?))
+    }
+
+    pub(crate) fn directory_permission(
+        &self, job: &WorkerJob,
+    ) -> Result<Option<(fuzukue_server_protocol::PermissionMode, i64)>> {
+        self.read(|conn| directory_permission(conn, job))
+    }
+
+    /// Commit the prepared request and its audit entry together. A denial,
+    /// cancellation or mode change while taking the snapshot wins the race.
+    pub(crate) fn checkpoint_directory_job(
+        &self, job: &WorkerJob, generation: i64, remote: &str, audit: EventBody,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            if directory_permission(tx, job)? != Some((fuzukue_server_protocol::PermissionMode::AllowAll, generation)) {
+                return Ok(false);
+            }
+            if tx.execute(
+                "UPDATE worker_jobs SET remote = ?2 WHERE id = ?1 AND remote IS NULL AND outcome IS NULL",
+                params![job.id, remote],
+            )? != 1 {
+                return Ok(false);
+            }
+            let open = tx.prepare(
+                "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0
+                 AND id LIKE 'directory-%' RETURNING id",
+            )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for prompt_id in open {
+                append(tx, &job.thread_id, &EventBody::PromptClosed { prompt_id })?;
+            }
+            append(tx, &job.thread_id, &audit)?;
+            Ok(true)
+        })
     }
 
     pub(crate) fn worker_permission(
@@ -810,6 +1051,7 @@ impl Store {
                      THEN json_object('host', json_extract(remote, '$.host'),
                          'job', json_extract(remote, '$.job'),
                          'workspace', json_extract(remote, '$.input.workspace'),
+                         'model', json_extract(remote, '$.input.model'),
                          'reported_outcome', json_extract(remote, '$.reported_outcome'),
                          'integration', json_remove(json_extract(remote, '$.integration'),
                              '$.report', '$.outcome', '$.legacy_failure'))
@@ -841,13 +1083,35 @@ impl Store {
                 evidence.push_str("\n");
                 evidence.push_str(&summary[..summary.floor_char_boundary(2048)]);
             }
-            let has_worker_result = reported_outcome.is_some_and(|outcome| outcome != "unreported")
-                || snapshot.is_some()
-                || remote.as_ref().is_some_and(|checkpoint| {
-                    checkpoint["has_saved_worker_output"] == true
-                });
-            let may_close_todos = !user_cancelled && cancellation_reason.is_none()
-                && (!matches!(status, "failed" | "interrupted") || has_worker_result);
+            let unsent: i64 = tx.query_row(
+                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
+                [&job.id], |row| row.get(0),
+            )?;
+            let count = |key: &str| remote.as_ref()
+                .and_then(|value| value[key].as_array()).map_or(0, Vec::len);
+            let pending = count("pending_instructions");
+            let undelivered = count("undelivered_instructions");
+            let followups = (unsent != 0 || pending != 0 || undelivered != 0).then(|| {
+                serde_json::json!({"unsent":unsent, "pending":pending, "undelivered":undelivered})
+            });
+            let mut text = report.to_owned();
+            if followups.is_some() {
+                let warning = format!(
+                    "Follow-up delivery incomplete (unsent: {unsent}, pending: {pending}, undelivered: {undelivered}). Review before closing linked TODOs."
+                );
+                evidence.push_str(&format!("\n{warning}"));
+                text.push_str(&format!("\n\n{warning}"));
+            }
+            // Integration can fail after successful implementation. A blocked
+            // worker or a saved partial artifact is not evidence of fulfillment.
+            let successful_result = match reported_outcome {
+                Some("succeeded" | "no_change") => true,
+                Some(_) => false,
+                None => status == "completed" || snapshot.is_some(), // legacy checkpoints
+            };
+            let current = !user_cancelled && cancellation_reason.is_none() && !matches!(status, "cancelled" | "interrupted")
+                && followups.is_none() && !outcome.is_some_and(|o| o.kind == AgentOutcome::Blocked);
+            let may_close_todos = current && successful_result;
             let completed_todos = todos::finish_worker_links(tx, &job.id, may_close_todos, &evidence)?;
             let open = tx.prepare(
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
@@ -878,19 +1142,10 @@ impl Store {
                 title: spec["instruction"].as_str().and_then(|instruction| job.title(instruction)),
                 model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
             })?;
-            let unsent: i64 = tx.query_row(
-                "SELECT count(*) FROM worker_messages WHERE job_id = ?1 AND sent = 0",
-                [&job.id], |row| row.get(0),
-            )?;
-            let mut text = if unsent == 0 {
-                report.to_owned()
-            } else {
-                format!("{report}\n\n{unsent} queued follow-up message(s) could not be delivered.")
-            };
             if reported_outcome.is_none() {
                 text.push_str("\n\nWorker outcome: unreported. The worker did not report an outcome.");
             }
-            if (!user_cancelled && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
+            if (current && resolve_conflict && queue_conflict_resolution(tx, job, &completed_todos)?)
                 || (job.resolves_job.is_some() && status == "cancelled")
             {
                 return Ok(true);
@@ -907,11 +1162,53 @@ impl Store {
             }
             notify(
                 tx, job, &job.id, status, &text, None, &completed_todos,
-                Some(reported_outcome.unwrap_or("unreported")),
+                Some(reported_outcome.unwrap_or("unreported")), followups,
             )?;
             Ok(true)
         })
     }
+}
+
+// Every retry saves its own progress immediately. Only the last member can
+// create a desk turn, including after a restart or a replay of a receipt.
+fn notify_integration_batch(tx: &Transaction<'_>, thread: &str, cursor: i64) -> Result<()> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT job.id, job.remote,
+                (SELECT id FROM worker_jobs WHERE resolves_job = job.id AND outcome IS NULL)
+         FROM worker_jobs job WHERE job.thread_id = ?1
+         AND json_extract(job.remote, '$.integration_retry_cursor') = ?2 ORDER BY job.rowid",
+    )?;
+    let mut rows = stmt.query(params![thread, cursor])?;
+    let mut reports = Vec::new();
+    while let Some(row) = rows.next()? {
+        let saved: Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+        if saved["integration_retry"] == true {
+            return Ok(());
+        }
+        let integration = &saved["integration"];
+        let status = integration["status"].as_str().context("Missing integration status")?;
+        let mut report = json!({
+            "type":"worker_event", "job_id":row.get::<_, String>(0)?,
+            "status":format!("integration_{status}"), "text":integration["reason"],
+            "integration":integration_summary(integration), "worker_outcome":saved["reported_outcome"],
+        });
+        if let Some(ids) = saved.get("batch_completed_todo_ids") {
+            report["completed_todo_ids"] = ids.clone();
+        }
+        if let Some(resolution) = row.get::<_, Option<String>>(2)? {
+            report["resolution_job"] = resolution.into();
+        }
+        reports.push(report);
+    }
+    let mut items = reports.into_iter();
+    let mut notice = items.next().context("Missing integration batch")?;
+    notice["also_completed"] = Value::Array(items.collect());
+    tx.execute(
+        "INSERT INTO external_events(thread_id, event_key, text, worker) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT(thread_id, event_key) DO NOTHING",
+        params![thread, format!("\0worker:integration-batch-{cursor}"), notice.to_string()],
+    )?;
+    Ok(())
 }
 
 // Older servers discarded the checkpoint for successful jobs that never
@@ -1026,6 +1323,27 @@ fn record_document_creation(
     Ok(())
 }
 
+// A declined folder cancels this job even if a later generation, policy
+// change or another job's owner approval would produce a different card.
+fn directory_permission(
+    conn: &Connection, job: &WorkerJob,
+) -> Result<Option<(fuzukue_server_protocol::PermissionMode, i64)>> {
+    let live: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM worker_jobs j JOIN turns t ON t.thread_id = j.thread_id
+         WHERE j.id = ?1 AND j.thread_id = ?2 AND t.cursor = ?3 AND t.cancel_cursor IS NULL
+           AND j.cancelled = 0 AND j.outcome IS NULL AND NOT EXISTS (
+            SELECT 1 FROM worker_prompts p JOIN events e ON json_extract(e.body, '$.prompt_id') = p.id
+            WHERE p.job_id = j.id AND p.id LIKE 'directory-%' AND e.thread_id = j.thread_id
+              AND json_extract(e.body, '$.type') = 'approval_decided'
+              AND json_extract(e.body, '$.approved') = 0))",
+        params![job.id, job.thread_id, job.origin], |row| row.get(0),
+    )?;
+    if !live {
+        return Ok(None);
+    }
+    Ok(Some((super::permission_mode(conn, &job.thread_id)?, permission_generation(conn, &job.thread_id)?)))
+}
+
 fn permission_generation(conn: &Connection, thread: &str) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT coalesce(max(cursor), 0) FROM events
@@ -1050,6 +1368,7 @@ pub(super) fn decide(
     prompt: &str,
     kind: &PromptKind,
     event: &EventBody,
+    wake: &mut Option<String>,
 ) -> Result<Action> {
     if let EventBody::ApprovalDecided { approved, .. } = event {
         // Plan may review the read-only folder policy. It can never grant
@@ -1084,12 +1403,14 @@ pub(super) fn decide(
             return Ok(Action::Conflict);
         }
     }
-    let changed = tx.execute(
+    *wake = tx.query_row(
         "UPDATE worker_prompts SET closed = 1 WHERE id = ?1 AND kind = ?2 AND closed = 0
-         AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)",
+         AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)
+         RETURNING job_id",
         params![prompt, prompt_kind_text(kind), thread],
-    )?;
-    if changed == 0 {
+        |row| row.get(0),
+    ).optional()?;
+    if wake.is_none() {
         return Ok(Action::Conflict);
     }
     Ok(Action::Accepted(append(tx, thread, event)? as u64))
@@ -1108,6 +1429,58 @@ fn prompt_kind_text(kind: &PromptKind) -> &'static str {
     }
 }
 
+// Group adjacent reports of the same kind already waiting behind a busy desk.
+// Keep prompts, incomplete deliveries, failed implementations and explicit
+// batches separate. Never wait to fill a group.
+pub(super) fn admit_notices(tx: &Transaction<'_>, thread: &str, id: i64, text: &str) -> Result<()> {
+    fn group(event: &Value) -> Option<&str> {
+        if event["type"] != "worker_event" || !event["prompt_id"].is_null()
+            || !event["followups"].is_null() || !event["also_completed"].is_null()
+        {
+            return None;
+        }
+        let status = event["status"].as_str()?;
+        match status {
+            "completed" if matches!(event["worker_outcome"].as_str(), Some("succeeded" | "no_change")) => Some(status),
+            "failed" if event["worker_outcome"] == "succeeded"
+                && event["integration"]["status"] == "stopped" => Some(status),
+            "integration_integrated" | "integration_stopped" | "integration_preflight" => Some(status),
+            _ => None,
+        }
+    }
+    let cursor = append(tx, thread, &serde_json::from_str::<EventBody>(text)?)?;
+    let mut first: Value = serde_json::from_str(text)?;
+    let mut extra = Vec::new();
+    if let Some(kind) = group(&first) {
+        let mut budget = (32 * 1024usize).saturating_sub(text.len());
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, worker, text FROM external_events WHERE thread_id = ?1
+             AND id > ?2 AND delivered = 0 ORDER BY id LIMIT 3"
+        )?;
+        let mut rows = stmt.query(params![thread, id])?;
+        while let Some(row) = rows.next()? {
+            if !row.get::<_, bool>(1)? { break; }
+            let raw: String = row.get(2)?;
+            if raw.len() > budget { break; }
+            let event: Value = serde_json::from_str(&raw)?;
+            if group(&event) != Some(kind) { break; }
+            budget -= raw.len();
+            extra.push((row.get::<_, i64>(0)?, event));
+        }
+    }
+    if extra.is_empty() {
+        return super::record_turn(tx, thread, cursor, &format!("worker:{id}"), text);
+    }
+    let mut reports = Vec::with_capacity(extra.len());
+    for (key, event) in extra {
+        append(tx, thread, &serde_json::from_value::<EventBody>(event.clone())?)?;
+        tx.execute("UPDATE external_events SET delivered = 1 WHERE id = ?1", [key])?;
+        reports.push(event);
+    }
+    first["also_completed"] = Value::Array(reports);
+    super::record_turn(tx, thread, cursor, &format!("worker:{id}"), &first.to_string())
+}
+
 fn notify(
     tx: &Transaction<'_>,
     job: &WorkerJob,
@@ -1117,6 +1490,7 @@ fn notify(
     prompt_id: Option<String>,
     completed_todo_ids: &[i64],
     worker_outcome: Option<&str>,
+    followups: Option<Value>,
 ) -> Result<()> {
     let mut event = serde_json::to_value(EventBody::WorkerEvent {
         job_id: job.id.clone(),
@@ -1130,6 +1504,17 @@ fn notify(
     if let Some(outcome) = worker_outcome {
         event["worker_outcome"] = Value::from(outcome);
     }
+    if let Some(counts) = followups {
+        event["followups"] = counts;
+    }
+    if key == job.id {
+        let spec: Value = serde_json::from_str(&job.spec)?;
+        for field in ["closes", "refs"] {
+            if let Some(ids) = spec.get(field) {
+                event[field] = ids.clone();
+            }
+        }
+    }
     if worker_outcome.is_some() {
         let integration: Option<String> = tx.query_row(
             "SELECT json_extract(remote, '$.integration') FROM worker_jobs WHERE id = ?1",
@@ -1139,6 +1524,14 @@ fn notify(
             event["integration"] = integration_view(&encoded)?;
             if worker_outcome == Some("succeeded") && event["integration"]["after"].is_u64() {
                 event["implementation"] = json!("implemented");
+                // A tested implementation can still be waiting for its checkout.
+                // Give it the integration notice instead of a worker error banner.
+                if status == "failed" && event["integration"]["status"] == "stopped"
+                    && job.resolves_job.is_none() && event["followups"].is_null()
+                {
+                    event["status"] = json!("integration_stopped");
+                    event["worker_completion"] = Value::Bool(true);
+                }
             }
         }
     }
@@ -1170,6 +1563,128 @@ mod tests {
             )?;
             Ok(serde_json::from_str(&text)?)
         })
+    }
+
+    #[test]
+    fn changed_spec_keeps_old_output_for_review_and_draft_start_rechecks_eligibility() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Review")?.id;
+        db.admit(&thread, "request", "Work")?;
+        let changed = db.todo_add(&thread, "Changed")?;
+        let same = db.todo_add(&thread, "Same")?;
+        let draft = db.todo_add(&thread, "Draft")?;
+        let spec = json!({"instruction":"Test the parser", "closes":[changed, same]});
+        let (id, _) = db.delegate(&thread, "fixture", &spec, 2)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.todo_spec(&thread, changed, "New requirement", false)?;
+        db.todo_spec(&thread, same, "", false)?;
+        db.finish_worker(&job, "completed", "Test passed at first revision", None, None, None)?;
+        let notice = completion_notification(&db, &thread, &id)?;
+        assert_eq!(notice["completed_todo_ids"], json!([same]));
+        assert_eq!(notice["closes"], json!([changed, same]));
+        assert_eq!(db.worker_status(&thread, Some(&id))?[0].handoff.as_ref(), Some(&notice));
+        assert!(db.worker_status(&thread, None)?[0].handoff.is_none());
+        let todos = db.todo_list(&thread, false)?;
+        assert_eq!(todos[0].state, "todo");
+        assert!(todos[0].evidence.as_deref().unwrap().contains("first revision"));
+        let (draft_job, _) = db.delegate_with_start(&thread, "fixture",
+            &json!({"instruction":"Draft", "closes":[draft]}), 2, false, None)?;
+        db.todo_spec(&thread, draft, "Need a decision", true)?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        assert!(db.start_draft(&thread, &draft_job, origin).is_err());
+        assert!(db.draft_spec(&thread, &draft_job).is_ok());
+        assert!(db.active_workers()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn ready_successes_share_one_desk_turn_without_merging_todo_ownership() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Deliveries")?.id;
+        db.admit(&thread, "request", "Start ready work")?;
+        let request = db.active_turn(&thread)?.unwrap();
+        let mut links = Vec::new();
+        for i in 0..4 {
+            let todo = db.todo_add(&thread, &format!("item {i}"))?;
+            let spec = json!({"instruction":format!("task {i}"), "closes":[todo]});
+            let (id, _) = db.delegate(&thread, "test", &spec, 4)?;
+            let job = db.active_workers()?.into_iter().find(|j| j.id == id).unwrap();
+            db.checkpoint_worker(&job, Some(r#"{"reported_outcome":"succeeded"}"#), &[])?;
+            let status = if i == 2 { "cancelled" } else { "completed" };
+            db.finish_worker(&job, status, "delivery", None, None, None)?;
+            links.push((todo, id));
+        }
+        let finish = [EventBody::TurnFinished { outcome: "completed".into() }];
+        db.checkpoint(&request, None, None, &finish)?;
+        assert!(db.admit_external_events()?);
+        drop(db);
+        let db = Store::open(&path)?;
+        let turn = db.active_turn(&thread)?.unwrap();
+        let summary: Value = serde_json::from_str(&turn.text)?;
+        assert_eq!(summary["job_id"], links[0].1);
+        assert_eq!(summary["also_completed"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["also_completed"][0]["job_id"], links[1].1);
+        let notice = crate::jobs::tools::CompletionNotice::from_turn(&turn).unwrap();
+        for (todo, job) in &links[..2] {
+            let arg = json!({"id":todo,"state":"todo"});
+            assert_eq!(notice.rollback_job(&arg), Some(job.as_str()));
+            db.rollback_completed_todo(&thread, *todo, "todo", job)?;
+            assert!(db.delegate(&thread, "test", &json!({"refs":[todo]}), 4).is_err());
+        }
+        assert!(!notice.allows_rollback(&json!({"id":links[3].0,"state":"todo"})));
+        assert!(!db.admit_external_events()?);
+        db.checkpoint(&turn, None, None, &finish)?;
+        for (_, job) in &links[2..] {
+            assert!(db.admit_external_events()?);
+            let next = db.active_turn(&thread)?.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&next.text)?["job_id"], *job);
+            db.checkpoint(&next, None, None, &finish)?;
+        }
+        assert!(!db.admit_external_events()?);
+        Ok(())
+    }
+
+    #[test]
+    fn notification_cannot_requeue_its_own_work_but_direct_steering_can_retry() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Retry")?.id;
+        db.admit(&thread, "request", "Start the ready items")?;
+        let previous = db.active_turn(&thread)?.unwrap();
+        let todo = db.todo_add(&thread, "Retry")?;
+        let next = db.todo_add(&thread, "Independent work")?;
+        let retry = json!({"instruction":"Retry", "closes":[todo]});
+        db.delegate(&thread, "fixture", &json!({"instruction":"First", "closes":[todo]}), 3)?;
+        let job = db.active_workers()?.pop().unwrap();
+        db.checkpoint(&previous, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        assert!(db.finish_worker(&job, "failed", "Environment unavailable", None, None, None)?);
+        assert!(!db.finish_worker(&job, "failed", "Repeated notice", None, None, None)?);
+        assert!(db.admit_external_events()?);
+        let turn = db.active_turn(&thread)?.unwrap();
+        assert!(db.delegate_for_turn(&previous, "fixture", &retry, 3, true, None).is_err());
+        assert!(db.delegate(&thread, "fixture", &retry, 3).is_err());
+        assert!(db.delegate(&thread, "fixture", &json!({"refs":[todo]}), 3).is_err());
+        let independent = json!({"instruction":"Next", "closes":[next]});
+        for status in ["cancelled", "integration_stopped", "integration_integrated", "needs_approval", "needs_answer"] {
+            let mut notice = db.active_turn(&thread)?.unwrap();
+            notice.text = json!({"job_id":job.id, "status":status}).to_string();
+            assert!(db.delegate_for_turn(&notice, "fixture", &independent, 3, true, None).is_err());
+        }
+        assert!(db.delegate(&thread, "fixture", &independent, 3)?.1);
+        db.set_conversation(&thread, &crate::store::Conversation {
+            id:"backend".into(), runtime:"codex".into(), model_provider:None,
+            model:Some("fixture".into()), effort:None, fast:false,
+        })?;
+        assert_eq!(db.admit_message(&thread, "steer", "Retry now", &[], true)?, Admission::Queued);
+        assert!(db.claim_steer(&turn, "backend", "current")?.is_some());
+        assert!(db.delegate(&thread, "fixture", &retry, 3).is_err());
+        db.resolve_steer(&turn, "backend", "current", "steer", true)?;
+        assert!(db.delegate(&thread, "fixture", &retry, 3)?.1);
+        assert_eq!(db.active_workers()?.len(), 2);
+        Ok(())
     }
 
     #[test]
@@ -1256,6 +1771,133 @@ mod tests {
         assert_eq!(work["jobs"], json!([]));
         assert_eq!(work["todos"][0]["id"], todo);
         assert_eq!(completion_notification(&db, &thread, &resolution.id)?["status"], "completed");
+        Ok(())
+    }
+
+    #[test]
+    fn batch_approvals_validate_every_card_before_waking_workers() -> Result<()> {
+        let db = Store::open(std::path::Path::new(":memory:"))?;
+        let thread = db.create("Approvals")?.id;
+        db.admit(&thread, "start", "Work")?;
+        let mut worker_ids = Vec::new();
+        let ids = ["one".to_owned(), "two".to_owned()];
+        for id in &ids {
+            let (job_id, _) = db.delegate(&thread, "project", &json!({"instruction":id}), 2)?;
+            let job = db.active_workers()?.into_iter().find(|job| job.id == job_id).unwrap();
+            db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
+                prompt_id: id.clone(), job_id: job_id.clone(), kind: PromptKind::Approval,
+                text: "Run".into(), approval_choices: (id == "two").then_some(vec![false]),
+            }])?;
+            worker_ids.push(job_id);
+        }
+        let mut controls = db.subscribe_worker_controls();
+        let cursor = db.last_cursor(&thread)?;
+        assert_eq!(db.approve_batch(&thread, &ids, true)?, Action::Conflict);
+        assert_eq!(db.approve_batch(&thread, &["one".into(), "stale".into()], false)?, Action::Conflict);
+        assert_eq!(db.approve_batch(&thread, &["one".into(), "one".into()], false)?, Action::Conflict);
+        assert_eq!(db.last_cursor(&thread)?, cursor);
+        assert!(controls.try_recv().is_err());
+        assert!(db.worker_status(&thread, None)?.iter().all(|job| job.prompts.len() == 1));
+        db.remind_worker_prompts(i64::MAX)?;
+        assert!(matches!(db.approve_batch(&thread, &ids, false)?, Action::Accepted(_)));
+        assert!(db.worker_status(&thread, None)?.iter().all(|job| job.prompts.is_empty()));
+        worker_ids.sort();
+        assert_eq!(vec![controls.try_recv()?, controls.try_recv()?], worker_ids);
+        assert!(controls.try_recv().is_err());
+        db.checkpoint(&db.active_turn(&thread)?.unwrap(), None, None,
+            &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        assert!(!db.admit_external_events()?);
+        Ok(())
+    }
+
+    #[test]
+    fn batch_retries_are_atomic_and_share_one_notice_across_restart() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Deliveries")?.id;
+        db.admit(&thread, "start", "Work")?;
+        let mut selected = Vec::new();
+        for after in [3, 5] {
+            let todo = db.todo_add(&thread, &format!("Work {after}"))?;
+            let spec = json!({"instruction":format!("Work {after}"), "closes":[todo]});
+            let (id, _) = db.delegate(&thread, "project", &spec, 2)?;
+            let job = db.active_workers()?.pop().unwrap();
+            let saved = json!({"host":"host","job":format!("agent-{after}"),"reported_outcome":"succeeded",
+                "integration":{"status":"stopped","reason":"Dirty checkout","after":after,"tests":"passed"}});
+            db.checkpoint_worker(&job, Some(&saved.to_string()), &[])?;
+            db.finish_worker(&job, "failed", "Dirty checkout", None, None, None)?;
+            assert_eq!(completion_notification(&db, &thread, &id)?["status"], "integration_stopped");
+            selected.push((id, after));
+        }
+        let finish = [EventBody::TurnFinished { outcome: "completed".into() }];
+        db.checkpoint(&db.active_turn(&thread)?.unwrap(), None, None, &finish)?;
+        let cursor = db.last_cursor(&thread)?;
+        let mut stale = selected.clone();
+        stale[1].1 -= 1;
+        assert_eq!(db.queue_integration_batch(&thread, &stale)?, Action::Conflict);
+        assert_eq!(db.last_cursor(&thread)?, cursor);
+        assert!(db.active_workers()?.is_empty());
+        assert!(matches!(db.queue_integration_batch(&thread, &selected)?, Action::Accepted(_)));
+        assert_eq!(db.queue_integration_batch(&thread, &selected)?, Action::Conflict);
+        assert!(!db.admit_external_events()?);
+        drop(db);
+
+        for n in 0..2 {
+            let db = Store::open(&path)?;
+            let job = db.active_workers()?.into_iter().find(|j| j.id == selected[n].0).unwrap();
+            let mut saved: Value = serde_json::from_str(job.remote.as_deref().unwrap())?;
+            assert_eq!(saved["integration"]["after"], selected[n].1);
+            saved["integration_retry"] = false.into();
+            saved["integration"] = json!({"status":"integrated","after":selected[n].1+2,"reason":"Promoted"});
+            db.finish_integration_retry(&job, &saved, None, false)?;
+            db.finish_integration_retry(&job, &saved, None, false)?;
+            assert_eq!(db.admit_external_events()?, n == 1);
+        }
+        let db = Store::open(&path)?;
+        let turn = db.active_turn(&thread)?.unwrap();
+        let notice: Value = serde_json::from_str(&turn.text)?;
+        assert_eq!(notice["job_id"], selected[0].0);
+        assert_eq!(notice["status"], "integration_integrated");
+        assert_eq!(notice["also_completed"][0]["job_id"], selected[1].0);
+        assert_eq!(notice["also_completed"][0]["integration"]["status"], "integrated");
+        let done = db.todo_list(&thread, true)?;
+        assert_eq!(notice["completed_todo_ids"], json!([done[0].id]));
+        assert_eq!(notice["also_completed"][0]["completed_todo_ids"], json!([done[1].id]));
+        assert!(db.worker_status(&thread, None)?.iter().all(|job| job.status == "completed"));
+        assert_eq!(db.get(&thread)?.unwrap().events.iter()
+            .filter(|event| matches!(event.body, EventBody::WorkerEvent { .. })).count(), 1);
+        assert!(db.active_workers()?.is_empty());
+        let cursor = db.last_cursor(&thread)?;
+        assert!(matches!(db.queue_integration_batch(&thread, &selected)?, Action::Accepted(_)));
+        assert_eq!(db.last_cursor(&thread)?, cursor);
+        db.checkpoint(&turn, None, None, &finish)?;
+        assert!(!db.admit_external_events()?);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_notification_does_not_start_another_attempt_without_a_user_action() -> Result<()> {
+        let db = Store::open(std::path::Path::new(":memory:"))?;
+        let thread = db.create("Check")?.id;
+        db.admit(&thread, "request", "Complete the project")?;
+        let (id, _) = db.delegate(&thread, "project", &json!({"instruction":"Save"}), 1)?;
+        let job = db.active_workers()?.pop().unwrap();
+        let saved = json!({"reported_outcome":"succeeded","integration":{"status":"stopped","after":4}});
+        db.checkpoint_worker(&job, Some(&saved.to_string()), &[])?;
+        db.finish_worker(&job, "failed", "Dirty checkout", None, None, None)?;
+        assert!(matches!(db.queue_integration_batch(&thread, &[(id.clone(), 4)])?, Action::Accepted(_)));
+        let job = db.active_workers()?.pop().unwrap();
+        let mut saved: Value = serde_json::from_str(job.remote.as_deref().unwrap())?;
+        saved["integration_retry"] = false.into();
+        saved["integration"] = json!({"status":"stopped","reason":"Dirty checkout","after":6});
+        db.finish_integration_retry(&job, &saved, None, false)?;
+        db.checkpoint(&db.active_turn(&thread)?.unwrap(), None, None,
+            &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        assert!(db.admit_external_events()?);
+        assert_eq!(db.queue_integration_retry(&thread, &id, None)?, Action::Conflict);
+        assert!(db.active_workers()?.is_empty());
+        assert!(matches!(db.queue_integration_retry(&thread, &id, Some(6))?, Action::Accepted(_)));
         Ok(())
     }
 
@@ -1543,7 +2185,9 @@ mod tests {
         let first_spec = json!({"instruction":"first", "closes":[todo, todo], "refs":[related]});
         let (first, _) = db.delegate(&thread, "project", &first_spec, 2)?;
         assert_eq!(db.delegate(&thread, "project", &first_spec, 2)?, (first.clone(), false));
-        let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second", "closes":[todo], "allow_duplicate":true}), 2)?;
+        let (second, _) = db.delegate(&thread, "project", &json!({"instruction":"second"}), 2)?;
+        // Existing databases can contain multiple closing links from before the queue-time guard.
+        db.write(|tx| todos::link_worker(tx, &thread, &second, &json!({"closes":[todo]})))?;
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
         let workers = db.active_workers()?;
         let first_job = workers.iter().find(|job| job.id == first).unwrap();
@@ -1578,7 +2222,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_closes_ignore_outcome_and_can_be_reopened() -> Result<()> {
+    fn completed_closes_can_be_reopened_but_blocked_results_remain_open() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
@@ -1590,6 +2234,11 @@ mod tests {
             let job = db.active_workers()?.pop().unwrap();
             let outcome = kind.map(|kind| WorkerOutcome { kind, snapshot: None });
             db.finish_worker(&job, "completed", "Result for the desk to review", None, None, outcome.as_ref())?;
+            if kind == Some(AgentOutcome::Blocked) {
+                assert!(db.todo_list(&thread, false)?.iter().any(|item| item.id == todo));
+                assert!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none());
+                continue;
+            }
             assert!(db.todo_list(&thread, false)?.iter().all(|item| item.id != todo));
             assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
 
@@ -1683,7 +2332,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_jobs_with_worker_results_close_todos_with_evidence() -> Result<()> {
+    fn integration_failure_keeps_implementation_evidence_but_partial_outputs_stay_open() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
         let thread = db.create("Parent")?.id;
@@ -1701,12 +2350,14 @@ mod tests {
             db.finish_worker(&job, "failed", "Job finished with an error", None, None, None)?;
             let todos = db.todo_list(&thread, true)?;
             let item = todos.iter().find(|item| item.id == todo).unwrap();
-            assert_eq!(item.state, "done");
+            let delivered = checkpoint["reported_outcome"] == "succeeded";
+            assert_eq!(item.state, if delivered { "done" } else { "todo" });
             let evidence = item.evidence.as_deref().unwrap();
             for detail in [job_id.as_str(), "failed", "Job finished with an error"] {
                 assert!(evidence.contains(detail), "Missing {detail} in {evidence}");
             }
-            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"], json!([todo]));
+            assert_eq!(completion_notification(&db, &thread, &job_id)?["completed_todo_ids"],
+                if delivered { json!([todo]) } else { Value::Null });
         }
         Ok(())
     }
@@ -1720,7 +2371,8 @@ mod tests {
         let changed = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("snapshot-fixture".into()) };
         for (status, user_cancelled, expected) in [
             ("failed", false, "done"),
-            ("cancelled", false, "done"),
+            ("cancelled", false, "todo"),
+            ("interrupted", false, "todo"),
             ("cancelled", true, "todo"),
         ] {
             let id = db.todo_add(&thread, status)?;
@@ -1734,7 +2386,7 @@ mod tests {
             let todo = todos.iter().find(|todo| todo.id == id).unwrap();
             assert_eq!(todo.state, expected);
             assert!(todo.evidence.as_deref().unwrap().contains(status));
-            assert_eq!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none(), user_cancelled);
+            assert_eq!(completion_notification(&db, &thread, &job_id)?.get("completed_todo_ids").is_none(), expected != "done");
         }
 
         let manual = db.todo_add(&thread, "Manual decision")?;
@@ -1810,6 +2462,7 @@ mod tests {
                 text: "Which option?".into(),
             }],
         )?;
+        let mut controls = db.subscribe_worker_controls();
         assert!(matches!(
             db.answer(&unrelated, "worker-question", "wrong thread")?,
             Action::Conflict
@@ -1818,6 +2471,7 @@ mod tests {
             db.approve(&thread, "worker-question", true)?,
             Action::Conflict
         ));
+        assert!(controls.try_recv().is_err());
         assert!(matches!(
             db.answer_worker(&thread, "worker-question", "The first")?,
             Action::Accepted(_)
@@ -1826,6 +2480,8 @@ mod tests {
             db.answer_worker(&thread, "worker-question", "again")?,
             Action::Conflict
         ));
+        assert_eq!(controls.try_recv()?, job.id);
+        assert!(controls.try_recv().is_err());
         drop(db);
 
         let db = Store::open(&path)?;
@@ -1902,6 +2558,57 @@ mod tests {
         );
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn directory_auto_approval_is_atomic_and_preserves_denial() -> Result<()> {
+    use fuzukue_server_protocol::PermissionMode;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(&dir.path().join("db"))?;
+    for scenario in ["resume", "denied", "cancelled"] {
+        let thread = db.create_with_permission(scenario, PermissionMode::Confirm)?.id;
+        db.admit(&thread, "request", "Work in the folder")?;
+        let turn = db.active_turn(&thread)?.unwrap();
+        db.delegate(&thread, "project", &serde_json::json!({"instruction":"Work"}), 1)?;
+        let job = db.active_workers()?.into_iter().find(|j| j.thread_id == thread).unwrap();
+        let card = format!("directory-Writable-{scenario}");
+        db.checkpoint_worker(&job, None, &[EventBody::WorkerPrompt {
+            job_id: job.id.clone(), kind: PromptKind::Approval, approval_choices: None,
+            prompt_id: card.clone(), text: "Review".into(),
+        }])?;
+        if scenario == "denied" {
+            assert!(matches!(db.approve(&thread, &card, false)?, Action::Accepted(_)));
+        }
+        if scenario == "cancelled" {
+            db.cancel_worker(&thread, &job.id)?;
+        }
+        db.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+        let commit = |generation| db.checkpoint_directory_job(&job, generation, "{}", EventBody::AutoApproved {
+            prompt_id: Some(format!("auto-{card}")), text: "One offline job".into(),
+        });
+        assert!(!commit(db.worker_permission(&job, "")?.1)?);
+        db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        let old = db.worker_permission(&job, "")?.1;
+        db.set_permission_mode(&thread, PermissionMode::AcceptEdits)?;
+        db.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+        assert!(!commit(old)?);
+        let generation = db.worker_permission(&job, "")?.1;
+        assert_eq!(commit(generation)?, scenario == "resume");
+        assert!(!commit(generation)?);
+        if scenario == "resume" {
+            assert_eq!(db.pending_directory_card(&job.id)?, None);
+            assert_eq!(db.approve(&thread, &card, true)?, Action::Conflict);
+            assert!(db.prompt_decision(&turn, &card)?.is_none());
+        } else {
+            assert_eq!(db.directory_permission(&job)?, None);
+        }
+        assert_eq!(db.get(&thread)?.unwrap().events.iter()
+            .filter(|event| matches!(event.body, EventBody::AutoApproved { .. })).count(),
+            usize::from(scenario == "resume"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

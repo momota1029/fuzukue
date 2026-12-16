@@ -165,6 +165,7 @@ pub enum Response {
     Workspace(Receipt<Workspace>),
     WorkspaceInfo(Workspace),
     WorkspaceSlotsSet,
+    DirectoryJobStarted,
     WorkspaceExecution(WorkspaceExecution),
     Version(Version),
     Accepted(Receipt<Job>),
@@ -334,7 +335,7 @@ async fn serve_connection(
     let local = Hello::local(&[
         negotiation::DURABLE_REPLAY, negotiation::INTEGRATION_QUEUE, negotiation::JOB_ORCHESTRATION,
         negotiation::INTEGRATION_PREFLIGHT, negotiation::INTEGRATION_RETRY, negotiation::CONFLICT_RESOLUTION,
-        negotiation::FILE_STREAM, negotiation::DIRECTORY_MODE,
+        negotiation::FILE_STREAM, negotiation::DIRECTORY_MODE, negotiation::DIRECTORY_JOB,
     ]).with_writing();
     // Version 1 reads the authentication tag and ignores extra greeting fields.
     send(&mut writer, serde_json::json!({"type":"authenticated", "hello":local})).await?;

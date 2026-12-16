@@ -3,14 +3,64 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const ENABLED: &str = "resident-server";
 const OPEN_CLIENT: &str = "open-resident-client";
 pub const PROFILE_ENV: &str = "FUZUKUE_RESIDENT_PROFILE";
 
+pub fn settings_profile() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os(PROFILE_ENV).map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::env::var_os;
+        let home = PathBuf::from(var_os("HOME")?);
+        let root = PathBuf::from(var_os(PROFILE_ENV)?);
+        let state = PathBuf::from(var_os("FUZUKUE_CLIENT_STATE_DIR")?);
+        let control = PathBuf::from(var_os("FUZUKUE_DEV_CONTROL")?);
+        mac_dev_profile(&home, &root, &state, &control).then_some(root)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mac_dev_profile(home: &Path, root: &Path, state: &Path, control: &Path) -> bool {
+    home.is_absolute()
+        && root == home.join(".fuzukue-dev")
+        && state == root.join("profile")
+        && control.parent() == Some(root)
+        && control
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"control-"))
+        && fs::canonicalize(control).is_ok_and(|path| path == control && path.is_dir())
+}
+
 pub fn enabled(root: &Path) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = match fs::symlink_metadata(root.join(ENABLED)) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.mode() & 0o022 != 0
+            || meta.uid() != fs::metadata(root)?.uid()
+        {
+            return Err(io::Error::other("invalid Mac Dev resident setting"));
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
     root.join(ENABLED).try_exists()
 }
 
@@ -166,6 +216,21 @@ mod tests {
     }
 
     #[test]
+    fn mac_dev_requires_matching_supervised_profile() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().canonicalize()?;
+        let root = home.join(".fuzukue-dev");
+        let state = root.join("profile");
+        let control = root.join("control-private");
+        fs::create_dir_all(&control)?;
+        assert!(mac_dev_profile(&home, &root, &state, &control));
+        assert!(!mac_dev_profile(&home, &root, &state, &home));
+        assert!(!mac_dev_profile(&home, &root, &home, &control));
+        assert!(!mac_dev_profile(&home, &home, &state, &control));
+        Ok(())
+    }
+
+    #[test]
     fn resident_mode_defaults_off_and_can_be_disabled() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         assert!(!enabled(root.path())?);
@@ -175,6 +240,18 @@ mod tests {
         save_setting(root.path(), false)?;
         save_setting(root.path(), false)?;
         assert!(!enabled(root.path())?);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_dev_rejects_a_link_to_another_profiles_setting() -> io::Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        save_setting(first.path(), true)?;
+        std::os::unix::fs::symlink(first.path().join(ENABLED), second.path().join(ENABLED))?;
+        assert!(enabled(second.path()).is_err());
+        assert!(enabled(first.path())?);
         Ok(())
     }
 

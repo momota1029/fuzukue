@@ -2,7 +2,7 @@
   "comment": "全体と会話の役割別モデル選択",
   "steps": [
     {"action": "screenshot", "suite": "client", "name": "fuzukue-client-global-models"},
-    {"action": "screenshot", "suite": "client", "name": "chat-model-inherit-menu"},
+    {"action": "screenshot", "suite": "client", "name": "chat-model-automatic-menu"},
     {"action": "screenshot", "suite": "client", "name": "fuzukue-client-chat-settings"}
   ]
 }

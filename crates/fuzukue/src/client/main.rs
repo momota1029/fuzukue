@@ -22,6 +22,8 @@ mod appearance;
 mod client_push;
 mod developer;
 mod attachments;
+mod bulk_approval;
+mod chat_message;
 mod chat_reply;
 mod chat_input;
 #[path = "../markdown_editor.rs"]
@@ -33,6 +35,8 @@ mod connections;
 mod document_browser;
 mod document_commands;
 mod document_content;
+mod literature;
+mod method;
 #[path = "../draft_copy.rs"]
 mod draft_copy;
 mod document_paths;
@@ -64,6 +68,7 @@ mod right_area;
 mod history;
 mod history_pages;
 mod progress_data;
+mod turn_tasks;
 mod rate_limits;
 mod title_bar;
 
@@ -82,7 +87,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::TextareaState,
-        menu::{DropdownMenu as _, PopupMenuItem},
+        menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
         v_flex, ActiveTheme as _, IconName, WindowExt as _,
     },
     div,
@@ -128,12 +133,67 @@ struct Draft {
     picking_attachments: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposerAction {
+    Stop,
+    Send { ready: bool },
+    Answer { ready: bool },
+    Sending,
+}
+
+impl ComposerAction {
+    fn resolve(
+        text: &str,
+        mut files: impl ExactSizeIterator<Item = bool>,
+        active: bool,
+        answering: bool,
+        sending: bool,
+    ) -> Self {
+        let has_text = !text.trim().is_empty();
+        let has_content = has_text || files.len() != 0;
+        // A blocked submission must never expose a destructive fallback.
+        if sending {
+            Self::Sending
+        } else if active && !has_content {
+            Self::Stop
+        } else if answering {
+            Self::Answer { ready: has_text && files.all(|ready| ready) }
+        } else {
+            Self::Send { ready: has_content && files.all(|ready| ready) }
+        }
+    }
+
+    fn can_submit(self) -> bool {
+        matches!(self, Self::Send { ready: true } | Self::Answer { ready: true })
+    }
+}
+
 struct Post {
     id: String,
     text: String,
     attachment_ids: Vec<String>,
     sending: bool,
     started: std::time::Instant,
+}
+
+impl Post {
+    fn prepare(previous: Option<&Self>, text: String, attachment_ids: Vec<String>) -> Self {
+        let id = previous
+            .filter(|post| post.text == text && post.attachment_ids == attachment_ids)
+            .map_or_else(|| format!("{:032x}", rand::random::<u128>()), |post| post.id.clone());
+        Self { id, text, attachment_ids, sending: true, started: std::time::Instant::now() }
+    }
+
+    fn request(&self, thread: &str) -> Request {
+        Request::PostMessage {
+            thread_id: thread.into(),
+            client_request_id: self.id.clone(),
+            text: self.text.clone(),
+            // Admission decides atomically even when a turn starts or finishes in transit.
+            queue_if_busy: true,
+            attachment_ids: self.attachment_ids.clone(),
+        }
+    }
 }
 
 struct Client {
@@ -146,6 +206,10 @@ struct Client {
     selected: Option<String>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    reading_tab: Option<Entity<literature::Reading>>,
+    reading_active: bool,
+    method: Option<Entity<method::Method>>,
+    method_conversation: Option<EditorTab>,
     files_panes: files_tab::FilesPanes,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
@@ -188,6 +252,7 @@ struct Client {
     history_page_task: Option<Task<()>>,
     watch: Option<Task<()>>,
     work_watch: Option<Task<()>>,
+    batch_review: Option<bulk_approval::Review>,
     open_work: serde_json::Value,
     followups: Option<Vec<fuzukue_server_protocol::ChatFollowup>>,
     work_clock: Option<working_status::ServerClock>,
@@ -260,6 +325,10 @@ impl Client {
             selected: None,
             tabs: Vec::new(),
             active_tab: None,
+            reading_tab: None,
+            reading_active: false,
+            method: None,
+            method_conversation: None,
             files_panes: files_tab::FilesPanes::default(),
             selected_opening: None,
             tab_busy: false,
@@ -285,6 +354,7 @@ impl Client {
             watch: None,
             work_watch: None,
             open_work: serde_json::Value::Null,
+            batch_review: None,
             followups: None,
             work_clock: None,
             work_groups: Default::default(),
@@ -431,6 +501,7 @@ impl Client {
             return;
         }
         self.reset_history_pages();
+        self.method_conversation = Some(opening.clone());
         self.selected_opening = Some(opening.clone());
         self.chat_link_task = None;
         self.selected = Some(id.clone());
@@ -618,6 +689,9 @@ impl Client {
                                 let applied_cursor = event.cursor;
                                 let boundary = matches!(event.body, EventBody::TurnFinished { .. });
                                 let state = view.update_in(cx, |this, window, cx| {
+                                    if this.selected_opening.as_ref() != Some(&opening) {
+                                        return None;
+                                    }
                                     if let EventBody::UserMessage {
                                         client_request_id, ..
                                     } = &event.body
@@ -669,6 +743,9 @@ impl Client {
                                 );
                                 view.update_in(cx, |this, window, cx| {
                                     this.install_replay_snapshot(&opening, &thread, window, cx);
+                                    if !combined && this.selected_opening.as_ref() == Some(&opening) {
+                                        this.watch_progress(window, cx);
+                                    }
                                 })?;
                                 cursor = Some(replacement);
                                 if let Some(cache) = cache {
@@ -733,8 +810,11 @@ impl Client {
     fn install_replay_snapshot(
         &mut self, opening: &EditorTab, thread: &Thread, window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.reset_history_pages();
-        self.display_snapshot(opening, thread, &[], window, cx);
+        if self.selected_opening.as_ref() == Some(opening) {
+            self.set_open_work(serde_json::Value::Null);
+            self.reset_history_pages();
+            self.display_snapshot(opening, thread, &[], window, cx);
+        }
     }
 
     fn watch_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -765,7 +845,7 @@ impl Client {
                 }.await;
                 if result.is_err() {
                     let _ = view.update_in(cx, |this, _, cx| {
-                        if this.selected_opening.as_ref() == Some(&work_tab) {
+                        if this.selected_opening.as_ref() == Some(&work_tab) && !this.open_work.is_null() {
                             this.set_open_work(serde_json::Value::Null);
                             cx.notify();
                         }
@@ -837,22 +917,43 @@ impl Client {
     fn can_send(&self, draft: &Draft) -> bool {
         self.stream_error.is_none()
             && !self.compacting(draft)
-            && self.transcript.as_ref().is_some_and(|transcript| {
-                !transcript.active || self.pending_answer(draft).is_some() || self.followup_cursor().is_some()
-            })
+            && self.transcript.as_ref().is_some_and(Transcript::accepts_input)
             && !draft.action_pending
+            && !draft.picking_attachments
             && draft.post.as_ref().is_none_or(|post| !post.sending)
     }
 
+    fn composer_action(&self, draft: &Draft, cx: &gpui_kit::App) -> ComposerAction {
+        ComposerAction::resolve(
+            draft.input.read(cx).value().as_ref(),
+            draft.attachments.pending.iter().map(|file| file.ready_attachment().is_some()),
+            self.transcript.as_ref().is_some_and(|t| t.active),
+            self.pending_answer(draft).is_some(),
+            draft.post.as_ref().is_some_and(|post| post.sending),
+        )
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_message(None, window, cx);
+    }
+
+    fn submit_message(&mut self, queued: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else {
             return;
         };
         let draft = &self.drafts[&id];
+        if queued.is_some() && (queued != self.followup_cursor() || self.pending_answer(draft).is_some()) {
+            return;
+        }
         if !self.can_send(draft) || composing(&draft.input, window, cx) {
             return;
         }
-        if self.pending_answer(draft).is_some() {
+        // Keyboard submit never dispatches Stop, including on an empty draft.
+        let action = self.composer_action(draft, cx);
+        if !action.can_submit() {
+            return;
+        }
+        if matches!(action, ComposerAction::Answer { .. }) {
             self.answer(window, cx);
             return;
         }
@@ -860,40 +961,24 @@ impl Client {
         let Some(attachment_ids) = draft.attachments.pending.iter()
             .map(|file| file.ready_attachment().map(|stored| stored.id.clone()))
             .collect::<Option<Vec<_>>>() else { return };
-        if text.trim().is_empty() && attachment_ids.is_empty() {
-            return;
-        }
-        let queued = self.followup_cursor();
         let draft = self.drafts.get_mut(&id).expect("selected draft");
-        let request_id = draft
-            .post
-            .as_ref()
-            .filter(|post| post.text == text && post.attachment_ids == attachment_ids)
-            .map_or_else(
-                || format!("{:032x}", rand::random::<u128>()),
-                |post| post.id.clone(),
-            );
-        draft.post = Some(Post {
-            id: request_id.clone(),
-            text: text.clone(),
-            attachment_ids: attachment_ids.clone(),
-            sending: true,
-            started: std::time::Instant::now(),
-        });
+        let post = Post::prepare(draft.post.as_ref(), text, attachment_ids);
+        let request_id = post.id.clone();
+        let request = if let Some(turn_cursor) = queued {
+            Request::ChangeFollowup {
+                thread_id: id.clone(), turn_cursor, id: request_id.clone(),
+                change: fuzukue_server_protocol::FollowupChange::Queue {
+                    text: post.text.clone(), attachment_ids: post.attachment_ids.clone(),
+                },
+            }
+        } else {
+            post.request(&id)
+        };
+        draft.post = Some(post);
         draft.error = None;
         let address = self.address;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let request = if let Some(turn_cursor) = queued {
-                Request::ChangeFollowup {
-                    thread_id: id.clone(), turn_cursor, id: request_id.clone(),
-                    change: fuzukue_server_protocol::FollowupChange::Queue { text, attachment_ids },
-                }
-            } else {
-                Request::PostMessage {
-                    thread_id: id.clone(), client_request_id: request_id.clone(), text, attachment_ids,
-                }
-            };
             let result = wire::command(address, &request).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 let draft = this.drafts.get_mut(&id).expect("posted draft");
@@ -901,6 +986,13 @@ impl Client {
                     return;
                 };
                 match result {
+                    Ok(Response::MessageQueued { thread_id, client_request_id })
+                        if thread_id == id && client_request_id == request_id =>
+                    {
+                        // Free this composer for another follow-up. The server
+                        // owns delivery even if the tab or connection closes.
+                        this.confirm_post(&id, &request_id, window, cx);
+                    }
                     Ok(Response::Accepted { thread_id, .. }) if thread_id == id => {
                         // Queued posts are confirmed by this receipt. Only their
                         // eventual batch has a UserMessage event.
@@ -911,8 +1003,14 @@ impl Client {
                         return;
                     }
                     Ok(response @ Response::Error { .. }) => {
+                        // A definite rejection leaves the editable draft and
+                        // files intact without holding the tab open forever.
                         draft.post = None;
-                        draft.error = Some(unexpected(response).to_string());
+                        draft.error = Some(match response {
+                            Response::Error { code, .. } if code == "busy" =>
+                                this.locale.text("chat-post-busy").to_owned(),
+                            response => unexpected(response).to_string(),
+                        });
                     }
                     other => {
                         post.sending = false;
@@ -1006,22 +1104,6 @@ impl Client {
                         }))
                 }).collect(),
         }
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else {
-            return;
-        };
-        if !self.transcript.as_ref().is_some_and(|t| t.active) {
-            return;
-        }
-        self.action(
-            id.clone(),
-            Request::Cancel { thread_id: id },
-            None,
-            window,
-            cx,
-        );
     }
 
     fn action(
@@ -1210,10 +1292,9 @@ impl Client {
                     v_flex().gap_2().min_w_0().max_w(relative(0.82)).px_4().py_3().bg(bubble),
                     rems(0.75),
                 )
-                .when(!text.is_empty(), |bubble| bubble.child(
-                    div().id(format!("conversation-user-{index}")).min_w_0()
-                        .child(gpui_kit::base::text::TextView::plain(format!("user-{index}"), text))
-                ))
+                .when(!text.is_empty(), |bubble| bubble.child(chat_message::source(
+                    index, self.selected.as_deref().unwrap_or_default(), line.cursor, text, self.locale,
+                )))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))
                 }),
@@ -1305,7 +1386,10 @@ impl Client {
         let border = theme.border;
         let sending = self.selected.as_ref().and_then(|id| self.drafts.get(id))
             .and_then(|draft| draft.post.as_ref()).filter(|post| post.sending);
-        let thinking = if self.stream_error.is_some() {
+        let stopping = self.transcript.as_ref().and_then(Transcript::thinking_since)
+            .is_some_and(|(cursor, _)| self.open_work["desk"]["cursor"] == cursor
+                && self.open_work["desk"]["cancelling"] == true);
+        let thinking = if self.stream_error.is_some() || stopping {
             None
         } else if let Some(transcript) = self.transcript.as_ref().filter(|t| t.pending.is_none()) {
             if let Some((cursor, started)) = transcript.thinking_since() {
@@ -1322,6 +1406,8 @@ impl Client {
         };
         let status = if self.stream_error.is_some() {
             Some("Reconnecting")
+        } else if stopping {
+            Some(self.locale.text("turn-tasks-stopping"))
         } else if self.transcript.as_ref().and_then(|t| t.pending.as_ref()).is_some_and(|p| p.kind == PromptKind::Question) {
             Some(self.locale.text("fuzukue-client-waiting-for-response"))
         } else if self.transcript.is_none() && self.selected.is_some() {
@@ -1329,6 +1415,9 @@ impl Client {
         } else {
             None
         };
+        let current_tasks = self.transcript.as_ref().filter(|_| self.stream_error.is_none())
+            .map(|transcript| turn_tasks::rows(transcript, &self.open_work, self.locale))
+            .unwrap_or_default();
         let status = thinking.map(|start| {
             use working_status::{Dots, Elapsed, ElapsedKind, Pulse};
             let activity = self.desk_activity_label();
@@ -1433,38 +1522,43 @@ impl Client {
             .children(self.selected.as_ref().map(|id| {
                 let draft = &self.drafts[id];
                 let input = draft.input.clone();
-                let answering = self.pending_answer(draft).is_some();
+                let question = self.pending_answer(draft).map(|prompt| prompt.id.clone());
+                // A tab switch or prompt transition between render and dispatch
+                // must not turn a follow-up into an answer (or vice versa).
+                let thread = id.clone();
+                let submit = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    if this.selected.as_ref() == Some(&thread)
+                        && this.pending_answer(&this.drafts[&thread]).map(|prompt| &prompt.id) == question.as_ref()
+                    {
+                        this.send(window, cx);
+                    }
+                };
+                let submit_key = submit.clone();
                 let answering_worker = self.worker_answer(draft).is_some();
-                let has_text = !input.read(cx).value().trim().is_empty();
                 let files = &draft.attachments.pending;
-                let ready = files.iter().all(|file| file.ready_attachment().is_some());
-                let enabled = self.can_send(draft) && if answering {
-                    has_text
+                let action = self.composer_action(draft, cx);
+                let stopping = action == ComposerAction::Stop;
+                let sending = action == ComposerAction::Sending;
+                let stop = self.transcript.as_ref().and_then(|t| t.stop_request(id));
+                let enabled = if stopping {
+                    stop.is_some() && self.stream_error.is_none() && !draft.action_pending
                 } else {
-                    ready && (has_text || !files.is_empty())
+                    action.can_submit() && self.can_send(draft)
                 };
-                let sending = draft.post.as_ref().is_some_and(|post| post.sending);
-                let active = self.transcript.as_ref().is_some_and(|transcript| transcript.active);
-                let queueing = !answering && self.followup_cursor().is_some() && (has_text || !files.is_empty());
-                // Keep Stop available alongside Queue and preserve question routing.
-                let stopping = active && !(answering && has_text) && !queueing;
-                let send_disabled = if stopping {
-                    self.stream_error.is_some() || draft.action_pending
-                } else {
-                    !enabled
-                };
-                let label = if stopping {
-                    self.locale.text("chat-stop-reply")
-                } else if sending {
-                    self.locale.text("chat-sending")
-                } else if answering
-                {
-                    self.locale.text("chat-answer")
-                } else if queueing {
-                    self.locale.text("fuzukue-client-followup-queue")
-                } else {
-                    self.locale.text("chat-send")
-                };
+                let label = self.locale.text(match action {
+                    ComposerAction::Stop => "chat-stop-reply",
+                    ComposerAction::Sending => "chat-sending",
+                    ComposerAction::Answer { .. } => "chat-answer",
+                    ComposerAction::Send { .. } => "chat-send",
+                });
+                let thread = id.clone();
+                // A normal post can steer the current turn. The explicit menu
+                // option waits for the next turn and allows edits until delivery.
+                let queue = self.followup_cursor()
+                    .filter(|_| enabled && matches!(action, ComposerAction::Send { .. }));
+                let queue_label = self.locale.text("chat-queue-message");
+                let queue_thread = id.clone();
+                let client = cx.weak_entity();
                 v_flex()
                     .id("chat-composer")
                     .w_full()
@@ -1495,8 +1589,11 @@ impl Client {
                                 ),
                         )
                     })
+                    .children(chat_message::queue(&self.open_work, self.locale, muted))
+                    .children(self.bulk_approval(id, cx))
                     .children(self.followup_panel(id, cx))
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
+                    .children(turn_tasks::render(current_tasks, self.locale, muted))
                     .child(self.chat_status_row(id, status, cx))
                     .child(
                         h_flex()
@@ -1530,7 +1627,7 @@ impl Client {
                                             if composing(&input, window, cx) {
                                                 cx.stop_propagation();
                                             } else if action.secondary && !action.shift {
-                                                this.send(window, cx);
+                                                submit_key(this, window, cx);
                                                 cx.stop_propagation();
                                             }
                                         },
@@ -1554,27 +1651,45 @@ impl Client {
                                             }),
                                     ),
                             )
-                            .when(queueing, |row| row.child(
-                                touch_button("stop-turn").icon(IconName::Square).outline()
-                                    .tooltip(self.locale.text("chat-stop-reply"))
-                                    .accessibility_label(self.locale.text("chat-stop-reply"))
-                                    .disabled(self.stream_error.is_some() || draft.action_pending)
-                                    .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)))
-                            ))
                             .child(
-                                touch_button("send")
-                                    .when(queueing, |button| button.label(label))
-                                    .when(!queueing, |button| button.icon(if stopping { IconName::Square } else { IconName::ArrowUp }))
+                                touch_button(if stopping { "stop" } else { "send" })
+                                    .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
                                     .tooltip(label)
                                     .accessibility_label(label)
                                     .primary()
-                                    .disabled(send_disabled)
-                                    .when(send_disabled, |button| button.bg(send_tint))
-                                    .on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            if stopping { this.cancel(window, cx) } else { this.send(window, cx) }
-                                        }),
-                                    ),
+                                    .disabled(!enabled)
+                                    .when(!enabled, |button| button.bg(send_tint))
+                                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                                        if !stopping {
+                                            submit(this, window, cx);
+                                            return;
+                                        }
+                                        // Ignore the second click of a just-acknowledged Send.
+                                        // Also recheck the draft and retain the rendered turn's cursor.
+                                        if event.click_count() > 1 || this.selected.as_ref() != Some(&thread) {
+                                            return;
+                                        }
+                                        let draft = &this.drafts[&thread];
+                                        if this.composer_action(draft, cx) == ComposerAction::Stop
+                                            && !composing(&draft.input, window, cx)
+                                        {
+                                            if let Some(request) = &stop {
+                                                this.action(thread.clone(), request.clone(), None, window, cx);
+                                            }
+                                        }
+                                    }))
+                                    .context_menu(move |menu, _, _| {
+                                        let Some(cursor) = queue else { return menu };
+                                        let client = client.clone();
+                                        let thread = queue_thread.clone();
+                                        menu.item(PopupMenuItem::new(queue_label).on_click(move |_, window, cx| {
+                                            let _ = client.update(cx, |this, cx| {
+                                                if this.selected.as_ref() == Some(&thread) {
+                                                    this.submit_message(Some(cursor), window, cx);
+                                                }
+                                            });
+                                        }))
+                                    }),
                             ),
                     )
             }))
@@ -1640,8 +1755,14 @@ impl Render for Client {
             (self.history_panel(cx), true)
         } else if let Some(files) = self.files_panes.main().filter(|_| self.files_panes.main_active) {
             (files.clone().into_any_element(), true)
+        } else if let Some(reading) = self.reading_tab.as_ref().filter(|_| self.reading_active) {
+            (reading.clone().into_any_element(), true)
         } else if let Some(memo) = self.active_memo(cx) {
             (memo, true)
+        } else if let Some(literature) = self.active_literature() {
+            (literature.into_any_element(), true)
+        } else if let Some(method) = self.active_method(cx) {
+            (method.into_any_element(), true)
         } else {
             match self.active_document() {
                 Some(Ok(viewer)) => {
@@ -1659,6 +1780,7 @@ impl Render for Client {
                                 }
                             })
                         })
+                        .children(self.method_button(cx))
                         .child(div().flex_1().min_h_0().w_full().child(viewer.clone()))
                         .children(self.document_command(&viewer, cx))
                         .into_any_element();

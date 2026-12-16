@@ -168,6 +168,7 @@ async fn native_codex_runs_configured_cargo_checks_and_tests() {
     )
     .unwrap();
     let mut tool = BuildTool {
+        running: Arc::default(),
         inner: core.inner.clone(),
         entry,
         test,

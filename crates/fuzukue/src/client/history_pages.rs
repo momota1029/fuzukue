@@ -303,6 +303,7 @@ mod tests {
                 text: text.into(),
                 attachments: vec![],
                 regenerates: None,
+                steering: None,
             },
         }
     }

@@ -35,7 +35,7 @@ impl ResidentSetting {
         let (root, control, login) = if cfg!(windows) {
             (Some(path(resident::PROFILE_ENV)?), None, None)
         } else if cfg!(target_os = "macos") {
-            let root = path(resident::PROFILE_ENV)?;
+            let root = resident::settings_profile()?;
             let control = path("FUZUKUE_DEV_CONTROL")?;
             if control.parent() != Some(root.as_path())
                 || crate::client_profile()? != root.join("profile")

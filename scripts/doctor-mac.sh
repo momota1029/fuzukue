@@ -6,6 +6,7 @@ if ! command -v python3 >/dev/null 2>&1 || ! python3 -I -c 'import sys; sys.exit
     exit 1
 fi
 exec python3 -I -B - <<'PY'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,15 +47,46 @@ def quarantine(name, path):
         status = "n/a"
     else:
         try:
-            result = subprocess.run(["/usr/bin/xattr", path], timeout=5, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            if result.returncode == 0:
-                status = "yes" if b"com.apple.quarantine" in result.stdout.splitlines() else "no"
-            else:
-                status = "unknown"
-        except (OSError, subprocess.TimeoutExpired):
+            # macOS Python lacks os.listxattr. List only names, never values.
+            names = subprocess.check_output(["/usr/bin/xattr", path], timeout=5,
+                                            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            status = "yes" if b"com.apple.quarantine" in names.splitlines() else "no"
+        except (OSError, subprocess.SubprocessError):
             status = "unknown"
     print(name, "quarantine=" + status)
+
+
+def method_cli(slot, folder, version):
+    integrated = version.get("method_cli") == "fuzukue-server"
+    tool = "fuzukue-server" if integrated else "secretaire"
+    name = slot + "/" + tool
+    path = folder / tool
+    hashes = version.get("hashes", {})
+    try:
+        if root.is_symlink() or folder.is_symlink() or path.is_symlink():
+            status = "unsafe"
+        elif (not isinstance(hashes, dict)
+              or (integrated and "secretaire" in hashes)
+              or (not integrated and version.get("method_cli", True) is not True)):
+            status = "invalid record"
+        elif integrated and os.path.lexists(folder / "secretaire"):
+            status = "unexpected secretaire"
+        elif ("method_cli" not in version and not path.exists()
+              and hashes.keys() == {"toryo", "toryo-server", "fuzukue-server", "fuzukue-client"}):
+            status = "legacy (not bundled)"
+        elif not path.is_file():
+            status = "missing"
+        elif not path.stat().st_size or not os.access(path, os.X_OK):
+            status = "not executable"
+        else:
+            with path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            status = "verified" if digest == hashes.get(tool) else "hash mismatch"
+            if not integrated:  # Standard server quarantine is reported above.
+                quarantine(name, path)
+    except OSError:
+        status = "unreadable"
+    print(name, status)
 
 
 def tool(name):
@@ -125,6 +157,7 @@ def report():
         if isinstance(folder, str) and re.fullmatch("[0-9a-f]{32}", folder):
             for name in ("fuzukue-client", "fuzukue-server", "toryo-server", "toryo"):
                 quarantine(slot + "/" + name, root / folder / name)
+            method_cli(slot, root / folder, version)
     config = document(server / "config.toml")
     adapter = config.get("desk", {}).get("adapter")
     print("desk CLI", adapter if adapter in ("codex", "claude") else "unspecified")
