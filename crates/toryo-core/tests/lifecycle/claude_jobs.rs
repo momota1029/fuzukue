@@ -695,6 +695,7 @@ else:
         }
         let (sender, _receiver) = mpsc::channel();
         let management = root.path().join("management");
+        super::wait_for_core_release(&management).await;
         let core = ToryoCore::with_agent_adapters(
             &management,
             Arc::new(CopyBackend),

@@ -117,6 +117,7 @@ async fn codex_interrupted_conversation_resumes_or_starts_fresh_with_current_gra
 
         let (sender, _receiver) = mpsc::channel();
         let management = temp.path().join("management");
+        super::wait_for_core_release(&management).await;
         let core = ToryoCore::with_codex_adapter(
             &management,
             Arc::new(CopyBackend),
@@ -249,6 +250,45 @@ async fn queue_retests_a_moved_target_and_retains_a_failed_trial() {
     super::git(&root, &["diff", "--exit-code", "HEAD", "integration"]);
     assert_eq!(core.queue(&owner(), &ws, "integration").unwrap(), vec![failed]);
     core.shutdown().unwrap();
+}
+
+#[tokio::test]
+async fn correction_during_reporting_gets_its_own_receipt_and_outcome() {
+    for (text, expected) in [
+        ("report integration result", Some(WorkerOutcomeKind::Succeeded)),
+        ("finish without reporting", None),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (core, mut input) = setup(temp.path(), fixture(temp.path()), Retention::default());
+        input.instruction = "ask after report".into();
+        let session = CommandSession::new(core.clone(), owner());
+        let job = session.submit_agent("submit".into(), input).await.unwrap().accepted.id;
+        let mut events = session.agent_events(job.clone(), None);
+        let (_, prompt) = question(&mut events).await;
+        let receipt = session.send_agent_input(
+            "correction".into(), job.clone(), AgentInput::Instruction { text: text.into() },
+        ).await.unwrap();
+        let id = receipt.accepted.input;
+        let waiting = session.agent_status(job.clone()).await.unwrap();
+        assert_eq!(waiting.worker_reports.outcome.unwrap().outcome, WorkerOutcomeKind::NoChange);
+        assert_eq!(waiting.input_receipts[&id].request, receipt.id);
+        assert_eq!(waiting.input_receipts[&id].delivery, InputDelivery::Accepted);
+        assert_eq!(waiting.input_receipts[&id].outcome, None);
+        let answer = session.send_agent_input("answer".into(), job.clone(), AgentInput::Answer {
+            question: prompt.id, answers: BTreeMap::from([("choice".into(), vec!["yes".into()])]),
+        }).await.unwrap();
+        let result = timeout(WAIT, session.agent_result(job.clone())).await.unwrap().unwrap();
+        assert_eq!(result.job.end, JobEnd::Exit(0));
+        assert_eq!(result.commands.len(), 2);
+        assert_eq!(result.input_receipts[&id].delivery, InputDelivery::Delivered);
+        assert_eq!(result.input_receipts[&id].outcome, expected);
+        assert_eq!(result.input_receipts[&answer.accepted.input].outcome, None);
+        assert_eq!(result.job.worker_reports.milestones.len(), 1);
+        assert_eq!(result.job.worker_reports.outcome.unwrap().outcome,
+            expected.unwrap_or(WorkerOutcomeKind::Unreported));
+        assert_eq!(session.agent_status(job).await.unwrap().input_receipts, result.input_receipts);
+        core.shutdown().unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1341,13 +1381,7 @@ async fn negotiated_agent_replay_and_request_receipt_survive_core_restart() {
     drop(core);
 
     let management = temp.path().join("management");
-    // Aborted connection tasks and the dispatcher can still hold the core.
-    // Keep the runtime free to finish dropping the connection tasks.
-    let store = management.clone();
-    tokio::task::spawn_blocking(move || super::wait_for_store_release(&store).unlock())
-        .await
-        .unwrap()
-        .unwrap();
+    super::wait_for_core_release(&management).await;
 
     let (sender, _receiver) = mpsc::channel();
     let core = ToryoCore::with_codex_adapter(

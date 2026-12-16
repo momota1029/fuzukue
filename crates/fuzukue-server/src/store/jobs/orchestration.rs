@@ -77,7 +77,8 @@ pub(super) fn refresh(tx: &Transaction<'_>, thread: &str) -> Result<()> {
                 failed.push(parent);
             } else if status.is_none() {
                 blocked.push(parent);
-            } else if matches!(report.as_deref(), Some("failed" | "cancelled" | "unreported"))
+            } else if matches!(status.as_deref(), Some("undelivered" | "stale" | "unreported" | "cancelled"))
+                || report.as_deref().is_some_and(|value| !matches!(value, "succeeded" | "no_change"))
                 || (status.as_deref() != Some("completed") && integration.as_deref() != Some("integrated"))
             {
                 failed.push(parent);
@@ -91,7 +92,7 @@ pub(super) fn refresh(tx: &Transaction<'_>, thread: &str) -> Result<()> {
             }
         }
         let checkpoint = if !failed.is_empty() {
-            let text = format!("Held {id} because a dependency failed, was cancelled, lacked an outcome or is held: {}. Review job_status, then cancel and delegate again if appropriate.", failed.join(", "));
+            let text = format!("Held {id} because a dependency failed, was cancelled, has unresolved inputs, lacks a confirmed outcome or is held: {}. Review job_status, then cancel and delegate again if appropriate.", failed.join(", "));
             worker_notice(tx, thread, &id, "dependency_held", &text)?;
             Some(json!({"dependency_state":"dependency_held","blocked_by":failed}))
         } else if !blocked.is_empty() {

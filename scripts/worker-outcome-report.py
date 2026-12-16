@@ -13,7 +13,7 @@ from report_common import MODELS, ReportParser, fail, label, number, obj, record
 
 
 ROLES = ("light", "heavy", "bulk")
-STATUSES = ("completed", "failed", "cancelled", "interrupted")
+STATUSES = ("completed", "failed", "cancelled", "interrupted", "undelivered", "stale", "unreported")
 REPORTS = ("succeeded", "failed", "no_change", "cancelled", "unreported")
 INTEGRATIONS = ("integrated", "stopped", "needs_rebase", "not_started", "pending", "not_applicable")
 RECEIPTS = {"promoted": "integrated", "conflict": "needs_rebase",

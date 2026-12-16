@@ -22,6 +22,21 @@ pub(super) fn load(conn: &Connection, thread: &str, cursor: i64) -> Result<Queue
 }
 
 impl Store {
+    // Only a server-generated follow-up can point at the turn it interrupted.
+    // Preserve that context even if the desk resumes with a different model.
+    pub(crate) fn reporting_job(&self, turn: &Turn) -> Result<Option<String>> {
+        let Some(cursor) = turn.request_id.strip_prefix("followups:") else {
+            return Ok(None);
+        };
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT json_extract(body, '$.job_id') FROM events
+             WHERE thread_id = ?1 AND cursor = ?2 AND cursor < ?3
+               AND json_extract(body, '$.type') = 'worker_event'",
+            params![turn.thread_id, cursor.parse::<i64>()?, turn.cursor],
+            |row| row.get(0),
+        ).optional()?))
+    }
+
     pub(crate) fn change_followup(
         &self,
         thread: &str,

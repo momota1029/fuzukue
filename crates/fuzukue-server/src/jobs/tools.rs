@@ -371,9 +371,9 @@ pub(crate) fn call(
         "message_worker" => {
             let Message { job_id, text } = serde_json::from_value(args)?;
             check_text(&text)?;
-            store.message_worker(thread, &job_id, &text)?;
+            let input = store.message_worker(thread, &job_id, &text)?;
             server.notify_jobs();
-            Ok(json!({"job_id":job_id, "queued":true}))
+            Ok(json!({"job_id":job_id, "queued":input.state == "queued", "input":input}))
         }
         "answer_worker" => {
             let Answer { prompt_id, text } = serde_json::from_value(args)?;
@@ -500,14 +500,14 @@ pub(crate) fn definitions() -> Vec<Value> {
         ),
         tool(
             "job_status",
-            "Get job status, after, blocked_by, overlap_warning (advisory), implementation, worker_tests, integration status, reason, candidate tests, saved result paths and open prompts.",
+            "Get job status, after, blocked_by, overlap_warning (advisory), implementation, worker_tests, integration status, reason, candidate tests, saved result paths, open prompts and per-input receipts. Only applied confirms a successful worker response to that input.",
             json!({"job_id":string}),
             &["job_id"],
             true,
         ),
         tool(
             "message_worker",
-            "Send a follow-up instruction in English to a running or queued job. Reply to the user in the user's language. Toryo can process the instruction after the current worker turn.",
+            "Send a follow-up instruction in English to a running or queued job. Reply to the user in the user's language. Toryo can process the instruction after the current worker turn. Track its message_id with job_status. Never automatically resend an uncertain input.",
             json!({"job_id":string,"text":{"type":"string","description":"Worker follow-up instruction in English"}}),
             &["job_id", "text"],
             false,
@@ -553,7 +553,7 @@ mod tests {
                 "host":"h", "request":"r", "input":{}, "job":"j", "after":null, "output":"",
                 "test":saved["test"]
             }))?;
-            for reconcile in [false, true] {
+            for reconcile in [None, Some(false), Some(true)] {
                 let call = remote.submission(reconcile);
                 let pinned: toryo_core::TestSpec = serde_json::from_value(call["test"].clone())?;
                 assert_eq!(pinned.timeout, millis);

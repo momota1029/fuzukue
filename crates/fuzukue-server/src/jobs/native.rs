@@ -307,31 +307,14 @@ impl NativePrompt {
                     return Ok(Some(self.event(request, local_job)));
                 }
                 // Keep the last answer in the event log until Toryo acknowledges
-                // delivery. A retry uses the same request ID and payload.
+                // delivery. The card is also the durable request key.
                 let mut answers = answers.clone();
                 answers.insert(field.id.clone(), vec![text]);
                 json!({"type":"answer", "question":self.id, "answers":answers})
             }
             _ => return Ok(None),
         };
-        let result = route
-            .agent(
-                json!({
-                    "op":"input", "request":card, "job":job, "input":input,
-                }),
-                "agent_input",
-            )
-            .await;
-        match result {
-            Ok(_) => {}
-            Err(error)
-                if error
-                    .downcast_ref::<super::RemoteError>()
-                    .is_some_and(|remote| {
-                        matches!(remote.kind(), "AgentQuestionClosed" | "AgentInputClosed")
-                    }) => {}
-            Err(error) => return Err(error),
-        }
+        super::send_input(server, route, local_job, job, &card, input, None).await?;
         self.sent = true;
         Ok(None)
     }

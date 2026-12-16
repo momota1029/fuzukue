@@ -783,7 +783,12 @@ else:
             assert!(fs::read_to_string(root.join(id))?.starts_with(&job.id));
             fs::remove_file(root.join(id))?;
         }
-        assert_eq!(status()?["prompts"], json!([]));
+        let final_status = status()?;
+        assert_eq!(final_status["prompts"], json!([]));
+        // This bridge returns an empty agent_input response for each approval.
+        let inputs = final_status["inputs"].as_array().unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs.iter().all(|input| input["state"] == "unconfirmed"));
         let history = server.store.get(&thread)?.unwrap();
         assert_eq!(history.events.iter().filter(|e| matches!(
             &e.body, EventBody::AutoApproved { text, .. } if text.contains("execpolicy"))).count(), 2);

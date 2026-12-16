@@ -84,7 +84,7 @@ fn page_range(len: usize, page: usize) -> (std::ops::Range<usize>, usize) {
 fn is_active_job(job: &serde_json::Value) -> bool {
     job["open"] != false && !matches!(
         job["state"].as_str(),
-        Some("draft" | "completed" | "failed" | "cancelled")
+        Some("draft" | "completed" | "failed" | "cancelled" | "stale" | "undelivered" | "unreported")
     )
 }
 

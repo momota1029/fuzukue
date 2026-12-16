@@ -98,6 +98,15 @@ class WorkerReport(unittest.TestCase):
             "sonnet bulk 1 0 - - - completed=1 unreported=1 - integrated=1",
         ])
 
+    def test_unresolved_jobs_keep_their_status_separate_from_worker_reports(self):
+        self.worker("a", "undelivered", reported_outcome="succeeded")
+        self.worker("b", "stale", reported_outcome="no_change")
+        self.worker("c", "unreported")
+        self.assertEqual(self.report(), [
+            "gpt-6-luna heavy 3 0 - - - stale=1,undelivered=1,unreported=1 "
+            "no_change=1,succeeded=1,unreported=1 - unknown=3",
+        ])
+
     def test_structured_fallback_for_older_jobs_and_document_replay(self):
         self.worker("legacy")
         self.db.execute("UPDATE worker_jobs SET remote=NULL")

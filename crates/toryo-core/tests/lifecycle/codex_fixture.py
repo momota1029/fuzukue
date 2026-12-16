@@ -177,9 +177,22 @@ for line in sys.stdin:
                 break
             elif text == "reroute":
                 notify("model/rerouted", turnId="turn", toModel="fallback")
-            elif text in {"ask", "secret question"}:
+            elif text in {"ask", "secret question", "ask after report"}:
+                if text == "ask after report":
+                    import urllib.request
+                    headers = servers["toryo"]["http_headers"] | {"Content-Type": "application/json"}
+                    for name, arguments in [
+                        ("report_milestone", dict(request_id="step", message="first pass", step=1, total=2)),
+                        ("report_outcome", dict(request_id="preliminary", outcome="no_change",
+                                                summary="first pass", evidence=[])),
+                    ]:
+                        payload = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                              "params": dict(name=name, arguments=arguments)}).encode()
+                        with urllib.request.urlopen(urllib.request.Request(
+                                servers["toryo"]["url"], payload, headers)) as response:
+                            assert not json.load(response)["result"].get("isError")
                 assert sandbox == "workspace-write"
-                pending = "answer" if text == "ask" else "secret"
+                pending = "secret" if text == "secret question" else "answer"
                 question = {"id": "choice", "header": "Fixture", "question": "Continue?"}
                 if pending == "secret":
                     question.update(isSecret=True, question="Secret prompt")

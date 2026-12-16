@@ -82,7 +82,11 @@ def bridge(root):
 
         job = call["job"]
         task = db.execute("SELECT task FROM jobs WHERE id = ?", (job,)).fetchone()[0]
+        db.execute("CREATE TABLE IF NOT EXISTS inputs(id INTEGER PRIMARY KEY, job TEXT, request TEXT UNIQUE)")
         if op == "input":
+            cursor = db.execute("INSERT INTO inputs(job, request) VALUES (?, ?)", (job, call["request"]))
+            input_id = cursor.lastrowid
+            db.commit()
             value = call["input"]
             if value["type"] == "instruction":
                 (root / f"{task}-follow-up").write_text(value["text"])
@@ -96,7 +100,7 @@ def bridge(root):
                 db.commit()
             else:
                 raise AssertionError("Unexpected worker input")
-            emit("agent_input", {})
+            emit("agent_input", {"id": call["request"], "accepted": {"job": job, "input": input_id}})
             return
         if op == "cancel":
             db.execute("UPDATE jobs SET cancelled = 1 WHERE id = ?", (job,))
@@ -107,10 +111,18 @@ def bridge(root):
         def status():
             return db.execute("SELECT cancelled, response FROM jobs WHERE id = ?", (job,)).fetchone()
 
+        if op == "status":
+            emit("agent_status", {"job": {"id": job, "state": "Running"}})
+            return
         if op == "result":
             cancelled, _ = status()
+            receipts = {str(i): {"request": key, "delivery": {"state": "delivered"}, "outcome": "no_change"}
+                        for i, key in db.execute("SELECT id, request FROM inputs WHERE job = ?", (job,))}
+            outcome = "cancelled" if cancelled else "no_change"
             emit("agent_result", {"job": {"job": job, "changed": task == "TEST_GATE",
-                                          "end": "Cancelled" if cancelled else {"Exit": 0}}})
+                                          "worker_reports": {"outcome": {"outcome": outcome}},
+                                          "end": "Cancelled" if cancelled else {"Exit": 0}},
+                                  "input_receipts": receipts})
             return
         if op != "events":
             raise AssertionError("Unexpected bridge operation")
@@ -345,6 +357,8 @@ timeout = 10000
         assert any(e["type"] == "reply_delta" for e in events[event["cursor"]:])
         result = request(address, op="get_result", thread_id=thread, result_id=alpha)["result"]
         assert result["job"]["job"] == alpha
+        [receipt] = result["input_receipts"].values()
+        assert receipt["delivery"]["state"] == "delivered" and receipt["outcome"] == "no_change"
 
         if mock_desk:
             ask("local-edit", "Fixture delegate LOCAL_EDIT", "")

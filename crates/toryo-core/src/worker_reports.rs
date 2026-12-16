@@ -63,6 +63,10 @@ pub(crate) struct Journal {
     reports: WorkerReports,
     // Includes any new request ID that successfully repeated the same outcome.
     outcome_requests: Vec<RequestId>,
+    // Keep old keys for replay without making an earlier command's report
+    // the outcome of a correction that has just started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    superseded: Vec<(Vec<RequestId>, WorkerOutcome)>,
 }
 
 impl Journal {
@@ -71,7 +75,17 @@ impl Journal {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.reports.is_empty()
+        self.reports.is_empty() && self.superseded.is_empty()
+    }
+
+    pub(crate) fn begin_followup(&mut self) {
+        if let Some(outcome) = self.reports.outcome.take() {
+            self.superseded.push((std::mem::take(&mut self.outcome_requests), outcome));
+        }
+    }
+
+    pub(crate) fn outcome_kind(&self) -> Option<WorkerOutcomeKind> {
+        self.reports.outcome.as_ref().map(|report| report.outcome)
     }
 
     pub(crate) fn finish(&mut self, end: JobEnd, state: JobState) {
@@ -86,6 +100,7 @@ impl Journal {
             .iter()
             .any(|item| item.request_id.0 == id)
             || self.outcome_requests.iter().any(|item| item.0 == id)
+            || self.superseded.iter().any(|(ids, _)| ids.iter().any(|item| item.0 == id))
     }
 
     fn record(&mut self, report: Report, state: JobState) -> Result<bool, ReportError> {
@@ -98,6 +113,12 @@ impl Journal {
         {
             return match &report {
                 Report::Milestone(item) if saved == item => Ok(false),
+                _ => Err(ReportError::IdempotencyConflict),
+            };
+        }
+        if let Some((_, saved)) = self.superseded.iter().find(|(ids, _)| ids.contains(id)) {
+            return match &report {
+                Report::Outcome(_, item) if saved == item => Ok(false),
                 _ => Err(ReportError::IdempotencyConflict),
             };
         }
@@ -304,6 +325,7 @@ impl Inner {
     pub(crate) fn record_worker_report(
         &self,
         job: &JobId,
+        command: crate::AgentInputId,
         tool: &str,
         arguments: &serde_json::Value,
     ) -> Result<(), ReportError> {
@@ -324,6 +346,11 @@ impl Inner {
                 error
             }
         })?;
+        // A handler from an earlier command can outlive its MCP listener.
+        let active = runtime.state.jobs[job].agent.as_ref().and_then(|agent| agent.active);
+        if active.map(|(id, _)| id) != Some(command) && !journal.contains_request(&report.id().0) {
+            return Err(ReportError::JobNotRunning);
+        }
         let mut state = runtime.state.clone();
         let entry = state
             .jobs
@@ -400,6 +427,23 @@ mod tests {
             restored.reports.outcome.unwrap().outcome,
             WorkerOutcomeKind::NoChange
         );
+    }
+
+    #[test]
+    fn superseded_outcome_replay_cannot_complete_a_followup() {
+        let report = |key, summary| Report::parse("report_outcome", &json!({
+            "request_id":key, "outcome":"succeeded", "summary":summary, "evidence":[],
+        })).unwrap();
+        let mut journal = Journal::default();
+        assert!(journal.record(report("old", "first"), JobState::Running).unwrap());
+        journal.begin_followup();
+        let mut journal: Journal = serde_json::from_value(serde_json::to_value(journal).unwrap()).unwrap();
+        assert!(!journal.record(report("old", "first"), JobState::Running).unwrap());
+        assert!(matches!(journal.record(report("old", "different"), JobState::Running),
+            Err(ReportError::IdempotencyConflict)));
+        assert_eq!(journal.outcome_kind(), None);
+        assert!(journal.record(report("new", "second"), JobState::Running).unwrap());
+        assert_eq!(journal.reports.outcome.unwrap().summary, "second");
     }
 
     #[test]
