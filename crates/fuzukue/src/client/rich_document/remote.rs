@@ -27,6 +27,9 @@ pub(super) struct Remote {
     view_text: Option<Entity<EditorState>>,
     latest: Option<DocumentSnapshot>,
     pub(super) pdf: Option<Entity<gpui_pdf::PdfView>>,
+    pub(super) study_selection: Option<(usize, String)>,
+    pub(super) annotations: Option<pdf_annotation::Annotations>,
+    pub(super) pending_pdf: Option<Content>,
     pub(super) navigation: synctex_navigation::Navigation,
     image: Option<Arc<RenderImage>>,
     fragment: Option<String>,
@@ -107,6 +110,9 @@ impl Viewer {
             view_text: None,
             latest: None,
             pdf: None,
+            study_selection: None,
+            annotations: None,
+            pending_pdf: None,
             navigation: Default::default(),
             image: None,
             fragment: None,
@@ -138,7 +144,8 @@ impl Viewer {
     pub(super) fn locale(&self) -> Locale {
         self.remote.as_ref().map_or_else(
             || {
-                #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+                #[cfg(any(all(target_os = "linux", feature = "headless-shot"),
+                    all(target_os = "macos", feature = "study-window-check")))]
                 if let Some(locale) = std::env::var("FUZUKUE_HARNESS_LANG")
                     .ok()
                     .as_deref()
@@ -232,7 +239,7 @@ impl Viewer {
         }
     }
 
-    fn receive_content(
+    pub(super) fn receive_content(
         &mut self,
         result: Result<Content>,
         window: &mut Window,
@@ -259,6 +266,19 @@ impl Viewer {
             }
         };
         remote.read_notice = None;
+        if matches!(&content, Content::Pdf { .. }) {
+            if remote.revision.as_deref() != Some(content.revision())
+                && remote.annotations.as_ref().is_some_and(pdf_annotation::Annotations::editing)
+            {
+                // Keep the editor and its byte revision together until Save or Cancel.
+                remote.clear_navigation(cx);
+                remote.pdf_revision = None;
+                remote.pending_pdf = Some(content);
+                cx.notify();
+                return;
+            }
+            remote.pending_pdf = None;
+        }
         if let Content::Pdf { pdf_revision, .. } = &content {
             // A rebuilt sidecar can change without changing the PDF bytes.
             if &remote.pdf_revision != pdf_revision {
@@ -311,6 +331,7 @@ impl Viewer {
                 }
             }
         } else if let Content::Pdf { revision, bytes, .. } = content {
+            remote.annotations = Some(pdf_annotation::Annotations::open(&remote.file, &revision, remote.locale));
             remote.revision = Some(revision);
             if let Some(pdf) = remote.pdf.take() {
                 pdf.update(cx, |pdf, cx| pdf.release(window, cx));
@@ -354,10 +375,17 @@ impl Viewer {
                 }
                 pdf
             });
-            cx.subscribe_in(&pdf, window, |this, _, event: &gpui_pdf::PdfEvent, window, cx| {
+            remote.study_selection = None;
+            cx.subscribe_in(&pdf, window, |this, pdf, event: &gpui_pdf::PdfEvent, window, cx| {
+                if this.remote_pdf() != Some(pdf) {
+                    return;
+                }
+                this.track_study_selection(event);
                 this.on_remote_pdf_event(event, window, cx);
             }).detach();
+            pdf_annotation::bind(&pdf, remote.locale, cx);
             remote.pdf = Some(pdf);
+            remote.render_pdf_highlights(cx);
         } else if let Content::Image { revision, data } = content {
             remote.revision = Some(revision);
             remote.image = Some(data);
@@ -448,7 +476,15 @@ impl Viewer {
             }
         }
         if let Some(pdf) = &remote.pdf {
-            return Some(self.located_source(cx).unwrap_or_else(|| pdf.clone().into_any_element()));
+            return Some(self.located_source(cx).unwrap_or_else(|| {
+                column().size_full()
+                    .when(!self.read_only || remote.fragment.is_none(), |panel| {
+                        panel.child(self.pdf_study_action(cx))
+                    })
+                    .children(self.pdf_annotation_panel(cx))
+                    .child(div().flex_1().min_h_0().child(pdf.clone()))
+                    .into_any_element()
+            }));
         }
         if let Some(image) = &remote.image {
             return Some(
@@ -725,7 +761,6 @@ impl Viewer {
         cx.notify();
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn remote_pdf(&self) -> Option<&Entity<gpui_pdf::PdfView>> {
         self.remote.as_ref()?.pdf.as_ref()
     }
@@ -743,8 +778,7 @@ impl Viewer {
             .is_some_and(|remote| remote.revision.is_some())
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    pub(super) fn read_failed(&self) -> bool {
+    pub(super) fn remote_read_failed(&self) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.read_notice.is_some())

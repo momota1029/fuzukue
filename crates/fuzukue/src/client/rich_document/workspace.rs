@@ -193,6 +193,7 @@ impl Viewer {
         if let Some(remote) = self.remote.as_mut().filter(|remote| remote.file.id == document_id) {
             remote.file.locator = locator.clone();
             self.path = locator.relative_path.clone().into();
+            self.refresh_study();
             self.rename_pending = false;
             let is_tex = self.is_tex();
             if let Some(workspace) = &mut self.workspace {
@@ -386,6 +387,7 @@ impl Viewer {
     }
 
     pub(crate) fn release_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_study_pdf(window, cx);
         self.release_reference(window, cx);
         self.release_remote(window, cx);
         self.close_origin(window, cx);
@@ -763,7 +765,7 @@ impl Viewer {
             w.reference_error.is_some()
                 || w.reference
                     .as_ref()
-                    .is_some_and(|v| v.read(cx).read_failed())
+                    .is_some_and(|v| v.read(cx).remote_read_failed())
         })
     }
 

@@ -30,6 +30,9 @@ const FOLDER_ICON: &[u8] = include_bytes!("../../../assets/icons/folder.svg");
 
 impl gpui_kit::Render for FilesTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = &self.slides {
+            return editor.clone().into_any_element();
+        }
         let bounds = self.measure_width(cx);
         let toolbar = self.toolbar(cx);
         let breadcrumbs = self.breadcrumb_bar(cx);
@@ -113,6 +116,8 @@ impl gpui_kit::Render for FilesTab {
             .child(bounds)
             .child(toolbar)
             .children(breadcrumbs)
+            .child(self.slide_actions(cx))
+            .children(self.slide_error.clone().map(|error| div().px_2().text_sm().child(error)))
             .child(
                 v_flex()
                     .flex_1()
@@ -123,6 +128,7 @@ impl gpui_kit::Render for FilesTab {
                     .child(content),
             )
             .children(preview)
+            .into_any_element()
     }
 }
 

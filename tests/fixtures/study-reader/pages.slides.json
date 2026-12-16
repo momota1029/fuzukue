@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "title": "Reading test",
+  "slides": [
+    {
+      "id": "dawn",
+      "items": [
+        {
+          "id": "dawn-text",
+          "kind": "text",
+          "x": 55,
+          "y": 220,
+          "w": 840,
+          "h": 60,
+          "text": "Mist covered the roof garden."
+        }
+      ]
+    },
+    {
+      "id": "noon",
+      "items": [
+        {
+          "id": "noon-text",
+          "kind": "text",
+          "x": 55,
+          "y": 220,
+          "w": 840,
+          "h": 60,
+          "text": "The roof tiles had dried."
+        }
+      ]
+    }
+  ]
+}

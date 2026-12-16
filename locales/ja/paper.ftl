@@ -26,6 +26,16 @@ pdf-previous-match = 前の一致箇所（⇧⏎ / ⌘⇧G）
 pdf-next-match = 次の一致箇所（⏎ / ⌘G）
 pdf-close-search = 閉じる（Esc）
 pdf-scroll-to-top = 先頭に移動（Home）
+pdf-highlight-label = ハイライト
+pdf-annotation-yellow = 黄
+pdf-annotation-green = 緑
+pdf-annotation-pink = ピンク
+pdf-annotation-note = メモ（任意。空欄で保存するとメモを削除）
+pdf-annotation-save = 注釈を保存
+pdf-annotation-delete = ハイライトを削除
+pdf-annotation-read-error = 保存済みの PDF 注釈を読み込めませんでした。
+pdf-annotation-save-error = PDF 注釈を保存できませんでした。下書きは入力欄に残っています。
+pdf-annotation-revision-changed = PDF の内容が更新されました。この注釈は表示中の版に保存されます。
 
 tex-build-version = バージョン: { $version }
 tex-build-version-unknown = 取得できません

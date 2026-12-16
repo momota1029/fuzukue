@@ -22,7 +22,8 @@ required-features = ["dev-relay"]
 default = ["fuzukue-client"]
 dev-relay = ["fuzukue-client", "fuzukue-server/dev-relay"]
 headless-shot = ["dep:gpui-shot"]
-fuzukue-client = ["dep:sudare-gpui", "dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
+study-window-check = ["fuzukue-client", "dep:gpui-pre-macos"]
+fuzukue-client = ["dep:fuzukue-reading", "dep:sudare-gpui", "dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
 
 [target.'cfg(not(windows))'.dependencies]
 open = { version = "5", optional = true }
@@ -31,11 +32,15 @@ open = { version = "5", optional = true }
 gpui-shot = { package = "gpui-pre", version = "=0.3.12", features = ["shot-element-bounds"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui-pre-macos = { version = "=0.3.12", features = ["test-support"], optional = true }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSSound"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSBundle", "NSString"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui-pre-macos = { version = "=0.3.12", features = ["test-support"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 fuzukue-server = { path = "../fuzukue-server", optional = true }
@@ -49,6 +54,7 @@ raw-window-handle = "0.6"
 mime_guess = { version = "2", optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 fuzukue-proto = { path = "../fuzukue-proto" }
+fuzukue-reading = { path = "../fuzukue-reading", optional = true }
 fuzukue-i18n = { path = "../fuzukue-i18n" }
 fuzukue-view = { path = "../fuzukue-view" }
 fuzukue-cards = { path = "../fuzukue-cards" }

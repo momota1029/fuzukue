@@ -3,10 +3,15 @@ use crate::sizes::touch_button;
 pub(super) mod diagram;
 mod citations;
 mod figures;
+mod pdf_annotation;
 mod reader;
 mod remote;
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 pub(super) mod shot;
+mod study;
+mod study_bridge;
+#[cfg(all(target_os = "macos", any(test, feature = "study-window-check")))]
+pub(crate) mod study_window_check;
 mod synctex_navigation;
 mod tex;
 mod workspace;
@@ -111,6 +116,8 @@ pub(super) struct Viewer {
     read_only: bool,
     rename_pending: bool,
     document: Document,
+    study: Option<study::State>,
+    study_pdf: Option<study::PdfPane>,
     tex_preview: Option<tex::Preview>,
     tex_task: Option<Task<()>>,
     tex_files: HashMap<String, std::sync::Arc<tex::Input>>,
@@ -163,6 +170,8 @@ impl Viewer {
         let document = Document::parse(source);
         let opened_details = reader::default_open(&document);
         Self {
+            study: study::State::open(&path, &document.source, None),
+            study_pdf: None,
             path,
             horizontal_inset,
             workspace: None,
@@ -219,6 +228,8 @@ impl Viewer {
 
     pub(super) fn has_unsaved_changes(&self, cx: &App) -> bool {
         self.source_is_dirty(cx) || self.edit.as_ref().is_some_and(|edit| edit.is_dirty(cx))
+            || self.remote.as_ref().and_then(|remote| remote.annotations.as_ref())
+                .is_some_and(pdf_annotation::Annotations::editing)
     }
 
     pub(super) fn tab_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
@@ -346,6 +357,7 @@ impl Viewer {
 
     fn update_document(&mut self, source: String) {
         self.document = Document::parse(source);
+        self.refresh_study();
         self.tex_preview = None;
         self.tex_task = None;
         self.issues = issues(&self.document);
@@ -1003,6 +1015,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_study_pdf(window, cx);
         if self.workspace.is_some() && self.remote.as_ref().is_some_and(|r| r.pdf.is_none()) {
             if let Some(source) = self.located_source(cx) {
                 return div().size_full().bg(cx.theme().background).child(source);
@@ -1176,7 +1189,7 @@ impl Render for Viewer {
             root = root.child(actions);
         }
         let source_editor = self.source_editor(cx);
-        if source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {
+        if self.study.is_none() && source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {
             root = root.child(
                 div()
                     .id("rich-diagnostics")
@@ -1267,6 +1280,8 @@ impl Render for Viewer {
                     .child(raw(text, cx))
                     .into_any_element(),
             });
+        } else if let Some(study) = &self.study {
+            root = root.child(self.study_reader(study, reader_wide, cx));
         } else if self.is_tex() {
             root = root.child(self.tex_preview(window, cx));
         } else {

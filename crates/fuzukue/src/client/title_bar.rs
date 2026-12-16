@@ -229,7 +229,7 @@ impl Client {
                         && super::remote_enrollment::configured().is_none()
                     {
                         items.push(item("choose-client-connection", "fuzukue-client-choose-connection")
-                            .disabled(self.tabs.iter().any(|tab| tab.is_saving(cx) || tab.has_unsaved_changes(cx)))
+                            .disabled(self.files_panes.slide_draft(cx) || self.tabs.iter().any(|tab| tab.is_saving(cx) || tab.has_unsaved_changes(cx)))
                             .on_click(self.menu_action(None, cx, |this, window, cx| {
                                 if let Some(launcher) = &this.launcher {
                                     let _ = launcher.update(cx, |launcher, cx| launcher.choose_connection(window, cx));

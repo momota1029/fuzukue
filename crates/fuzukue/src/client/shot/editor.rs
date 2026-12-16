@@ -385,6 +385,7 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "document-pdf-tab.png")?;
+        self.verify_pdf_annotations(&pdf, cx).await?;
         self.verify_slides(&dir, cx).await?;
 
         // Exercise real multi-frame UTF-8 reads and the transition back to editable size.
@@ -410,6 +411,68 @@ impl Runner {
         self.wait_editor(cx, "shorter manuscript", |viewer, cx| {
             viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
         }).await?;
+        Ok(())
+    }
+
+    async fn verify_pdf_annotations(&self, path: &Path, cx: &mut AsyncApp) -> Result<()> {
+        let original = fs::read(path)?;
+        self.click(cx, "pdf-mark")?;
+        self.wait_document_button(cx, "pdf-swatch-1").await?;
+        self.click(cx, "pdf-swatch-1")?;
+        let start = Instant::now();
+        loop {
+            let page = self.editor_bounds(cx, "pdf-page-image-0")?.context("Missing PDF page")?;
+            // Page 1 of the synthetic Averages fixture. Drag across "input contains two".
+            let y = page.top() + page.size.height * (100. / 792.);
+            let from = point(page.left() + page.size.width * (91. / 612.), y);
+            let to = point(page.left() + page.size.width * (175. / 612.), y);
+            for event in [
+                PlatformInput::MouseDown(MouseDownEvent { position: from, click_count: 1, ..Default::default() }),
+                PlatformInput::MouseMove(MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), ..Default::default() }),
+                PlatformInput::MouseUp(MouseUpEvent { position: to, click_count: 1, ..Default::default() }),
+            ] {
+                cx.update_window(self.handle, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                    window.draw(cx).clear(cx);
+                })?;
+            }
+            smol::Timer::after(Duration::from_millis(60)).await;
+            if self.editor_element(cx, "pdf-annotation-input")? {
+                break;
+            }
+            ensure!(start.elapsed() < Duration::from_secs(6), "PDF text selection did not open the note editor");
+        }
+        self.paste_editor(cx, "集計の説明を確認する。")?;
+        self.capture(cx, "pdf-annotation-note.png")?;
+        self.click(cx, "pdf-annotation-save")?;
+        let highlight = self.update(cx, |view, _, cx| {
+            view.active_document()?.ok()?.read(cx).shot_pdf_annotation("集計の説明を確認する。")
+        })?.context("A green text highlight with the Japanese note was not saved")?;
+        self.wait_document_button(cx, &highlight).await?;
+        self.capture(cx, "pdf-annotation-highlight.png")?;
+        self.click(cx, &highlight)?;
+        self.wait_document_button(cx, "pdf-annotation-input").await?;
+        self.key(cx, "ctrl-a")?;
+        let edited = "修正したメモ。\n集計の例も読む。";
+        self.paste_editor(cx, edited)?;
+        self.click(cx, "pdf-annotation-save")?;
+        let opening = self.update(cx, |view, window, cx| {
+            let opening = view.tabs[view.active_tab.unwrap()].opening.clone();
+            view.close_tab(&opening, window, cx);
+            opening
+        })?;
+        self.wait(cx, "PDF tab closed", |view| view.tabs.iter().all(|tab| tab.opening != opening)).await?;
+        self.open_editor_file(cx, "reference.pdf").await?;
+        self.wait_editor(cx, "edited annotation restored", |viewer, _| {
+            viewer.shot_pdf_annotation(edited).as_ref() == Some(&highlight) && !viewer.is_editable_text()
+        }).await?;
+        self.wait_document_button(cx, &highlight).await?;
+        self.click(cx, &highlight)?;
+        self.wait_document_button(cx, "pdf-annotation-delete").await?;
+        self.capture(cx, "pdf-annotation-reopened.png")?;
+        self.click(cx, "pdf-annotation-delete")?;
+        ensure!(!self.editor_element(cx, &highlight)?, "Deleted annotation is still visible");
+        ensure!(fs::read(path)? == original, "Annotation editing modified the PDF");
         Ok(())
     }
 

@@ -137,6 +137,7 @@ impl Client {
                         && mods.number_of_modifiers() == 1
                         && this.close_request.is_none()
                         && !this.files_panes.main_active
+                        && !this.files_panes.slide_focused(window, cx)
                     {
                         if let Some(Ok(viewer)) = this.active_document() {
                             if viewer.update(cx, |viewer, cx| viewer.save_focused_tex_source(window, cx)) {
@@ -774,10 +775,10 @@ impl Client {
     }
 
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.tabs.iter().any(|tab| tab.is_saving(cx)) {
+        if self.files_panes.slide_busy(cx) || self.tabs.iter().any(|tab| tab.is_saving(cx)) {
             return false;
         }
-        if self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx)) {
+        if self.files_panes.slide_draft(cx) || self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx)) {
             self.close_request = Some(CloseRequest::Window);
             cx.notify();
             return false;

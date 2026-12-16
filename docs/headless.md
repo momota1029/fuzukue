@@ -77,6 +77,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 `scripts/shot.sh tests/shots/save-conflict.json` は、原稿に外部の変更を加え、保存時の競合、差分、下書きのコピーと TeX の子ファイルの競合を検査します。
 
+`scripts/shot.sh tests/shots/pdf-annotation.json` は、ファイルから開いた架空の PDF で「ハイライト」から緑を選び、文字をドラッグして日本語メモを保存します。同じハイライトを開いてメモを修正し、タブを閉じて開き直してから復元と削除を確認します。PDF のバイト列も照合します。画像は `pdf-annotation-note.png`、`pdf-annotation-highlight.png`、`pdf-annotation-reopened.png` です。Windows 実機では日本語 IME の候補の位置と確定、タッチでの色選択と文字範囲の指定、高 DPI とリサイズ後の座標、同じ PDF での Ctrl+クリックによる SyncTeX の逆引きと注釈の共存を確認してください。
+
 原稿に外部の変更を加えた後、保存時の競合を `document-save-conflict.png`、差分を `document-save-compare.png`、下書きのコピーの保存先を `document-save-copy.png` に撮影します。コピーが手元の編集内容と一致し、再読み込みで外部の変更が反映されることも検査します。TeX の子ファイルの競合と差分は `paper-editor-child-conflict.png` に保存します。
 
 同じシナリオでファイル一覧から `paper-editor.tex` を開き、SudaRe が `\input` と `\include` の両方の数式を表示することを確認します。`paper-editor-numbering.png` では、節 1 と小節 1.1、ファイルをまたぐ前方参照、補題 1.1、式 (1) と (2)、未解決の参照 `??` を確認します。`align` の `\notag` を付けた行には番号が付きません。
@@ -102,6 +104,30 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
 
 サーバー再起動をまたぐタブの動作は `bash scripts/shot.sh --fuzukue-client-restart <出力先>` で確認できます。ハーネスがフィクスチャサーバーと実サーバー（Toryo フィクスチャ付き）を起動・停止し、再起動後の会話の履歴と結果、メモ、文書の検索、Ctrl+Shift+T での復元、未保存時の確認を検証します。続いてウィンドウごとに接続を切り、下書きや保存中のタブが保護されること、最終利用を 8 日前にしたほかのタブが切断中の再起動で閉じること、切断中に初めて入力した下書きが元の ID で復旧すること、明示して閉じたタブが閉じたままになること、保存後に新しいクライアントプロセスで復元できることを確かめます。隔離した実サーバーのデータベースは `python3` で読み書きし、Toryo の Unix ソケットは `/tmp` に置きます。
+
+## スライド編集
+
+Linux では Files のフィクスチャに新規スライドの操作を追加できます。言語ごとに別の出力先を指定します。
+
+```sh
+FUZUKUE_SHOT_FILES=1 FUZUKUE_SHOT_SLIDES=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/slides-ja
+FUZUKUE_SHOT_FILES=1 FUZUKUE_SHOT_SLIDES=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/slides-en
+```
+
+架空の見出しを直接入力した状態を `slides-typing.png`、図形を追加して複製し、選択枠を表示した状態を `slides-workspace.png`、狭い画面を `slides-compact.png` に保存します。
+
+macOS では study-window-check の隔離ウィンドウに架空の潮位データを読み込めます。実際のクライアント設定やサーバーは使いません。出力先には未使用の PNG 名を指定してください。
+
+```sh
+FUZUKUE_SHOT_SLIDES=1 FUZUKUE_HARNESS_LANG=ja cargo run --locked --offline --manifest-path crates/fuzukue/Cargo.toml --features study-window-check --bin fuzukue-client -- --study-window-check /tmp/slides-mac.png
+```
+
+Windows 実機では [スライド編集](slide-editor.md) のサンプルで次の項目を確認します。
+
+- 100%、150%、200% の表示倍率と狭いペインで選択、ドラッグ、青い角でのサイズ変更、Shift＋クリック、整列、グループ化、取り消しとやり直し。
+- 日本語 IME の変換候補の位置、変換中の Ctrl+S 抑止、確定、ノート、ペンとタッチの操作。
+- 元原稿のソース編集と自分用コピーの分離、PDF 背景、自分の端末で選んだ大きな PNG、日本語名での保存、競合、再オープン、未保存時の終了確認。
+- ホストのパスを端末で解決しないこと、リンクを押す前に外部に移動しないこと、既存の書き出し先が変化しないこと。PDF と PowerPoint で文字、図、ノートの有無とリンクを確認し、Beamer の画像と復元用コメントを確認します。
 
 ## Linux の準備
 

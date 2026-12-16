@@ -335,7 +335,25 @@ impl Runner {
         self.wait_visible(cx, "files-main-preview-text").await?;
         self.wait_visible(cx, "files-right-preview-text").await?;
         self.capture(cx, "files-font-override.png")?;
-        self.click(cx, "files-right-close")
+        self.click(cx, "files-right-close")?;
+        if std::env::var_os("FUZUKUE_SHOT_SLIDES").is_some() {
+            self.click(cx, "files-main-new-slides")?;
+            self.wait_visible(cx, "slides-canvas").await?;
+            self.click(cx, "slides-rect")?;
+            self.click(cx, "slides-text")?;
+            self.wait_visible(cx, "slides-apply").await?;
+            self.paste_editor(cx, "架空の観測記録  ·  Field notes")?;
+            self.capture(cx, "slides-typing.png")?;
+            self.click(cx, "slides-apply")?;
+            self.click(cx, "slides-duplicate")?;
+            self.click(cx, "slides-object-1")?;
+            self.wait_visible(cx, "slides-grip-1").await?;
+            self.capture(cx, "slides-workspace.png")?;
+            self.resize_scenario(cx, 680., 780.).await?;
+            self.wait_visible(cx, "slides-inspector").await?;
+            self.capture(cx, "slides-compact.png")?;
+        }
+        Ok(())
     }
 
     fn capture_font_settings(&self, cx: &mut AsyncApp) -> Result<()> {

@@ -1,0 +1,8 @@
+{
+  "comment": "ファイルから開いた PDF の本文を緑でハイライトし、日本語メモの編集・再オープン・削除を確認する",
+  "steps": [
+    {"action": "screenshot", "suite": "editor", "name": "pdf-annotation-note", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor", "name": "pdf-annotation-highlight", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor", "name": "pdf-annotation-reopened", "locale": "ja"}
+  ]
+}
