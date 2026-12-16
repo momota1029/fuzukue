@@ -3,6 +3,9 @@
   "steps": [
     {"action": "screenshot", "suite": "client", "name": "fuzukue-client-global-models"},
     {"action": "screenshot", "suite": "client", "name": "chat-model-inherit-menu"},
+    {"action": "screenshot", "suite": "client", "name": "fast-unavailable"},
+    {"action": "screenshot", "suite": "client", "name": "fast-menu"},
+    {"action": "screenshot", "suite": "client", "name": "fast-auto"},
     {"action": "screenshot", "suite": "client", "name": "fuzukue-client-chat-settings"}
   ]
 }

@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 from urllib.request import Request, urlopen
@@ -33,6 +34,7 @@ def codex_fixture():
     approvals = {}
     mcp_threads = set()
     memory_threads = {}
+    tiers = {}
     sequence = 0
 
     def emit(**message):
@@ -83,6 +85,7 @@ def codex_fixture():
             model = "fixture-front" if params["cursor"] is None else "fixture-consult"
             result = {"data": [{
                 "model": model, "displayName": "Fixture Codex" if params["cursor"] is None else "Fixture Consult",
+                "serviceTiers": [{"id": "priority"}] if model == "fixture-consult" else [],
                 "supportedReasoningEfforts": [{"reasoningEffort": effort} for effort in ("low", "high")],
             }], "nextCursor": "next-page" if params["cursor"] is None else None}
         elif method == "config/read":
@@ -97,6 +100,18 @@ def codex_fixture():
                 "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
                 "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
                 "approvalPolicy": "never", "sandbox": {"type": "readOnly", "networkAccess": False},
+            }
+        elif method == "thread/start" and params["ephemeral"] and params["model"] == "fixture-consult":
+            assert params["serviceTier"] == "priority" and params["sandbox"] == "read-only"
+            assert "fuzukue_memory" not in params["config"]["mcp_servers"]
+            thread = f"consult-{len(state)}"
+            state[thread] = [params["model"], params["config"]["model_reasoning_effort"]]
+            tiers[thread] = params["serviceTier"]
+            result = {
+                "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
+                "reasoningEffort": state[thread][1], "serviceTier": tiers[thread],
+                "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
+                "approvalPolicy": params["approvalPolicy"], "sandbox": {"type": "readOnly", "networkAccess": False},
             }
         elif method in {"thread/start", "thread/resume"}:
             configured = params["config"]["mcp_servers"].copy()
@@ -139,12 +154,16 @@ def codex_fixture():
                 emit(id=identifier, error={"code": -1, "message": "Missing rollout"})
                 continue
             assert state[thread] == model_and_effort
+            tier = params["serviceTier"]
+            assert tier == "default" or (tier == "priority" and params["model"] == "fixture-consult")
+            tiers[thread] = tier
             if approval_server is not None:
                 mcp_threads.add(thread)
             memory_threads[thread] = memory
             result = {
                 "thread": {"id": thread}, "model": params["model"], "modelProvider": "fixture-provider",
                 "reasoningEffort": model_and_effort[1],
+                "serviceTier": "default" if Path("wrong-tier").exists() else tier,
                 "cwd": params["cwd"], "runtimeWorkspaceRoots": params["runtimeWorkspaceRoots"],
                 "approvalPolicy": params["approvalPolicy"], "sandbox": {
                     "type": {"read-only": "readOnly", "workspace-write": "workspaceWrite",
@@ -183,6 +202,12 @@ def codex_fixture():
             continue
         elif method == "turn/start":
             thread = params["threadId"]
+            assert params["serviceTier"] == tiers.get(thread, "default")
+            if thread.startswith("consult-"):
+                assert params["input"][0]["text"] == "Fixture consult ASAP" and params["serviceTier"] == "priority"
+                emit(id=identifier, result={"turn": {"id": "consult", "status": "inProgress"}})
+                answer(thread, "consult", "Priority consultation")
+                continue
             received = json.loads(params["input"][0]["text"])
             original = received.get("original_request", received.get("event_text", ""))
             with Path("desk-inputs").open("a") as log:
@@ -239,6 +264,13 @@ def codex_fixture():
                 assert "original_request" not in received
                 answer(thread, turn, "Worker update: " + event["status"] + " " + event["text"])
                 continue
+            if original == "Fixture consult ASAP":
+                # Keep consuming native calls while the same resident CLI handles consultation.
+                def consult(parent, current, question):
+                    advice = call_tool(parent, "consult", question=question)
+                    answer(parent, current, json.dumps(advice))
+                threading.Thread(target=consult, args=(thread, turn, original)).start()
+                continue
             if original.startswith("Fixture consult "):
                 result = call_tool(thread, "consult", question=original)
                 answer(thread, turn, json.dumps(result))
@@ -265,7 +297,7 @@ def codex_fixture():
                 answer(thread, turn, "Started")
                 continue
             if original.startswith("Fixture delegate "):
-                for task in original.removeprefix("Fixture delegate ").split(","):
+                for task in original.removeprefix("Fixture delegate ").removesuffix(" ASAP").split(","):
                     role = {"WAIT_ALPHA": "heavy", "WAIT_BETA": "bulk"}.get(task, "light")
                     assert call_tool(thread, "delegate", instruction=task, role=role)["job_id"]
                 answer(thread, turn, "Jobs queued")
@@ -317,6 +349,9 @@ def codex_fixture():
                 assert "Synthetic preference body" not in json.dumps(received["memory_index"])
             if original == "Return from Claude":
                 assert any(event.get("text") == "Claude native reply" for event in received["history"])
+            if original.startswith("Report fixture tier"):
+                answer(thread, turn, state[thread][0] + " " + tiers[thread])
+                continue
             if original.startswith("Report fixture model"):
                 answer(thread, turn, "Running model: " + state[thread][0])
                 continue
@@ -622,6 +657,8 @@ project_model = "fixture-worker"
                                        env={**os.environ, "FUZUKUE_DEV_IDLE": str(dev_probe),
                                             "FUZUKUE_MAIL_CONFIG": str(home / "mail.toml"),
                                             "PATH": str(home) + os.pathsep + os.environ["PATH"],
+                                            "CODEX_HOME": str(home / "fixture-codex-home"),
+                                            "CLAUDE_CONFIG_DIR": str(home / "fixture-claude-home"),
                                             "FUZUKUE_SERVER_CODEX": fixture.name,
                                             "FUZUKUE_SERVER_CLAUDE": str(claude)})
             for _ in range(150):
@@ -1010,6 +1047,54 @@ project_model = "fixture-worker"
             request(address, op="set_role_model", thread_id=switch, role="front", selection=None)
             finish(switch, post(switch, "Report fixture model after clearing override"), reply="Running model: fixture-front")
             assert saved(switch)[1:] == ("fixture-front", "low")
+
+            fast_chat = create("Fast tier")
+            def set_fast(selection, error=None):
+                with socket.create_connection(address, timeout=10) as conn, conn.makefile("rb") as reader:
+                    send(conn, op="hello", protocol_current=3, protocol_min=1, protocol_max=3,
+                         capabilities=["role_model_settings", "role_model_fast"])
+                    assert "role_model_fast" in recv(reader)["enabled_capabilities"]
+                    send(conn, op="set_role_model", role="front", thread_id=fast_chat, selection=selection)
+                    response = recv(reader)
+                    if error:
+                        assert response["code"] == error, response
+                    else:
+                        assert response["overrides"]["front"] == selection, response
+
+            assert [row["model"] for row in catalog if row.get("supports_fast")] == ["fixture-consult"]
+            set_fast(dict(changed_default, fast="on"), "fast_unavailable")
+            set_fast(dict(chosen, fast="on"), "conversation_model")
+            set_fast(dict(codex, fast="auto"), "conversation_model")
+            set_fast(dict(codex, fast="on"))
+            finish(fast_chat, post(fast_chat, "Report fixture tier forced"), reply="fixture-consult priority")
+            # Same resident session and model. Changing only the tier must re-open and verify it.
+            assert settings(fast_chat)["last_used"] == dict(codex, fast="on")
+            initial_session = saved(fast_chat)
+            set_fast(codex)
+            finish(fast_chat, post(fast_chat, "Report fixture tier off ASAP"), reply="fixture-consult default")
+            assert initial_session == saved(fast_chat)
+            assert settings(fast_chat)["last_used"] == codex
+            set_fast(dict(changed_default, fast="auto", automatic=True))
+            for message, expected in [
+                ("urgent", "fixture-consult priority"),
+                ("normal", "fixture-front default"),
+                ("至急、ただし利用枠を節約", "fixture-front default"),
+                ("急いで", "fixture-consult priority"),
+            ]:
+                finish(fast_chat, post(fast_chat, "Report fixture tier " + message), reply=expected)
+            set_fast(codex)
+            finish(fast_chat, post(fast_chat, "Report fixture tier reset"), reply="fixture-consult default")
+            set_fast(dict(codex, fast="on"))
+            (home / "wrong-tier").touch()
+            finish(fast_chat, post(fast_chat, "Report fixture tier wrong echo"), outcome="failed")
+            (home / "wrong-tier").unlink()
+            assert "Report fixture tier wrong echo" not in (home / "desk-inputs").read_text()
+
+            request(address, op="set_role_model", role="consult", thread_id=fast_chat,
+                    selection=dict(changed_default, automatic=True, fast="auto"))
+            set_fast(changed_default)
+            finish(fast_chat, post(fast_chat, "Fixture consult ASAP"),
+                   reply=json.dumps({"advice": "Priority consultation"}))
 
             response = request(address, op="set_role_model", role="consult", selection=chosen)
             assert response["defaults"]["consult"] == chosen, response

@@ -57,6 +57,7 @@ pub(super) async fn models(home: &Path) -> Result<Vec<ConversationModelOption>> 
         let models = rows.iter().filter_map(|row| {
             let model = row["value"].as_str().filter(|value| crate::store::valid_model_id(value))?;
             Some(ConversationModelOption {
+                supports_fast: false,
                 backend: ConversationBackend::Claude,
                 model: model.to_owned(),
                 label: row["displayName"].as_str().unwrap_or(model).to_owned(),
@@ -279,6 +280,7 @@ pub(super) async fn reply(
                     &Conversation {
                         id: session,
                         runtime: RUNTIME.to_owned(),
+                        fast: false,
                         model_provider: None,
                         model: actual_model,
                         effort: effort.map(str::to_owned),

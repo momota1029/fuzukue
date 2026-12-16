@@ -133,6 +133,12 @@ impl Desk {
         crate::model_roles::backend(adapter).as_str()
     }
 
+    #[cfg(test)]
+    pub(crate) async fn seed_codex_catalog(&self, catalog: ModelList) -> Result<()> {
+        self.codex_models.get(async { Ok(catalog) }).await?;
+        Ok(())
+    }
+
     pub(crate) fn ready_catalog(&self) -> Option<ModelList> {
         let mut models = self.codex_models.ready()?;
         models.extend(self.claude_models.ready()?);
@@ -172,6 +178,13 @@ impl Desk {
     ) -> Result<crate::store::compaction::Outcome> {
         let saved = &claim.session;
         let choice = server.resolve_role_model(&claim.thread, ModelRole::Front)?;
+        let (mut choice, fast) = server.request_model(choice, None, None).await?;
+        if choice.automatic && !fast {
+            // Compaction operates on the actual session, including an automatic priority pick.
+            if let Some(model) = &saved.model {
+                choice.model.clone_from(model);
+            }
+        }
         let cwd = prepare_workspace(&server.home)?;
         let developer = server.front_instructions(cwd)?;
         if choice.backend == Some(ConversationBackend::Claude) {
@@ -185,7 +198,7 @@ impl Desk {
         let connection = self.codex.connection(cwd, &self.rate_limits).await?;
         connection.compact(saved, ThreadSettings {
             cwd, developer: &developer, model: &choice.model, effort: choice.effort.as_deref(),
-            ephemeral: false, summary_only: false, mode: claim.mode, mcp_servers: Some(&servers),
+            fast, ephemeral: false, summary_only: false, mode: claim.mode, mcp_servers: Some(&servers),
         }).await
     }
 
@@ -193,7 +206,9 @@ impl Desk {
         &self, server: &Server, turn: &mut Turn, request: Request<'_>, cwd: &Path,
     ) -> Result<Option<String>> {
         let developer = request.developer;
-        let first = self.reply_once(server, turn, request, cwd).await?;
+        let choice = server.resolve_role_model(&turn.thread_id, ModelRole::Front)?;
+        let selected = server.request_model(choice, Some(turn), None).await?;
+        let first = self.reply_once(server, turn, request, cwd, &selected).await?;
         retry_empty(first, || async {
             let mut retry_turn = Turn {
                 thread_id: turn.thread_id.clone(), cursor: turn.cursor, text: turn.text.clone(),
@@ -204,7 +219,7 @@ impl Desk {
                 developer,
                 input: serde_json::json!({"instruction": "Please reply to the user now in the conversation's language."}),
             };
-            self.reply_once(server, &mut retry_turn, request, cwd).await
+            self.reply_once(server, &mut retry_turn, request, cwd, &selected).await
         }).await
     }
 
@@ -214,6 +229,7 @@ impl Desk {
         turn: &mut Turn,
         mut request: Request<'_>,
         cwd: &Path,
+        (next, fast): &(fuzukue_server_protocol::ConversationModelSelection, bool),
     ) -> Result<Option<String>> {
         let home = &server.home;
         let store = &server.store;
@@ -226,7 +242,6 @@ impl Desk {
                 })).collect()
             );
         }
-        let next = server.resolve_role_model(&turn.thread_id, ModelRole::Front)?;
         let backend = next.backend.unwrap_or(ConversationBackend::Codex);
         turn.work.get_or_insert_with(|| serde_json::json!({}))["desk_backend"] = serde_json::json!(backend);
         let model = next.model.as_str();
@@ -250,6 +265,7 @@ impl Desk {
                     developer: request.developer,
                     model,
                     effort,
+                    fast: *fast,
                     ephemeral: false,
                     summary_only: false,
                     mode: turn.permission_mode,
@@ -276,7 +292,7 @@ impl Desk {
         }
         .await;
         if result.is_ok() {
-            connection.keep(conversation.id, turn.permission_mode);
+            connection.keep(conversation.id, turn.permission_mode, *fast);
         } else {
             connection.disconnect(conversation.id).await;
             self.codex.invalidate(&connection).await;
@@ -294,6 +310,7 @@ impl Desk {
         &self, server: &Server, turn: &Turn, input: &str, instruction: &str,
     ) -> Result<Option<String>> {
         let choice = server.resolve_role_model(&turn.thread_id, ModelRole::Consult)?;
+        let (choice, fast) = server.request_model(choice, Some(turn), None).await?;
         if choice.backend == Some(ConversationBackend::Claude) {
             return claude::consult(server, input, instruction, &choice).await.map(Some);
         }
@@ -303,6 +320,7 @@ impl Desk {
             developer: instruction,
             model: &choice.model,
             effort: choice.effort.as_deref(),
+            fast,
             ephemeral: true,
             summary_only: false,
             mode: PermissionMode::Plan,
@@ -325,8 +343,10 @@ impl Desk {
         use tokio::time::{Instant, timeout_at};
 
         let deadline = Instant::now() + budget;
+        let (choice, fast) = timeout_at(deadline, server.request_model(choice.clone(), None, None))
+            .await.context("Model selection timed out")??;
         if choice.backend == Some(ConversationBackend::Claude) {
-            return timeout_at(deadline, claude::consult(server, &input, instruction, choice))
+            return timeout_at(deadline, claude::consult(server, &input, instruction, &choice))
                 .await.context("Model summary timed out")?;
         }
         let connection = timeout_at(deadline, self.codex.connection(&server.home, &self.rate_limits))
@@ -336,6 +356,7 @@ impl Desk {
             developer: instruction,
             model: &choice.model,
             effort: choice.effort.as_deref(),
+            fast,
             ephemeral: true,
             summary_only: true,
             mode: PermissionMode::Plan,
@@ -512,6 +533,7 @@ mod model_cache_tests {
             assert!(cache.ready().is_none(), "discovery must not block a settings preview");
             tokio::task::yield_now().await;
             Ok(vec![ConversationModelOption {
+                supports_fast: false,
                 backend: ConversationBackend::Codex,
                 model: "fixture-model".into(),
                 label: "Fixture model".into(),

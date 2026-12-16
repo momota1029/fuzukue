@@ -378,7 +378,7 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
             } else {
                 observe(&route, &route.project_workspace).await?
             };
-            prepare(server, &turn, &spec, &route, snapshot, &job.id, None).map(|mut remote| {
+            prepare(server, &turn, &spec, &route, snapshot, &job.id, None).await.map(|mut remote| {
                 remote.base = base;
                 remote
             })
@@ -1499,7 +1499,7 @@ fn worker_writable(route_writable: bool, mode: PermissionMode) -> bool {
     route_writable && mode != PermissionMode::Plan
 }
 
-fn prepare(
+async fn prepare(
     server: &Server,
     turn: &Turn,
     spec: &Delegate,
@@ -1566,6 +1566,7 @@ fn prepare(
     } else {
         server.resolve_role_model(&turn.thread_id, role)?
     };
+    let (choice, fast) = server.request_model(choice, Some(turn), Some(route)).await?;
     let plan = turn.permission_mode == PermissionMode::Plan;
     let writable = worker_writable(route.writable, turn.permission_mode);
     let approval = if !writable {
@@ -1578,7 +1579,7 @@ fn prepare(
     let codex = adapter == toryo_core::AgentAdapter::Codex;
     let mut input = json!({
         "workspace":workspace, "snapshot":snapshot, "adapter":adapter,
-        "model":choice.model, "effort":choice.effort, "instruction":message.to_string(), "developer_instructions":developer,
+        "model":choice.model, "effort":choice.effort, "fast":fast, "instruction":message.to_string(), "developer_instructions":developer,
         "codex_approval":codex.then_some(approval),
         "plan":plan,
         "claude_prompts":!codex,
@@ -1672,7 +1673,7 @@ async fn prepare_resolution(
     route.test = context.config.test.as_ref().map(|test| ProjectTest {
         argv: test.argv.clone(), timeout: test.timeout,
     });
-    Ok(prepare(server, turn, &spec, &route, context.version.id.0, &job.id, Some(context.patch)).map(|mut remote| {
+    Ok(prepare(server, turn, &spec, &route, context.version.id.0, &job.id, Some(context.patch)).await.map(|mut remote| {
         remote.base = Some(head.0.clone());
         remote.resolution_config = Some(context.config);
         remote

@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     ConversationModelSelection, DocumentEditContext, DocumentLocator, DocumentRoute, EditorTab,
-    EventBody, ModelRole, PermissionMode, Request, Response,
+    EventBody, FastMode, ModelRole, PermissionMode, Request, Response,
 };
 use fuzukue_server_protocol::negotiation::{self, Hello};
 use serde_json::Value;
@@ -765,6 +765,7 @@ impl Server {
         let mut create_file = false;
         let mut tab_work_events = false;
         let mut role_model_stream = false;
+        let mut role_model_fast = false;
         let mut chat_title_updates = false;
         let mut desk_reply_preview = false;
         let mut work_caps = WorkCapabilities::default();
@@ -835,7 +836,7 @@ impl Server {
                         negotiation::CLIENT_PUSH_UPDATE,
                         negotiation::CONVERSATION_MODEL_CHOICES,
                         negotiation::CONVERSATION_MODEL_SETTINGS,
-                        negotiation::ROLE_MODEL_SETTINGS,
+                        negotiation::ROLE_MODEL_SETTINGS, negotiation::ROLE_MODEL_FAST,
                         negotiation::ROLE_MODEL_STREAM,
                         negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS,
                         negotiation::REGENERATE_REPLY,
@@ -869,6 +870,7 @@ impl Server {
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
+                    role_model_fast = ack.supports(negotiation::ROLE_MODEL_FAST);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
                     work_caps.followups = ack.supports(negotiation::CHAT_FOLLOWUPS);
                     work_caps.orchestration = ack.supports(negotiation::JOB_ORCHESTRATION);
@@ -1168,7 +1170,7 @@ impl Server {
                             self.role_model_settings(thread_id.as_deref(), catalog)
                         }
                         Request::SetRoleModel { thread_id, role, selection } => {
-                            self.set_role_model(thread_id.as_deref(), role, selection.as_ref()).await
+                            self.set_role_model(thread_id.as_deref(), role, selection, role_model_fast).await
                         }
                         Request::GetConversationModelSettings { thread_id, discover } => {
                             let catalog = if discover && self.store.conversation_model_setting(&thread_id)?.is_some() {
@@ -1179,7 +1181,7 @@ impl Server {
                             self.conversation_model_settings(&thread_id, catalog)
                         }
                         Request::SetConversationModelSettings { thread_id, selection } => {
-                            self.set_conversation_model_settings(&thread_id, selection.as_ref()).await
+                            self.set_conversation_model_settings(&thread_id, selection, role_model_fast).await
                         }
                         request => self.dispatch(request),
                     };
@@ -1283,26 +1285,56 @@ impl Server {
         Ok(Response::RoleModelSettings { defaults, overrides, catalog })
     }
 
+    async fn validate_model_selection(
+        &self, choice: &mut ConversationModelSelection, current: &ConversationModelSelection,
+        fast_capable: bool, cached: bool,
+    ) -> Result<(), Response> {
+        let Some(backend) = choice.backend else {
+            return Err(error("conversation_model", "Choose a backend for the model"));
+        };
+        let same_model = choice.backend == current.backend && choice.model == current.model;
+        if !fast_capable && choice.fast == FastMode::Off && !choice.automatic && same_model {
+            // Legacy clients have no tier controls. An effort edit must not reset them.
+            choice.fast = current.fast;
+            choice.automatic = current.automatic;
+        }
+        if choice.fast == FastMode::Auto && !choice.automatic {
+            return Err(error("conversation_model", "Automatic Fast requires automatic model selection"));
+        }
+        if (choice.automatic || choice.fast != FastMode::Off)
+            && backend != fuzukue_server_protocol::ConversationBackend::Codex
+        {
+            return Err(error("conversation_model", "Fast and automatic selection require Codex"));
+        }
+        // Existing role settings can be restored even when discovery is offline.
+        // An explicit priority request always needs a compatible catalog entry.
+        let configured = cached && same_model && (choice.effort.is_none() || choice.effort == current.effort);
+        if !configured || choice.fast == FastMode::On {
+            let models = self.desk.models(self, backend, cached).await.unwrap_or_default();
+            if !configured && !choice.candidates(&models).any(|model| model.model == choice.model) {
+                return Err(error("conversation_model", "The selected model or effort is unavailable"));
+            }
+            if choice.fast == FastMode::On && !choice.supports_fast(&models) {
+                return Err(error("fast_unavailable", "Fast is unavailable for this model and effort"));
+            }
+        }
+        Ok(())
+    }
+
     async fn set_role_model(
-        &self, thread: Option<&str>, role: ModelRole, selection: Option<&ConversationModelSelection>,
+        &self, thread: Option<&str>, role: ModelRole, mut selection: Option<ConversationModelSelection>,
+        fast_capable: bool,
     ) -> Result<Response> {
-        if let Some(choice) = selection {
-            let Some(backend) = choice.backend else {
-                return Ok(error("conversation_model", "Choose a backend for the model"));
-            };
+        if let Some(choice) = &mut selection {
             let current = match thread {
                 Some(thread) => self.resolve_role_model(thread, role)?,
                 None => self.default_role_model(role)?,
             };
-            let configured = choice.backend == current.backend && choice.model == current.model
-                && (choice.effort.is_none() || choice.effort == current.effort);
-            if !configured && !self.desk.models(self, backend, true).await.unwrap_or_default().iter().any(|model| {
-                model.model == choice.model && choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort))
-            }) {
-                return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+            if let Err(response) = self.validate_model_selection(choice, &current, fast_capable, true).await {
+                return Ok(response);
             }
         }
-        match self.store.set_role_model(thread, role, selection) {
+        match self.store.set_role_model(thread, role, selection.as_ref()) {
             Ok(()) => self.role_model_settings(thread, None),
             Err(err) => Ok(error("conversation_model", &err.to_string())),
         }
@@ -1327,20 +1359,15 @@ impl Server {
     }
 
     async fn set_conversation_model_settings(
-        &self, thread: &str, selection: Option<&ConversationModelSelection>,
+        &self, thread: &str, mut selection: Option<ConversationModelSelection>, fast_capable: bool,
     ) -> Result<Response> {
-        if let Some(choice) = selection {
-            let Some(backend) = choice.backend else {
-                return Ok(error("conversation_model", "Choose a backend for the model"));
-            };
-            let available = self.desk.models(self, backend, false).await.unwrap_or_default();
-            if !available.iter().any(|model| model.model == choice.model &&
-                choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort)))
-            {
-                return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+        if let Some(choice) = &mut selection {
+            let current = self.resolve_role_model(thread, ModelRole::Front)?;
+            if let Err(response) = self.validate_model_selection(choice, &current, fast_capable, false).await {
+                return Ok(response);
             }
         }
-        match self.store.set_conversation_selection(thread, selection) {
+        match self.store.set_conversation_selection(thread, selection.as_ref()) {
             Ok(()) => self.conversation_model_settings(thread, None),
             Err(err) => Ok(error("conversation_model", &err.to_string())),
         }

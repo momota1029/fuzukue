@@ -805,8 +805,28 @@ impl ConversationBackend {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FastMode {
+    #[default]
+    Off,
+    On,
+    Auto,
+}
+
+impl FastMode {
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelSelection {
+    /// Keep a concrete fallback model for peers without automatic selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
+    #[serde(default, skip_serializing_if = "FastMode::is_off")]
+    pub fast: FastMode,
     // A model saved by an older client uses the configured desk backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<ConversationBackend>,
@@ -815,8 +835,27 @@ pub struct ConversationModelSelection {
     pub effort: Option<String>,
 }
 
+impl ConversationModelSelection {
+    pub fn candidates<'a>(
+        &'a self, catalog: &'a [ConversationModelOption],
+    ) -> impl Iterator<Item = &'a ConversationModelOption> {
+        catalog.iter().filter(move |option| {
+            self.backend == Some(option.backend)
+                && (self.automatic || self.model == option.model)
+                && self.effort.as_ref().is_none_or(|effort| option.efforts.contains(effort))
+        })
+    }
+
+    pub fn supports_fast(&self, catalog: &[ConversationModelOption]) -> bool {
+        self.backend == Some(ConversationBackend::Codex)
+            && self.candidates(catalog).any(|model| model.supports_fast)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConversationModelOption {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_fast: bool,
     pub backend: ConversationBackend,
     pub model: String,
     pub label: String,

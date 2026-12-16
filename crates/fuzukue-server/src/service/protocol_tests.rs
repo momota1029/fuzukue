@@ -468,6 +468,7 @@ async fn conversation_model_choices_and_selection() -> Result<()> {
     server.store.set_conversation(&first.id, &crate::store::Conversation {
         id: "old-session".into(),
         runtime: crate::desk::Desk::runtime(server.settings.desk.adapter).into(),
+        fast: false,
         model_provider: None,
         model: Some("previous-default".into()),
         effort: None,
@@ -523,6 +524,8 @@ async fn role_model_settings_inherit_and_persist_per_conversation() -> Result<()
 
     let legacy_front = server.resolve_role_model(&first, ModelRole::Front)?;
     let changed_front = ConversationModelSelection {
+        automatic: false,
+        fast: Default::default(),
         backend: Some(fuzukue_server_protocol::ConversationBackend::Claude),
         model: "fixture-sonnet".into(),
         effort: Some("high".into()),
@@ -1022,5 +1025,112 @@ async fn dependency_states_require_job_orchestration_negotiation() -> Result<()>
         assert_eq!(work["work"]["jobs"][0]["state"], "queued");
         assert_eq!(work["work"]["jobs"][1]["state"], expected);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn fast_migrates_old_rows_and_preserves_inheritance_and_legacy_effort_edits() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let thread = server.store.create("Legacy")?.id;
+    drop(server);
+    {
+        let db = rusqlite::Connection::open(home.path().join("conversations.sqlite3"))?;
+        db.execute_batch(
+            "ALTER TABLE role_models DROP COLUMN fast;
+             ALTER TABLE role_models DROP COLUMN automatic;
+             ALTER TABLE desk_conversations DROP COLUMN fast;
+             ALTER TABLE conversation_models DROP COLUMN fast;
+             ALTER TABLE conversation_models DROP COLUMN automatic;
+             INSERT INTO role_models(scope, role, backend, model) VALUES ('', 'heavy', 'codex', 'old');"
+        )?;
+        db.execute("INSERT INTO conversation_models(thread_id, model) VALUES (?1, 'legacy')", [&thread])?;
+    }
+    let server = fixture(home.path())?;
+    let old = server.default_role_model(ModelRole::Heavy)?;
+    assert_eq!(json!(old), json!({"backend":"codex","model":"old"}));
+    assert_eq!(server.resolve_role_model(&thread, ModelRole::Front)?.model, "legacy");
+    let mut choice = old.clone();
+    choice.automatic = true;
+    choice.fast = FastMode::Auto;
+    for role in ModelRole::ALL {
+        server.store.set_role_model(None, role, Some(&choice))?;
+        server.store.set_role_model(Some(&thread), role, Some(&old))?;
+    }
+    let reopened = fixture(home.path())?;
+    for role in ModelRole::ALL {
+        assert_eq!(reopened.resolve_role_model(&thread, role)?, old);
+        reopened.store.set_role_model(Some(&thread), role, None)?;
+        assert_eq!(reopened.resolve_role_model(&thread, role)?, choice);
+        let explicit = ConversationModelSelection { fast: FastMode::On, ..old.clone() };
+        reopened.store.set_role_model(Some(&thread), role, Some(&explicit))?;
+        assert_eq!(reopened.resolve_role_model(&thread, role)?, explicit);
+    }
+    let server = fixture(home.path())?;
+    for role in ModelRole::ALL {
+        assert_eq!(server.resolve_role_model(&thread, role)?.fast, FastMode::On);
+    }
+    server.desk.seed_codex_catalog(serde_json::from_value(json!([
+        {"backend":"codex", "model":"old", "label":"Old", "efforts":["low"], "supports_fast":true},
+        {"backend":"codex", "model":"normal", "label":"Normal", "efforts":[]}
+    ]))?).await?;
+    let server = Arc::new(server);
+    let mut legacy = connect(server.clone()).await?;
+    hello(&mut legacy, Hello::local(&[negotiation::ROLE_MODEL_SETTINGS])).await?;
+    request(&mut legacy, json!({"op":"set_role_model","role":"front","thread_id":thread,
+        "selection":{"backend":"codex","model":"old","effort":"low"}})).await?;
+    assert_eq!(reply(&mut legacy).await?["overrides"]["front"]["fast"], "on");
+
+    let mut io = connect(server.clone()).await?;
+    let ack = hello(&mut io, Hello::local(&[negotiation::ROLE_MODEL_FAST])).await?;
+    assert_eq!(ack["enabled_capabilities"], json!([negotiation::ROLE_MODEL_FAST]));
+    for invalid in [
+        json!({"backend":"codex","model":"old","fast":"auto"}),
+        json!({"backend":"claude","model":"old","fast":"on"}),
+        json!({"backend":"claude","model":"old","automatic":true}),
+    ] {
+        request(&mut io, json!({"op":"set_role_model","role":"front","selection":invalid})).await?;
+        assert_eq!(reply(&mut io).await?["code"], "conversation_model");
+    }
+    request(&mut io, json!({"op":"set_role_model","role":"front",
+        "selection":{"backend":"codex","model":"normal","fast":"on"}})).await?;
+    assert_eq!(reply(&mut io).await?["code"], "fast_unavailable");
+    request(&mut io, json!({"op":"set_role_model","role":"front","thread_id":thread,"selection":old})).await?;
+    assert_eq!(reply(&mut io).await?["overrides"]["front"], json!(old));
+    Ok(())
+}
+
+#[tokio::test]
+async fn fast_auto_uses_only_user_requests_and_observes_quota() -> Result<()> {
+    use fuzukue_server_protocol::{ConversationBackend, rate_limits::{now, RateLimits, RateLimitWindow}};
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    server.desk.seed_codex_catalog(serde_json::from_value(json!([
+        {"backend":"codex","model":"fixture","label":"Fixture","efforts":[],"supports_fast":true}
+    ]))?).await?;
+    let mut choice = server.default_role_model(ModelRole::Front)?;
+    choice.automatic = true;
+    choice.fast = FastMode::Auto;
+    let thread = server.store.create("Fast")?.id;
+    server.store.admit(&thread, "test", "急いで")?;
+    let mut turn = server.store.active_turn(&thread)?.unwrap();
+    let usage = |provider, remaining_percent| RateLimits {
+        provider,
+        windows: vec![RateLimitWindow {
+            name: "weekly".into(), minutes: None, scope: None, remaining_percent,
+            resets_at: now() + 600, observed_at: now(),
+        }],
+    };
+    for provider in [ConversationBackend::Claude, ConversationBackend::Codex] {
+        server.desk.rate_limits.record(None, usage(provider, 60));
+    }
+    for source in ["worker:status", "scheduled:1", "external:content", "user"] {
+        turn.request_id = source.to_owned();
+        assert_eq!(server.request_model(choice.clone(), Some(&turn), None).await?.1, source == "user");
+    }
+    server.desk.rate_limits.record(None, usage(ConversationBackend::Codex, 5));
+    assert!(!server.request_model(choice.clone(), Some(&turn), None).await?.1);
+    choice.fast = FastMode::On;
+    assert!(server.request_model(choice, Some(&turn), None).await?.1);
     Ok(())
 }

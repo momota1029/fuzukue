@@ -57,6 +57,7 @@ pub struct Conversation {
     pub id: String,
     pub runtime: String,
     pub model_provider: Option<String>,
+    pub fast: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
@@ -292,7 +293,6 @@ impl Store {
             todos::migrate_derived_state(&tx)?;
         }
         memory::init(&tx)?;
-        model_roles::init(&tx)?;
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS permission_change_cursors ON events(thread_id, cursor)
              WHERE json_extract(body, '$.type') = 'permission_mode_changed';
@@ -321,6 +321,7 @@ impl Store {
           CREATE TABLE IF NOT EXISTS reference_folders (
               toryo_id TEXT NOT NULL, path TEXT NOT NULL, UNIQUE(toryo_id, path)
           );")?;
+        model_roles::init(&tx)?;
         if version < history_pages::SCHEMA_VERSION {
             history_pages::migrate(&tx)?;
         }
@@ -462,21 +463,19 @@ impl Store {
 
     pub(crate) fn conversation_selection(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
         self.read(|conn| Ok(conn.query_row(
-            "SELECT backend, model, effort FROM conversation_models WHERE thread_id = ?1",
+            "SELECT backend, model, effort, automatic, fast FROM conversation_models WHERE thread_id = ?1",
             [thread],
-            |row| Ok(ConversationModelSelection {
-                backend: model_backend(row.get::<_, Option<String>>(0)?.as_deref()),
-                model: row.get(1)?,
-                effort: row.get(2)?,
-            }),
+            model_roles::selection,
         ).optional()?))
     }
 
     pub(crate) fn last_conversation_model(&self, thread: &str) -> Result<Option<ConversationModelSelection>> {
         self.read(|conn| Ok(conn.query_row(
-            "SELECT runtime, model, effort FROM desk_conversations WHERE thread_id = ?1 AND model IS NOT NULL",
+            "SELECT runtime, model, effort, fast FROM desk_conversations WHERE thread_id = ?1 AND model IS NOT NULL",
             [thread],
             |row| Ok(ConversationModelSelection {
+                automatic: false,
+                fast: if row.get(3)? { fuzukue_server_protocol::FastMode::On } else { Default::default() },
                 backend: model_backend(Some(&row.get::<_, String>(0)?)),
                 model: row.get(1)?,
                 effort: row.get(2)?,
@@ -501,6 +500,8 @@ impl Store {
 
     pub(crate) fn set_conversation_model(&self, thread: &str, model: Option<&str>) -> Result<()> {
         let selection = model.map(|model| ConversationModelSelection {
+            automatic: false,
+            fast: Default::default(),
             backend: None,
             model: model.to_owned(),
             effort: None,
@@ -522,30 +523,28 @@ impl Store {
                 "Unknown conversation");
             anyhow::ensure!(!compaction::running(tx, thread)? && (!legacy || active(tx, thread)?.is_none()),
                 "The conversation is busy");
-            let values = selection.map(|choice| {
-                let backend = choice.backend.map(|backend| backend.as_str());
-                (choice.model.as_str(), backend, choice.effort.as_deref())
-            });
-            anyhow::ensure!(values.is_none_or(|(model, _, effort)| valid_model_id(model)
-                && effort.is_none_or(valid_model_id)), "Invalid model or effort");
-            let before: Option<(String, Option<String>, Option<String>)> = tx.query_row(
-                "SELECT model, backend, effort FROM conversation_models WHERE thread_id = ?1",
-                [thread],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            if let Some(choice) = selection {
+                anyhow::ensure!(valid_model_id(&choice.model) && choice.effort.as_deref().is_none_or(valid_model_id),
+                    "Invalid model or effort");
+            }
+            let before = tx.query_row(
+                "SELECT backend, model, effort, automatic, fast FROM conversation_models WHERE thread_id = ?1",
+                [thread], model_roles::selection,
             ).optional()?;
-            if before.as_ref().map(|(model, backend, effort)| {
-                (model.as_str(), backend.as_deref(), effort.as_deref())
-            }) == values {
+            if before.as_ref() == selection {
                 return Ok(());
             }
             if legacy {
                 tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [thread])?;
             }
-            if let Some((model, backend, effort)) = values {
-                tx.execute("INSERT INTO conversation_models(thread_id, model, backend, effort) VALUES (?1, ?2, ?3, ?4)
+            if let Some(choice) = selection {
+                tx.execute("INSERT INTO conversation_models(thread_id, model, backend, effort, automatic, fast)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                     ON CONFLICT(thread_id) DO UPDATE SET model = excluded.model,
-                    backend = excluded.backend, effort = excluded.effort",
-                    params![thread, model, backend, effort])?;
+                    backend = excluded.backend, effort = excluded.effort,
+                    automatic = excluded.automatic, fast = excluded.fast",
+                    params![thread, choice.model, choice.backend.map(|b| b.as_str()), choice.effort,
+                        choice.automatic, model_roles::fast_name(choice.fast)])?;
             } else {
                 tx.execute("DELETE FROM conversation_models WHERE thread_id = ?1", [thread])?;
             }
@@ -578,7 +577,7 @@ impl Store {
     fn read_conversation(conn: &Connection, thread_id: &str) -> Result<Option<Conversation>> {
         Ok(conn
             .query_row(
-                "SELECT conversation_id, runtime, model_provider, model, effort
+                "SELECT conversation_id, runtime, model_provider, model, effort, fast
                  FROM desk_conversations WHERE thread_id = ?1 AND resumable = 1",
                 [thread_id],
                 |row| {
@@ -588,6 +587,7 @@ impl Store {
                         model_provider: row.get(2)?,
                         model: row.get(3)?,
                         effort: row.get(4)?,
+                        fast: row.get(5)?,
                     })
                 },
             )
@@ -616,18 +616,19 @@ impl Store {
             compaction::reset(tx, thread_id)?;
             tx.execute(
                 "INSERT INTO desk_conversations
-                     (thread_id, conversation_id, runtime, model_provider, model, effort)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     (thread_id, conversation_id, runtime, model_provider, model, effort, fast)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(thread_id) DO UPDATE SET conversation_id = excluded.conversation_id,
                      runtime = excluded.runtime, model_provider = excluded.model_provider,
-                     model = excluded.model, effort = excluded.effort, resumable = 1",
+                     model = excluded.model, effort = excluded.effort, fast = excluded.fast, resumable = 1",
                 params![
                     thread_id,
                     conversation.id,
                     conversation.runtime,
                     conversation.model_provider,
                     conversation.model,
-                    conversation.effort
+                    conversation.effort,
+                    conversation.fast
                 ],
             )?;
             Ok(())
@@ -1589,6 +1590,7 @@ mod tests {
             Conversation {
                 id: id.into(),
                 runtime: "codex".into(),
+                fast: false,
                 model_provider: Some("openai".into()),
                 model: Some("fixture".into()),
                 effort: Some("low".into()),
@@ -1810,6 +1812,7 @@ mod tests {
             Some(Conversation {
                 id: "resumable".into(),
                 runtime: "codex".into(),
+                fast: false,
                 model_provider: None,
                 model: None,
                 effort: None,
@@ -2044,6 +2047,7 @@ mod dogfood_model_tests {
         let first = store.create("First")?.id;
         let second = store.create("Second")?.id;
         let runtime = Conversation { id: "session-a".into(), runtime: "codex".into(),
+            fast: false,
             model_provider: None, model: Some("default".into()), effort: None };
         store.set_conversation(&first, &runtime)?;
         store.set_conversation(&second, &runtime)?;

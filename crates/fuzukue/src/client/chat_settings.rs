@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use fuzukue_i18n::Locale;
 use fuzukue_server_protocol::{
     CLAUDE_IMAGE_LIMIT, ConversationBackend, ConversationModelOption, ConversationModelSelection,
-    ACTIVE_JOB_LIMIT_RANGE, TORYO_SLOTS_PER_WORKSPACE_RANGE, ChatDefaults, ModelRole, PermissionMode, Request, Response, negotiation,
+    ACTIVE_JOB_LIMIT_RANGE, TORYO_SLOTS_PER_WORKSPACE_RANGE, ChatDefaults, FastMode, ModelRole, PermissionMode, Request, Response, negotiation,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Entity, WeakEntity, Window,
@@ -294,6 +294,7 @@ pub(super) struct RoleModels {
     pub(super) settings: Option<ModelSettings>,
     pub(super) pending: bool,
     pub(super) discovering: bool,
+    fast_capable: bool,
     error: Option<String>,
 }
 
@@ -315,8 +316,9 @@ impl RoleModels {
         cx.new(|cx: &mut Context<Self>| {
             let scope = thread.clone();
             cx.spawn(async move |view, cx| {
-                let result = load_models(address, scope, |frame| {
+                let result = load_models(address, scope, |frame, fast_capable| {
                     view.update(cx, |this, cx| {
+                        this.fast_capable = fast_capable;
                         if let Response::RoleModelCatalog { models, .. } = frame {
                             if let Some(settings) = this.settings.as_mut() {
                                 // A save may already have changed the selection.
@@ -351,6 +353,7 @@ impl RoleModels {
                 settings: None,
                 pending: true,
                 discovering: false,
+                fast_capable: false,
                 error: None,
             }
         })
@@ -379,8 +382,8 @@ impl RoleModels {
             }
             result => {
                 let key = match result {
-                    Ok(Response::Error { code, .. }) if code == "conversation_model" => {
-                        "fuzukue-client-model-selection-failed"
+                    Ok(Response::Error { code, .. }) if code == "fast_unavailable" => {
+                        "fuzukue-client-fast-unsupported"
                     }
                     _ if self.settings.is_some() => "fuzukue-client-model-selection-failed",
                     _ => "fuzukue-client-models-unavailable",
@@ -493,30 +496,40 @@ impl RoleModels {
         let inherit = self.locale.text("fuzukue-client-model-inherit");
         let mut model_options = Vec::new();
         if self.thread.is_some() {
-            model_options.push((inherit.to_string(), !editable, None));
+            model_options.push((inherit.to_string(), !editable, None, None));
         }
         model_options.extend(settings.catalog.iter().map(|option| {
             let selected =
-                editable && Some(option.backend) == choice.backend && option.model == choice.model;
-            let selection = ConversationModelSelection {
-                backend: Some(option.backend),
-                model: option.model.clone(),
-                effort: choice
-                    .effort
-                    .clone()
-                    .filter(|effort| option.efforts.contains(effort)),
-            };
+                editable && !choice.automatic && Some(option.backend) == choice.backend && option.model == choice.model;
+            let selection = switch_model(choice, option, false);
             (
                 model_label(selection.backend, &option.label),
                 selected,
                 Some(selection),
+                None,
             )
         }));
+        let automatic = self.locale.text("fuzukue-client-model-automatic");
+        if self.fast_capable {
+            // Append the automatic option without reordering the provider catalog.
+            if let Some(base) = settings.catalog.iter()
+                .filter(|option| option.backend == ConversationBackend::Codex)
+                .min_by_key(|option| option.model != choice.model)
+            {
+                model_options.push((
+                    model_label(Some(base.backend), automatic),
+                    editable && choice.automatic,
+                    Some(switch_model(choice, base, true)),
+                    None,
+                ));
+            }
+        }
         if self.thread.is_some() && !editable && model.is_none() && choice.backend.is_some() {
             model_options.push((
                 model_label(choice.backend, &choice.model),
                 false,
                 Some(choice.clone()),
+                None,
             ));
         }
         let effort_options = std::iter::once(None)
@@ -533,6 +546,7 @@ impl RoleModels {
                         effort,
                         ..choice.clone()
                     }),
+                    None,
                 )
             })
             .collect();
@@ -540,43 +554,49 @@ impl RoleModels {
         let effort_field = self.locale.text("fuzukue-client-model-effort");
         let label = model_label(
             choice.backend,
-            model.map_or(choice.model.as_str(), |option| &option.label),
+            if choice.automatic { automatic } else {
+                model.map_or(choice.model.as_str(), |option| &option.label)
+            },
         );
         let current = if editable {
             label
+        } else if self.fast_capable && choice.fast != FastMode::Off {
+            format!("{inherit} · {label} · Fast {}", fast_label(&self.locale, choice.fast))
         } else {
             format!("{inherit} · {label}")
         };
 
-        h_flex()
-            .items_end()
-            .gap_2()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
+        let model = self.dropdown(format!("{id}-model"), model_field, current, role, model_options, cx);
+        let fields = h_flex().gap_2()
+            .child(v_flex().flex_1().min_w_0().gap_1()
+                .child(div().text_xs().child(effort_field))
+                .child(self.dropdown(
+                    format!("{id}-effort"), effort_field,
+                    effort_label(&self.locale, choice.effort.as_deref()), role, effort_options, cx,
+                )))
+            .when(self.fast_capable, |fields| {
+                let supported = choice.supports_fast(&settings.catalog);
+                let options = [FastMode::Off, FastMode::On, FastMode::Auto].map(|fast| {
+                    let reason = match fast {
+                        FastMode::Auto if !choice.automatic => Some("fuzukue-client-fast-needs-auto"),
+                        FastMode::On if !supported => Some("fuzukue-client-fast-unsupported"),
+                        _ => None,
+                    };
+                    (
+                        fast_label(&self.locale, fast).to_owned(),
+                        choice.fast == fast,
+                        Some(ConversationModelSelection { fast, ..choice.clone() }),
+                        reason.map(|key| self.locale.text(key)),
+                    )
+                });
+                fields.child(v_flex().flex_1().min_w_0().gap_1()
+                    .child(div().text_xs().child("Fast"))
                     .child(self.dropdown(
-                        format!("{id}-model"),
-                        model_field,
-                        current,
-                        role,
-                        model_options,
-                        cx,
-                    )),
-            )
-            .children(editable.then(|| {
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().child(effort_field))
-                    .child(self.dropdown(
-                        format!("{id}-effort"),
-                        effort_field,
-                        effort_label(&self.locale, choice.effort.as_deref()),
-                        role,
-                        effort_options,
-                        cx,
-                    ))
-            }))
+                        format!("{id}-fast"), "Fast", fast_label(&self.locale, choice.fast).into(),
+                        role, options.into(), cx,
+                    )))
+            });
+        v_flex().gap_1().child(model).children(editable.then_some(fields))
     }
 
     fn dropdown(
@@ -585,7 +605,7 @@ impl RoleModels {
         field: &str,
         current: String,
         role: ModelRole,
-        options: Vec<(String, bool, Option<ConversationModelSelection>)>,
+        options: Vec<ModelOption>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let view = cx.weak_entity();
@@ -597,10 +617,11 @@ impl RoleModels {
             .icon(IconName::ChevronDown)
             .tooltip(current)
             .accessibility_label(field.to_owned())
-            .disabled(self.pending || options.iter().all(|(_, selected, _)| *selected))
+            .disabled(self.pending || options.iter().all(|(_, selected, _, _)| *selected))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
-                menu = menu.scrollable(true);
-                for (index, (label, checked, selection)) in options.iter().enumerate() {
+                menu = menu.scrollable(options.len() > 3);
+                for (index, (label, checked, selection, reason)) in options.iter().enumerate() {
+                    let reason = *reason;
                     let option_id = format!("{id}-option-{index}");
                     let label = label.clone();
                     let view = view.clone();
@@ -608,11 +629,14 @@ impl RoleModels {
                     let checked = *checked;
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
-                            h_flex().id(option_id.clone()).min_h(crate::sizes::ROW_HEIGHT).child(label.clone())
+                            v_flex().id(option_id.clone()).min_h(crate::sizes::ROW_HEIGHT)
+                                .justify_center().child(label.clone())
+                                .children(reason.map(|why| div().text_xs().child(why)))
                         })
                         .checked(checked)
+                        .disabled(reason.is_some())
                         .on_click(move |_, _, cx| {
-                            if !checked {
+                            if !checked && reason.is_none() {
                                 let _ = view
                                     .update(cx, |this, cx| this.save(role, selection.clone(), cx));
                             }
@@ -630,6 +654,10 @@ impl Render for RoleModels {
         v_flex()
             .gap_3()
             .text_sm()
+            .when(self.settings.is_some(), |panel| {
+                let help = if self.fast_capable { "fuzukue-client-fast-help" } else { "fuzukue-client-fast-old-server" };
+                panel.child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.locale.text(help)))
+            })
             .children(
                 self.settings.as_ref().into_iter().flat_map(|settings| {
                     ModelRole::ALL.map(|role| self.role_row(role, settings, cx))
@@ -644,6 +672,33 @@ impl Render for RoleModels {
                     .map(|error| div().text_color(cx.theme().danger).child(error.clone())),
             )
     }
+}
+
+type ModelOption = (String, bool, Option<ConversationModelSelection>, Option<&'static str>);
+
+fn switch_model(
+    choice: &ConversationModelSelection, option: &ConversationModelOption, automatic: bool,
+) -> ConversationModelSelection {
+    let fast = match choice.fast {
+        FastMode::On if option.backend == ConversationBackend::Codex && option.supports_fast => FastMode::On,
+        FastMode::Auto if automatic => FastMode::Auto,
+        _ => FastMode::Off,
+    };
+    ConversationModelSelection {
+        backend: Some(option.backend),
+        model: option.model.clone(),
+        effort: choice.effort.clone().filter(|effort| option.efforts.contains(effort)),
+        automatic,
+        fast,
+    }
+}
+
+fn fast_label(locale: &Locale, fast: FastMode) -> &'static str {
+    locale.text(match fast {
+        FastMode::Off => "fuzukue-client-fast-off",
+        FastMode::On => "fuzukue-client-fast-on",
+        FastMode::Auto => "fuzukue-client-fast-auto",
+    })
 }
 
 fn model_label(backend: Option<ConversationBackend>, label: &str) -> String {
@@ -672,7 +727,7 @@ fn effort_label(locale: &Locale, effort: Option<&str>) -> String {
 async fn load_models(
     address: SocketAddr,
     thread_id: Option<String>,
-    mut receive: impl FnMut(Response) -> Result<()>,
+    mut receive: impl FnMut(Response, bool) -> Result<()>,
 ) -> Result<()> {
     // Only retry a stale read before publishing the first frame.
     let mut idle = super::wire::take_models(address);
@@ -695,7 +750,8 @@ async fn load_models(
     };
     let partial = matches!(first, Response::RoleModelSettings { catalog: None, .. })
         && connection.supports(negotiation::ROLE_MODEL_STREAM) == Some(true);
-    receive(first)?;
+    let fast_capable = connection.supports(negotiation::ROLE_MODEL_FAST) == Some(true);
+    receive(first, fast_capable)?;
     if partial {
         let mut previous = None;
         for _ in 0..2 {
@@ -707,7 +763,7 @@ async fn load_models(
                     }
                 _ => bail!("Invalid model catalog response"),
             }
-            receive(page)?;
+            receive(page, fast_capable)?;
         }
     }
     super::wire::put_models(address, connection);
@@ -724,6 +780,13 @@ async fn role_command(address: SocketAddr, request: &Request) -> Result<Response
 async fn role_exchange(connection: &mut Connection, request: &Request) -> Result<Response> {
     if connection.supports(negotiation::ROLE_MODEL_SETTINGS) != Some(true) {
         bail!("The server does not support role model settings");
+    }
+    if let Request::SetRoleModel { selection: Some(choice), .. } = request {
+        if (choice.automatic || choice.fast != FastMode::Off)
+            && connection.supports(negotiation::ROLE_MODEL_FAST) != Some(true)
+        {
+            bail!("The server does not support Fast");
+        }
     }
     connection.send(request).await?;
     model_reply(connection).await
@@ -820,5 +883,38 @@ impl Client {
                 }
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod fast_tests {
+    use super::*;
+
+    #[test]
+    fn fast_options_follow_model_support_and_automatic_choice() {
+        let locale = Locale::JAPANESE;
+        let labels = [FastMode::Off, FastMode::On, FastMode::Auto].map(|mode| fast_label(&locale, mode));
+        assert_eq!(labels, ["使わない", "使う", "おまかせ"]);
+        let legacy: ConversationModelSelection = serde_json::from_str(r#"{"model":"old","effort":"high"}"#).unwrap();
+        assert!(!legacy.automatic);
+        assert_eq!(legacy.fast, FastMode::Off);
+        let mut model = ConversationModelOption {
+            backend: ConversationBackend::Codex, model: "example".into(), label: "Example".into(),
+            efforts: vec!["high".into()], supports_fast: true,
+        };
+        let mut choice = switch_model(&legacy, &model, true);
+        choice.fast = FastMode::Auto;
+        let fixed = switch_model(&choice, &model, false);
+        assert_eq!(fixed.fast, FastMode::Off);
+        assert_eq!(fixed.effort.as_deref(), Some("high"));
+        choice.fast = FastMode::On;
+        assert_eq!(switch_model(&choice, &model, false).fast, FastMode::On);
+        model.supports_fast = false;
+        assert_eq!(switch_model(&choice, &model, false).fast, FastMode::Off);
+        model.backend = ConversationBackend::Claude;
+        model.efforts.clear();
+        let claude = switch_model(&choice, &model, false);
+        assert_eq!(claude.fast, FastMode::Off);
+        assert!(claude.effort.is_none());
     }
 }

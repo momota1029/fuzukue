@@ -23,7 +23,11 @@ def bridge(root):
     def emit(kind, value=None):
         print(json.dumps({"type": kind, "value": value}), flush=True)
 
-    emit("authenticated")
+    # Advertise a clean preflight so warnings do not start extra desk turns during the fixture.
+    hello = dict(protocol_current=3, protocol_min=1, protocol_max=3, capabilities=["integration_preflight"])
+    print(json.dumps({"type": "authenticated", "hello": hello}), flush=True)
+    assert json.loads(sys.stdin.readline())["op"] == "hello"
+    emit("hello_ack", dict(hello, version=3, enabled_capabilities=hello["capabilities"]))
     frame = json.loads(sys.stdin.readline())
     if frame["op"] == "owner_command":
         assert frame["command"]["op"] == "observe_workspace"
@@ -32,6 +36,16 @@ def bridge(root):
 
     call = frame["call"]
     op = call["op"]
+    if op == "integration_preflight":
+        emit("integration_preflight")
+        return
+    if op == "check_settings":
+        assert call["model"] == "fixture-consult" and call["fast"] is True
+        assert call["effort"] in ("high", "low")
+        (root / ("checked-fast-" + call["effort"])).touch()
+        # The remote CLI remaps the low-effort model. Auto must fall back to standard.
+        emit("agent_model", call["model"] if call["effort"] == "high" else "remote-other")
+        return
     if op == "set_workspace_slots":
         emit("workspace_slots_set")
         return
@@ -45,6 +59,9 @@ def bridge(root):
             if expected.exists() and task in (choices := json.loads(expected.read_text())):
                 worker = call["input"]
                 assert [worker["model"], worker["effort"]] == choices[task], worker
+                assert worker["fast"] == (task == "WAIT_ALPHA")
+                if task in {"WAIT_ALPHA", "WAIT_BETA"}:
+                    assert (root / ("checked-fast-" + worker["effort"])).exists()
             if task in {"DRAFT_JOB", "LOCAL_EDIT", "NATIVE_APPROVAL", "PLAN_JOB"}:
                 worker = call["input"]
                 plan = task == "PLAN_JOB"
@@ -180,6 +197,9 @@ def run(args):
         ]) + " 2>>" + shlex.quote(str(home / "desk-fixture.log")) + "\n")
         fixture.chmod(0o700)
         env["FUZUKUE_SERVER_CODEX"] = str(fixture)
+        env["FUZUKUE_MAIL_CONFIG"] = str(home / "mail.toml")
+        env["CODEX_HOME"] = str(home / "fixture-codex-home")
+        env["CLAUDE_CONFIG_DIR"] = str(home / "fixture-claude-home")
         (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
     if args.bridge is None:
         executable = Path(__file__).resolve()
@@ -281,8 +301,8 @@ timeout = 10000
         thread = created["id"]
         assert created["permission_mode"] == snapshot()["permission_mode"] == "accept_edits"
         if mock_desk:
-            heavy = dict(backend="codex", model="fixture-consult", effort="high")
-            bulk = dict(backend="codex", model="fixture-front", effort="low")
+            heavy = dict(backend="codex", model="fixture-consult", effort="high", fast="on")
+            bulk = dict(backend="codex", model="fixture-front", effort="low", automatic=True, fast="auto")
             response = request(address, op="set_role_model", role="heavy", selection=heavy)
             assert response["defaults"]["heavy"] == heavy, response
             response = request(address, op="set_role_model", thread_id=thread, role="bulk", selection=bulk)
@@ -292,7 +312,7 @@ timeout = 10000
                 "WAIT_BETA": [bulk["model"], bulk["effort"]],
                 "NATIVE_FORM": ["fixture", None],
             }))
-        ask("delegate", "Fixture delegate WAIT_ALPHA,WAIT_BETA",
+        ask("delegate", "Fixture delegate WAIT_ALPHA,WAIT_BETA ASAP",
             "Call the delegate tool twice now. Use exactly WAIT_ALPHA as the first instruction "
             "and exactly WAIT_BETA as the second. These are running-job fixtures. "
             "Give a short acknowledgment and end your turn.")

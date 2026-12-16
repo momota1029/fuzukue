@@ -81,7 +81,7 @@ impl Connection {
             negotiation::DURABLE_REPLAY,
             negotiation::CONVERSATION_MODEL_CHOICES,
             negotiation::CONVERSATION_MODEL_SETTINGS,
-            negotiation::ROLE_MODEL_SETTINGS,
+            negotiation::ROLE_MODEL_SETTINGS, negotiation::ROLE_MODEL_FAST,
             negotiation::ROLE_MODEL_STREAM,
             negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS,
             negotiation::REGENERATE_REPLY,
