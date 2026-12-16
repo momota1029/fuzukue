@@ -546,14 +546,16 @@ print(json.dumps(dict(type='result', subtype='success', is_error=False)), flush=
     drop(session);
     core.shutdown().unwrap();
     drop(core);
-    let reopened = ToryoCore::open(root.path().join("management")).unwrap();
+    let management = root.path().join("management");
+    super::wait_for_core_release(&management).await;
+    let reopened = ToryoCore::open(&management).unwrap();
     assert_eq!(reopened.get_job_result(&owner(), &job).unwrap().worker_reports, reports);
     reopened.shutdown().unwrap();
     drop(reopened);
 
     // The registered clone retains both the publication and the integration
     // commit after the job's managed copy and build artifacts are removed.
-    fs::remove_dir_all(root.path().join("management")).unwrap();
+    fs::remove_dir_all(management).unwrap();
     let repo = root.path().join("workspace");
     git(&repo, &["merge-base", "--is-ancestor", &published.commit.0, "trial"]);
     git(&repo, &["cat-file", "-e", &published.reference]);
