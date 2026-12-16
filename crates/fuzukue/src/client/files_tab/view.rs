@@ -113,7 +113,7 @@ impl gpui_kit::Render for FilesTab {
             .child(bounds)
             .child(toolbar)
             .children(breadcrumbs)
-            .child(
+            .when(!matches!(self.preview, Some((_, Preview::Reader(_)))), |root| root.child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
@@ -121,7 +121,7 @@ impl gpui_kit::Render for FilesTab {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::row_key))
                     .child(content),
-            )
+            ))
             .children(preview)
     }
 }
@@ -177,7 +177,7 @@ impl FilesTab {
                     .icon(IconName::Redo)
                     .tooltip(refresh)
                     .accessibility_label(refresh)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
                 touch_button(pane.id("close"))
@@ -566,13 +566,18 @@ impl FilesTab {
             .into_any_element()
     }
 
-    fn preview(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (file, preview) = self.preview.as_ref()?;
         let label = self.locale.text(match self.pane.other() {
             Pane::Main => "fuzukue-client-files-preview-main",
             Pane::Right => "fuzukue-client-files-preview-right",
         });
         let body = match preview {
+            Preview::Reader(reader) => {
+                let reader = reader.clone();
+                reader.update(cx, |reader, _| reader.layout(self.width, self.view.font.clone()));
+                reader.into_any_element()
+            }
             Preview::Text(text) => self
                 .font()
                 .styled(
@@ -629,6 +634,16 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
+                        .when(matches!(preview, Preview::Reader(_)), |row| row.child(
+                            touch_button(self.pane.id("reading-toggle"))
+                                .ghost()
+                                .child(self.locale.text("fuzukue-client-reading-toggle"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some((_, Preview::Reader(reader))) = &this.preview {
+                                        reader.update(cx, |reader, cx| reader.toggle(cx));
+                                    }
+                                })),
+                        ))
                         .child(
                             touch_button(self.pane.id("preview-other"))
                                 .ghost()

@@ -10,6 +10,7 @@
 scripts/shot.sh --check-deps
 scripts/shot.sh tests/shots/chat.json
 scripts/shot.sh tests/shots/file-browser-tree.json
+scripts/shot.sh tests/shots/files-reading.json
 scripts/shot.sh tests/shots/open-document.json
 scripts/shot.sh tests/shots/citations.json
 scripts/shot.sh tests/shots/sidebar.json
@@ -56,6 +57,12 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 `files-main.png` に、右ペインの一覧を `files-right-listing.png` に保存します。
 右ペインで別のファイルを選択し、Enter で開いて両方のプレビューを `files-right.png` に保存します。
 全体設定で UI フォントを 14 px、編集用フォントを 18 px に変更して `global-font-settings.png` に、メインペインを 20 px、右ペインを 12 px に設定した一覧とプレビューを `files-font-override.png` に保存します。
+
+[原文と対訳の閲覧](files-reading.md) は、同じ検証内で架空の PDF と読解データを開きます。
+用語の展開を `files-reading-glossary.png`、節からの移動を `files-reading-section.png`、
+青いマーカーとメモの再表示を `files-reading-restored.png` に保存します。
+テキストの原文から段落を選びメモを保存した画面が `files-reading-text.png`、狭い画面での上下表示が `files-reading-narrow.png` です。
+`scripts/shot.sh tests/shots/files-reading.json` でこの 5 枚を選択できます。
 
 `bash scripts/shot.sh --fuzukue-client <出力先>` は、GitHub のフィクスチャで編集可能な不具合報告を `fuzukue-client-github-report-preview.png` に、会話に紐づけた Issue と返信欄を `fuzukue-client-github-issue-thread.png` に撮影します。新着 Issue の受信設定、受信箱、転送前の確認画面は、それぞれ `fuzukue-client-github-intake.png`、`fuzukue-client-github-inbox.png`、`fuzukue-client-github-review.png` に保存します。
 

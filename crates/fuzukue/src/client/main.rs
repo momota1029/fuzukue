@@ -44,6 +44,7 @@ mod fonts;
 mod github;
 mod memo;
 mod preferences;
+mod reading;
 mod replay;
 mod rich_document;
 mod sidebar;

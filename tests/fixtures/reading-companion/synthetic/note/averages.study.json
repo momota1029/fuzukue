@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "source_sha256": "126c27ed14770021133d26024715db19f73e85340051d01cf02c13f0b55d9c32",
+  "sections": [
+    {
+      "id": "inputs",
+      "title": "Averages",
+      "pages": [
+        1,
+        2
+      ],
+      "glossary": [
+        [
+          "算術平均",
+          "数の合計を個数で割った値。ここでは二つの数の中点。",
+          "p. 1",
+          "数学"
+        ]
+      ],
+      "paragraphs": [
+        {
+          "id": "mean",
+          "page": 1,
+          "original": "The input contains two numbers. The output is their arithmetic mean.",
+          "translation": "入力は二つの数。出力はその算術平均である。",
+          "explanation": "二つの数を足して 2 で割ると、数直線上でちょうど中間の値が得られる。",
+          "notes": "平均が入力の順序に依存しないことを確かめよう。"
+        },
+        {
+          "id": "equal",
+          "page": 2,
+          "original": "The mean of two equal numbers equals each input.",
+          "translation": "同じ数を二つ与えると、算術平均はその数に等しい。",
+          "explanation": "どちらの数も a なら、(a + a) / 2 = a となる。"
+        }
+      ]
+    }
+  ]
+}

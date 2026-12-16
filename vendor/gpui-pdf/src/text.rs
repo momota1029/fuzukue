@@ -707,7 +707,13 @@ impl PageText {
 
     /// Resolve a drag to its one-line quote, saved occurrence and highlight rectangles.
     pub fn select(&self, from: NormPoint, to: NormPoint) -> Option<Selection> {
-        let order = self.selection_runs(Some(from), Some(to), SelectionKind::Drag);
+        self.select_kind(from, to, SelectionKind::Drag)
+    }
+
+    pub(crate) fn select_kind(
+        &self, from: NormPoint, to: NormPoint, kind: SelectionKind,
+    ) -> Option<Selection> {
+        let order = self.selection_runs(Some(from), Some(to), kind);
         let quote = self.join_runs(&order, ' ');
         if quote.is_empty() {
             return None;

@@ -1,4 +1,5 @@
 mod location;
+mod reader;
 mod view;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -20,7 +21,9 @@ use super::{
     document_browser::document_roots_with_legacy,
     document_content::{Content, DocumentFile, Media, ReadResponseError},
     fonts::FontChoice,
-    preferences, Client, RightArea,
+    preferences,
+    reading::Study,
+    Client, RightArea,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -110,25 +113,42 @@ impl Client {
         }
         self.open_files(Pane::Right, window, cx);
         if let Some(tab) = self.files_panes.right() {
-            let name = file.locator.relative_path.rsplit('/').next().unwrap_or_default();
+            let name = file
+                .locator
+                .relative_path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default();
             let preview = PreviewFile {
                 name: format!("{name} · {}", file.locator.toryo_id),
                 file: Some(file),
                 size: None,
+                study: None,
             };
-            tab.update(cx, |tab, cx| tab.open_preview(preview, cx));
+            tab.update(cx, |tab, cx| tab.open_preview(preview, window, cx));
         }
     }
 
-    pub(super) fn open_folder_overview(&mut self, root: DocumentRoot, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_folder_overview(
+        &mut self,
+        root: DocumentRoot,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_files(Pane::Main, window, cx);
         if let Some(tab) = self.files_panes.main() {
-            tab.update(cx, |tab, cx| tab.navigate(Some(Folder { root, path }), window, cx));
+            tab.update(cx, |tab, cx| {
+                tab.navigate(Some(Folder { root, path }), window, cx)
+            });
         }
     }
 
     pub(super) fn refresh_file_listings(&self, cx: &mut Context<Self>) {
-        for tab in [self.files_panes.main(), self.files_panes.right()].into_iter().flatten() {
+        for tab in [self.files_panes.main(), self.files_panes.right()]
+            .into_iter()
+            .flatten()
+        {
             tab.update(cx, |tab, cx| tab.load_listing(cx));
         }
     }
@@ -197,11 +217,18 @@ struct PreviewFile {
     name: String,
     file: Option<DocumentFile>,
     size: Option<u64>,
+    study: Option<DocumentFile>,
+}
+
+enum Loaded {
+    Standard(Preview),
+    Reading(reader::Input),
 }
 
 enum Preview {
     Loading,
     Text(gpui_kit::SharedString),
+    Reader(Entity<reader::Reader>),
     Image(Arc<RenderImage>),
     Unsupported,
     TooLarge,
@@ -402,25 +429,33 @@ impl FilesTab {
         self.open_preview(
             PreviewFile {
                 name: row.name.clone(),
+                study: file.as_ref().and_then(|file| study_sibling(rows, file)),
                 file,
                 size: row.size,
             },
+            window,
             cx,
         );
     }
 
-    fn open_preview(&mut self, preview: PreviewFile, cx: &mut Context<Self>) {
+    fn open_preview(&mut self, preview: PreviewFile, window: &Window, cx: &mut Context<Self>) {
         self.preview_task = None;
         self.preview_scroll = ScrollHandle::new();
         self.preview = Some((preview.clone(), Preview::Loading));
         let address = self.address;
         let locale = self.locale;
         let renderer = cx.svg_renderer();
-        self.preview_task = Some(cx.spawn(async move |view, cx| {
+        self.preview_task = Some(cx.spawn_in(window, async move |view, cx| {
             let state = preview.read(address, locale, renderer).await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 if let Some((_, preview)) = &mut this.preview {
-                    *preview = state;
+                    *preview = match state {
+                        Ok(Loaded::Reading(input)) => Preview::Reader(
+                            cx.new(|cx| reader::Reader::new(input, locale, window, cx)),
+                        ),
+                        Ok(Loaded::Standard(preview)) => preview,
+                        Err(preview) => preview,
+                    };
                     cx.notify();
                 }
             });
@@ -428,12 +463,12 @@ impl FilesTab {
         cx.notify();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    fn refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.invalid_path = false;
         self.load_listing(cx);
         if let Some((file, _)) = &self.preview {
             let file = file.clone();
-            self.open_preview(file, cx);
+            self.open_preview(file, window, cx);
         }
     }
 
@@ -455,10 +490,37 @@ impl FilesTab {
                 Pane::Right => client.files_panes.right(),
             };
             if let Some(tab) = tab {
-                tab.update(cx, |tab, cx| tab.open_preview(file.clone(), cx));
+                tab.update(cx, |tab, cx| tab.open_preview(file.clone(), window, cx));
             }
         });
     }
+}
+
+// Pair only known siblings from the same listing. File contents cannot
+// request another path or introduce a network location.
+fn study_sibling(rows: &[Row], file: &DocumentFile) -> Option<DocumentFile> {
+    if matches!(file.media(), Media::Image(_)) {
+        return None;
+    }
+    let path = &file.locator.relative_path;
+    let stem = path
+        .rsplit_once('.')
+        .filter(|(_, ext)| !ext.contains('/'))
+        .map_or(path.as_str(), |(stem, _)| stem);
+    [format!("{path}.study.json"), format!("{stem}.study.json")]
+        .iter()
+        .find_map(|candidate| {
+            let row = rows.iter().find(|row| {
+                &row.key.path == candidate && candidate != path && row.kind != EntryKind::Folder
+            })?;
+            Some(DocumentFile {
+                id: row.key.document_id.clone()?,
+                locator: DocumentLocator {
+                    relative_path: candidate.clone(),
+                    ..file.locator.clone()
+                },
+            })
+        })
 }
 
 impl PreviewFile {
@@ -467,34 +529,62 @@ impl PreviewFile {
         address: SocketAddr,
         locale: Locale,
         renderer: gpui_kit::SvgRenderer,
-    ) -> Preview {
-        let Some(file) = self.file else {
-            return Preview::Unavailable;
-        };
+    ) -> Result<Loaded, Preview> {
+        let file = self.file.ok_or(Preview::Unavailable)?;
         let limit = match file.media() {
-            Media::Pdf => return Preview::Unsupported,
+            Media::Pdf => MAX_FILE_BYTES,
             Media::Text => MAX_DOCUMENT_VIEW_BYTES as u64,
             Media::Image(_) => MAX_FILE_BYTES,
         };
-        match file.read(address, locale, renderer).await {
-            Ok(Content::Text(snapshot)) => Preview::Text(snapshot.text.into()),
-            Ok(Content::Image { data, .. }) => Preview::Image(data),
-            Ok(Content::Pdf { .. }) => Preview::Unsupported,
-            Err(error) => match error
-                .downcast_ref::<ReadResponseError>()
-                .map(|error| error.code.as_str())
-            {
-                Some("file_too_large") => Preview::TooLarge,
-                // Older hosts collapse limit errors into these responses.
-                Some("document_unavailable" | "toryo_unavailable")
-                    if self.size.is_some_and(|size| size > limit) =>
+        let content = file
+            .read(address, locale, renderer.clone())
+            .await
+            .map_err(|error| {
+                match error
+                    .downcast_ref::<ReadResponseError>()
+                    .map(|error| error.code.as_str())
                 {
-                    Preview::TooLarge
+                    Some("file_too_large") => Preview::TooLarge,
+                    // Older hosts collapse limit errors into these responses.
+                    Some("document_unavailable" | "toryo_unavailable")
+                        if self.size.is_some_and(|size| size > limit) =>
+                    {
+                        Preview::TooLarge
+                    }
+                    Some("document_unavailable") => Preview::Unsupported,
+                    _ => Preview::Unavailable,
                 }
-                Some("document_unavailable") => Preview::Unsupported,
-                _ => Preview::Unavailable,
+            })?;
+        let (revision, original) = match content {
+            Content::Image { data, .. } => return Ok(Loaded::Standard(Preview::Image(data))),
+            Content::Text(snapshot) if self.study.is_none() => {
+                return Ok(Loaded::Standard(Preview::Text(snapshot.text.into())))
+            }
+            Content::Text(snapshot) => (snapshot.revision, reader::Original::Text(snapshot.text)),
+            Content::Pdf {
+                revision, bytes, ..
+            } => (revision, reader::Original::Pdf(bytes)),
+        };
+        let study = if let Some(study) = self.study {
+            Some(match study.read(address, locale, renderer).await {
+                Ok(Content::Text(snapshot)) => {
+                    let revision = revision.clone();
+                    smol::unblock(move || Study::parse(&snapshot.text, &revision)).await
+                }
+                Ok(_) => Err(anyhow::anyhow!("expected a text study file")),
+                Err(error) => Err(error),
+            })
+        } else {
+            None
+        };
+        Ok(Loaded::Reading(reader::Input {
+            source: crate::reading::Source {
+                locator: file.locator,
+                sha256: revision,
             },
-        }
+            original,
+            study,
+        }))
     }
 }
 
@@ -521,4 +611,36 @@ fn files_view_preferences_are_saved_per_pane() -> anyhow::Result<()> {
         ViewPreferences::default(),
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn reading_uses_only_the_matching_listed_sibling() {
+    let source = DocumentFile {
+        id: "original".into(),
+        locator: DocumentLocator {
+            toryo_id: "desk".into(),
+            root_id: "documents".into(),
+            relative_path: "a.b/notes.pdf".into(),
+        },
+    };
+    let sibling = |path: &str, id: &str| {
+        location::row(fuzukue_server_protocol::FileEntry {
+            name: path.rsplit('/').next().unwrap().into(),
+            relative_path: path.into(),
+            is_directory: false,
+            document_id: Some(id.into()),
+            size: None,
+            modified: None,
+        })
+    };
+    let mut rows = vec![sibling("elsewhere/notes.study.json", "other")];
+    assert!(study_sibling(&rows, &source).is_none());
+    rows.push(sibling("a.b/notes.study.json", "stem"));
+    assert_eq!(study_sibling(&rows, &source).unwrap().id, "stem");
+    rows.push(sibling("a.b/notes.pdf.study.json", "exact"));
+    let chosen = study_sibling(&rows, &source).unwrap();
+    assert_eq!(chosen.id, "exact");
+    assert_eq!(chosen.locator.root_id, source.locator.root_id);
+    assert_eq!(chosen.locator.toryo_id, source.locator.toryo_id);
 }
