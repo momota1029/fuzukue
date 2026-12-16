@@ -433,6 +433,7 @@ dev-hold-saving = 保存または送信中
 dev-hold-window = 別のウィンドウやダイアログを閉じてください
 dev-hold-offline = 接続と作業状況を確認中
 dev-hold-work = 会話やジョブの完了待ち
+dev-hold-job = ジョブの完了待ち
 dev-hold-jobs = サーバーと Toryo の待機中・実行中の作業を確認中
 dev-head-checkout-error = ビルドを開始できません。HNO3 で未コミットの変更や進行中の Git 操作を確認してください。
 dev-head-services-error = サーバーまたは Toryo のビルドに失敗しました。WSL のビルド環境と変更内容を確認してください。

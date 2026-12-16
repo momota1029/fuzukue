@@ -1782,9 +1782,20 @@ async fn checked_out_main_reports_untracked_and_ignored_collision_paths() {
         let root = temp.path().join("workspace");
         let report = checked_out_trial(temp.path(), None, |_| {}, |root| {
             if ignored {
-                fs::write(root.join(".git/info/exclude"), "candidate.txt\n").unwrap();
+                let info = root.join(".git/info");
+                fs::create_dir_all(&info).unwrap();
+                fs::write(info.join("exclude"), "candidate.txt\n").unwrap();
             }
             fs::write(root.join("candidate.txt"), "local file").unwrap();
+            let expected = if ignored {
+                "!! candidate.txt"
+            } else {
+                "?? candidate.txt"
+            };
+            assert_eq!(
+                git_text(root, &["status", "--short", "--ignored", "--", "candidate.txt"]),
+                expected
+            );
         }).await;
         assert_eq!(report.state, IntegrationState::NeedsUser);
         let message = &report.events.last().unwrap().summary;

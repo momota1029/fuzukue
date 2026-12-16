@@ -219,7 +219,7 @@ impl Client {
         None
     }
 
-    fn task_label(&self, job: &serde_json::Value, status: &str) -> String {
+    pub(super) fn task_label(&self, job: &serde_json::Value, status: &str) -> String {
         let todo = job["todo_ids"][0].as_i64().and_then(|id| self.open_work["todos"].as_array()?
             .iter().find(|todo| todo["id"] == id)?["text"].as_str());
         let title = todo.or_else(|| job["text"].as_str()).unwrap_or_default()

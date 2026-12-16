@@ -337,7 +337,7 @@ mod tests {
         assert!(db.active_workers()?.is_empty());
         drop(db);
         let db = Store::open(&path)?;
-        assert!(!db.pending_work(&Default::default(), &Default::default())?.workers);
+        assert!(db.pending_work(&Default::default(), &Default::default())?.worker.is_none());
         assert!(matches!(db.queue_integration_retry(&thread, &b, Some(0))?, Action::Accepted(_)));
         let retry = db.active_workers()?.pop().unwrap();
         assert_eq!(retry.id, b);

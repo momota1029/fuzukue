@@ -72,6 +72,33 @@ mod dispatcher_ownership_tests {
     use std::time::Instant;
 
     #[test]
+    fn dev_probe_and_shutdown_wait_for_pushes_and_integrations_without_worker_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = ToryoCore::with_components(
+            dir.path(), Arc::new(CopyBackend), Arc::new(ProcessRunner), Retention::default(),
+        ).unwrap();
+        let probe = dir.path().join("toryo-server.probe");
+        std::fs::write(&probe, format!("poll:{:032x}", 1)).unwrap();
+        let blocked = || {
+            core.report_dev_idle(&probe);
+            assert!(!probe.with_extension("clear").exists());
+            assert!(!core.shutdown_if_idle().unwrap());
+        };
+        core.inner.lock().unwrap().active_pushes.insert(("owner".into(), "push".into()));
+        blocked();
+        {
+            let mut runtime = core.inner.lock().unwrap();
+            runtime.active_pushes.clear();
+            runtime.integrating.insert(("workspace".into(), "main".into()), StopToken::default());
+        }
+        blocked();
+        core.inner.lock().unwrap().integrating.clear();
+        core.report_dev_idle(&probe);
+        assert!(probe.with_extension("clear").exists());
+        assert!(core.shutdown_if_idle().unwrap());
+    }
+
+    #[test]
     fn queued_dispatch_wake_owns_store_until_processed_after_shutdown() {
         let dir = tempfile::tempdir().unwrap();
         let core = ToryoCore::with_components(
@@ -381,14 +408,25 @@ impl ToryoCore {
     /// Unlike the distribution updater, an automatic Dev switch waits for
     /// queued jobs too. Do not let a new dispatch or push race the final vote.
     pub fn report_dev_idle(&self, probe: &Path) {
+        use fuzukue_server_protocol::enrollment::dev;
         let Ok(runtime) = self.inner.lock() else { return };
-        if !runtime.storage_fault && !runtime.shutting_down && runtime.active.is_empty()
-            && runtime.integrating.is_empty() && runtime.active_pushes.is_empty()
-            && runtime.state.jobs.values().all(|entry| entry.job.state.is_terminal())
-            && runtime.state.queue.values().all(|item|
-                !matches!(item.status, QueueStatus::Pending | QueueStatus::Repairing))
+        let job = runtime.active.keys().next()
+            .or_else(|| runtime.state.jobs.values().find(|entry| !entry.job.state.is_terminal())
+                .map(|entry| &entry.job.id))
+            .or_else(|| runtime.state.queue.values().find(|item|
+                matches!(item.status, QueueStatus::Pending | QueueStatus::Repairing))
+                .map(|item| &item.job));
+        if let Some(id) = job {
+            dev::report_waiting(probe, &id.0);
+        } else if !runtime.integrating.is_empty() {
+            if let Some(item) = runtime.state.integrations.values().find(|item|
+                item.report.state == IntegrationState::Pending)
+            {
+                dev::report_waiting(probe, &item.job.0);
+            }
+        } else if !runtime.storage_fault && !runtime.shutting_down && runtime.active_pushes.is_empty()
         {
-            fuzukue_server_protocol::enrollment::dev::report_idle(probe);
+            dev::report_idle(probe);
         }
     }
 

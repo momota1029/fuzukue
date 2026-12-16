@@ -83,6 +83,12 @@ pub(super) async fn progress(address: SocketAddr) -> Result<(Current, dev::contr
     poll(address, &mut connect(address).await?).await
 }
 
+pub(super) async fn poll_jobs(address: SocketAddr) -> Result<(Current, dev::control::Progress)> {
+    bounded(Duration::from_millis(500), async {
+        control(&mut connect(address).await?, &dev::control::Control::PollJobs {}).await
+    }).await
+}
+
 async fn open(
     address: SocketAddr,
     fetch: Option<&Current>,

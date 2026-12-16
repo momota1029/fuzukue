@@ -85,7 +85,7 @@ impl Publication {
             Ok(())
         };
         match message {
-            Control::Poll {} | Control::PollDetails {} => {}
+            Control::Poll {} | Control::PollDetails {} | Control::PollJobs {} => {}
             Control::Head { ticket } => {
                 ensure!(
                     state.available() && state.ticket == ticket,
@@ -127,8 +127,11 @@ impl Publication {
             }
         }
         auth.check(id)?;
-        if !matches!(message, Control::PollDetails {}) {
+        if !matches!(message, Control::PollDetails {} | Control::PollJobs {}) {
             state.detail = None;
+        }
+        if !matches!(message, Control::PollJobs {}) {
+            state.waiting_job = None;
         }
         write_frame(remote, &(&self.current, state)).await?;
         remote.shutdown().await?;
@@ -319,6 +322,7 @@ mod tests {
             peer: Hold::Offline,
             host: Hold::Offline,
             work: true,
+            waiting_job: None,
             commit: None,
             compiled: 0,
             errors: 0,
@@ -411,10 +415,16 @@ mod tests {
         assert!(publication.progress().is_err());
         state["detail"] =
             "Dev relay restart limit reached. Check Tailscale and reopen Dev on HNO3.".into();
+        state["waiting_job"] = "private job instructions".into();
         fs::write(&path, serde_json::to_vec(&state)?)?;
-        for (request, expected) in [
-            (Control::Poll {}, None),
-            (Control::PollDetails {}, Some(Detail::RelayStopped)),
+        assert!(publication.progress().is_err());
+        let job = "job-0123456789abcdef0123456789abcdef";
+        state["waiting_job"] = job.into();
+        fs::write(&path, serde_json::to_vec(&state)?)?;
+        for (request, expected, waiting_job) in [
+            (Control::Poll {}, None, None),
+            (Control::PollDetails {}, Some(Detail::RelayStopped), None),
+            (Control::PollJobs {}, Some(Detail::RelayStopped), Some(job)),
         ] {
             let (mut client, mut server) = duplex(4096);
             let (_, (_, reply)) = tokio::try_join!(
@@ -422,6 +432,10 @@ mod tests {
                 control::exchange(&mut client, &request)
             )?;
             assert_eq!(reply.detail, expected);
+            assert_eq!(reply.waiting_job.as_deref(), waiting_job);
+            if waiting_job.is_none() {
+                assert!(serde_json::to_value(&reply)?.get("waiting_job").is_none());
+            }
             if expected.is_none() {
                 assert!(serde_json::to_value(reply)?.get("detail").is_none());
             }
@@ -444,6 +458,7 @@ mod tests {
             peer: Hold::Offline,
             host: Hold::Clear,
             work: false,
+            waiting_job: None,
             commit: None,
             compiled: 0,
             errors: 0,

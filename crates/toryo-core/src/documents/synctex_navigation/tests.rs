@@ -166,8 +166,8 @@ fn checks_the_pair_before_and_after_even_on_no_hit() -> anyhow::Result<()> {
 }
 
 #[test]
-fn real_latexmk_round_trip_and_compressed_revision() -> anyhow::Result<()> {
-    if ["latexmk", "pdflatex", "synctex", "pdfinfo", "gzip"]
+fn real_pdftex_round_trip_and_compressed_revision() -> anyhow::Result<()> {
+    if ["pdftex", "synctex", "pdfinfo", "gzip"]
         .iter()
         .any(|cmd| Command::new(cmd).arg("--version").output().is_err())
     {
@@ -175,18 +175,33 @@ fn real_latexmk_round_trip_and_compressed_revision() -> anyhow::Result<()> {
     }
     let dir = tempfile::tempdir()?;
     let root = dir.path();
+    // A single box gives SyncTeX a mapped line without a TeX format or fonts.
     fs::write(
         root.join("main.tex"),
-        "\\documentclass{article}\n\\begin{document}\nHello from SyncTeX.\n\\end{document}\n",
+        r"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612pt \pdfpageheight=792pt
+\shipout\vbox{\hbox{\vrule width 84pt height 8pt depth 2pt}}
+\end
+",
     )?;
-    let output = Command::new("latexmk")
-        .args(["-pdf", "-synctex=1", "main.tex"])
+    let output = Command::new("pdftex")
+        .args([
+            "-ini",
+            "-output-format=pdf",
+            "-interaction=nonstopmode",
+            "-halt-on-error",
+            "-synctex=1",
+            "main.tex",
+        ])
+        .env("TEXINPUTS", ".")
         .current_dir(root)
         .output()?;
     assert!(
         output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
+        "pdftex exited with {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     let core = ToryoCore::open(root.join("state"))?;
     let actor = ActorId("fixture".into());

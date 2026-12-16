@@ -77,20 +77,27 @@ pub async fn request(
 
 pub mod control;
 
+fn read_probe(path: &Path) -> Option<String> {
+    let probe = fs::read_to_string(path).ok()?;
+    let nonce = probe.strip_prefix("hold:").or_else(|| probe.strip_prefix("poll:"))?;
+    (nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())).then_some(probe)
+}
+
+/// Diagnostic only. A job ID can never stand in for a clear vote.
+pub fn report_waiting(path: &Path, job: &str) {
+    if let Some(probe) = read_probe(path) {
+        let _ = fs::write(path.with_extension("busy"), format!("{probe}\n{job}"));
+    }
+}
+
 /// Per-run WSL worker probe. The caller holds its admission lock throughout
 /// the final, short reservation. A lost supervisor cannot strand the worker.
 pub fn report_idle(path: &Path) {
     use std::{thread, time::Instant};
     let start = Instant::now();
-    let Ok(probe) = fs::read_to_string(path) else {
+    let Some(probe) = read_probe(path) else {
         return;
     };
-    let Some(nonce) = probe.strip_prefix("hold:").or_else(|| probe.strip_prefix("poll:")) else {
-        return;
-    };
-    if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return;
-    }
     let clear = path.with_extension("clear");
     if fs::write(&clear, &probe).is_err() || !probe.starts_with("hold:") {
         return;

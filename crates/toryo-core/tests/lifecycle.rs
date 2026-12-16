@@ -335,11 +335,15 @@ fn dev_idle_probe_waits_for_queued_and_running_jobs() {
     let second = submit(&core, &ws, &snapshot, "second", Mode::ReadOnly, Placement::Auto);
     assert_eq!(core.get_job(&owner(), &second).unwrap().state, JobState::Queued);
     assert!(!poll(2));
+    assert_eq!(fs::read_to_string(probe.with_extension("busy")).unwrap(),
+        format!("poll:{:032x}\n{}", 2, first.0));
     running.finish.send(RunOutcome::Exit(0)).unwrap();
     assert_eq!(result(&core, &first).end, JobEnd::Exit(0));
     let running = received.recv_timeout(WAIT).unwrap();
     assert_eq!(running.job, second);
     assert!(!poll(3));
+    assert_eq!(fs::read_to_string(probe.with_extension("busy")).unwrap(),
+        format!("poll:{:032x}\n{}", 3, second.0));
     running.finish.send(RunOutcome::Exit(0)).unwrap();
     assert_eq!(result(&core, &second).end, JobEnd::Exit(0));
     until(|| poll(4).then_some(()));

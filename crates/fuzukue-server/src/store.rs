@@ -35,7 +35,7 @@ pub struct Store(Mutex<Connection>);
 pub(crate) struct PendingWork {
     pub external: bool,
     pub turns: bool,
-    pub workers: bool,
+    pub worker: Option<String>,
 }
 
 fn model_backend(runtime: Option<&str>) -> Option<ConversationBackend> {
@@ -924,14 +924,14 @@ impl Store {
                         SELECT 1 FROM turns WHERE thread_id = event.thread_id AND finished = 0)),
                  EXISTS (SELECT 1 FROM turns WHERE finished = 0
                     AND thread_id NOT IN (SELECT value FROM json_each(?1))),
-                 EXISTS (SELECT 1 FROM worker_jobs AS job INDEXED BY runnable_workers
+                 (SELECT job.id FROM worker_jobs AS job INDEXED BY runnable_workers
                     WHERE (job.outcome IS NULL OR json_extract(job.remote, '$.integration_retry') = 1)
                       AND json_extract(job.remote, '$.dependency_state') IS NULL
                       AND job.id NOT IN (SELECT value FROM json_each(?2))
                       AND NOT EXISTS (SELECT 1 FROM worker_job_drafts d
-                                      WHERE d.job_id = job.id AND d.start_origin IS NULL))"
+                                      WHERE d.job_id = job.id AND d.start_origin IS NULL) LIMIT 1)"
             )?.query_row(params![turns, workers], |row| Ok(PendingWork {
-                external: row.get(0)?, turns: row.get(1)?, workers: row.get(2)?,
+                external: row.get(0)?, turns: row.get(1)?, worker: row.get(2)?,
             }))?)
         })
     }
@@ -1913,8 +1913,8 @@ mod tests {
             tx.execute("UPDATE worker_jobs SET remote = json_object('integration_retry',1) WHERE id='99'", [])?;
             Ok(())
         })?;
-        assert!(db.pending_work(&active, &empty)?.workers);
-        assert!(!db.pending_work(&active, &["99".to_owned()].into())?.workers);
+        assert_eq!(db.pending_work(&active, &empty)?.worker.as_deref(), Some("99"));
+        assert!(db.pending_work(&active, &["99".to_owned()].into())?.worker.is_none());
         Ok(())
     }
 

@@ -398,13 +398,22 @@ fn phase_key(phase: Phase) -> &'static str {
 }
 
 impl Client {
-    fn progress_lines(&self, state: &Progress) -> Vec<String> {
+    pub(super) fn dev_waiting_job(&self) -> Option<&serde_json::Value> {
+        self.work_jobs().iter().find(|job| {
+            job["open"] != false && matches!(
+                job["state"].as_str(),
+                Some("queued" | "waiting_dependency" | "dependency_held" | "running" | "cancelling" | "approval")
+            )
+        })
+    }
+
+    fn progress_lines(&self, state: &Progress) -> (Vec<String>, Option<String>) {
         let mut lines = Vec::new();
         if let Some(detail) = state.detail {
             if state.phase != Phase::Failed {
                 lines.push(self.locale.text(detail_key(detail)).to_owned());
             }
-            return lines;
+            return (lines, None);
         }
         let show_wait =
             matches!(state.phase, Phase::Waiting | Phase::Confirm) || state.completed.is_some();
@@ -420,11 +429,24 @@ impl Client {
                 };
                 lines.push(format!("{device} · {}", self.locale.text(key)));
             }
-            if state.work {
+            let id = state.waiting_job.as_deref().or_else(|| {
+                if state.host == Hold::Work || state.peer == Hold::Work {
+                    self.dev_waiting_job()?["id"].as_str()
+                } else {
+                    None
+                }
+            });
+            if let Some(id) = id {
+                let label = self.locale.text("dev-hold-job");
+                // Resolve titles only from the already visible conversation.
+                let job = self.work_jobs().iter().find(|job| job["id"] == id);
+                lines.push(job.map_or_else(|| label.to_owned(), |job| self.task_label(job, label)));
+                return (lines, Some(id.to_owned()));
+            } else if state.work {
                 lines.push(self.locale.text("dev-hold-jobs").to_owned());
             }
         }
-        lines
+        (lines, None)
     }
 
     fn build_counts(&self, compiled: u32, errors: u32) -> String {
@@ -436,6 +458,7 @@ impl Client {
 
     fn build_log(&self, state: &Progress, cx: &Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let (lines, job_id) = self.progress_lines(state);
         let title = self.locale.text(
             if let (Phase::Failed, Some(detail)) = (state.phase, state.detail) {
                 detail_key(detail)
@@ -468,11 +491,8 @@ impl Client {
                     })
                     .child(title),
             )
-            .children(
-                self.progress_lines(state)
-                    .into_iter()
-                    .map(|line| div().text_sm().child(line)),
-            )
+            .children(lines.into_iter().map(|line| div().text_sm().child(line)))
+            .children(job_id.map(|id| div().text_xs().child(id)))
             .when_some(state.commit.as_ref(), |log, commit| {
                 log.child(
                     div()
@@ -535,7 +555,11 @@ impl Client {
             Some(p) => phase_key(p.phase),
         };
         let detail = state
-            .map(|p| self.progress_lines(p).join("\n"))
+            .map(|p| {
+                let (mut lines, job_id) = self.progress_lines(p);
+                lines.extend(job_id);
+                lines.join("\n")
+            })
             .filter(|s| !s.is_empty());
         Some(client_push::popup(self.locale.text(key), detail, div(), cx).into_any_element())
     }

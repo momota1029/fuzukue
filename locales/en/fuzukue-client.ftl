@@ -433,6 +433,7 @@ dev-hold-saving = Saving or sending
 dev-hold-window = Close other windows and dialogs
 dev-hold-offline = Checking connection and work
 dev-hold-work = Waiting for conversations or jobs
+dev-hold-job = Waiting for job
 dev-hold-jobs = Checking queued and running work on the server and Toryo
 dev-head-checkout-error = Could not start the build. Check HNO3 for uncommitted changes or Git operations in progress.
 dev-head-services-error = Server or Toryo build failed. Check the WSL toolchain and source changes.

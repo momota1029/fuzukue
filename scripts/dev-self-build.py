@@ -384,6 +384,7 @@ class Update:
         self.commit = None
         self.candidate = None
         self.work = True
+        self.waiting_job = None
         self.probe = None
         self.finished = False
         self.reserved = None
@@ -405,6 +406,7 @@ class Update:
             phase=self.phase, ticket=self.ticket, challenge=self.challenge,
             host=self.host, peer=self.peer, work=self.work, completed=self.completed,
             commit=self.commit, log=self.log, compiled=self.compiled, errors=self.errors,
+            **({"waiting_job": self.waiting_job} if self.waiting_job else {}),
             **({"detail": detail} if detail else {})))
 
     def release(self):
@@ -412,6 +414,18 @@ class Update:
             path.unlink(missing_ok=True)
         self.probe = self.reserved = None
         self.work = True
+        self.waiting_job = None
+
+    def blocking_job(self):
+        # Prefer the desk's job ID. Never forward instructions or log text.
+        for path in self.probes:
+            try:
+                with path.with_suffix(".busy").open("rb") as report:
+                    probe, _, job = report.read(128).decode("ascii").partition("\n")
+            except (OSError, UnicodeError):
+                continue
+            if probe == self.probe and re.fullmatch(r"job-[0-9a-f]{32}|(?:agent|job)-[0-9a-f]{16}", job):
+                return job
 
     def workers(self, now, reserve=False):
         # Nonces make old, missing, partial or stalled worker reports unsafe.
@@ -419,16 +433,22 @@ class Update:
             self.reserved = now
             self.probe = None
             self.work = True
+            self.waiting_job = None
         if self.probe:
             if all(path.with_suffix(".clear").is_file() and
                    path.with_suffix(".clear").read_text() == self.probe for path in self.probes):
                 self.work = False
+                self.waiting_job = None
                 if reserve:
                     return
                 self.probe = None
-            elif now - self.probe_time > 1:
-                self.work = True
-                self.probe = None
+            else:
+                job = self.blocking_job()
+                if job or now - self.probe_time > 1:
+                    self.waiting_job = job
+                    self.work = True
+                if now - self.probe_time > 1:
+                    self.probe = None
         if not self.probe:
             self.probe_time = now
             self.probe = ("hold:" if reserve else "poll:") + uuid.uuid4().hex

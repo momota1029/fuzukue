@@ -155,6 +155,32 @@ class Supervisor(unittest.TestCase):
         self.flow.tick()
         self.assertEqual(self.flow.phase, "confirm")
 
+    def test_current_worker_id_is_diagnostic_only_and_cleared_on_idle(self):
+        self.flow.begin(self.request)
+        self.vote("host")
+        self.vote("peer")
+        self.flow.tick()
+        server, toryo = (p.with_suffix(".busy") for p in self.flow.probes)
+        job = "job-" + "a" * 32
+        agent = "agent-" + "b" * 16
+        server.write_text("poll:stale\n" + job)
+        toryo.write_text(self.flow.probe + "\n" + agent + "\nprivate text")
+        self.flow.tick()
+        status = lambda: json.loads((self.box / "progress.json").read_text())
+        self.assertNotIn("waiting_job", status())
+        toryo.write_text(self.flow.probe + "\n" + agent)
+        self.flow.tick()
+        self.assertEqual(status()["waiting_job"], agent)
+        server.write_text(self.flow.probe + "\n" + job)
+        self.flow.tick()
+        self.assertEqual(status()["waiting_job"], job)
+        self.assertEqual(self.flow.phase, "waiting")
+        self.assertTrue(status()["work"])
+        self.clear_workers()
+        self.flow.tick()
+        self.assertNotIn("waiting_job", status())
+        self.assertEqual(self.flow.phase, "confirm")
+
     def test_no_command_ref_or_duplicate(self):
         path = self.box / "head.json"
         save(path, self.request)

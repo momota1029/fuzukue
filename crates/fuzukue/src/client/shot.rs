@@ -242,7 +242,7 @@ impl Runner {
                 size: 1234, promotion: 7, rollback: false,
             }, Progress {
                 phase: Phase::Idle, detail: None, ticket: [7; 16], challenge: [8; 16], completed: None,
-                host: Hold::Offline, peer, work: true, commit: None, log: vec![], compiled: 0, errors: 0,
+                host: Hold::Offline, peer, work: true, waiting_job: None, commit: None, log: vec![], compiled: 0, errors: 0,
             }));
             cx.notify();
         })?;
@@ -272,7 +272,19 @@ impl Runner {
             (Phase::Idle, "dev-head-promoted.png"),
             (Phase::Failed, "dev-head-error.png"),
         ] {
-            self.update(cx, |view, _, cx| {
+            self.update(cx, |view, window, cx| {
+                const JOB: &str = "job-0123456789abcdef0123456789abcdef";
+                if phase == Phase::Waiting {
+                    view.work_watch = None;
+                    view.set_open_work(serde_json::json!({"jobs":[{
+                        "id": JOB, "text":"更新前のテストを実行", "state":"cancelling", "open":true
+                    }]}));
+                    assert_eq!(view.dev_hold(window, cx), Hold::Work);
+                } else {
+                    view.set_open_work(serde_json::json!({"jobs":[]}));
+                    assert_eq!(view.dev_hold(window, cx), Hold::Draft);
+                }
+                let peer = view.dev_hold(window, cx);
                 let notice = &mut view.client_update.dev;
                 if phase == Phase::Failed {
                     let snapshot = notice.snapshot.take();
@@ -283,7 +295,9 @@ impl Runner {
                 state.phase = phase;
                 state.completed = None;
                 state.host = Hold::Saving;
+                state.peer = peer;
                 state.work = true;
+                state.waiting_job = (phase == Phase::Waiting).then(|| JOB.into());
                 state.commit = Some("f28cc0a7".repeat(5));
                 state.compiled = 125;
                 state.errors = u32::from(phase == Phase::Failed);
@@ -315,6 +329,7 @@ impl Runner {
             state.errors = 0;
             state.host = view.dev_hold(window, cx);
             state.peer = Hold::Window;
+            state.waiting_job = Some("agent-0123456789abcdef".into());
             let mut host = crate::developer::Panel::fixture("ready", "", Some("origin/main"));
             host.progress = Some(state);
             view.developer = Some(host);

@@ -165,7 +165,7 @@ mod tests {
             assert_eq!(
                 store
                     .pending_work(&HashSet::new(), &attempts.claimed)?
-                    .workers,
+                    .worker.is_some(),
                 !draining
             );
         }

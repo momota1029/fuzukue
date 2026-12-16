@@ -30,6 +30,13 @@ fn fixture(name: &str) -> Result<TempDir> {
             fs::copy(entry.path(), &target)?;
         }
     }
+    if name == "synthetic" {
+        // Clean build copies omit generated LaTeX files, including the example's .aux.
+        fs::write(
+            directory.path().join("note/main.aux"),
+            "\\relax\n\\newlabel{sec:mean}{{1}{1}}\n",
+        )?;
+    }
     Ok(directory)
 }
 

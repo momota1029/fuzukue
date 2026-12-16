@@ -76,6 +76,8 @@ pub struct Progress {
     pub host: Hold,
     pub peer: Hold,
     pub work: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_job: Option<String>,
     pub commit: Option<String>,
     // A bounded stage history and Cargo counters. Never forward command output.
     pub log: Vec<Phase>,
@@ -88,6 +90,13 @@ impl Progress {
         ensure!(self.log.len() <= 8, "Invalid Dev progress");
         if let Some(commit) = &self.commit {
             signed_update::revision(commit)?;
+        }
+        if let Some(job) = &self.waiting_job {
+            let valid = job.split_once('-').is_some_and(|(kind, id)| {
+                matches!((kind, id.len()), ("job", 32 | 16) | ("agent", 16))
+                    && id.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            ensure!(self.work && valid, "Invalid Dev waiting job");
         }
         Ok(())
     }
@@ -103,6 +112,8 @@ pub enum Control {
     Poll {},
     // v1 readers reject unknown progress fields. Only send a reason on opt-in.
     PollDetails {},
+    // Older PollDetails and Check readers also reject new fields.
+    PollJobs {},
     Head {
         ticket: Id,
     },

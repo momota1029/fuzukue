@@ -112,6 +112,8 @@ def codex_fixture():
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
                 "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",
             }
+            if os.name == "posix":
+                expected_tools.add("folder_grants")
             assert set(memory["tools"]) == expected_tools, sorted(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
@@ -618,6 +620,7 @@ project_model = "fixture-worker"
             nonlocal process
             process = subprocess.Popen([server_binary, "serve", "--home", home],
                                        env={**os.environ, "FUZUKUE_DEV_IDLE": str(dev_probe),
+                                            "FUZUKUE_MAIL_CONFIG": str(home / "mail.toml"),
                                             "PATH": str(home) + os.pathsep + os.environ["PATH"],
                                             "FUZUKUE_SERVER_CODEX": fixture.name,
                                             "FUZUKUE_SERVER_CLAUDE": str(claude)})

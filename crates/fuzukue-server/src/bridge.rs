@@ -208,10 +208,12 @@ impl Session {
 async fn read(output: &mut BufReader<impl AsyncRead + Unpin>) -> Result<Reply> {
     let mut frame = Vec::new();
     output.take(MAX_FRAME).read_until(b'\n', &mut frame).await?;
-    ensure!(
-        frame.ends_with(b"\n"),
-        "Toryo bridge closed without a complete response"
-    );
+    if !frame.ends_with(b"\n") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "Toryo bridge closed without a complete response",
+        ).into());
+    }
     let reply = serde_json::from_slice::<Reply>(&frame)?;
     if reply.kind == "error" {
         return Err(RemoteError(reply.value).into());

@@ -54,6 +54,8 @@ mod protocol_tests;
 mod tab_tests;
 #[cfg(all(test, unix))]
 mod desk_tool_tests;
+#[cfg(all(test, unix))]
+mod worker_tests;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 
@@ -183,6 +185,8 @@ struct NativeService<'a> {
 #[derive(Default)]
 struct WorkerAttempts {
     tasks: JoinSet<(String, bool)>,
+    failures: std::collections::HashMap<String, u32>,
+    waiting_for: Option<String>,
     // During Dev shutdown a failed attempt keeps its claim until exit. Its
     // checkpoint remains runnable in the next process, without a retry loop
     // keeping this process alive after the user has closed the window.
@@ -196,9 +200,14 @@ impl WorkerAttempts {
         }
         let server = Arc::clone(server);
         let pause = pause.subscribe();
+        let attempt = self.failures.get(&job.id).copied().unwrap_or(0).saturating_add(1);
         self.tasks.spawn(async move {
             if let Err(error) = jobs::run_worker(&server, &job, pause).await {
-                eprintln!("fuzukue-server worker {}: {error:#}", job.id);
+                // A live job can outlast a long outage. Keep its checkpoint
+                // and report successive failures at exponentially spaced intervals.
+                if attempt.is_power_of_two() {
+                    eprintln!("fuzukue-server worker {} (attempt {attempt}): {error:#}", job.id);
+                }
                 sleep(Duration::from_secs(3)).await;
                 return (job.id, true);
             }
@@ -211,6 +220,12 @@ impl WorkerAttempts {
             eprintln!("fuzukue-server worker {id}: deferring retry until Dev restarts");
         } else {
             self.claimed.remove(id);
+            if retry {
+                let count = self.failures.entry(id.to_owned()).or_default();
+                *count = count.saturating_add(1);
+            } else {
+                self.failures.remove(id);
+            }
         }
     }
 
@@ -218,6 +233,26 @@ impl WorkerAttempts {
         // Only deferred attempts can still have claims once every task joined.
         Ok(self.tasks.is_empty()
             && (paused || store.active_workers()?.iter().all(|job| self.claimed.contains(&job.id))))
+    }
+
+    // Called under the admission lock. A deferred retry is still work for
+    // the remote idle vote, even when local shutdown may defer it until restart.
+    fn report_wait(&mut self, probe: Option<&Path>, work: crate::store::PendingWork, desk_idle: bool) {
+        use fuzukue_server_protocol::enrollment::dev;
+        let id = self.claimed.iter().min().or(work.worker.as_ref());
+        if self.waiting_for.as_ref() != id {
+            if let Some(id) = id {
+                eprintln!("fuzukue-server waiting for worker {id} before update or shutdown");
+            }
+            self.waiting_for = id.cloned();
+        }
+        if let Some(probe) = probe {
+            if let Some(id) = id {
+                dev::report_waiting(probe, id);
+            } else if desk_idle && !work.external && !work.turns {
+                dev::report_idle(probe);
+            }
+        }
     }
 }
 
@@ -575,19 +610,19 @@ impl Server {
                         }
                         (native.check_workers)()?;
                     }
-                    #[cfg(all(feature = "dev-relay", target_os = "linux"))]
-                    if let Some(probe) = dev_probe.as_ref().filter(|file| file.is_file()) {
+                    let probe = dev_probe.as_ref().filter(|file| file.is_file());
+                    let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
+                    let draining = idle_file.as_ref().is_some_and(|path| path.is_file()) || update_pending;
+                    if probe.is_some() || draining {
                         // The update uses the relay mailbox, never a desk turn
                         // or an application request holding this same lock.
                         if let Ok(_gate) = requests.try_write() {
-                            // A deferred retry is still work for the remote idle vote.
-                            if jobs.is_empty() && workers.claimed.is_empty() && self.store
-                                .pending_work(&running, &workers.claimed)
-                                .is_ok_and(|work| !work.external && !work.turns && !work.workers)
-                            {
-                                fuzukue_server_protocol::enrollment::dev::report_idle(probe);
+                            if let Ok(work) = self.store.pending_work(&running, &workers.claimed) {
+                                workers.report_wait(probe.map(PathBuf::as_path), work, jobs.is_empty());
                             }
                         }
+                    } else {
+                        workers.waiting_for = None;
                     }
                     if let Some(path) = &idle_hint {
                         fuzukue_server_protocol::update::report_idle(path, || {
@@ -597,11 +632,10 @@ impl Server {
                                 && self.store.active_workers().is_ok_and(|jobs| jobs.is_empty())
                         });
                     }
-                    let update_pending = operator.as_ref().is_some_and(operator::Operator::pending);
                     if update_pending && keep_toryo {
                         pause_workers.send_if_modified(|paused| !std::mem::replace(paused, true));
                     }
-                    if idle_file.as_ref().is_some_and(|path| path.is_file()) || update_pending {
+                    if draining {
                         if let Ok(mut stopping) = requests.try_write() {
                             if jobs.is_empty() && workers.tasks.is_empty() {
                                 // Promote durable events before deciding whether the server is idle.
@@ -654,7 +688,7 @@ impl Server {
                             });
                         }
                     }
-                    if *pause_workers.borrow() || !pending.workers {
+                    if *pause_workers.borrow() || pending.worker.is_none() {
                         continue;
                     }
                     let limit = self.settings.chat_defaults().max_active_jobs_per_thread;
