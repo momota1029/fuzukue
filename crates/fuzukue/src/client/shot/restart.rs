@@ -358,7 +358,10 @@ impl Runner {
             ] {
                 self.update(cx, |client, _, cx| {
                     client.locale = locale;
-                    client.developer = Some(crate::developer::Panel::fixture(phase, detail, source));
+                    let previous = if name == "local" { "" } else { "cfa33c124a" };
+                    client.developer = Some(crate::developer::Panel::fixture(
+                        phase, detail, source, previous,
+                    ));
                     cx.notify();
                 })?;
                 self.assert_visible(cx, "developer-menu", false)?;

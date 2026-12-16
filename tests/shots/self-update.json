@@ -7,6 +7,8 @@
     {"action": "screenshot", "suite": "update", "name": "dev-head-request", "locale": "ja"},
     {"action": "screenshot", "suite": "update", "name": "dev-head-build", "locale": "ja"},
     {"action": "screenshot", "suite": "update", "name": "dev-head-wait", "locale": "ja"},
-    {"action": "screenshot", "suite": "update", "name": "dev-head-error", "locale": "ja"}
+    {"action": "screenshot", "suite": "update", "name": "dev-head-error", "locale": "ja"},
+    {"action": "screenshot", "suite": "update", "name": "dev-head-previous", "locale": "ja"},
+    {"action": "screenshot", "suite": "update", "name": "dev-head-no-previous", "locale": "ja"}
   ]
 }

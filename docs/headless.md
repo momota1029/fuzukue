@@ -138,7 +138,7 @@ sudo apt install git xvfb xauth x11-utils imagemagick python3 libvulkan1 mesa-vu
 - クリック、キー入力、イベント待ち、表示幅とテーマの変更、状態の検査は [クライアントの撮影コード](../crates/fuzukue/src/client/shot.rs) にあります。新しい画面を追加するには、対応する操作後に状態を検査し、`self.capture(cx, "名前.png")?` を追加して、その名前を JSON で選択します。
 - 同じ検証から複数の画像を選択できます。検証が失敗した場合や、指定の画像が今回の実行で作成されなかった場合は失敗します。以前の画像を成功判定には使いません。
 
-`chat.json` は会話への投稿、承認待ちの下書きのライト・ダーク表示、拒否後の下書きの保持を確認します。`file-browser-tree.json` は 1280 px と 640 px で入れ子のファイルを表示します。`sidebar.json` は会話タブのメニュー、ピン留め、ホバー、マウスとタッチによる幅変更を確認します。`self-update.json` は開発版の更新通知、保留、失敗、切り戻しを模擬します。実際の更新は行いません。
+`chat.json` は会話への投稿、承認待ちの下書きのライト・ダーク表示、拒否後の下書きの保持を確認します。`file-browser-tree.json` は 1280 px と 640 px で入れ子のファイルを表示します。`sidebar.json` は会話タブのメニュー、ピン留め、ホバー、マウスとタッチによる幅変更を確認します。`self-update.json` は開発版の更新通知、保留、失敗、切り戻しを模擬します。HNO3 の開発版メニューで、戻り先の SHA がある状態を `dev-head-previous.png`、別のコミットがなく切り戻せない状態を `dev-head-no-previous.png` に保存します。実際の更新は行いません。
 
 ## Linux の差と Windows で確認する項目
 

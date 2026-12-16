@@ -387,6 +387,7 @@ dev-sync-unavailable = Sync unavailable
 dev-action-sync = Merge { $source } & build
 dev-action-pending = Restart into build
 dev-action-previous = Roll back
+dev-previous-unavailable = No other commit to restore
 dev-status-starting = Checking connection
 dev-status-running = Running
 dev-status-fetch = Fetching { $source }…

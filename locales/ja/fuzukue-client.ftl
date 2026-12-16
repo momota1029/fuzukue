@@ -387,6 +387,7 @@ dev-sync-unavailable = 取得元なし
 dev-action-sync = { $source } を取り込んでビルド
 dev-action-pending = 新版で再起動
 dev-action-previous = 前の版に戻す
+dev-previous-unavailable = 戻せる別のコミットがありません
 dev-status-starting = 接続を確認中
 dev-status-running = 実行中
 dev-status-fetch = { $source } を取得中…

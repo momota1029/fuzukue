@@ -42,6 +42,123 @@ class LocalRestart(unittest.TestCase):
             hashes[name] = module["digest"](path)
         return dict(id=folder.name, commit=sha.ljust(40, "0"), hashes=hashes)
 
+    def test_promotion_rotates_only_on_a_different_commit(self):
+        dev = self.dev
+        with patch.object(dev, "git") as git:
+            dev.promote(self.new)
+            git.assert_called_once_with("merge-base", "--is-ancestor",
+                                        self.old["commit"], self.new["commit"])
+            self.assertEqual(dev.state["previous"], self.old)
+            for build, changed in [("1234", False), ("5678", True)]:
+                rebuilt = self.bundle(build, "87da1c623c")
+                if changed:
+                    for name in (dev.client, module["RELAY"]):
+                        path = self.root / rebuilt["id"] / name
+                        path.write_text("rebuilt")
+                        rebuilt["hashes"][name] = module["digest"](path)
+                self.assertEqual(rebuilt["hashes"] != self.new["hashes"], changed)
+                dev.publish(pending=rebuilt, next="pending")
+                dev.promote(rebuilt)
+                state = json.loads(dev.record.read_text())
+                self.assertEqual(state["current"], rebuilt)
+                self.assertEqual(state["previous"], self.old)
+                self.assertIsNone(state["pending"])
+                self.assertIsNone(state["next"])
+                self.assertFalse(state["rollback"])
+            self.assertEqual(git.call_count, 1)
+        image = dict(commit=rebuilt["commit"], sha256=rebuilt["hashes"][dev.client])
+        current = dev.relay_current(rebuilt, image)["current"]
+        self.assertEqual(current["promotion"], 3)
+        self.assertEqual(current["sha256"], image["sha256"])
+        dev.request("previous")
+        self.assertEqual(dev.queued, self.old)
+        dev.promote(dev.queued)
+        self.assertEqual(dev.state["previous"], rebuilt)
+        self.assertTrue(dev.state["rollback"])
+
+    def test_distinct_commits_sharing_a_short_id_still_offer_rollback(self):
+        dev = self.dev
+        previous = self.bundle("1234", "3672cf4410f")
+        dev.publish(previous=previous)
+        dev.status("running")
+        self.assertEqual(json.loads((dev.box / "status.json").read_text())["previous"], "3672cf4410f")
+        dev.request("previous")
+        self.assertEqual(dev.queued, previous)
+
+    def test_legacy_duplicate_is_not_a_rollback_target(self):
+        dev = self.dev
+        duplicate = self.bundle("1234", "3672cf441")
+        dev.publish(previous=duplicate, next="previous")
+        dev.status("running")
+        self.assertEqual(json.loads((dev.box / "status.json").read_text())["previous"], "")
+        dev.request("previous")
+        self.assertIsNone(dev.queued)
+        self.assertIn("different commit", json.loads((dev.box / "status.json").read_text())["detail"])
+        with self.assertRaisesRegex(RuntimeError, "different commit"):
+            dev.run("previous")
+        (self.root / "fuzukue-dev").touch()
+        with self.assertRaisesRegex(RuntimeError, "No working"):
+            dev.install(rollback=True, dry_run=True)
+        with patch.object(dev, "session", return_value=None) as start:
+            dev.run(None)
+            start.assert_called_once_with(self.old, background=False)
+        dev.promote(duplicate)
+        self.assertIsNone(dev.state["previous"])
+        self.assertFalse(dev.state["rollback"])
+
+    def test_local_head_coalesces_queued_click_and_declines_zno_ticket(self):
+        dev = self.dev
+        dev.publish(pending=None)
+        dev.head = self.new["commit"]
+        dev.update = Update(dev, dev.box)
+        ticket = dev.update.ticket
+
+        def compile_once(src, dest, sha):
+            # Cargo blocks the only mailbox reader. Both requests arrive
+            # before it can publish the candidate and process the next poll.
+            self.assertEqual(dev.update.phase, "local")
+            save(dev.box / "head.json", dict(op="head", ticket=ticket))
+            (dev.box / "action").write_text("head")
+            for name in dev.names:
+                (dest / name).write_text(sha)
+                (dest / name).chmod(0o700)
+
+        with (patch.object(dev, "inspect", return_value=("main", dev.head, None)),
+              patch.object(module["sp"], "check_output", return_value=""),
+              patch.object(dev, "compile", side_effect=compile_once) as compile_build,
+              patch.object(dev, "probe", return_value=dev.head)):
+            dev.request("head")
+            candidate = dev.state["pending"]
+            self.assertEqual(dev.update.phase, "local")
+            self.assertNotEqual(dev.update.ticket, ticket)
+            dev.update.tick()
+            dev.request((dev.box / "action").read_text())
+            compile_build.assert_called_once()
+            self.assertEqual(dev.state["pending"], candidate)
+            self.assertEqual(json.loads((dev.box / "status.json").read_text())["phase"], "ready")
+            self.assertIsNone(dev.queued)
+            self.assertIsNone(dev.update.completed)
+            self.assertEqual(dev.state["current"], self.old)
+            dev.request("pending")
+            self.assertEqual(dev.queued, candidate)
+            with patch.object(dev, "git"):
+                dev.promote(dev.queued)
+            self.assertEqual(dev.state["promotion"], 1)
+            self.assertEqual(dev.state["previous"], self.old)
+
+    def test_failed_start_can_rebuild_the_same_head(self):
+        dev = self.dev
+        dev.local_candidate = self.new
+        dev.head = self.new["commit"]
+        # Even a transient verification failure at startup ends reuse.
+        with patch.object(dev, "verify", side_effect=RuntimeError("failed launch")):
+            with self.assertRaisesRegex(RuntimeError, "failed launch"):
+                dev.session(self.new)
+        with (patch.object(dev, "inspect", return_value=("main", dev.head, None)),
+              patch.object(dev, "build") as build):
+            dev.request("head")
+            build.assert_called_once()
+
     def test_close_survives_interrupted_drain_and_fresh_control_directory(self):
         dev = self.dev
         dev.status("ready", self.new["commit"])
@@ -99,6 +216,8 @@ class LocalRestart(unittest.TestCase):
 
 class Host:
     status = module["Developer"].status
+    request = module["Developer"].request
+    queued = None
     branch, source, step, windows = "branch", None, "", True
 
     def __init__(self, box):
@@ -197,6 +316,23 @@ class Supervisor(unittest.TestCase):
         self.flow.begin(self.request)
         self.assertEqual(self.dev.builds, 1)
         self.assertEqual(self.dev.state["current"]["commit"], "b" * 40)
+
+    def test_local_click_during_zno_build_keeps_one_candidate_and_ticket(self):
+        def build(*, expected_head):
+            (self.box / "action").write_text("head")
+            Host.build(self.dev, expected_head=expected_head)
+
+        with patch.object(self.dev, "build", side_effect=build) as builds:
+            save(self.box / "head.json", self.request)
+            self.flow.tick()
+            candidate = self.dev.state["pending"]
+            self.dev.request((self.box / "action").read_text())
+            builds.assert_called_once()
+        self.assertEqual(self.flow.phase, "waiting")
+        self.assertIs(self.dev.update, self.flow)
+        self.assertIs(self.flow.candidate, candidate)
+        self.assertEqual(self.flow.ticket, self.request["ticket"])
+        self.assertIsNone(self.dev.queued)
 
     def test_relay_outage_releases_reservation_and_requires_fresh_votes(self):
         self.confirm()

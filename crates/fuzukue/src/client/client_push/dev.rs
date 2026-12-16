@@ -227,6 +227,10 @@ pub(super) fn watch(
                                 notice.offer = Some(image.clone());
                                 apply = true;
                             }
+                        } else if progress.phase == Phase::Local {
+                            // A local action won the race with this HEAD request.
+                            notice.request = None;
+                            notice.message = Some("dev-head-local");
                         } else if request.ticket != progress.ticket
                             || image != &request.base
                             || (request.sent
@@ -416,7 +420,7 @@ impl Client {
         let rollback = notice.offer.as_ref().is_some_and(|image| image.rollback);
         let title = self.locale.text(if notice.busy {
             "fuzukue-client-update-downloading"
-        } else if notice.message == Some("dev-head-current") {
+        } else if matches!(notice.message, Some("dev-head-current" | "dev-head-local")) {
             "dev-title"
         } else if notice.message == Some("dev-client-protected") {
             "fuzukue-client-update-deferred-title"

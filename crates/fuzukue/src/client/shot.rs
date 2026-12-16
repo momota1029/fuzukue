@@ -330,7 +330,8 @@ impl Runner {
             state.host = view.dev_hold(window, cx);
             state.peer = Hold::Window;
             state.waiting_job = Some("agent-0123456789abcdef".into());
-            let mut host = crate::developer::Panel::fixture("ready", "", Some("origin/main"));
+            let mut host =
+                crate::developer::Panel::fixture("ready", "", Some("origin/main"), "cfa33c124a");
             host.progress = Some(state);
             view.developer = Some(host);
             cx.notify();
@@ -362,6 +363,19 @@ impl Runner {
             cx.notify();
         })?;
         self.capture(cx, "dev-head-relay-local.png")?;
+        for (previous, file) in [
+            ("cfa33c124a", "dev-head-previous.png"),
+            ("", "dev-head-no-previous.png"),
+        ] {
+            self.update(cx, |view, _, cx| {
+                view.developer = Some(crate::developer::Panel::fixture(
+                    "running", "", Some("origin/main"), previous,
+                ));
+                cx.notify();
+            })?;
+            self.assert_visible(cx, "previous", true)?;
+            self.capture(cx, file)?;
+        }
         self.key(cx, "escape")?;
         ensure!(self.update(cx, |_, _, cx| input.read(cx).value() == "まだ送っていないメッセージ")?);
         self.update(cx, |view, window, cx| {
@@ -885,7 +899,9 @@ impl Runner {
         })?;
         self.capture(cx, "fuzukue-client-thread-switch.png")?;
         self.update(cx, |view, _, cx| {
-            view.developer = Some(crate::developer::Panel::fixture("running", "", Some("origin/main")));
+            view.developer = Some(crate::developer::Panel::fixture(
+                "running", "", Some("origin/main"), "cfa33c124a",
+            ));
             cx.notify();
         })?;
         self.assert_visible(cx, "developer-menu", false)?;

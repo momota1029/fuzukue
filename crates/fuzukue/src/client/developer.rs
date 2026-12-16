@@ -21,6 +21,18 @@ struct Status {
     step: String,
 }
 
+impl Status {
+    fn rollback_action(&self, locale: Locale, running: &str) -> (String, bool) {
+        // Older supervisors can report the running build's short SHA here.
+        // The checkout's HEAD may already point at a different commit.
+        if self.previous.is_empty() || running.starts_with(&self.previous) {
+            return (locale.text("dev-previous-unavailable").to_owned(), false);
+        }
+        let label = locale.text("dev-action-previous");
+        (format!("{label} {}", self.previous), true)
+    }
+}
+
 pub(super) struct Panel {
     directory: Option<PathBuf>,
     status: Status,
@@ -116,7 +128,7 @@ impl Panel {
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    pub(super) fn fixture(phase: &str, detail: &str, source: Option<&str>) -> Self {
+    pub(super) fn fixture(phase: &str, detail: &str, source: Option<&str>, previous: &str) -> Self {
         Self {
             directory: None,
             _watch: None,
@@ -129,7 +141,7 @@ impl Panel {
                 source: source.map(str::to_owned),
                 phase: phase.into(),
                 detail: detail.into(),
-                previous: "cfa33c124a".into(),
+                previous: previous.into(),
                 compiled: 0,
                 errors: 0,
                 step: String::new(),
@@ -172,22 +184,26 @@ impl Client {
         let mut args = fuzukue_i18n::FluentArgs::new();
         args.set("source", source.unwrap_or_default());
         let mut actions = v_flex().w_full();
-        for (action, target) in [
-            ("head", ""),
-            ("sync", ""),
-            ("pending", s.ready.as_str()),
-            ("previous", s.previous.as_str()),
+        let sync_label = if source.is_some() {
+            self.locale.format("dev-action-sync", &args)
+        } else {
+            self.locale.text("dev-sync-unavailable").to_owned()
+        };
+        let pending = self.locale.text("dev-action-pending");
+        let (previous, can_rollback) =
+            s.rollback_action(self.locale, env!("FUZUKUE_CLIENT_BUILD_ID"));
+        for (action, label, enabled) in [
+            ("head", self.locale.text("dev-action-head").to_owned(), true),
+            ("sync", sync_label, source.is_some()),
+            (
+                "pending",
+                format!("{pending} {}", s.ready).trim_end().to_owned(),
+                !s.ready.is_empty(),
+            ),
+            ("previous", previous, can_rollback),
         ] {
             let dir = panel.directory.clone();
-            let key = format!("dev-action-{action}");
-            let sync = action == "sync";
-            let enabled = action == "head" || (sync && source.is_some()) || !target.is_empty();
-            let label = if sync && source.is_none() {
-                self.locale.text("dev-sync-unavailable").to_owned()
-            } else {
-                self.locale.format(&key, &args)
-            };
-            let command = if sync {
+            let command = if action == "sync" {
                 format!("sync:{}", source.unwrap_or_default())
             } else {
                 action.to_owned()
@@ -198,7 +214,7 @@ impl Client {
                     .w_full()
                     .justify_start()
                     .role(Role::MenuItem)
-                    .label(format!("{label} {target}").trim_end().to_owned())
+                    .label(label)
                     .disabled(!enabled || busy)
                     .on_click(cx.listener(move |client, _, _, cx| {
                         if let Some(dir) = &dir {
@@ -612,5 +628,41 @@ impl Client {
                     .into_any_element()
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_label_uses_the_running_build_even_when_head_has_moved() {
+        let running = "56f68288d5352841c6ea0ffd9db31dbec533fb7b";
+        let mut status = Status {
+            head: "bb262457fa".into(),
+            ..Default::default()
+        };
+        let ja = Locale::JAPANESE;
+        let en = Locale::supported("en").unwrap();
+        for previous in ["", &running[..10], running] {
+            status.previous = previous.into();
+            assert_eq!(
+                status.rollback_action(ja, running),
+                ("戻せる別のコミットがありません".into(), false)
+            );
+            assert_eq!(
+                status.rollback_action(en, running),
+                ("No other commit to restore".into(), false)
+            );
+        }
+        status.previous = status.head.clone();
+        assert_eq!(
+            status.rollback_action(ja, running),
+            ("前の版に戻す bb262457fa".into(), true)
+        );
+        assert_eq!(
+            status.rollback_action(en, running),
+            ("Roll back bb262457fa".into(), true)
+        );
     }
 }
