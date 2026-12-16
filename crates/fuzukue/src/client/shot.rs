@@ -1527,6 +1527,9 @@ impl Runner {
             })
         }).await?;
         ensure!(oversized.exists(), "original file was removed");
+        self.click(cx, "send")?;
+        ensure!(self.update(cx, |view, _, _| view.drafts[&thread].post.is_none())?,
+            "An attachment that was not ready started a post");
         self.capture(cx, "attachments-oversized.png")?;
         let token = self.update(cx, |view, _, _| view.drafts[&thread].attachments.pending[0].token)?;
         self.click(cx, &format!("retry-attachment-{token}"))?;
@@ -1556,15 +1559,10 @@ impl Runner {
         }).await?;
         smol::Timer::after(Duration::from_millis(180)).await;
         self.capture(cx, "attachments-composer.png")?;
-        self.update(cx, |view, window, cx| {
-            view.drafts[&thread].input.update(cx, |input, cx| {
-                input.set_value("画像を確認してね", window, cx);
-            });
-        })?;
         self.click(cx, "send")?;
         if let Err(error) = self.wait(cx, "image message", |view| {
             view.transcript.as_ref().is_some_and(|transcript| !transcript.active &&
-                transcript.lines.iter().any(|line| line.text == "画像を確認してね" && line.attachments.len() == 1)
+                transcript.lines.iter().any(|line| line.text.is_empty() && line.attachments.len() == 1)
                 && transcript.lines.iter().any(|line| line.text == "Attachments received."))
         }).await {
             let history = wire::command(address, &Request::GetThread { thread_id: thread.clone() }).await;

@@ -1,5 +1,5 @@
 {
-  "comment": "下書きを残したまま承認を拒否。明暗両方の表示を確認",
+  "comment": "承認拒否後の下書きと明暗両方の表示、入力欄からの回答と停止",
   "steps": [
     {"action": "screenshot", "suite": "chat", "name": "chat-light"},
     {"action": "screenshot", "suite": "chat", "name": "chat-dark"},

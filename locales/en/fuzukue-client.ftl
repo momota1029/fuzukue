@@ -443,7 +443,7 @@ dev-head-verify-error = Build verification failed. Check HEAD and support for De
 
 fuzukue-client-desk-approval = Needs your approval
 fuzukue-client-worker-approval = Needs approval
-fuzukue-client-followup-queue = Queue
+fuzukue-client-followup-queue = Queue message
 fuzukue-client-followup-pending = Pending · Sent together in order after this turn
 fuzukue-client-followup-cancel = Cancel
 fuzukue-client-followup-editing = Edit pending message
