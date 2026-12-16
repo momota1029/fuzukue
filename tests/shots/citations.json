@@ -8,6 +8,10 @@
     {"action": "screenshot", "suite": "citations", "name": "citation-counts", "locale": "ja"},
     {"action": "screenshot", "suite": "citations", "name": "citation-locations", "locale": "ja"},
     {"action": "screenshot", "suite": "citations", "name": "citation-literature", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-review", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-review-teaching", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-review-run", "locale": "ja"},
+    {"action": "screenshot", "suite": "citations", "name": "citation-review-jump", "locale": "ja"},
     {"action": "screenshot", "suite": "citations", "name": "citation-jump", "locale": "ja"}
   ]
 }

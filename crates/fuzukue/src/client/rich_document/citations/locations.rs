@@ -3,6 +3,7 @@ use crate::document_content::DocumentFile;
 use fuzukue_server_protocol::{CitationLiterature, CitationLocation, CitationLocations};
 
 mod literature;
+mod review;
 
 struct Locations {
     owner: WeakEntity<Viewer>,
@@ -14,6 +15,7 @@ struct Locations {
     result: Option<CitationLocations>,
     can_read_literature: bool,
     literature: Option<CitationLiterature>,
+    review_open: bool,
     pending: Option<Task<()>>,
     error: Option<&'static str>,
 }
@@ -72,6 +74,7 @@ impl Viewer {
                     && remote.file.locator.root_id
                         != fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT,
                 literature: None,
+                review_open: false,
                 pending: None,
                 error: None,
             };
@@ -79,7 +82,9 @@ impl Viewer {
             list
         });
         window.open_dialog(cx, move |dialog, _, cx| {
-            let title = if list.read(cx).literature.is_some() {
+            let title = if list.read(cx).review_open {
+                locale.text("citations-review-needed")
+            } else if list.read(cx).literature.is_some() {
                 locale.text("citations-literature")
             } else {
                 locale.text("citations-show")
@@ -149,11 +154,52 @@ impl Locations {
         else {
             return;
         };
+        self.jump_to(site, false, window, cx);
+    }
+
+    fn jump_to(
+        &mut self,
+        site: CitationLocation,
+        project: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
         let address = self.address;
         let root = self.root.clone();
+        let check = if self.review_open {
+            let Some([file]) = self.result.as_ref().map(|r| r.definitions.as_slice()) else {
+                return;
+            };
+            let Some(page) = &self.literature else { return };
+            Some((
+                Request::ListCitationLiterature {
+                    document: root.id.clone(),
+                    key: self.key.clone(),
+                    bib_file: file.clone(),
+                    offset: 0,
+                },
+                page.revision.clone(),
+            ))
+        } else {
+            None
+        };
         self.error = None;
         self.pending = Some(cx.spawn_in(window, async move |list, cx| {
-            let target = read_location(address, &root, &site).await;
+            // A changed upstream source invalidates a review jump even if
+            // the selected dependent card itself is byte-for-byte unchanged.
+            let current = match check {
+                Some((query, revision)) => matches!(wire::command(address, &query).await,
+                    Ok(Response::CitationLiterature(page)) if page.revision == revision),
+                None => true,
+            };
+            let target = if current {
+                read_location(address, &root, &site, project).await
+            } else {
+                None
+            };
             let _ = list.update_in(cx, |this, window, cx| {
                 this.pending = None;
                 let Some((file, text)) = target else {
@@ -185,18 +231,26 @@ impl Locations {
     }
 }
 
-// Resolve only siblings of the server-issued root, on the same host. A saved
-// key range is meaningful only for the exact file revision that was indexed.
+// Saved citation sites use the manuscript directory. Review targets are
+// relative to the same registered workspace, including for nested manuscripts.
 async fn read_location(
     address: SocketAddr,
     root: &DocumentFile,
     site: &CitationLocation,
+    project: bool,
 ) -> Option<(DocumentFile, String)> {
     if !synctex_navigation::valid_path(&site.file) {
         return None;
     }
     let mut locator = root.locator.clone();
-    locator.relative_path = sibling_path(&locator.relative_path, &site.file)?;
+    locator.relative_path = if project {
+        if locator.root_id == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT {
+            return None;
+        }
+        site.file.clone()
+    } else {
+        sibling_path(&locator.relative_path, &site.file)?
+    };
     let file = if locator == root.locator {
         root.clone()
     } else {
@@ -227,7 +281,24 @@ impl Render for Locations {
                 .truncate()
                 .child(self.key.clone()),
         );
-        if self.literature.is_some() {
+        if let Some(page) = &self.literature {
+            if self.review_open || !page.review_needed.is_empty() || page.next_offset.is_some() {
+                header = header.child(
+                    touch_button("citation-toggle-review")
+                        .ghost()
+                        .label(locale.text(if self.review_open {
+                            "citations-literature"
+                        } else {
+                            "citations-review-needed"
+                        }))
+                        .disabled(self.pending.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.review_open = !this.review_open;
+                            this.error = None;
+                            cx.notify();
+                        })),
+                );
+            }
             header = header.child(
                 touch_button("citation-return-sites")
                     .ghost()
@@ -235,6 +306,7 @@ impl Render for Locations {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pending = None;
                         this.literature = None;
+                        this.review_open = false;
                         this.error = None;
                         cx.notify();
                     })),
@@ -355,7 +427,17 @@ impl Render for Locations {
                 .map(|_| locale.text("citations-searching"))
         });
         body.when_some(status, |body, text| {
-            body.child(div().text_sm().text_color(muted).child(text))
+            body.child(
+                div()
+                    .id(if self.error.is_some() {
+                        "citation-error"
+                    } else {
+                        "citation-loading"
+                    })
+                    .text_sm()
+                    .text_color(muted)
+                    .child(text),
+            )
         })
     }
 }

@@ -1,7 +1,5 @@
 use super::*;
-use fuzukue_server_protocol::citations::{
-    EvidenceRole, LiteratureIssue, LiteratureItem, LiteratureMatch,
-};
+use fuzukue_server_protocol::citations::{LiteratureIssue, LiteratureItem, LiteratureMatch};
 
 impl Locations {
     pub(super) fn fetch_literature(&mut self, cx: &mut Context<Self>) {
@@ -30,9 +28,11 @@ impl Locations {
                         if let Some(previous) = &mut this.literature {
                             if previous.revision == page.revision {
                                 previous.items.extend(page.items);
+                                previous.review_needed.extend(page.review_needed);
                                 previous.next_offset = page.next_offset;
                             } else {
                                 this.literature = None;
+                                this.review_open = false;
                                 this.error = Some(this.locale.text("citations-stale"));
                             }
                         } else {
@@ -59,7 +59,11 @@ impl Locations {
         let locale = self.locale;
         let muted = cx.theme().muted_foreground;
         let mut rows = v_flex()
-            .id("citation-literature")
+            .id(if self.review_open {
+                "citation-review"
+            } else {
+                "citation-literature"
+            })
             .min_w_0()
             .max_h(height)
             .overflow_y_scroll()
@@ -83,14 +87,21 @@ impl Locations {
             };
             rows = rows.child(div().flex_none().child(message));
         }
-        if page.items.is_empty() && page.issues.is_empty() {
+        if self.review_open {
+            rows = rows.children(self.review_rows(page, cx));
+        } else if page.items.is_empty() && page.issues.is_empty() {
             rows = rows.child(
                 div()
                     .text_color(muted)
                     .child(locale.text("citations-literature-none")),
             );
         }
-        for (i, item) in page.items.iter().enumerate() {
+        let items = if self.review_open {
+            &[][..]
+        } else {
+            page.items.as_slice()
+        };
+        for (i, item) in items.iter().enumerate() {
             let mut row = v_flex()
                 .id(format!("citation-literature-{i}"))
                 .flex_none()
@@ -113,12 +124,7 @@ impl Locations {
                     cited_release,
                     review,
                 } => {
-                    let label = match role {
-                        EvidenceRole::Supports => locale.text("citations-supports"),
-                        EvidenceRole::Against => locale.text("citations-against"),
-                        EvidenceRole::Null => locale.text("citations-null"),
-                        EvidenceRole::Context => locale.text("citations-context"),
-                    };
+                    let label = self.role_label(*role);
                     let method = match matched_by {
                         LiteratureMatch::Bibkey => locale.text("citations-bibkey"),
                         LiteratureMatch::Doi => "DOI",
@@ -194,7 +200,11 @@ impl Locations {
                 rows.child(
                     touch_button("citation-literature-more")
                         .ghost()
-                        .label(locale.text("citations-literature-more"))
+                        .label(locale.text(if self.review_open {
+                            "citations-review-more"
+                        } else {
+                            "citations-literature-more"
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| this.fetch_literature(cx))),
                 )
             },

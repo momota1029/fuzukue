@@ -1,10 +1,16 @@
 //! The original harness format in literature-design §1.1, without executing
 //! harness.toml, following arbitrary paths or reading notes as statements.
-use super::{document_path, Error, LiteratureIssue, LiteratureItem, Path, Projection, Rows};
+use super::{
+    document_path, Error, LiteratureIssue, LiteratureItem, Manuscript, Path, Projection, Rows,
+};
 use crate::bibtex;
-use fuzukue_server_protocol::citations::{EvidenceRole, LiteratureMatch, ReviewProvenance};
+use fuzukue_server_protocol::citations::{
+    CitationLocation, EvidenceClass, EvidenceRole, LiteratureMatch, ReviewProvenance, ReviewRow,
+};
+use fuzukue_server_protocol::DocumentRange;
 use regex::Regex;
 use serde_yaml::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -13,6 +19,41 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, LiteratureIssue>;
+
+mod dependents;
+mod screening;
+
+fn revision(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text))
+}
+
+fn target(path: &str, text: &str, start: usize, end: usize) -> CitationLocation {
+    let before = &text[..start];
+    CitationLocation {
+        file: path.to_owned(),
+        revision: revision(text),
+        line: before.bytes().filter(|&b| b == b'\n').count() + 1,
+        column: before.rsplit('\n').next().unwrap().chars().count() + 1,
+        range: DocumentRange { start, end },
+        preview: text[start..end].chars().take(160).collect(),
+        listed: false,
+    }
+}
+
+// Parse normalized Markdown, then return offsets in the original CRLF/LF file.
+fn line_target(path: &str, original: &str, line: usize) -> Result<CitationLocation> {
+    let start: usize = original
+        .split_inclusive('\n')
+        .take(line)
+        .map(str::len)
+        .sum();
+    let selected = original[start..]
+        .lines()
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid(path))?;
+    Ok(target(path, original, start, start + selected.len()))
+}
 
 fn invalid(path: &str) -> LiteratureIssue {
     LiteratureIssue::InvalidPool {
@@ -49,7 +90,7 @@ impl Input<'_> {
         Ok(paths)
     }
 
-    fn read(&mut self, relative: &str) -> Result<String> {
+    fn raw(&mut self, relative: &str) -> Result<String> {
         let path = document_path(self.root, relative).map_err(|_| invalid(relative))?;
         if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(invalid(relative));
@@ -63,7 +104,14 @@ impl Input<'_> {
             return Err(LiteratureIssue::LimitExceeded);
         }
         self.remaining -= text.len();
-        Ok(text.replace("\r\n", "\n"))
+        if text.contains('\0') {
+            return Err(invalid(relative));
+        }
+        Ok(text)
+    }
+
+    fn read(&mut self, relative: &str) -> Result<String> {
+        self.raw(relative).map(|text| text.replace("\r\n", "\n"))
     }
 }
 
@@ -109,11 +157,12 @@ fn scalar(value: &Value) -> Option<String> {
     }
 }
 
-fn statement(path: &str, body: &str) -> Result<String> {
+fn statement(path: &str, body: &str) -> Result<(String, usize)> {
     let mut lines = Vec::new();
+    let mut first = None;
     let mut found = false;
     let mut inside = false;
-    for line in body.lines() {
+    for (number, line) in body.lines().enumerate() {
         if let Some(title) = line.strip_prefix("## ") {
             inside = matches!(title.trim(), "文" | "Statement");
             if inside && found {
@@ -123,6 +172,9 @@ fn statement(path: &str, body: &str) -> Result<String> {
         } else if line.starts_with("# ") {
             inside = false;
         } else if inside {
+            if !line.trim().is_empty() {
+                first.get_or_insert(number);
+            }
             lines.push(line);
         }
     }
@@ -130,7 +182,7 @@ fn statement(path: &str, body: &str) -> Result<String> {
     if text.trim().is_empty() {
         return Err(invalid(path));
     }
-    Ok(text.trim().to_owned())
+    Ok((text.trim().to_owned(), first.ok_or_else(|| invalid(path))?))
 }
 
 fn doi(value: &str) -> Option<String> {
@@ -185,12 +237,22 @@ struct Claim {
     id: String,
     statement: String,
     edges: Vec<(EvidenceRole, String)>,
+    searches: Vec<String>,
+    target: CitationLocation,
+}
+
+struct Source {
+    matched_by: Option<LiteratureMatch>,
+    release: Option<String>,
+    state: Option<String>,
+    target: CitationLocation,
 }
 
 fn claims(input: &mut Input) -> Result<Vec<Claim>> {
     let mut claims = Vec::new();
     for path in input.list("pool/claims", ".md")? {
-        let text = input.read(&path)?;
+        let original = input.raw(&path)?;
+        let text = original.replace("\r\n", "\n");
         let (front, body) = card(&path, &text)?;
         match front["kind"].as_str() {
             Some("claim") => (),
@@ -223,16 +285,38 @@ fn claims(input: &mut Input) -> Result<Vec<Claim>> {
                 }
             }
         }
+        let mut searches = Vec::new();
+        if let Some(ids) = front.get("searches") {
+            for id in ids.as_sequence().ok_or_else(|| invalid(&path))? {
+                let id = id
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty() && s.len() <= 256 && !s.contains(['/', '\\', ':', '\0'])
+                    })
+                    .ok_or_else(|| invalid(&path))?;
+                searches.push(id.to_owned());
+            }
+        }
+        let (statement, offset) = statement(&path, body)?;
+        let line = text[..text.len() - body.len()].lines().count() + offset;
         claims.push(Claim {
             id: required(&front, "id", &path)?.to_owned(),
-            statement: statement(&path, body)?,
+            statement,
+            target: line_target(&path, &original, line)?,
             edges,
+            searches,
         });
     }
     Ok(claims)
 }
 
-pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
+pub(super) fn read(
+    root: &Path,
+    manuscript: &Manuscript,
+    key: &str,
+    entry: &bibtex::Entry,
+    checks: &mut Projection<ReviewRow>,
+) -> Rows {
     let mut input = Input {
         root,
         remaining: 32 * 1024 * 1024,
@@ -255,7 +339,11 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
             let id = required(&row, "id", &path)?;
             if needed.contains(id) {
                 let src = required(&row, "src", &path)?.to_owned();
-                if records.insert(id.to_owned(), (src, row)).is_some() {
+                let basis = serde_yaml::to_string(&row).map_err(|_| invalid(&path))?;
+                if records
+                    .insert(id.to_owned(), (src, row, revision(&basis)))
+                    .is_some()
+                {
                     return Err(invalid(&path));
                 }
             }
@@ -263,7 +351,7 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
     }
 
     let mut sources = BTreeMap::new();
-    for (src, _) in records.values() {
+    for (src, _, _) in records.values() {
         if sources.contains_key(src) {
             continue;
         }
@@ -271,14 +359,33 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
             return Err(LiteratureIssue::LimitExceeded);
         }
         let path = format!("src/{src}.md");
-        let (source, _) = card(&path, &input.read(&path)?)?;
+        let original = input.raw(&path)?;
+        let text = original.replace("\r\n", "\n");
+        let (source, body) = card(&path, &text)?;
         if source["kind"].as_str() != Some("source") {
             return Err(invalid(&path));
         }
         let release = scalar(&source["release"])
             .or_else(|| scalar(&source["edition"]))
             .or_else(|| scalar(&source["arxiv"]));
-        sources.insert(src.clone(), (candidate(&source, key, entry), release));
+        // Select a field in the source card without copying other front
+        // matter or any source notes into the preview.
+        let header = &text[..text.len() - body.len()];
+        let line = ["release:", "edition:", "arxiv:", "id:"]
+            .iter()
+            .find_map(|field| header.lines().position(|l| l.starts_with(field)))
+            .unwrap_or(1);
+        let mut target = line_target(&path, &original, line)?;
+        target.preview = src.clone();
+        sources.insert(
+            src.clone(),
+            Source {
+                matched_by: candidate(&source, key, entry),
+                release,
+                state: scalar(&source["state"]),
+                target,
+            },
+        );
     }
 
     let path = "pool/reviews.yaml";
@@ -290,8 +397,53 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
     if !reviews.is_null() && !reviews.is_mapping() {
         return Err(invalid(path));
     }
+    let cited = entry
+        .fields
+        .get("edition")
+        .or_else(|| entry.fields.get("version"))
+        .map(String::as_str)
+        .or_else(|| arxiv_entry(entry));
     let mut output = Projection::default();
+    let mut review_rows = Projection::default();
+    let mut graph = None;
+    let mut searches = BTreeMap::new();
     for claim in claims {
+        let mut supporting = BTreeSet::new();
+        let mut conflict = false;
+        let mut matched = false;
+        let mut roots = BTreeSet::from([format!("lit:{}", claim.id)]);
+        for (role, record) in &claim.edges {
+            let (source, evidence, _) = records
+                .get(record)
+                .ok_or_else(|| invalid(&format!("pool/claims/{}.md", claim.id)))?;
+            matched |= sources[source].matched_by.is_some();
+            conflict |= *role == EvidenceRole::Against;
+            if *role == EvidenceRole::Supports && evidence["same_data_as"].is_null() {
+                supporting.insert(source);
+            }
+            roots.insert(format!("lit:{record}"));
+            roots.insert(format!("lit:{source}"));
+        }
+        if !matched {
+            continue;
+        }
+        let classification = match (conflict, supporting.len()) {
+            (true, _) => EvidenceClass::Conflict,
+            (_, 0) => EvidenceClass::Unsupported,
+            (_, 1) => EvidenceClass::Single,
+            _ => EvidenceClass::Multiple,
+        };
+        review_rows.push(ReviewRow::Claim {
+            id: claim.id.clone(),
+            classification,
+            target: claim.target,
+        })?;
+        if reviews
+            .get(&claim.id)
+            .is_some_and(|r| !r.is_null() && !r.is_mapping())
+        {
+            return Err(invalid(path));
+        }
         let review = reviews
             .get(&claim.id)
             .filter(|r| !r.is_null())
@@ -302,10 +454,25 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
                 report: scalar(&r["report"]),
             });
         for (role, record) in claim.edges {
-            let (source, evidence) = records
-                .get(&record)
-                .ok_or_else(|| invalid(&format!("pool/claims/{}.md", claim.id)))?;
-            let (Some(matched_by), source_release) = &sources[source] else {
+            let (source, evidence, basis) = &records[&record];
+            let src = &sources[source];
+            let location = scalar(&evidence["loc"]);
+            let record_release = scalar(&evidence["src_release"]);
+            let cited_release = src.matched_by.and(cited).map(str::to_owned);
+            review_rows.push(ReviewRow::Evidence {
+                role,
+                record: record.clone(),
+                source: source.clone(),
+                target: src.target.clone(),
+                location: location.clone(),
+                record_release: record_release.clone(),
+                source_release: src.release.clone(),
+                state: src.state.clone(),
+                matched_by: src.matched_by,
+                cited_release: cited_release.clone(),
+                revision: basis.clone(),
+            })?;
+            let Some(matched_by) = src.matched_by else {
                 continue;
             };
             output.push(LiteratureItem::Claim {
@@ -314,20 +481,39 @@ pub(super) fn read(root: &Path, key: &str, entry: &bibtex::Entry) -> Rows {
                 role,
                 record,
                 source: source.clone(),
-                matched_by: *matched_by,
-                location: scalar(&evidence["loc"]),
-                record_release: scalar(&evidence["src_release"]),
-                source_release: source_release.clone(),
-                cited_release: entry
-                    .fields
-                    .get("edition")
-                    .or_else(|| entry.fields.get("version"))
-                    .map(String::as_str)
-                    .or_else(|| arxiv_entry(entry))
-                    .map(str::to_owned),
+                matched_by,
+                location,
+                record_release,
+                source_release: src.release.clone(),
+                cited_release,
                 review: review.clone(),
             })?;
         }
+        for id in claim.searches.into_iter().collect::<BTreeSet<_>>() {
+            roots.insert(format!("lit:{id}"));
+            let row = searches
+                .entry(id.clone())
+                .or_insert_with(|| screening::read(&mut input, &id).unwrap_or_else(unavailable));
+            review_rows.push(row.clone())?;
+        }
+        let graph = graph.get_or_insert_with(|| dependents::Graph::read(&mut input, manuscript));
+        match graph {
+            Ok(graph) => graph.append(roots, &mut review_rows)?,
+            Err(issue) => review_rows.push(unavailable(issue.clone()))?,
+        }
     }
+    if let Some(Ok(graph)) = graph {
+        graph.diagnostics(&mut review_rows)?;
+    }
+    *checks = review_rows;
     Ok(output.items)
+}
+
+fn unavailable(issue: LiteratureIssue) -> ReviewRow {
+    match issue {
+        LiteratureIssue::InvalidPool { path } => ReviewRow::Unavailable { path },
+        _ => ReviewRow::Unavailable {
+            path: String::new(),
+        },
+    }
 }

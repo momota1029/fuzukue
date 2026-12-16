@@ -103,9 +103,126 @@ pub struct CitationDiagnostics {
 pub struct CitationLiterature {
     pub revision: String,
     pub items: Vec<LiteratureItem>,
+    /// Ordered by claim. Continues after items on the same revision and cursor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_needed: Vec<ReviewRow>,
     pub issues: Vec<LiteratureIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
+}
+
+/// A read-only checklist. Classification and historical reviews cannot establish
+/// an independent review of the current claim or confirm an edition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReviewRow {
+    Claim {
+        id: String,
+        classification: EvidenceClass,
+        /// Unlike citation sites these paths are registered-project relative.
+        target: CitationLocation,
+    },
+    Evidence {
+        role: EvidenceRole,
+        record: String,
+        source: String,
+        target: CitationLocation,
+        location: Option<String>,
+        record_release: Option<String>,
+        source_release: Option<String>,
+        state: Option<String>,
+        /// Missing for other evidence of the same claim, including counterevidence.
+        matched_by: Option<LiteratureMatch>,
+        cited_release: Option<String>,
+        revision: String,
+    },
+    Search {
+        id: String,
+        revision: String,
+        counts: SelectionCounts,
+    },
+    Dependent {
+        id: String,
+        via: String,
+        target: CitationLocation,
+        anchor: Option<String>,
+        excerpt: Option<Excerpt>,
+        run: Option<SavedRun>,
+    },
+    Unavailable {
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceClass {
+    Conflict,
+    Single,
+    Multiple,
+    Unsupported,
+}
+
+impl ReviewRow {
+    /// A discrepancy warrants review. Equal labels still require a person to
+    /// identify the edition. Do not equate a DOI, preprint and published work.
+    pub fn release_discrepancy(&self) -> bool {
+        let Self::Evidence {
+            record_release,
+            source_release,
+            cited_release,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let mut labels = [record_release, source_release, cited_release]
+            .into_iter()
+            .flatten();
+        labels
+            .next()
+            .is_some_and(|first| labels.any(|label| label != first))
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionCounts {
+    pub hits: usize,
+    /// Legacy closure counts key presence, including incomplete decisions.
+    pub screened: usize,
+    pub included: usize,
+    pub excluded: usize,
+    pub outside: usize,
+    pub duplicates: usize,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excerpt {
+    pub path: String,
+    pub first_line: usize,
+    pub last_line: usize,
+    pub sha256: String,
+    pub citation: String,
+    /// None if the saved manuscript cannot supply the specified lines.
+    pub target: Option<CitationLocation>,
+    pub changed: bool,
+}
+
+/// Display metadata only. No command, environment, log or execution handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SavedRun {
+    Missing,
+    Invalid,
+    Recorded {
+        date: String,
+        exit: i32,
+        stdout_fp: String,
+        files: Vec<(String, Option<String>)>,
+        definition_changed: bool,
+        revision: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

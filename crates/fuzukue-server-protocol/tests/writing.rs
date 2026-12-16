@@ -71,6 +71,13 @@ fn writing_requests_and_replies_round_trip() {
             "review":{"reviewer":null,"date":"2026-05-01","result":"pass","report":"123456789abc"}},
             {"kind":"correspondence","group":"pair","members":["paper/p1","translation/p2"]}],
             "issues":[{"kind":"invalid_pool","path":"pool/claims/b.md"}],"next_offset":2}),
+        json!({"type":"citation_literature","revision":"rev","items":[],"issues":[],
+            "review_needed":[{"kind":"claim","id":"cl","classification":"conflict",
+                "target":{"file":"pool/claims/cl.md","line":7,"column":1,"preview":"Text",
+                    "listed":false,"range":{"start":34,"end":38},"revision":"source"}},
+                {"kind":"search","id":"s","revision":"search","counts":{
+                    "hits":2,"screened":2,"included":1,"excluded":1,
+                    "duplicates":0,"outside":0,"stale":false}}]}),
         json!({"type":"citation_locations","root":"main.tex","definitions":["refs.bib"],
             "locations":[{"file":"part.tex","line":3,"column":4,"preview":"example","listed":false,
             "revision":"rev","range":{"start":8,"end":9}}]}),

@@ -27,7 +27,7 @@ A trailing `?` means the field may be omitted.
 | `citations` | `search_citations {document, query, limit}` | `citation_matches {matches: [{key, title, authors, year, bib_file, span, usage?}]}` |
 | `citations` | `check_citations {document}` | `citation_diagnostics {undefined: [{key, file, range, line?, column?}], unused: [{key, bib_file, range, line?}]}` |
 | `citation_locations` | `list_citation_locations {document, key, bib_file?, offset}` | `citation_locations {root, definitions, locations: [{file, revision, line, column, range, preview, listed}], next_offset?}` |
-| `citation_literature` | `list_citation_literature {document, key, bib_file, offset}` | `citation_literature {revision, items, issues, next_offset?}` |
+| `citation_literature` | `list_citation_literature {document, key, bib_file, offset}` | `citation_literature {revision, items, review_needed?, issues, next_offset?}` |
 
 For both navigation directions, `document` identifies the displayed PDF.
 Ctrl-click (Command-click on macOS) prepares a reverse lookup. **Show in PDF**
@@ -107,8 +107,8 @@ The two kinds of result have different meanings.
   name records by ID. `pool/records/*.yaml` contains sequences of records
   with `id`, `src`, optional `loc` and `src_release`. The corresponding
   `src/<src>.md` card has matching `id`, `kind: source` and bibliographic
-  fields. Gap cards, notes, generated indexes and search ledgers are outside
-  this reader. It does not run harness scripts.
+  fields. The reader skips gap cards, private notes and generated indexes.
+  It does not run harness scripts.
 * **Correspondence** shows the group and its artifact/unit pairs. Toryo uses
   the pinned kyogo Rust reader (`8d96325`) to verify content addresses,
   references and published history. This experimental profile covers k1–k3,
@@ -134,8 +134,76 @@ edition. This view makes no Git changes, creates no index or kyogo objects
 and sends no data to models. Git retention and model sharing are independent
 decisions for future write and review operations.
 
+## Review needed
+
+Choose **Review needed** in **Kyogo claims and groups** for the saved
+definition. Every matching claim still needs a person to identify the edition
+and check the current evidence. The pinned kyogo reader has no independent
+literature review event. The checklist therefore never clears a row based on
+classification, matching labels, a correspondence group or a legacy review.
+The old result and attribution remain in the claims view.
+
+The optional `review_needed` rows form a list grouped by claim. Each claim
+starts with its statement location, followed by all its evidence, including
+counterevidence from other sources. Only citation candidates carry
+`matched_by` and the cited version. Unequal available labels are flagged.
+Missing labels appear as a dash. Corrected, withdrawn and superseded sources
+remain visible. A counterexample takes precedence over the count of distinct
+supporting sources. Background, null results and records marked `same_data_as`
+do not increase that count. This descriptive count makes no judgment about
+the validity of the research.
+
+The reader follows explicit references in these project-relative directories.
+It checks Markdown cards directly inside each directory and in one area
+subdirectory. Each file has matching `id` and filename, and a `kind`.
+
+| Reference prefix | Directory |
+| --- | --- |
+| `lit:` | Existing literature claim, record, source or search ID |
+| `method:` | `method/pool` |
+| `writing:` | `writing/cards` or `cards` |
+| `book:` | `book/pool` or `book/cards` |
+| `slide:`, `teaching:` | `slides/cards`, `teaching/cards` respectively |
+
+For example, a Method step with `requires: [lit:recall]`, an explanation
+with `evidence: [method:compare]` and a lesson with
+`references: [writing:summary]` appear in dependency order. Local IDs refer
+to the same namespace. The other link fields are `realizes`, `shows`,
+`produced_by` and `explains`. Breadth-first traversal shows one path per
+consumer per claim, stops at cycles and excludes duplicate card identities.
+Saved `anchors` and `evidence_anchors` are historical fingerprints. No
+external fingerprint producer is invoked. Ordinary citations are separate
+links to the loaded citing locations. Return to that list to load more sites.
+
+An optional card `excerpt` contains project-relative `path`, one-based
+inclusive `first_line` and `last_line`, `sha256` and `citation`. Only an
+already loaded manuscript file can supply an excerpt. The digest covers the
+selected UTF-8 bytes, excluding the final line ending. Only an exact digest
+allows navigation. Selecting an evidence row opens the source card at its
+edition or identifier. Selecting a claim, source, card or excerpt checks the checklist
+revision, resolves the file under the same registered root, and compares its
+saved revision before selecting the range. A changed source requires a refresh.
+
+For each referenced Method run, `method/runs/<id>.json` supplies the date,
+exit code, output fingerprint and saved input filenames and fingerprints.
+Missing and invalid records are distinguished. Changes to the card command,
+working directory or file list are flagged. Input contents are not opened.
+The preview never returns the command or logs. It cannot approve, queue or
+start a run. Any future rerun needs explicit selection and separate approval.
+
+For claim `searches`, the reader counts nonblank trimmed lines in
+`search/*.txt` named by `search/<id>.yaml` under `ids_file`. Each external
+ID is looked up in the `decisions` mapping. Repeated lines count individually.
+Out-of-range keys, repeats and incomplete decisions are displayed separately.
+A null or shorthand entry counts toward historical key coverage only.
+The include and exclude totals require structured decisions, with a reason
+for exclusion. The reader checks `count` and the first eight hex digits of
+SHA-256 over the trimmed lines joined with LF when `ids_fp` is present.
+
 Start at offset zero. Follow `next_offset` only while the reply revision
-matches. The digest covers the selected bibliography entry, ordered rows
+matches. Offsets count `items` followed by `review_needed` across the same
+stream. A later page may contain just checklist rows. Append both fields.
+The digest covers the selected entry, saved citing versions, ordered rows
 and issues. A page has at most 24 rows and 28 KiB of encoded row data.
 The verified store budget is 10,000 objects and 128 MiB. The legacy reader
 limits each file to 2 MiB and all files to 32 MiB. Each input can yield up
@@ -143,6 +211,9 @@ to 20,000 rows and 8 MiB of results. Missing inputs produce no rows.
 Unsupported generations, invalid objects, conflicting heads, input limits
 and malformed pool files appear in `issues`. A failure in one input leaves
 the other available. No branch is chosen automatically.
+
+See [Research connections and remaining proposals](research-connections.md)
+for the boundaries of this reader and the decisions still needed.
 
 ## Build identity
 
