@@ -11,3 +11,6 @@ scrolling, preserving the viewport when replacing the PDF, and displaying page
 rasterization errors instead of silently retrying them. The Adobe-Japan1 fallback
 uses unmodified Harano Aji fonts. The macOS release build and source installer
 verify the upstream font checksums and embed the fonts in the desktop binary.
+
+The Files reader can borrow a shared handle to the loaded document for
+single-page rasterization without UI selections or local highlight overlays.

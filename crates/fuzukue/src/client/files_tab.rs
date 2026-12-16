@@ -557,7 +557,9 @@ impl PreviewFile {
             })?;
         let (revision, original) = match content {
             Content::Image { data, .. } => return Ok(Loaded::Standard(Preview::Image(data))),
-            Content::Text(snapshot) if self.study.is_none() => {
+            Content::Text(snapshot)
+                if self.study.is_none() && !crate::reading::slides::is_beamer(&snapshot.text) =>
+            {
                 return Ok(Loaded::Standard(Preview::Text(snapshot.text.into())))
             }
             Content::Text(snapshot) => (snapshot.revision, reader::Original::Text(snapshot.text)),

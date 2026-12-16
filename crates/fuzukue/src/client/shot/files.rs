@@ -403,6 +403,49 @@ impl Runner {
         self.click(cx, &restored)?;
         self.wait_visible(cx, "reading-selected").await?;
         self.capture(cx, "files-reading-restored.png")?;
+        self.click(cx, "files-main-slides")?;
+        self.wait_visible(cx, "slides-quote").await?;
+        self.capture(cx, "files-slides-select.png")?;
+        self.click(cx, "slides-quote")?;
+        self.wait_visible(cx, "slides-change").await?;
+        self.click(cx, "slides-box")?;
+        self.click(cx, "slides-right")?;
+        self.click(cx, "slides-fill")?;
+        self.click(cx, "slides-undo")?;
+        use crate::reading::slides::{Content, Deck, Origin};
+        let saved = Deck::load(&crate::client_state_dir(), &book.source)?;
+        ensure!(saved.slides.len() == 1);
+        let first = &saved.slides[0];
+        ensure!(matches!(&first.origin, Origin::Selection {
+            anchor, annotation_id: Some(id)
+        } if anchor == &mark.anchor && *id == mark.id));
+        ensure!(matches!(first.items[2].content, Content::Box { filled: false }));
+        ensure!(first.items[2].rect.x == 84);
+        ensure!(!serde_json::to_string(&saved)?.contains(note));
+        self.capture(cx, "files-slides-edit.png")?;
+        self.click(cx, "slides-text")?;
+        self.click(cx, "slides-input")?;
+        self.paste_editor(cx, "Example overlay")?;
+        self.click(cx, "slides-apply")?;
+        let edited = Deck::load(&crate::client_state_dir(), &book.source)?;
+        ensure!(edited.slides[0].items.last().and_then(|e| e.text()) == Some("Example overlay"));
+        self.click(cx, "slides-undo")?;
+        self.click(cx, "slides-add")?;
+        self.click(cx, "slides-page")?;
+        self.wait_visible(cx, "slides-export").await?;
+        self.click(cx, "slides-export")?;
+        self.wait_visible(cx, "slides-excluded").await?;
+        self.capture(cx, "files-slides-review.png")?;
+        self.assert_visible(cx, "slides-page-image", false)?;
+        self.click(cx, "slides-included")?;
+        self.wait_visible(cx, "slides-page-image").await?;
+        self.capture(cx, "files-slides-background.png")?;
+        self.click(cx, "slides-edit")?;
+        self.click(cx, "slides-export")?;
+        self.wait_visible(cx, "slides-excluded").await?;
+        self.assert_visible(cx, "slides-page-image", false)?;
+        self.click(cx, "slides-back")?;
+        self.wait_visible(cx, "reading-selected").await?;
 
         self.click(cx, "files-main-preview-close")?;
         self.wait_visible(cx, "files-main-row-text-averages.txt").await?;
@@ -419,7 +462,12 @@ impl Runner {
         self.capture(cx, "files-reading-text.png")?;
         self.resize_scenario(cx, 900., 950.).await?;
         self.wait_visible(cx, "reading-source-paragraph-1").await?;
-        self.capture(cx, "files-reading-narrow.png")
+        self.capture(cx, "files-reading-narrow.png")?;
+        self.click(cx, "files-main-slides")?;
+        self.wait_visible(cx, "slides-translation").await?;
+        self.click(cx, "slides-translation")?;
+        self.wait_visible(cx, "slides-change").await?;
+        self.capture(cx, "files-slides-narrow.png")
     }
 
     fn capture_font_settings(&self, cx: &mut AsyncApp) -> Result<()> {

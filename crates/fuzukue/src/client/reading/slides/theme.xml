@@ -1,0 +1,28 @@
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="fuzukue">
+  <a:themeElements>
+    <a:clrScheme name="Paper">
+      <a:dk1><a:srgbClr val="142334"/></a:dk1>
+      <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="354B5F"/></a:dk2>
+      <a:lt2><a:srgbClr val="F1F5F9"/></a:lt2>
+      <a:accent1><a:srgbClr val="28669B"/></a:accent1>
+      <a:accent2><a:srgbClr val="187264"/></a:accent2>
+      <a:accent3><a:srgbClr val="A13B2A"/></a:accent3>
+      <a:accent4><a:srgbClr val="B7DCF8"/></a:accent4>
+      <a:accent5><a:srgbClr val="C79725"/></a:accent5>
+      <a:accent6><a:srgbClr val="AF58A1"/></a:accent6>
+      <a:hlink><a:srgbClr val="135791"/></a:hlink>
+      <a:folHlink><a:srgbClr val="773355"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="Sans">
+      <a:majorFont><a:latin typeface="Arial"/><a:ea typeface="Yu Gothic"/><a:cs typeface="Arial"/></a:majorFont>
+      <a:minorFont><a:latin typeface="Arial"/><a:ea typeface="Yu Gothic"/><a:cs typeface="Arial"/></a:minorFont>
+    </a:fontScheme>
+    <a:fmtScheme name="Plain">
+      <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
+      <a:lnStyleLst><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="38100"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
+      <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
+      <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
+    </a:fmtScheme>
+  </a:themeElements>
+</a:theme>

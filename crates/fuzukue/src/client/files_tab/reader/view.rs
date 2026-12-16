@@ -15,6 +15,9 @@ use crate::{
 
 impl gpui_kit::Render for Reader {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(studio) = self.studio.as_ref().filter(|_| self.showing_studio) {
+            return studio.clone().into_any_element();
+        }
         let stacked = self.width < 730.;
         let panel_width = (self.width * 0.4).clamp(314., 530.);
         let source_width = if stacked || !self.panel {
@@ -88,12 +91,14 @@ impl gpui_kit::Render for Reader {
                         .child(self.panel_contents(cx)),
                 )
             })
+            .into_any_element()
     }
 }
 
 impl Reader {
     pub(in crate::files_tab) fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.panel = !self.panel;
+        self.panel = self.showing_studio || !self.panel;
+        self.showing_studio = false;
         cx.notify();
     }
 

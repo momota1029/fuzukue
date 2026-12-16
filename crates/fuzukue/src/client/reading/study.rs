@@ -57,7 +57,7 @@ impl Paragraph {
 }
 
 #[derive(Default, Debug)]
-pub(crate) struct Study(pub Vec<Paragraph>);
+pub(crate) struct Study(pub Vec<Paragraph>, pub String);
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -259,7 +259,11 @@ impl Study {
             }
         }
         ensure!(!paragraphs.is_empty(), "empty study");
-        Ok(Self(paragraphs))
+        use sha2::{Digest, Sha256};
+        Ok(Self(
+            paragraphs,
+            format!("{:x}", Sha256::digest(json.as_bytes())),
+        ))
     }
 
     /// Preserve an explicit choice among paragraphs sharing a page.
