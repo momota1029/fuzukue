@@ -119,3 +119,24 @@ fn normalized(root: &Path, bytes: Vec<u8>) -> String {
         text
     }
 }
+
+#[test]
+fn comment_layer_copy_never_overwrites_existing_notes_or_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "<body>Original manuscript</body>\n";
+    let notes = "<body>Reviewer notes <!-- unresolved --></body>\n";
+    fs::write(root.join("page.html"), source).unwrap();
+    fs::write(root.join("notes.html"), notes).unwrap();
+    for dest in ["notes.html", "page.html"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_fuzukue-server"))
+            .args(["research-harness", "comment-layer", "page.html", "--out", dest])
+            .env("PATH", "")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert_eq!(fs::read_to_string(root.join("notes.html")).unwrap(), notes);
+        assert_eq!(fs::read_to_string(root.join("page.html")).unwrap(), source);
+    }
+}

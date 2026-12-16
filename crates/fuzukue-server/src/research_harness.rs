@@ -17,17 +17,17 @@ macro_rules! assets {
 }
 
 const ASSETS: &[(&str, &[u8])] = assets![
+    "book-harness/SKILL.md",
+    "literature-harness/SKILL.md",
+    "slide-harness/SKILL.md",
     "method-harness/SKILL.md",
+    "method-harness/assets/native-check.toml",
+    "method-harness/assets/native-preview-scripts.html",
+    "method-harness/assets/native-preview.css",
+    "method-harness/assets/native-reader.html",
+    "method-harness/assets/native.toml",
     "method-harness/agents/openai.yaml",
     "method-harness/references/harness.md",
-    "method-harness/scripts/book_links.py",
-    "method-harness/scripts/claim_readings.py",
-    "method-harness/scripts/closed_formula.py",
-    "method-harness/scripts/lineage.py",
-    "method-harness/scripts/method.py",
-    "method-harness/scripts/passages.py",
-    "method-harness/scripts/method_reader.py",
-    "method-harness/scripts/source_images.py",
     "paper-structure/SKILL.md",
     "paper-structure/agents/openai.yaml",
     "paper-writing/SKILL.md",
@@ -42,6 +42,9 @@ const ASSETS: &[(&str, &[u8])] = assets![
     "writing-harness/assets/card-templates/ja/explanation.md",
     "writing-harness/assets/card-templates/ja/proposition.md",
     "writing-harness/assets/comment-layer.js",
+    "writing-harness/assets/native-reader.html",
+    "writing-harness/assets/native-viewer.html",
+    "writing-harness/assets/native.toml",
     "writing-harness/assets/review-README.md",
     "writing-harness/assets/template/harness.toml",
     "writing-harness/assets/template/story.md",
@@ -52,14 +55,11 @@ const ASSETS: &[(&str, &[u8])] = assets![
     "writing-harness/references/harnesses.md",
     "writing-harness/references/outputs-and-editor.md",
     "writing-harness/references/review-loop.md",
-    "writing-harness/scripts/cards.py",
-    "writing-harness/scripts/comment_layer.py",
-    "writing-harness/scripts/exemplar.py",
-    "writing-harness/scripts/external_tools.py",
-    "writing-harness/scripts/pipeline.py",
-    "writing-harness/scripts/reader.py",
-    "writing-harness/scripts/xref.py",
 ];
+
+const FAMILIES: &[&str] = &["book", "literature", "method", "slide", "writing"];
+mod worker;
+mod audit;
 
 pub(crate) fn stage(dir: &Path) -> Result<()> {
     for (name, bytes) in ASSETS {
@@ -69,8 +69,8 @@ pub(crate) fn stage(dir: &Path) -> Result<()> {
     }
     let executable = std::env::current_exe()?;
     let executable = executable.to_str().context("Server executable path is not UTF-8")?;
-    for skill in ["method-harness", "writing-harness"] {
-        fs::write(dir.join(skill).join("fuzukue-server-path.txt"), executable)?;
+    for family in FAMILIES {
+        fs::write(dir.join(format!("{family}-harness")).join("fuzukue-server-path.txt"), executable)?;
     }
     Ok(())
 }
@@ -138,7 +138,7 @@ mod native;
 
 pub fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
     let args: Vec<_> = args.collect();
-    if matches!(args.first().and_then(|value| value.to_str()), Some("method" | "writing" | "comment-layer")) {
+    if matches!(args.first().and_then(|value| value.to_str()), Some("studio" | "read-batch" | "book" | "literature" | "method" | "slide" | "writing" | "comment-layer")) {
         let status = native::dispatch(&args);
         if status != 0 {
             std::process::exit(status);
@@ -148,6 +148,14 @@ pub fn cli(args: impl Iterator<Item = OsString>) -> Result<()> {
     let usage = native::USAGE;
     match args.as_slice() {
         [flag] if flag == OsStr::new("--help") => println!("{usage}"),
+        [command, options @ ..] if command == OsStr::new("audit-skills") => audit::check(options)?,
+        [command, family, rest @ ..] if command == OsStr::new("guide") && rest.len() <= 1 => {
+            worker::guide(family, rest.first().map(OsString::as_os_str))?;
+        }
+        [command, dir] if command == OsStr::new("export-worker-skills") => worker::export(Path::new(dir), None)?,
+        [command, dir, flag, launcher] if command == OsStr::new("export-worker-skills") && flag == OsStr::new("--launcher") => {
+            worker::export(Path::new(dir), Some(Path::new(launcher)))?;
+        }
         [command, dir] if command == OsStr::new("export-skills") => {
             let dir = Path::new(dir);
             fs::create_dir(dir).with_context(|| format!("create {}", dir.display()))?;

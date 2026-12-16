@@ -1,0 +1,36 @@
+<style>
+.view-nav { margin-block: 1rem 2rem; }
+.section-fold { margin-block: 1rem; }
+.section-fold > summary { font-weight: 700; cursor: pointer; }
+.passage-figure img, .source-figure img { max-width: 100%; height: auto; }
+.figure-frame { overflow: hidden; }
+.figure-frame img { max-width: none; }
+table { border-collapse: collapse; }
+th, td { padding: .4em; border: 1px solid; text-align: start; }
+pre { overflow: auto; }
+.reader-diagnostics { border-inline-start: .25rem solid; padding-inline-start: 1rem; }
+</style>
+<!-- script -->
+<script>
+function openReaderTarget() {
+  let id;
+  try { id = decodeURIComponent(location.hash.slice(1)); }
+  catch { return; }
+  const target = document.getElementById(id);
+  if (!target) return;
+  for (let node = target; node; node = node.parentElement) {
+    if (node.tagName === 'DETAILS') node.open = true;
+  }
+  target.scrollIntoView();
+}
+addEventListener('hashchange', openReaderTarget);
+addEventListener('DOMContentLoaded', openReaderTarget);
+for (const link of document.querySelectorAll('.view-nav a[href$=".html"]')) {
+  const page = link.getAttribute('href');
+  link.addEventListener('click', () => {
+    const sections = [...document.querySelectorAll('.section-fold[id^="sec-"]')];
+    const active = sections.filter(section => section.getBoundingClientRect().top <= 120).pop();
+    link.setAttribute('href', active ? page + '#' + active.id : page);
+  });
+}
+</script>

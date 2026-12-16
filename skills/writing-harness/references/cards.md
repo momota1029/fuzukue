@@ -127,6 +127,8 @@ Prose and facts that describe code, a run's numbers or a figure kept by another
 harness (for example a method harness) list it under `evidence` as `ns:id`. Point the namespace at a local method harness.
 The writing tool reads its current fingerprints once per check.
 
+Older evidence entries containing only `command = ["{python}", "-B", ".../method-harness/scripts/method.py", "--root", "relative-dir", "fingerprints"]` also work with or without `-B`. The native tool treats the directory as `method_root` in memory without running the script or changing the file. The evidence directory must resolve inside the workspace. Use explicit `method_root` for new entries. Other commands are unsupported.
+
 ```toml
 [evidence.method]
 method_root = "../../method"
@@ -219,7 +221,7 @@ check [--json]
 build [--no-pdf]
 render [--sections N] [--out NAME]
 read
-anchor ID
+anchor ID [--revision SHA256]
 load [--json]
 html
 exemplar [FILES...] [-n N] [--min COUNT]
@@ -228,9 +230,13 @@ graph
 impact ID...
 terms [FILE] [--assumed profile.json] [--json]
 new KIND ID [--title T] [--requires A,B] [--explains X,Y]
+inspect ID
+preview-edit ID --revision SHA256 [--review] < draft.md
+save-edit ID --revision SHA256 < draft.md
+save-comments NAME < comments.md
 ```
 
-See [preview builds](outputs-and-editor.md) for the `OUTDATED` warning.
+See the [editor and build reference](outputs-and-editor.md) for revisioned drafts, saved comments and the `OUTDATED` warning.
 
 `graph` writes `dependencies.yaml` with workspace-relative paths. Use fuzukue's card tools
 to check native deck dependencies. `render` writes `paper/cards.tex`. The preamble is
@@ -243,15 +249,16 @@ and `jsarticle`) with optional macros, or read from `preamble`.
 paper's numbers, proofs folded, references as links, adjustable type size and line
 length (remembered by the browser), light and dark themes. The author selects text,
 adds a comment and copies all comments, each with its card id and the quoted text,
-to paste back to the agent. Comments stay in the browser tab. `reader_font_px` and
+to paste back to the agent or pass to `save-comments NAME` as UTF-8 on stdin. Comments stay in the browser tab until exported. `reader_font_px` and
 `reader_width_em` in `harness.toml` set the defaults.
 
 The comment layer in `assets/comment-layer.js` works on any HTML page
 with MathJax 3 or KaTeX (formulas are quoted as their TeX source; "where" is the
 card, a `data-comment-label`, or the nearest heading). Add it to another page,
 for example a reading-proof-review page, with
-`fuzukue-server research-harness comment-layer page.html --lang ja`. The command
-inlines the script and replaces previous copies. Use `--out FILE` to write a copy.
+`fuzukue-server research-harness comment-layer page.html --lang ja --out review.html`.
+Pick an unused output path. Omitting `--out` changes the page in place. The command
+inlines the script and replaces previous copies.
 
 ### Card viewer
 

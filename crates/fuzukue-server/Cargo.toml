@@ -34,6 +34,14 @@ hayro-syntax = { version = "0.8", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 fuzukue-reading = { path = "../fuzukue-reading" }
+libc = "0.2"
+hayro = "0.8.0"
+roxmltree = "0.21"
+subtle = "2.6"
+walkdir = "2"
+notify = "8"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+png = "0.18"
 shlex = "2"
 glob = "0.3"
 serde_yaml = "0.9"
@@ -53,11 +61,21 @@ rustix = { version = "1", features = ["fs", "pipe", "process", "termios"] }
 [build-dependencies]
 embed-resource = "3"
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [features]
+portable-fs-tests = []
 dev-history-import = []
+dev-todo-complete = []
 dev-relay = []
 
 [[bin]]
 name = "dev-history-import"
 path = "src/history_cli.rs"
 required-features = ["dev-history-import"]
+
+[[bin]]
+name = "dev-todo-complete"
+path = "src/todo_cli.rs"
+required-features = ["dev-todo-complete"]

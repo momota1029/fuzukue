@@ -40,7 +40,7 @@ pub(super) fn build(
     Ok(i32::from(failed))
 }
 
-fn targets(build: Option<&toml::Table>) -> Result<Vec<(&str, Option<i64>)>> {
+pub(super) fn targets(build: Option<&toml::Table>) -> Result<Vec<(&str, Option<i64>)>> {
     let Some(targets) = build.and_then(|table| table.get("tex")) else {
         return Ok(vec![("cards.tex", None)]);
     };
@@ -89,6 +89,6 @@ fn build_pdf(harness: &Harness, value: &toml::Value, tex: &str, source: &str) ->
         println!("pdf:{tex}: FAILED ({} ...)\n  {}",
             argv[..argv.len().min(3)].join(" "), lines[lines.len().saturating_sub(15)..].join("\n  "));
     }
-    harness.write_stamp(&format!("pdf:{tex}"), source, Some(ok))?;
+    harness.write_stamp(&format!("pdf:{tex}"), source, Some(ok), None, None)?;
     Ok(ok)
 }

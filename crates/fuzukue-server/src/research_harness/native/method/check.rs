@@ -10,6 +10,8 @@ use super::{read, resolve, sequence, yaml_text, Card, Root, Yaml, FACT, GLUE, ID
 
 pub(super) mod claims;
 mod closed_formula;
+mod literature;
+pub(super) use literature::external;
 pub(super) mod passages;
 
 pub(super) const STATUSES: &[&str] = &["stated", "traced", "reproduced", "checked"];
@@ -125,6 +127,12 @@ pub(super) fn command(root: &Root, route: Option<&str>, verbose: bool, status: b
 }
 
 pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>> {
+    diagnostics_with_figures(root, route, None)
+}
+
+pub(super) fn diagnostics_with_figures(
+    root: &Root, route: Option<&str>, figures: Option<&super::reader::figures::Figures>,
+) -> Result<Vec<Issue>> {
     let mut issues = root.errors.iter().map(|error| {
         let (kind, rest) = error.split_once(' ').unwrap_or(("PARSE", error));
         let (id, detail) = rest.split_once(": ").unwrap_or((rest, ""));
@@ -132,9 +140,10 @@ pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>
     }).collect::<Vec<_>>();
     let config: toml::Table = toml::from_str(&read(&root.path.join("harness.toml"))?)?;
     let mut books = passages::Books::new(root, &config);
+    let mut corpora = literature::Corpora::default();
     issues.extend(claims::diagnostics(root, &config)?);
     for (id, card) in &root.cards {
-        check_card(root, id, card, &config, &mut books, &mut issues)?;
+        check_card(root, id, card, &config, &mut books, &mut corpora, figures, &mut issues)?;
     }
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
@@ -151,6 +160,8 @@ pub(super) fn diagnostics(root: &Root, route: Option<&str>) -> Result<Vec<Issue>
 
 fn check_card(
     root: &Root, id: &str, card: &Card, config: &toml::Table, books: &mut passages::Books<'_>,
+    corpora: &mut literature::Corpora,
+    figures: Option<&super::reader::figures::Figures>,
     issues: &mut Vec<Issue>,
 ) -> Result<()> {
     let mut add = |level, code, detail| issues.push(Issue::new(level, code, id, detail));
@@ -212,7 +223,13 @@ fn check_card(
             add(Warn, "DUP-REF", message("dup_ref", &[field]));
         }
         for target in references {
-            if root.card(target).is_none() {
+            if let Some((namespace, key)) = external(field, target) {
+                match corpora.contains(root, config, namespace, key)? {
+                    Some(true) => {}
+                    Some(false) => add(Err, "MISSING-LITERATURE", format!("{field}: {target}")),
+                    None => add(Warn, "UNVERIFIED-LITERATURE", format!("{target}: set [literature_harnesses].{namespace} to verify")),
+                }
+            } else if root.card(target).is_none() {
                 add(Err, "UNKNOWN-REF", format!("{field}: {target}"));
             } else if target == id && *field == "requires" {
                 add(Err, "SELF-EDGE", message("self_edge", &[]));
@@ -238,9 +255,14 @@ fn check_card(
         let target = yaml_text(target);
         match root.card(&target) {
             None => add(Err, "UNKNOWN-REF", format!("anchors: {target}")),
-            Some(card) if LOCALE.kinds.contains_key(card.kind())
-                && anchor.as_str() != Some(root.fingerprint(&target, card)?.as_str()) => {
-                add(Warn, "STALE", message("stale_anchor", &[&target]));
+            Some(card) if LOCALE.kinds.contains_key(card.kind()) => {
+                match root.anchor_status(&target, card, figures, anchor.as_str())? {
+                    super::AnchorStatus::Current => {}
+                    super::AnchorStatus::Changed => add(Warn, "STALE", message("stale_anchor", &[&target])),
+                    super::AnchorStatus::LegacyFigure => {
+                        add(Warn, "LEGACY-FIGURE", message("legacy_figure", &[&target]));
+                    }
+                }
             }
             _ => {}
         }
@@ -362,7 +384,7 @@ pub(super) fn record_state(root: &Root, id: &str) -> Result<Option<&'static str>
     Ok(Some(if record["exit"] == 0 { "stale" } else { "failed" }))
 }
 
-fn mentions(card: &Card) -> impl Iterator<Item = &str> {
+pub(super) fn mentions(card: &Card) -> impl Iterator<Item = &str> {
     static MENTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([a-z][a-z0-9-]*)\]\]").unwrap());
     card.sections.iter().flat_map(|(_, text)| MENTION.captures_iter(text))
         .map(|mention| mention.get(1).unwrap().as_str())
@@ -387,7 +409,7 @@ fn cycles<'a>(
     stack.pop();
 }
 
-fn check_route(root: &Root, name: &str, issues: &mut Vec<Issue>) {
+pub(super) fn check_route(root: &Root, name: &str, issues: &mut Vec<Issue>) {
     use Level::{Err, Info, Warn};
     let mut add = |level, code, id, detail| issues.push(Issue::new(level, code, id, detail));
     let Some(route) = root.routes.get(name) else {

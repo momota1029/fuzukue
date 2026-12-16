@@ -17,6 +17,36 @@ const VIEWER: &str = include_str!("../../../../../../skills/writing-harness/asse
 const MATHJAX_HTML: &str = "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg-full.js";
 const MATHJAX_READER: &str = "https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml-full.js";
 
+// Render just the in-memory draft, with the manuscript's numbering and
+// cross-references. No script, external assets, stamps or file publication.
+pub(super) fn draft(card: &WritingCard, cards: &[WritingCard], structure: &Structure) -> Result<String> {
+    let paper = Paper::new(cards, structure);
+    let labels = cards.iter().filter(|card| card.is_fact())
+        .map(|card| (card.label(), card.id.as_str())).collect::<HashMap<_, _>>();
+    let mut ids = paper.number_order.clone();
+    ids.sort_by_key(|id| std::cmp::Reverse(id.len()));
+    let convert = |body: &str| reader_markup(&paper, &labels, &ids, body);
+    if card.kind == "explanation" {
+        return Ok(format!("<section class=\"prose\">{}</section>", convert(&card.body)));
+    }
+    let number = paper.numbers.get(card.id.as_str()).map_or("", String::as_str);
+    let mut out = format!(
+        "<article class=\"card\"><header><b>{} {}</b> {}</header><div class=\"stmt\">{}</div>",
+        escape(kind_name(&card.kind)), number, escape(card.text("title", "")), convert(card.section("Statement"))
+    );
+    if !card.section("Proof").trim().is_empty() {
+        write!(out, "<div class=\"proof\"><i>Proof.</i> {}</div>", convert(&paper.fact_proof(card)))?;
+    }
+    for heading in card.body.lines().filter_map(|line| line.strip_prefix("## ").map(str::trim_end)) {
+        let body = card.section(heading);
+        if !matches!(heading, "Statement" | "Proof") && !body.trim().is_empty() {
+            write!(out, "<h4>{}</h4>{}", escape(heading), convert(body))?;
+        }
+    }
+    out.push_str("</article>");
+    Ok(out)
+}
+
 pub(super) fn reader(
     harness: &Harness, cards: &[WritingCard], structure: &Structure, source: &str,
 ) -> Result<()> {
@@ -119,7 +149,7 @@ pub(super) fn reader(
         }
     }
     let output = harness.path("html_out", "html").join("read.html");
-    harness.publish(&output, "read", &page, source)
+    harness.publish(&output, "read", &page, source, None)
 }
 
 pub(super) fn viewer(
@@ -268,7 +298,7 @@ pub(super) fn viewer(
         .replace("%SUMMARY%", &summary)
         .replace("%WARN%", &warnings);
     let path = harness.path("html_out", "html").join("index.html");
-    harness.publish(&path, "html", &page, source)?;
+    harness.publish(&path, "html", &page, source, None)?;
     if let Some(index) = harness.cfg.get("html_index") {
         write_index(harness, &path, index)?;
     }
