@@ -3,9 +3,15 @@ include!(concat!(
     "/../../tests/fixtures/citation-kyogo.rs"
 ));
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/citation-review.rs"
+));
+
 fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
     fs::write(introduction, CITATION_SOURCE)?;
     install_citation_store(dir)?;
+    install_review_cards(dir, 4)?;
     for folder in ["src", "pool/records", "pool/claims"] {
         fs::create_dir_all(dir.join(folder))?;
     }
@@ -14,9 +20,11 @@ fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
         "---\nid: spacing-review\nkind: source\nbibkey: cepeda2006\nrelease: '2'\n---\n",
     )?;
     fs::write(
-        dir.join("pool/records/reading.yaml"),
-        "- {id: interval, src: spacing-review, src_release: '1', loc: Table 2}\n",
+        dir.join("src/retest.md"),
+        "---\nid: retest\nkind: source\nbibkey: retest2025\nrelease: '1'\n---\n",
     )?;
+    fs::write(dir.join("pool/records/reading.yaml"),
+        "- {id: interval, src: spacing-review, src_release: '1', loc: Table 2}\n- {id: shorter, src: retest, src_release: '1', loc: Figure 4}\n")?;
     let statement = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
         "復習に適した間隔は、テストまでの期間によって変わる。"
     } else {
@@ -25,7 +33,7 @@ fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
     fs::write(
         dir.join("pool/claims/recall.md"),
         format!(
-            "---\nid: recall\nkind: claim\nsupports: [interval]\n---\n## Statement\n{statement}\n"
+            "---\nid: recall\nkind: claim\nsupports: [interval]\nagainst: [shorter]\nsearches: [spacing]\n---\n## Statement\n{statement}\n"
         ),
     )?;
     fs::write(
@@ -79,7 +87,7 @@ We compare practice sessions of equal length across two conditions.
 See the earlier review \cite{missing2020}";
 
 impl Runner {
-    async fn verify_citations(&self, _dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+    async fn verify_citations(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
         self.focus_editor_window(cx).await?;
         self.wait_document_button(cx, "toggle-document-source")
             .await?;
@@ -226,6 +234,46 @@ impl Runner {
             return Err(error);
         }
         self.capture(cx, "citation-literature.png")?;
+        self.click(cx, "citation-toggle-review")?;
+        self.wait_document_button(cx, "citation-claim-0").await?;
+        self.capture(cx, "citation-review.png")?;
+        self.scroll_area_to(cx, "citation-review", &["citation-check-7"])?;
+        smol::Timer::after(Duration::from_millis(150)).await;
+        self.capture(cx, "citation-review-teaching.png")?;
+        self.scroll_area_to(cx, "citation-review", &["citation-review-site-1"])?;
+        smol::Timer::after(Duration::from_millis(150)).await;
+        self.capture(cx, "citation-review-run.png")?;
+        self.scroll_area_to(cx, "citation-review", &["citation-dependent-4"])?;
+        // A different counterevidence edition must block even an unchanged
+        // Method target. Restore the original snapshot before retrying.
+        let source = dir.join("src/retest.md");
+        let saved = fs::read_to_string(&source)?;
+        fs::write(&source, saved.replace("release: '1'", "release: '3'"))?;
+        self.click(cx, "citation-dependent-4")?;
+        self.wait_document_button(cx, "citation-error").await?;
+        ensure!(self.editor_element(cx, "citation-toggle-review")?);
+        fs::write(source, saved)?;
+        self.scroll_area_to(cx, "citation-review", &["citation-dependent-4"])?;
+        self.click(cx, "citation-dependent-4")?;
+        self.wait_editor(cx, "selected Method card line", |v, cx| {
+            v.shot_location_matches(
+                "method/pool/toy/compare.md · 8:",
+                "Compare the two intervals.",
+                cx,
+            ) && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        self.capture(cx, "citation-review-jump.png")?;
+        self.click(cx, "synctex-back")?;
+        self.wait_document_button(cx, "insert-citation").await?;
+        self.click(cx, "insert-citation")?;
+        self.wait_document_button(cx, "citation-count-0").await?;
+        self.click(cx, "citation-count-0")?;
+        self.wait_document_button(cx, "citation-open-literature")
+            .await?;
+        self.click(cx, "citation-open-literature")?;
+        self.wait_document_button(cx, "citation-return-sites")
+            .await?;
         self.click(cx, "citation-return-sites")?;
         self.wait_document_button(cx, "citation-site-1").await?;
         self.click(cx, "citation-site-1")?;

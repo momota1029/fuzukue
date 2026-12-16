@@ -1,5 +1,7 @@
 use super::*;
-use fuzukue_server_protocol::citations::{EvidenceRole, LiteratureMatch};
+use fuzukue_server_protocol::citations::{
+    EvidenceClass, EvidenceRole, LiteratureMatch, ReviewRow, SavedRun,
+};
 use std::fs;
 
 include!(concat!(
@@ -8,6 +10,307 @@ include!(concat!(
 ));
 
 const TEXT: &str = r"We follow \citet{cepeda2006} for the spacing schedule.";
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fixtures/citation-review.rs"
+));
+
+fn review_fixture() -> tempfile::TempDir {
+    let dir = paper();
+    let root = dir.path();
+    pool_fixture(root);
+    fs::remove_file(root.join("pool/claims/c.md")).unwrap();
+    fs::write(root.join("pool/claims/recall.md"),
+        "---\r\nid: recall\r\nkind: claim\r\nsupports: [a]\r\nagainst: [ignore]\r\nsearches: [spacing]\r\n---\r\n## 文\r\n間隔の違い。\r\n## 注\r\nPrivate note").unwrap();
+    fs::write(root.join("pool/reviews.yaml"), "recall: {result: pass}").unwrap();
+    install_review_cards(root, 1).unwrap();
+    dir
+}
+
+#[test]
+fn review_is_versioned_includes_other_sources_and_only_explicit_consumers() {
+    let dir = review_fixture();
+    let root = dir.path();
+    let old = lookup(root);
+    assert!(old.issues.is_empty());
+    assert!(matches!(old.items.as_slice(),
+        [LiteratureItem::Claim { review: Some(legacy), .. }] if legacy.result.as_deref() == Some("pass") && legacy.reviewer.is_none()));
+    let [ReviewRow::Claim {
+        classification,
+        target,
+        ..
+    }, first, ReviewRow::Evidence {
+        role: EvidenceRole::Against,
+        source,
+        matched_by: None,
+        cited_release: None,
+        ..
+    }, ReviewRow::Search { counts, .. }, ReviewRow::Dependent {
+        id,
+        via,
+        target: method,
+        ..
+    }, ReviewRow::Dependent {
+        id: prose, anchor, ..
+    }, ReviewRow::Dependent {
+        id: lesson,
+        excerpt: Some(excerpt),
+        ..
+    }, ReviewRow::Dependent {
+        run:
+            Some(SavedRun::Recorded {
+                exit: 0,
+                definition_changed: false,
+                ..
+            }),
+        ..
+    }] = old.review_needed.as_slice()
+    else {
+        panic!("{old:?}")
+    };
+    assert_eq!(*classification, EvidenceClass::Conflict);
+    assert!(first.release_discrepancy());
+    assert_eq!(source, "unrelated");
+    assert_eq!((counts.screened, counts.hits), (2, 2));
+    assert_eq!(
+        (id.as_str(), via.as_str()),
+        ("method:compare", "lit:recall")
+    );
+    assert_eq!(prose, "writing:summary");
+    assert_eq!(anchor.as_deref(), Some("abcdef01"));
+    assert_eq!(lesson, "book:lesson");
+    assert_eq!(excerpt.target.as_ref().unwrap().preview, TEXT);
+    for (site, value) in [
+        (target, "間隔の違い。"),
+        (method, "Compare the two intervals."),
+    ] {
+        let text = fs::read_to_string(root.join(&site.file)).unwrap();
+        assert_eq!(site.revision, format!("{:x}", Sha256::digest(&text)));
+        assert_eq!(&text[site.range.start..site.range.end], value);
+    }
+    let json = serde_json::to_string(&old).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CitationLiterature>(&json).unwrap(),
+        old
+    );
+    for private in [
+        "never-execute",
+        "private output",
+        "private log",
+        "Private note",
+    ] {
+        assert!(!json.contains(private));
+    }
+    assert_eq!(old, lookup(root));
+    assert!(!root.join(".kyogo").exists());
+    fs::write(
+        root.join("src/unrelated.md"),
+        "---\nid: unrelated\nkind: source\nstate: retracted\nrelease: '3'\n---\n",
+    )
+    .unwrap();
+    let new = lookup(root);
+    assert_ne!(new.revision, old.revision);
+    assert_eq!(new.items, old.items);
+    assert!(
+        matches!(&new.review_needed[2], ReviewRow::Evidence { state: Some(s), .. } if s == "retracted")
+    );
+    fs::write(root.join("chapter.tex"), format!("Edited. {TEXT}")).unwrap();
+    let changed = lookup(root);
+    assert_ne!(new.revision, changed.revision);
+    assert!(matches!(&changed.review_needed[6], ReviewRow::Dependent {
+        excerpt: Some(e), .. } if e.target.is_none() && e.changed));
+}
+
+#[test]
+fn equal_labels_and_duplicate_data_cannot_supply_an_independent_review() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(root.join("pool/claims/recall.md"),
+        "---\nid: recall\nkind: claim\nsupports: [a, b]\ncontext: [ignore]\n---\n## Statement\nExample\n").unwrap();
+    fs::write(root.join("pool/records/a.yaml"),
+        "- {id: a, src: first, src_release: 2}\n- {id: b, src: second, same_data_as: a}\n- {id: ignore, src: unrelated}").unwrap();
+    fs::write(root.join("refs.bib"), "@article{cepeda2006, edition={2}}").unwrap();
+    let page = lookup(root);
+    assert!(matches!(
+        page.review_needed[0],
+        ReviewRow::Claim {
+            classification: EvidenceClass::Single,
+            ..
+        }
+    ));
+    assert!(!page.review_needed[1].release_discrepancy());
+    let ReviewRow::Evidence { target, .. } = &page.review_needed[1] else {
+        unreachable!()
+    };
+    assert_eq!(target.file, "src/first.md");
+    let text = fs::read_to_string(root.join(&target.file)).unwrap();
+    assert_eq!(&text[target.range.start..target.range.end], "edition: '2'");
+    fs::write(
+        root.join("pool/reviews.yaml"),
+        "recall: {result: pass, reviewer: peer}\n",
+    )
+    .unwrap();
+    assert_eq!(lookup(root).review_needed, page.review_needed);
+}
+
+#[test]
+fn malformed_attachments_and_cycles_do_not_execute_or_invent_links() {
+    let dir = review_fixture();
+    let root = dir.path();
+    let compare = root.join("method/pool/toy/compare.md");
+    let source = fs::read_to_string(&compare)
+        .unwrap()
+        .replace("[lit:recall]", "[lit:recall, book:lesson]");
+    fs::write(&compare, source).unwrap();
+    fs::write(
+        root.join("search/spacing.yaml"),
+        "ids_file: ../private.txt\n",
+    )
+    .unwrap();
+    let file = root.join("method/runs/trial.json");
+    let saved = fs::read_to_string(&file).unwrap();
+    for invalid in [
+        "{".to_string(),
+        saved.replace("\"id\":\"trial\"", "\"id\":\"other\""),
+    ] {
+        fs::write(&file, invalid).unwrap();
+        let page = lookup(root);
+        assert_eq!(page.review_needed.len(), 8);
+        assert!(matches!(
+            page.review_needed[3],
+            ReviewRow::Unavailable { .. }
+        ));
+        assert!(matches!(
+            page.review_needed[7],
+            ReviewRow::Dependent {
+                run: Some(SavedRun::Invalid),
+                ..
+            }
+        ));
+    }
+    fs::remove_file(&file).unwrap();
+    let page = lookup(root);
+    assert!(matches!(
+        page.review_needed[7],
+        ReviewRow::Dependent {
+            run: Some(SavedRun::Missing),
+            ..
+        }
+    ));
+    fs::write(
+        &file,
+        saved
+            .replace("never-execute", "other")
+            .replace("\"exit\":0", "\"exit\":1"),
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert!(matches!(
+        page.review_needed[7],
+        ReviewRow::Dependent {
+            run: Some(SavedRun::Recorded {
+                definition_changed: true,
+                exit: 1,
+                ..
+            }),
+            ..
+        }
+    ));
+    fs::create_dir(root.join("method/pool/second")).unwrap();
+    fs::copy(&compare, root.join("method/pool/second/compare.md")).unwrap();
+    let page = lookup(root);
+    assert!(!page
+        .review_needed
+        .iter()
+        .any(|r| matches!(r, ReviewRow::Dependent { .. })));
+    assert!(page
+        .review_needed
+        .iter()
+        .any(|r| matches!(r, ReviewRow::Unavailable { path } if path.ends_with("compare.md"))));
+}
+
+#[test]
+fn excerpt_paths_outside_loaded_inputs_cannot_select_a_file() {
+    let dir = review_fixture();
+    let root = dir.path();
+    let lesson = root.join("book/pool/toy/lesson.md");
+    let text = fs::read_to_string(&lesson).unwrap();
+    // Even a matching digest on disk cannot extend the manuscript's input set.
+    fs::write(root.join("another.tex"), TEXT).unwrap();
+    fs::write(&lesson, text.replace("chapter.tex", "another.tex")).unwrap();
+    let page = lookup(root);
+    assert!(matches!(&page.review_needed[6],
+        ReviewRow::Dependent { excerpt: Some(e), .. } if e.target.is_none() && !e.changed));
+    for bad in [
+        text.replace("chapter.tex", "../elsewhere.tex"),
+        text.replace("first_line: 1", "first_line: 0"),
+        text.replace("last_line: 1", "last_line: false"),
+        text.replace("sha256: ", "sha256: invalid-"),
+    ] {
+        fs::write(&lesson, bad).unwrap();
+        let page = lookup(root);
+        assert!(page.review_needed.iter().any(|row| matches!(
+            row, ReviewRow::Unavailable { path } if path == "book/pool/toy/lesson.md"
+        )));
+        assert!(!page.review_needed.iter().any(|row| matches!(
+            row, ReviewRow::Dependent { id, .. } if id == "book:lesson"
+        )));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_search_ids_and_saved_run_symlinks_are_rejected() {
+    use std::os::unix::fs::symlink;
+    let dir = review_fixture();
+    let root = dir.path();
+    let other = review_fixture();
+    for path in ["search/spacing-ids.txt", "method/runs/trial.json"] {
+        fs::remove_file(root.join(path)).unwrap();
+        symlink(other.path().join(path), root.join(path)).unwrap();
+    }
+    let page = lookup(root);
+    assert!(matches!(
+        page.review_needed[3],
+        ReviewRow::Unavailable { .. }
+    ));
+    assert!(matches!(
+        page.review_needed[7],
+        ReviewRow::Dependent {
+            run: Some(SavedRun::Invalid),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reverse_links_paginate_on_one_revision_and_change_when_a_later_target_changes() {
+    let dir = review_fixture();
+    let root = dir.path();
+    for n in 0..36 {
+        fs::write(
+            root.join(format!("writing/cards/expl/part{n}.md")),
+            format!("---\nid: part{n}\nkind: explanation\nevidence: [lit:ignore]\n---\nPart {n}\n"),
+        )
+        .unwrap();
+    }
+    let first = lookup(root);
+    let next = first.next_offset.unwrap();
+    assert_eq!(next, first.items.len() + first.review_needed.len());
+    let manuscript = Manuscript::load(&root.join("book.tex")).unwrap();
+    let second = manuscript
+        .literature(root, "cepeda2006", "refs.bib", next)
+        .unwrap();
+    assert_eq!(first.revision, second.revision);
+    assert_eq!(second.next_offset, None);
+    assert_eq!(next + second.review_needed.len(), 45);
+    for page in [&first, &second] {
+        assert!(serde_json::to_vec(page).unwrap().len() < 32 * 1024);
+    }
+    fs::write(root.join("method/runs/trial.json"), "{}").unwrap();
+    assert_ne!(lookup(root).revision, first.revision);
+}
 
 fn paper() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
