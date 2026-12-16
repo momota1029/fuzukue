@@ -11,6 +11,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-folder-actions [out-dir]" >&2
+    echo "       scripts/shot.sh --fuzukue-client-research [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-rename [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-restart [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-attachments ADDRESS [out-dir]" >&2
@@ -28,6 +29,8 @@ latency_fixture=false
 tabs_fixture=false
 editor_fixture=false
 rename_fixture=false
+research_fixture=false
+unset FUZUKUE_SHOT_RESEARCH
 restart_fixture=false
 reader_corpus=
 mode=fuzukue-client
@@ -49,6 +52,7 @@ case $1 in
         if [[ $1 == --fuzukue-client-folder-actions ]]; then export FUZUKUE_SHOT_FOLDER_ACTIONS=1; fi
         rename_fixture=true
         ;;
+    --fuzukue-client-research) research_fixture=true ;;
     --fuzukue-client-restart) restart_fixture=true ;;
     --fuzukue-client-editor) editor_fixture=true ;;
     --fuzukue-client-latency) latency_fixture=true ;;
@@ -152,7 +156,7 @@ if [[ $restart_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/tar
 fi
 if [[ $editor_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
     out=$(mktemp -d "$CARGO_TARGET_DIR/editor-shots.XXXXXXXX")
-elif [[ $stem == fuzukue-client && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target && -z $attachment_address ]]; then
+elif [[ ( $stem == fuzukue-client || $research_fixture == true ) && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target && -z $attachment_address ]]; then
     out=$(mktemp -d "$CARGO_TARGET_DIR/client-shots.XXXXXXXX")
 fi
 if [[ $check_deps == false ]]; then mkdir -p "$out"; fi
@@ -242,8 +246,11 @@ RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}"
         --features headless-shot,fuzukue-client --bin fuzukue-client >&2
 client=$client_target/debug/fuzukue-client
 # Another Toryo job can replace the shared client while we build the fixture server.
-if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
-    pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
+if [[ ( $stem == fuzukue-client || $editor_fixture == true || $research_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
+    # Method locates the fuzukue-server executable beside the client.
+    pin_dir=$client_target
+    if [[ $research_fixture == true ]]; then pin_dir=$client_target/debug; fi
+    pinned_client=$(mktemp "$pin_dir/shot-client.XXXXXXXX")
     ln -f -- "$client" "$pinned_client"
     client=$pinned_client
 fi
@@ -261,6 +268,13 @@ elif [[ $restart_fixture == true ]]; then
         -p fuzukue-server -p toryo-core --bins >&2
     # The scenario starts and restarts its own servers; this address stays unused.
     address=127.0.0.1:9
+elif [[ $research_fixture == true ]]; then
+    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
+        -p fuzukue-server -p toryo-core --bins >&2
+    export FUZUKUE_SHOT_RESEARCH="$run/research"
+    setsid python3 -I -B "$root/tests/shots/research-fixture.py" "$client_target/debug" "$run" >"$run/server.log" 2>&1 &
+    server=$!
+    server_group=-$server
 elif [[ $rename_fixture == true ]]; then
     bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" \
         -p fuzukue-server -p toryo-core --bins >&2
@@ -310,6 +324,11 @@ The north ridge survey is complete.
         printf 'Pending observations
 ' > "$notes/field-notes10.txt"
     fi
+    legacy_fixture_roots=$tabs_fixture
+    if [[ -n $fixture_documents && ${FUZUKUE_SHOT_LITERATURE:-} == 1 ]]; then
+        legacy_fixture_roots=true
+        python3 -I -B "$root/scripts/test-literature-index.py" --shot-fixture "$fixture_documents/Lantern"
+    fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
     fi
@@ -335,7 +354,7 @@ PYTHON
     fi
     env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
-        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
+        FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$legacy_fixture_roots" \
         FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
         "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!

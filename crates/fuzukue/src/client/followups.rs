@@ -22,7 +22,11 @@ impl Client {
     ) {
         self.set_open_work(work);
         if let Some(post) = &self.drafts[thread].post {
-            if self.followups.iter().flatten().any(|entry| {
+            // Direct posts can be steered into the active turn. They appear
+            // in the lightweight preview until steering or delivery succeeds.
+            let direct = self.open_work["chat_followups"].as_array()
+                .is_some_and(|items| items.iter().any(|item| item["request_id"] == post.id));
+            if direct || self.followups.iter().flatten().any(|entry| {
                 entry.id == post.id
                     && entry.text == post.text
                     && entry.attachments.iter().map(|file| &file.id).eq(&post.attachment_ids)

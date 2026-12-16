@@ -257,6 +257,7 @@ impl Runner {
                 },
                 pinned: false,
                 viewer: None,
+                literature: None,
                 last_activity: None,
                 document: None,
                 memo: None,

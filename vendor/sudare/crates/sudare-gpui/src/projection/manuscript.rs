@@ -317,6 +317,16 @@ impl Builder {
 
     fn visit(&mut self, doc: &Snapshot, mut current: Option<Target>, depth: usize) {
         let source = doc.source();
+        // Commands and environments outside the manuscript counters use
+        // the same source-backed typography as the standalone editor.
+        let mut ordinary = Projector {
+            snapshot: doc,
+            numbers: Numbers::new(doc),
+            parts: Vec::new(),
+            math_preview: self.math_preview,
+            open: &|_| false,
+            skip: 0,
+        };
         let mut skip = 0;
         for node in doc.nodes() {
             if node.span.start < skip {
@@ -342,12 +352,13 @@ impl Builder {
                         Block::Start,
                     );
                     for child in &node.children.last().unwrap().children {
-                        if child.kind == NodeKind::Opaque(OpaqueReason::UnknownCommand)
+                        if matches!(child.kind, NodeKind::Command(CommandId::Reference) | NodeKind::Opaque(OpaqueReason::UnknownCommand))
                             && self.command(doc, child, current.as_ref(), style).is_some()
                         {
                             continue;
                         }
-                        push_text(&mut self.parts, source, child.span, style, false);
+                        ordinary.nodes(std::slice::from_ref(child), style, None);
+                        self.parts.append(&mut ordinary.parts);
                     }
                     self.generated(
                         SourceRange::new(title.end, node.span.end),
@@ -357,13 +368,15 @@ impl Builder {
                     );
                     continue;
                 }
-                NodeKind::Opaque(OpaqueReason::UnknownCommand) => {
+                NodeKind::Command(CommandId::Declaration | CommandId::Reference)
+                | NodeKind::Opaque(OpaqueReason::UnknownCommand) => {
                     if let Some(end) = self.command(doc, node, current.as_ref(), TextStyle::Prose) {
                         skip = end;
                         continue;
                     }
                 }
-                NodeKind::Opaque(OpaqueReason::UnknownEnvironment) if depth < 16 => {
+                NodeKind::Environment | NodeKind::Math(MathKind::Environment { .. })
+                | NodeKind::Opaque(OpaqueReason::UnknownEnvironment) if depth < 16 => {
                     if self.environment(doc, node.span, depth).is_some() {
                         continue;
                     }
@@ -383,7 +396,8 @@ impl Builder {
                 }
                 _ => {}
             }
-            project_node(&mut self.parts, doc, node, self.math_preview, false);
+            ordinary.nodes(std::slice::from_ref(node), TextStyle::Prose, None);
+            self.parts.append(&mut ordinary.parts);
         }
     }
 

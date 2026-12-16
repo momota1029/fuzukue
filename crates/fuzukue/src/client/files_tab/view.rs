@@ -30,6 +30,10 @@ const FOLDER_ICON: &[u8] = include_bytes!("../../../assets/icons/folder.svg");
 
 impl gpui_kit::Render for FilesTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.reference_only {
+            return v_flex().id("literature-reference").size_full().min_h_0()
+                .children(self.preview(cx)).into_any_element();
+        }
         let bounds = self.measure_width(cx);
         let toolbar = self.toolbar(cx);
         let breadcrumbs = self.breadcrumb_bar(cx);
@@ -123,6 +127,7 @@ impl gpui_kit::Render for FilesTab {
                     .child(content),
             )
             .children(preview)
+            .into_any_element()
     }
 }
 
@@ -512,6 +517,8 @@ impl FilesTab {
                 match column {
                     Column::Name => cell
                         .child(entry_icon(row.kind))
+                        .children(crate::literature::is_index(&row.name).then(|| div().flex_none().text_xs()
+                            .child(self.locale.text("literature-title"))))
                         .child(div().min_w_0().truncate().child(label.clone())),
                     Column::Size => {
                         let value = row.size.map_or_else(
@@ -591,6 +598,7 @@ impl FilesTab {
                 )
                 .child(text.clone())
                 .into_any_element(),
+            Preview::Pdf(viewer) => viewer.clone().into_any_element(),
             Preview::Image(data) => img(data.clone())
                 .id(self.pane.id("preview-image"))
                 .absolute()
@@ -629,7 +637,21 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
-                        .child(
+                        .children(file.file.as_ref()
+                            .filter(|file| super::super::method::is_source(&file.locator.relative_path))
+                            .map(|file| {
+                                let id = file.id.clone();
+                                let label = self.locale.text("fuzukue-client-files-open-in-tab");
+                                touch_button(self.pane.id("preview-source-tab"))
+                                    .ghost()
+                                    .label(label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let _ = this.client.update(cx, |client, cx| {
+                                            client.open_document_id(id.clone(), window, cx);
+                                        });
+                                    }))
+                            }))
+                        .when(!self.reference_only, |header| header.child(
                             touch_button(self.pane.id("preview-other"))
                                 .ghost()
                                 .icon(IconName::ExternalLink)
@@ -638,13 +660,17 @@ impl FilesTab {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_in_other_pane(window, cx)
                                 })),
-                        )
+                        ))
                         .child(
                             touch_button(self.pane.id("preview-close"))
                                 .ghost()
                                 .icon(IconName::Close)
                                 .accessibility_label(self.locale.text("fuzukue-client-close"))
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.reference_only {
+                                        this.reference_only = false;
+                                        let _ = this.client.update(cx, |client, cx| client.close_files(this.pane, window, cx));
+                                    }
                                     this.preview = None;
                                     this.preview_task = None;
                                     this.focus.focus(window, cx);

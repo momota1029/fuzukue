@@ -459,7 +459,7 @@ impl SudaRe {
         let snapshot = self.slide_snapshot.as_ref()?;
         let mut deck = self.deck.clone()?;
         let mut raw = projection::project(snapshot, true, self.options.math_preview, |span| {
-            Some(span) == self.open_formula
+            Some(span) == self.open_span
         });
         if let Some(mark) = &self.composition {
             projection::splice(&mut raw, mark, self.selection.head.affinity);
@@ -488,7 +488,7 @@ impl SudaRe {
                             number: None,
                             align: None,
                         },
-                        _ if Some(s) == self.open_formula => PartKind::Text(TextStyle::Source),
+                        _ if Some(s) == self.open_span => PartKind::Text(TextStyle::Source),
                         _ if u.title == Some(span) => {
                             PartKind::Text(TextStyle::Heading(sudare_core::HeadingLevel::Subsection))
                         }

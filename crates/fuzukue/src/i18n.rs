@@ -38,4 +38,3 @@ pub(crate) fn apply(preference: &str) {
     set_test_locale(locale);
     gpui_kit::component::set_locale(locale.tag());
 }
-

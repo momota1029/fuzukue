@@ -332,6 +332,53 @@ fn very_deep_groups_remain_lossless() {
 }
 
 #[test]
+fn a_later_bracket_cannot_extend_an_interval_across_a_formula_or_an_environment() {
+    for first in [
+        r"$x\in[a,b)$",
+        r"$x\unknown[j\delta,(j+1)\delta)$",
+        r"$$x\unknown[a,f(t))$$",
+        r"\(x\unknown[{a},b)\)",
+        r"\[x\unknown[a,b)\]",
+        r"\begin{equation}x\unknown[a,b)\end{equation}",
+    ] {
+        let source =
+            format!(r"前 \begin{{proof}}{first} $u$\end{{proof}} \section{{次}} $y\in(c,d]$ $v$");
+        assert_lossless(&source);
+        let snapshot = Snapshot::parse(source.clone());
+        assert!(snapshot.diagnostics().is_empty(), "{first}");
+        for formula in [first, "$u$", r"$y\in(c,d]$", "$v$"] {
+            let start = source.find(formula).unwrap();
+            let node = snapshot.math_at(start).unwrap();
+            assert_eq!(node.span.slice(&source), Some(formula));
+            assert_eq!(snapshot.formula_input(start).is_some(), !formula.contains(r"\unknown"));
+        }
+        assert!(snapshot.nodes().iter().any(|node| node.heading_title().is_some()));
+    }
+}
+
+#[test]
+fn real_options_still_protect_brackets_and_delimiters() {
+    for option in [
+        r"\unknown[mode=(a,b), key={]}]{value}",
+        r"\unknown[first [nested] and $x$]{value}",
+        r"\unknown[{$a,b)$}]{value}",
+        r"\unknown[$]",
+        r"\unknown[\end{proof}]{value}",
+    ] {
+        let source = format!(r"\begin{{proof}}{option} $\sqrt[3]{{x}}$\end{{proof}} $z$");
+        let snapshot = Snapshot::parse(source.clone());
+        assert!(snapshot.diagnostics().is_empty(), "{option}");
+        let proof = &snapshot.nodes()[0];
+        assert_eq!(proof.kind, NodeKind::Environment);
+        assert_eq!(proof.children[1].kind, NodeKind::Opaque(OpaqueReason::UnknownCommand));
+        assert_eq!(proof.children[1].span.slice(&source), Some(option));
+        let root = source.find(r"$\sqrt").unwrap();
+        assert_eq!(snapshot.formula_input(root).unwrap().latex(), r"\sqrt[3]{x}");
+        assert_eq!(snapshot.formula_input(source.rfind("$z$").unwrap()).unwrap().latex(), "z");
+    }
+}
+
+#[test]
 fn unknown_command_before_a_half_open_interval_does_not_swallow_the_block() {
     for source in [
         r"\[a\unknown[0,1)\]",

@@ -69,6 +69,7 @@ struct Literals {
     strings: BTreeSet<String>,
     translation_keys: BTreeSet<String>,
     skip_tests: bool,
+    skip_inline_fixtures: bool,
 }
 
 impl Literals {
@@ -104,6 +105,14 @@ impl<'ast> Visit<'ast> for Literals {
     }
 
     fn visit_attribute(&mut self, _: &'ast syn::Attribute) {}
+
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        // Localized examples in inline tests exercise real catalog entries.
+        // Only the UI source scan should exclude their Japanese fixture text.
+        if !self.skip_inline_fixtures || !function.attrs.iter().any(|a| a.path().is_ident("test")) {
+            syn::visit::visit_item_fn(self, function);
+        }
+    }
 
     fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
         if !self.skip_tests
@@ -383,6 +392,10 @@ fn ui_source_has_no_new_japanese_literals() {
                 | "client/shot/chat_markdown.rs" // Japanese Markdown composer fixture.
                 | "client/shot/chat_diagrams.rs" // Japanese chat and inline diagram fixture.
                 | "client/shot/compaction.rs" // Japanese conversation, TODO and draft fixture.
+                | "client/shot/chat_followup.rs" // Synthetic Japanese steering and follow-up messages.
+                | "client/shot/literature.rs" // Synthetic corpus titles and paths.
+                | "client/shot/research.rs" // Synthetic Method and Writing fixtures.
+                | "client/literature/transport_tests.rs" // Unicode file path fixtures.
                 | "client/shot/followups.rs" // Japanese desk follow-up and activity fixture.
                 | "client/rich_document/shot.rs" // Japanese document fixture expectations.
                 | "shot/navigation_shortcuts_test.rs" // IME preedit test fixture.
@@ -395,6 +408,7 @@ fn ui_source_has_no_new_japanese_literals() {
         }
         let mut literals = Literals {
             skip_tests: true,
+            skip_inline_fixtures: true,
             ..Default::default()
         };
         literals.visit_file(&syn::parse_file(&fs::read_to_string(&path).unwrap()).unwrap());

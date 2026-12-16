@@ -69,12 +69,26 @@ impl<'a> FormulaInput<'a> {
 }
 
 impl Snapshot {
-    /// Builds RaTeX input for the top-level formula starting at this source byte.
+    /// Find a formula even inside a theorem, list or heading.
+    pub fn math_at(&self, byte: usize) -> Option<&Node> {
+        let mut nodes = self.nodes();
+        loop {
+            let node = nodes.get(nodes.partition_point(|node| node.span.end <= byte))?;
+            if byte < node.span.start {
+                return None;
+            }
+            if matches!(node.kind, NodeKind::Math(_)) {
+                return Some(node);
+            }
+            nodes = &node.children;
+        }
+    }
+
+    /// Builds RaTeX input for the formula starting at this source byte.
     /// Unsupported formulas and inputs above 1 MiB have no renderer input.
     pub fn formula_input(&self, start: usize) -> Option<FormulaInput<'_>> {
-        let index = self.nodes().binary_search_by_key(&start, |node| node.span.start).ok()?;
-        let node = &self.nodes()[index];
-        if !node.math_has_supported_syntax() {
+        let node = self.math_at(start)?;
+        if node.span.start != start || !node.math_has_supported_syntax() {
             return None;
         }
         let body = node.math_spans()?.body;
