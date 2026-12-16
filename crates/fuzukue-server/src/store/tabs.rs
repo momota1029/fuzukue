@@ -55,6 +55,7 @@ fn change_tab(tx: &Transaction<'_>, request: &str, change: TabChange) -> Result<
         TabChange::Expire(_, now) => Some(now - INACTIVITY_SECONDS),
         _ => None,
     };
+    let opening = matches!(change, TabChange::Open(_) | TabChange::Restore);
     let tab = match change {
         TabChange::CreateMemo => {
             let memo_id = tx.query_row(
@@ -195,6 +196,11 @@ fn change_tab(tx: &Transaction<'_>, request: &str, change: TabChange) -> Result<
             tab
         }
     };
+    if opening {
+        if let Some(EditorTab { target: EditorTabTarget::Document { document_id }, .. }) = &tab {
+            super::documents::record_recent(tx, document_id)?;
+        }
+    }
     tx.execute(
         "INSERT INTO editor_tab_requests(sequence, request_id, action, result)
          VALUES (?1, ?2, ?3, ?4)",
@@ -630,6 +636,17 @@ impl Store {
                 _ => anyhow::bail!("Could not apply generated document tab"),
             }
         })
+    }
+
+    pub(crate) fn paper_turn_active(&self, thread: &str, cursor: u64, generation: i64) -> Result<bool> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns
+             WHERE thread_id = ?1 AND cursor = ?2 AND finished = 0 AND cancel_cursor IS NULL
+             AND NOT EXISTS (SELECT 1 FROM thread_archives WHERE thread_id = ?1)
+             AND EXISTS (SELECT 1 FROM editor_tabs WHERE thread_id = ?1
+                         AND generation = ?3 AND closed_sequence IS NULL))",
+            params![thread, i64::try_from(cursor)?, generation], |row| row.get(0),
+        )?))
     }
 
     pub(crate) fn editor_tab_has_thread(&self, tab: &EditorTab, thread: &str) -> Result<bool> {

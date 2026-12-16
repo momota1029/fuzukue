@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import socket
 import socketserver
@@ -128,6 +129,8 @@ def run(target, run_dir):
     root.mkdir()
     folder_actions = os.environ.get("FUZUKUE_SHOT_FOLDER_ACTIONS") == "1"
     if folder_actions:
+        fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+        (root / "observations.pdf").write_bytes((fixtures / "reading-companion/synthetic/note/main.pdf").read_bytes())
         drafts = root / "Notes" / "Archive" / "Drafts"
         drafts.mkdir(parents=True)
         for index in range(64):
@@ -176,10 +179,13 @@ def run(target, run_dir):
 
         home = run_dir / "state" / "rename-server"
         home.mkdir()
+        models = "front = 'fixture'"
+        if folder_actions:
+            models = "front = 'fixture-front'\nfront_effort = 'low'\nchat_title = 'fixture-chat-title'"
         (home / "config.toml").write_text(f'''
 port = 0
 [models]
-front = 'fixture'
+{models}
 [toryo]
 host = 'fixture-toryo'
 distro = 'fixture'
@@ -191,6 +197,15 @@ project_workspace = {json.dumps(workspace)}
 writable = {json.dumps(folder_actions)}
 project_model = 'fixture'
 ''')
+        if folder_actions:
+            # Exercise the real desk MCP and Toryo bridge without starting a provider.
+            desk = Path(__file__).resolve().parents[2] / "crates/fuzukue-server/tests/resident_desk.py"
+            mock = home / "mock-codex"
+            mock.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(desk), "--fixture"]) + "\n")
+            mock.chmod(0o700)
+            os.environ["FUZUKUE_SERVER_CODEX"] = str(mock)
+            os.environ["FUZUKUE_SERVER_CLAUDE"] = "/bin/false"
+            (home / "AGENTS.md").write_text("RESIDENT-FIXTURE\n")
         server = subprocess.Popen([target / "fuzukue-server", "serve", "--home", home], stderr=subprocess.PIPE)
         stack.callback(stop, server)
         startup = server.stderr.readline().decode().strip()

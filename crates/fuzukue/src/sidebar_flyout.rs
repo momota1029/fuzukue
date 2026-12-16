@@ -7,7 +7,7 @@ use gpui_kit::{
 
 use fuzukue_i18n::Locale;
 
-const COLUMN_WIDTH: Pixels = px(288.);
+pub(crate) const COLUMN_WIDTH: Pixels = px(288.);
 const MIN_COLUMN_WIDTH: Pixels = px(160.);
 
 pub(crate) fn column_height(content_height: Pixels, viewport: Size<Pixels>) -> Pixels {

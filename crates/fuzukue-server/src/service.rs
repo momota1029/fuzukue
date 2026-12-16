@@ -37,6 +37,7 @@ mod compaction;
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
+pub(crate) mod paper;
 #[cfg(windows)]
 mod native;
 mod tab_inactivity;
@@ -764,6 +765,7 @@ impl Server {
         let mut file_stream = false;
         let mut create_file = false;
         let mut tab_work_events = false;
+        let mut desk_papers = false;
         let mut role_model_stream = false;
         let mut role_model_fast = false;
         let mut chat_title_updates = false;
@@ -845,7 +847,7 @@ impl Server {
                         negotiation::THREAD_HISTORY_PAGES,
                         negotiation::FILE_STREAM,
                         negotiation::CREATE_FILE_PROTOCOL,
-                        negotiation::TAB_WORK_EVENTS,
+                        negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
                         negotiation::DESK_REPLY_PREVIEW,
                         negotiation::CHAT_FOLLOWUPS,
                         negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
@@ -868,6 +870,7 @@ impl Server {
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
+                    desk_papers = ack.supports(negotiation::DESK_PAPERS);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     role_model_fast = ack.supports(negotiation::ROLE_MODEL_FAST);
@@ -880,6 +883,37 @@ impl Server {
                 }
                 Ok(Request::Hello { .. }) => {
                     return send(&mut output, error("invalid_request", "Hello must be the first request")).await;
+                }
+                Ok(Request::PostFromEditorTab { source, client_request_id, text, attachment_ids }) => {
+                    if !desk_papers {
+                        return send(&mut output, error("unsupported_capability", "Negotiate desk_papers first")).await;
+                    }
+                    let fuzukue_server_protocol::EditorTabTarget::Conversation { thread_id } = &source.target else {
+                        return send(&mut output, error("invalid_request", "Expected a conversation tab")).await;
+                    };
+                    if !self.store.editor_tab_has_thread(&source, thread_id)? {
+                        return send(&mut output, error("tab_closed", "The conversation tab has closed")).await;
+                    }
+                    let (response, new) = self.admit_post(thread_id.clone(), &client_request_id, &text, &attachment_ids)?;
+                    let pending = match &response {
+                        Response::Accepted { cursor, .. } if new => {
+                            let pending = self.desk.papers.listen(thread_id, *cursor, source.generation);
+                            self.announce_changes();
+                            Some(pending)
+                        }
+                        _ => None,
+                    };
+                    permit.take();
+                    send(&mut output, response).await?;
+                    if let Some(pending) = pending {
+                        if let Some(document_id) = pending.wait(self, &mut input).await? {
+                            access.check()?;
+                            if self.store.editor_tab_has_thread(&source, thread_id)? {
+                                send(&mut output, Response::PaperRequested { client_request_id, document_id }).await?;
+                            }
+                        }
+                    }
+                    return Ok(());
                 }
                 Ok(Request::WatchClientUpdates { client }) if client_push => {
                     return self.client_updates.subscribe(client, &mut input, &mut output).await;
@@ -1211,6 +1245,29 @@ impl Server {
         }
     }
 
+    fn admit_post(
+        &self, thread_id: String, request: &str, text: &str, attachments: &[String],
+    ) -> Result<(Response, bool)> {
+        if !valid_request_id(request) {
+            return Ok((error("invalid_request", "A client-generated request ID is required"), false));
+        }
+        if attachments.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
+            || attachments.iter().collect::<HashSet<_>>().len() != attachments.len()
+        {
+            return Ok((error("invalid_request", "Specify at most eight distinct attachments"), false));
+        }
+        let admission = self.store.admit_message(&thread_id, request, text, attachments)?;
+        let new = matches!(admission, Admission::New(_));
+        let response = match admission {
+            Admission::New(cursor) | Admission::Replay(cursor) => Response::Accepted { thread_id, cursor },
+            Admission::Busy => error("busy", "The thread already has an active turn"),
+            Admission::Conflict => error("conflict", "The request ID was already used for a different message"),
+            Admission::Missing => missing(),
+            Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
+        };
+        Ok((response, new))
+    }
+
     fn post_document_instruction(
         &self,
         document_id: &str,
@@ -1516,33 +1573,9 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
-            Request::PostMessage {
-                thread_id,
-                client_request_id,
-                text,
-                attachment_ids,
-            } => {
-                if !valid_request_id(&client_request_id) {
-                    return Ok(error("invalid_request", "A client-generated request ID is required"));
-                }
-                if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
-                    || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
-                {
-                    return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
-                }
-                match self.store.admit_message(&thread_id, &client_request_id, &text, &attachment_ids)? {
-                    Admission::New(cursor) | Admission::Replay(cursor) => {
-                        Response::Accepted { thread_id, cursor }
-                    }
-                    Admission::Busy => error("busy", "The thread already has an active turn"),
-                    Admission::Conflict => error(
-                        "conflict",
-                        "The request ID was already used for a different message",
-                    ),
-                    Admission::Missing => missing(),
-                    Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
-                }
-            }
+            Request::PostMessage { thread_id, client_request_id, text, attachment_ids } =>
+                self.admit_post(thread_id, &client_request_id, &text, &attachment_ids)?.0,
+            Request::PostFromEditorTab { .. } => unreachable!("dedicated post connection"),
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
                 self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
             }
@@ -1637,9 +1670,9 @@ impl Server {
                 let action = self.store.approve(&thread_id, &prompt_id, approved)?;
                 action_response(thread_id, action)
             }
-            Request::ListEditorTabs | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
+            Request::ListEditorTabs | Request::ListRecentDocuments | Request::OpenEditorTab { .. } | Request::CloseEditorTab { .. }
             | Request::RestoreEditorTab { .. } | Request::OpenCreatedDocument { .. }
-            | Request::RecordEditorTabUse { .. } | Request::SetEditorTabPinned { .. }
+            | Request::RecordDocumentPreview { .. } | Request::RecordEditorTabUse { .. } | Request::SetEditorTabPinned { .. }
             | Request::SyncEditorTabDrafts { .. }
             | Request::RegisterDocument { .. } | Request::GetDocument { .. }
             | Request::ListDocuments
@@ -1911,6 +1944,14 @@ async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Res
 
 fn editor_request(store: &Store, request: &Request) -> Result<Option<Response>> {
     let response = match request {
+        Request::RecordDocumentPreview { document_id } => {
+            if store.record_document_preview(document_id)? {
+                Response::DocumentPreviewRecorded
+            } else {
+                missing_document()
+            }
+        }
+        Request::ListRecentDocuments => Response::Documents { documents: store.recent_documents()? },
         Request::ListEditorTabs => {
             let (tabs, pinned) = store.editor_tab_snapshot()?;
             Response::EditorTabs { tabs, pinned }

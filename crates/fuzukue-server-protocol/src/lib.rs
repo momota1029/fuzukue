@@ -433,6 +433,9 @@ pub enum Request {
     ListThreads,
     /// The durable open tab set, in display order.
     ListEditorTabs,
+    /// Documents opened in this server profile, including closed tabs. Newest first.
+    ListRecentDocuments,
+    RecordDocumentPreview { document_id: DocumentId },
     /// Dedicated connection for one draft-capable editor window.
     WatchEditorTabDrafts {
         #[serde(default)]
@@ -552,6 +555,15 @@ pub enum Request {
     },
     PostMessage {
         thread_id: String,
+        client_request_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachment_ids: Vec<String>,
+    },
+    /// A dedicated connection. Only a newly admitted post can receive a
+    /// single live PaperRequested frame after Accepted, never a replay.
+    PostFromEditorTab {
+        source: EditorTab,
         client_request_id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1171,6 +1183,8 @@ pub enum Response {
         pinned: Vec<EditorTab>,
     },
     EditorTabDraftSession,
+    DocumentPreviewRecorded,
+    PaperRequested { client_request_id: String, document_id: DocumentId },
     EditorTabDraftSessionClosed,
     EditorTabDraftsSynced { reopened: bool },
     CheckEditorTabDrafts { tabs: Vec<EditorTab> },

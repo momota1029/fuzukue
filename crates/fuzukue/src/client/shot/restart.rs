@@ -269,6 +269,17 @@ async fn new_memo(address: SocketAddr, key: &str, text: &str) -> Result<EditorTa
     Ok(tab)
 }
 
+async fn check_recent(address: SocketAddr, expected: &[&str]) -> Result<()> {
+    let Response::Documents { documents } =
+        send_request(address, &Request::ListRecentDocuments).await?
+    else {
+        anyhow::bail!("Missing recent documents after restart")
+    };
+    let recent: Vec<_> = documents.iter().map(|doc| doc.locator.relative_path.as_str()).collect();
+    ensure!(recent == expected, "Unexpected history {recent:?}");
+    Ok(())
+}
+
 async fn new_document(
     address: SocketAddr,
     toryo_id: &str,
@@ -620,6 +631,7 @@ impl Runner {
 
         drop(server);
         let (server, address) = start_server(&mut command(), &scratch.join("server-2.log")).await?;
+        check_recent(address, &["field-notes.md"]).await?;
         *upstream.lock().unwrap() = address;
         let fresh = self.window(link.address, 0, cx).await?;
         for (query, id) in [
@@ -952,6 +964,7 @@ impl Runner {
         drop(server);
         python(AGE, &database)?;
         let (server, address) = start_server(&mut command(), &scratch.join("server-2.log")).await?;
+        check_recent(address, &["offline.md", "clean.md", "draft.md"]).await?;
         *upstream.lock().unwrap() = address;
         let retained = [&pending, &draft, &conversation, &pinned];
         wait_open(

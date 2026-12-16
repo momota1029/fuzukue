@@ -28,7 +28,7 @@ use super::{
 pub(super) type FolderAnchor = Rc<Cell<Bounds<Pixels>>>;
 
 // The initiating menu closes before the picker is drawn. Keep its visible
-// trigger as the anchor, below the title bar or beside the sidebar row.
+// trigger as the anchor below the title bar.
 fn title_anchor(anchor: FolderAnchor) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) {
     move |mut bounds, _, _| {
         bounds.origin.y = bounds.bottom();
@@ -62,6 +62,10 @@ impl Client {
     pub(super) fn title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let anchor = self.main_menu_anchor.clone();
+        // Keep the add button clear of Search even with client-side window
+        // controls. The sidebar and settings are also available under View.
+        let limits = self.rate_limit_indicator(window, cx);
+        let available = window.viewport_size().width - px(if limits.is_some() { 100. } else { 0. });
         let content = h_flex()
             .id("client-title-bar")
             .h_full()
@@ -96,31 +100,32 @@ impl Client {
                         }))
                 })
                 .when(!self.main_menu_open, |controls| {
-                    controls
-                        .child(title_icon(
+                    controls.flex_none()
+                        .when(available >= px(460.), |controls| controls.child(title_icon(
                             "title-toggle-sidebar",
                             self.locale.text("fuzukue-client-toggle-sidebar"),
                             Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/panels-top-left.svg")),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx))))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))))
                         .child(self.title_add(cx))
                 }))
             .child(title_drag_region(window, cx))
-            .child(h_flex().h_full().gap(title_gap(window)).occlude()
+            .child(h_flex().id("title-tools").h_full().gap(title_gap(window)).occlude()
+                .when(available < px(370.), |tools| tools.min_w_0().overflow_x_scroll())
                 .child(title_icon(
                     "search-tabs",
                     self.locale.text("fuzukue-client-search"),
                     Icon::new(IconName::Search).data(include_bytes!("../../assets/icons/search.svg")),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))))
-                .children(self.rate_limit_indicator(window, cx))
+                .children(limits)
                 .child(self.github_account(cx))
-                .child(title_icon(
+                .when(available >= px(412.), |buttons| buttons.child(title_icon(
                     "title-settings",
                     self.locale.text("fuzukue-client-global-settings"),
                     Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/settings.svg")),
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.global_settings(window, cx)))));
+                .on_click(cx.listener(|this, _, window, cx| this.global_settings(window, cx))))));
         touch_title_bar(content, window, cx, move |window, cx| {
             if view.update(cx, |this, cx| this.window_can_close(cx)).unwrap_or(false) {
                 window.remove_window();
@@ -197,13 +202,11 @@ impl Client {
         let items = match group {
             MenuGroup::Developer => return self.developer_menu(cx),
             MenuGroup::File => {
-                let mut items = self.file_actions(None, anchor, cx);
+                let (mut items, create) = self.file_actions(None, anchor, cx);
+                items.push(create);
                 items.push(item("open-path", "fuzukue-client-open-path")
                     .on_click(self.menu_action(None, cx, Client::pick_document_path)));
-                items.push(item("open-files-main", "fuzukue-client-files-open-main")
-                    .on_click(self.menu_action(None, cx, |this, window, cx| {
-                        this.open_files(super::files_tab::Pane::Main, window, cx);
-                    })));
+                items.push(self.files_pane_action(None, "fuzukue-client-files-open-main", cx));
                 items.push(item("open-files-right", "fuzukue-client-files-open-right")
                     .on_click(self.menu_action(None, cx, |this, window, cx| {
                         this.open_files(super::files_tab::Pane::Right, window, cx);
@@ -296,11 +299,34 @@ impl Client {
     fn title_add_menu(
         &self, popup: &WeakEntity<PopoverState>, anchor: FolderAnchor, cx: &Context<Self>,
     ) -> impl IntoElement {
-        v_flex().id("title-add-menu").w(px(238.)).gap(TARGET_GAP)
-            .children(self.file_actions(Some(popup), anchor, cx))
+        let (mut actions, create) = self.file_actions(Some(popup), anchor, cx);
+        actions.push(self.files_pane_action(Some(popup), "menu-files-tab", cx));
+        let bounds = FolderAnchor::default();
+        let record = bounds.clone();
+        let hover = bounds.clone();
+        let parent = popup.clone();
+        let tap_parent = popup.clone();
+        let browse = self.locale.text("workspace-browse");
+        v_flex().id("title-add-menu").w(px(252.)).gap(TARGET_GAP)
+            .children(actions)
+            .child(h_flex().id("browse-workspace-row").w_full()
+                .on_prepaint(move |area, _, _| record.set(area))
+                .on_hover(cx.listener(move |this, over: &bool, window, cx| {
+                    if *over && !window.last_input_was_touch() && !window.last_input_was_keyboard() {
+                        this.browse_workspace(hover.get(), parent.clone(), window, cx);
+                    }
+                }))
+                .child(create.flex_1().min_w_0())
+                .child(touch_button("browse-workspace").ghost().flex_none()
+                    .icon(Icon::default().data(include_bytes!("../../assets/icons/chevron-right.svg")))
+                    .accessibility_label(browse).tooltip(browse)
+                    .disabled(!self.tabs_available())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.browse_workspace(bounds.get(), tap_parent.clone(), window, cx);
+                    }))))
     }
 
-    fn file_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> Vec<Button> {
+    fn file_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> (Vec<Button>, Button) {
         let locale = self.locale;
         let mut actions = vec![
             touch_button("new-thread")
@@ -314,11 +340,19 @@ impl Client {
                 .disabled(!self.tabs_available())
                 .on_click(self.menu_action(popup, cx, |this, window, cx| { this.create_memo(window, cx); })),
         ];
-        actions.extend(self.folder_actions(popup, anchor, cx));
-        actions
+        let [open_file, open_folder, create] = self.folder_actions(popup, anchor, cx);
+        actions.extend([open_file, open_folder]);
+        (actions, create)
     }
 
-    pub(super) fn folder_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> [Button; 3] {
+    fn files_pane_action(&self, popup: Option<&WeakEntity<PopoverState>>, key: &'static str, cx: &Context<Self>) -> Button {
+        touch_button("open-files-main").ghost().label(self.locale.text(key))
+            .on_click(self.menu_action(popup, cx, |this, window, cx| {
+                this.open_files(super::files_tab::Pane::Main, window, cx);
+            }))
+    }
+
+    fn folder_actions(&self, popup: Option<&WeakEntity<PopoverState>>, anchor: FolderAnchor, cx: &Context<Self>) -> [Button; 3] {
         let supported = self.tab_session.as_ref().is_some_and(|session| session.can_create_file(self.address));
         let label = self.locale.text("menu-new-file");
         let open_anchor = anchor.clone();

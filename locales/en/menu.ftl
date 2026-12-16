@@ -6,6 +6,7 @@ menu-file = File
 menu-view = View
 
 menu-open-folder = Open folder…
+menu-files-tab = Open Files tab
 menu-new-file = New file…
 workspace-browse = Browse files and folders
 file-create-here = Create here…
@@ -19,6 +20,8 @@ file-created = Created { $path }.
 file-created-uneditable = Created { $path }. This file cannot be edited here.
 file-browser-back = Back to parent folder
 file-browser-root = Workspace
+file-browser-recent = Recent files
+file-browser-unavailable = File moved or unavailable
 thread-document-name = Filename
 thread-document-create = Create
 file-browser-show-hidden = Show hidden files

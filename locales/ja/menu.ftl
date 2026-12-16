@@ -1,3 +1,5 @@
+file-browser-recent = 最近開いたファイル
+file-browser-unavailable = 移動されたか、開けないファイルです
 sidebar-new-memo = メモを書く
 sidebar-more-files = 続きのファイルへ
 sidebar-flyout-scroll-up = 上へスクロール
@@ -6,6 +8,7 @@ menu-file = ファイル
 menu-view = 表示
 
 menu-open-folder = フォルダーを開く…
+menu-files-tab = ファイル一覧を開く
 menu-new-file = 新しいファイル…
 workspace-browse = ファイルとフォルダー
 file-create-here = ここに作成…

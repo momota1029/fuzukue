@@ -164,7 +164,12 @@ impl Client {
         let tab = entity
             .get_or_insert_with(|| {
                 let client = cx.weak_entity();
-                cx.new(|cx| FilesTab::new(client, pane, self.address, self.locale, window, cx))
+                let tab = cx.new(|cx| FilesTab::new(client, pane, self.address, self.locale, window, cx));
+                if pane == Pane::Main {
+                    // Navigation and preview changes also update the sidebar title.
+                    cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+                }
+                tab
             })
             .clone();
         match pane {
@@ -258,6 +263,17 @@ pub(super) struct FilesTab {
 }
 
 impl FilesTab {
+    pub(super) fn sidebar_title(&self) -> String {
+        if let Some((preview, _)) = &self.preview {
+            return preview.name.clone();
+        }
+        if let Some(folder) = &self.folder {
+            return location::breadcrumbs(&folder.path).pop()
+                .map_or_else(|| folder.root.name.clone(), |(name, _)| name);
+        }
+        self.locale.text("fuzukue-client-files").to_owned()
+    }
+
     fn new(
         client: WeakEntity<Client>,
         pane: Pane,
@@ -439,16 +455,27 @@ impl FilesTab {
     }
 
     fn open_preview(&mut self, preview: PreviewFile, window: &Window, cx: &mut Context<Self>) {
+        self.load_preview(preview, true, window, cx);
+    }
+
+    fn load_preview(&mut self, preview: PreviewFile, remember: bool, window: &Window, cx: &mut Context<Self>) {
         self.preview_task = None;
         self.preview_scroll = ScrollHandle::new();
         self.preview = Some((preview.clone(), Preview::Loading));
         let address = self.address;
         let locale = self.locale;
         let renderer = cx.svg_renderer();
+        let recent = preview.file.as_ref().filter(|_| remember).map(|file| file.id.clone());
         self.preview_task = Some(cx.spawn_in(window, async move |view, cx| {
             let state = preview.read(address, locale, renderer).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 if let Some((_, preview)) = &mut this.preview {
+                    if let Some(document_id) = recent.filter(|_| state.is_ok()) {
+                        cx.spawn(async move |_, _| {
+                            let request = fuzukue_server_protocol::Request::RecordDocumentPreview { document_id };
+                            let _ = crate::wire::command(address, &request).await;
+                        }).detach();
+                    }
                     *preview = match state {
                         Ok(Loaded::Reading(input)) => Preview::Reader(
                             cx.new(|cx| reader::Reader::new(input, locale, window, cx)),
@@ -468,7 +495,7 @@ impl FilesTab {
         self.load_listing(cx);
         if let Some((file, _)) = &self.preview {
             let file = file.clone();
-            self.open_preview(file, window, cx);
+            self.load_preview(file, false, window, cx);
         }
     }
 

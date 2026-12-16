@@ -170,7 +170,9 @@ async fn handle(
                     "content":[{"type":"text","text":text}],"isError":failed
                 }})).into_response();
             }
-            let result = if name == "folder_grants" {
+            let result = if name == "open_paper" {
+                server.open_paper(turn.as_ref(), args).await
+            } else if name == "folder_grants" {
                 #[cfg(unix)]
                 { crate::folder_grants::call(&server, turn.as_ref(), args).await }
                 #[cfg(not(unix))]
@@ -414,6 +416,7 @@ fn tools(mail: bool) -> Vec<Value> {
     }
     #[cfg(not(unix))]
     let _ = mail;
+    definitions.push(crate::service::paper::definition());
     definitions.extend(super::source::definitions());
     definitions.extend(jobs::tools::definitions());
     definitions

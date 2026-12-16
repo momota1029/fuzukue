@@ -153,6 +153,7 @@ struct Client {
     tab_session: Option<tabs::Session>,
     activating: Option<EditorTab>,
     pending_created_tabs: Vec<(EditorTab, String, u64)>,
+    pending_papers: std::collections::VecDeque<(EditorTab, String)>,
     inactivity: tab_inactivity::TabInactivity,
     closing_tab: Option<EditorTab>,
     document_paths: Result<DocumentPaths, String>,
@@ -267,6 +268,7 @@ impl Client {
             tab_session: None,
             activating: None,
             pending_created_tabs: Vec::new(),
+            pending_papers: Default::default(),
             inactivity: Default::default(),
             closing_tab: None,
             document_paths: DocumentPaths::load().map_err(|err| format!("{err:#}")),
@@ -883,6 +885,7 @@ impl Client {
         });
         draft.error = None;
         let address = self.address;
+        let source = self.selected_opening.clone();
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
             let request = if let Some(turn_cursor) = queued {
@@ -895,7 +898,11 @@ impl Client {
                     thread_id: id.clone(), client_request_id: request_id.clone(), text, attachment_ids,
                 }
             };
-            let result = wire::command(address, &request).await;
+            let (result, stream) = match wire::post(address, source.as_ref(), request).await {
+                Ok((response, stream)) => (Ok(response), stream),
+                Err(error) => (Err(error), None),
+            };
+            let accepted = matches!(&result, Ok(Response::Accepted { thread_id, .. }) if *thread_id == id);
             let _ = view.update_in(cx, |this, window, cx| {
                 let draft = this.drafts.get_mut(&id).expect("posted draft");
                 let Some(post) = draft.post.as_mut().filter(|post| post.id == request_id) else {
@@ -925,6 +932,16 @@ impl Client {
                 }
                 cx.notify();
             });
+            if let (true, Some(source), Some(mut stream)) = (accepted, source, stream) {
+                if let Ok(Response::PaperRequested { client_request_id, document_id }) = stream.receive().await {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        if this.address == address && request_id == client_request_id {
+                            this.pending_papers.push_back((source, document_id));
+                            this.open_queued_documents(window, cx);
+                        }
+                    });
+                }
+            }
         })
         .detach();
     }

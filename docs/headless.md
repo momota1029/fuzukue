@@ -52,7 +52,8 @@ scripts/shot.sh --all /tmp/lab-shots
 HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査します。実際のブラウザーは起動しません。右クリックとドラッグ選択で開かないことを検査し、選択中の画面を `chat-link-selection.png` に撮影します。未対応のリンクとブラウザー起動失敗の案内は `chat-link-unsupported.png` と `chat-link-browser-error.png` で確認できます。Windows 実機では既定ブラウザーの起動、タッチの長押し、複数環境の選択、別端末からの認証接続で同じホストのファイルが表示されることを確認します。
 
 `FUZUKUE_SHOT_FILES=1 bash scripts/shot.sh --fuzukue-client <出力先>` は、
-「ファイル」メニューから Files タブを開き、フィクスチャの「観測 Notes」
+「ファイル」メニューから右ペインだけを開いてサイドバーにタブが増えないことを確認します。
+右ペインを閉じ、［＋］の「ファイル一覧を開く」からフィクスチャの「観測 Notes」
 フォルダーにある UTF-8 テキストをプレビューします。メインペインを
 `files-main.png` に、右ペインの一覧を `files-right-listing.png` に保存します。
 右ペインで別のファイルを選択し、Enter で開いて両方のプレビューを `files-right.png` に保存します。
@@ -100,11 +101,15 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。同じ条件で `--fuzukue-client` のフィクスチャは `/build/target/client-shots.XXXXXXXX/` に保存します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
-「フォルダーを開く…」と「新しいファイル…」は、`FUZUKUE_HARNESS_LANG=ja scripts/shot.sh tests/shots/folder-actions.json` で確認できます。画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「このフォルダーを開く」を選び（`open`）、サイドバーのメニュー（`sidebar`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。
+「フォルダーを開く…」と「新しいファイル…」は、`FUZUKUE_HARNESS_LANG=ja scripts/shot.sh tests/shots/folder-actions.json` で確認できます。画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「このフォルダーを開く」を選び（`open`）、［＋］メニュー（`add`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。
+
+同じシナリオで、一覧を開く前のサイドバーを `dev-sidebar-empty.png`、編集中の文書から「Notes」タブに戻った状態を `dev-sidebar-folder.png`、チャットの下書きを残して一覧を閉じた状態を `dev-sidebar-closed.png` に保存します。一覧を閉じた後に未保存のソースを保存して内容を照合し、チャットの下書きも検査します。
 
 `scripts/shot.sh tests/shots/open-file.json` ではタイトルバーの「ファイル」から「ファイルを開く…」を選びます。登録済みのフォルダーとワークスペースの一覧を `dev-file-roots.png`、`Notes` → `Archive` とたどった状態を `dev-file-open.png`、さらに `Drafts` を展開した状態を `dev-file-deep.png`、`main.tex` を開いた画面を `dev-file-opened.png` に保存します。Ctrl+O から長い一覧の末尾に移動し、Esc で検索欄にフォーカスが戻ることと、検索画面からも同じメニューで文書を開けることを確認します。
 
 どちらのシナリオでも列の位置、既存ファイルの内容、ソースの編集と保存、タップと Esc、矢印キーと Enter でのワークスペース直下への作成も検査します。`folder-actions.json` では画像の編集不可の案内を `dev-folder-uneditable.png` に保存します。英語では `FUZUKUE_HARNESS_LANG=en` と別の出力先を指定します。Windows 実機では IME の変換確定、タッチでの階層移動、認証済みの別端末から作成したファイルの保存と再読み込みを確認してください。
+
+`folder-actions.json` の `dev-workspace-*.png` では［＋］メニューのホバー（`hover`）、幅 420 px でのメニューとタップ操作（`add`、`recent`、`touch`）、会話から開いた PDF と履歴（`paper`、`history`）、移動後の案内（`missing`）を確認できます。応答担当のフィクスチャから実際の MCP と Toryo を通して `open_paper` を呼びます。単なる言及、対象外のパス、重複した呼び出し、下書きの保護も検査します。履歴の永続性と順序は `--fuzukue-client-restart` で検査します。
 
 ファイル名変更は `FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-rename <出力先>` で確認できます。日本語は `FUZUKUE_HARNESS_LANG=ja` と別の出力先を指定します。同じフィクスチャに新しいクライアントプロセスを接続し直してタブの復元まで検証します。比較項目は [ファイル名変更の GUI 比較](editor-tabs-design.md#ファイル名変更の-gui-比較) を参照してください。
 

@@ -1,4 +1,5 @@
 use anyhow::{Context as _, Result, ensure};
+use fuzukue_server_protocol::{Request, Response};
 use gpui_kit::{
     AppContext as _, AsyncApp,
     component::{ActiveTheme as _, WindowExt as _},
@@ -13,6 +14,10 @@ impl Runner {
         let notes = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?).join("Notes");
         let archive = notes.join("Archive");
         self.wait(cx, "folder menu startup", |client| client.tabs_available()).await?;
+        self.wait_visible(cx, "open-tabs").await?;
+        self.assert_visible(cx, "files-sidebar-row", false)?;
+        self.assert_visible(cx, "sidebar-folder-menu", false)?;
+        self.capture(cx, "dev-sidebar-empty.png")?;
         self.click(cx, "title-main-menu")?;
         self.click(cx, "menu-file")?;
         self.wait_visible(cx, "new-workspace-file").await?;
@@ -29,10 +34,39 @@ impl Runner {
         self.assert_visible(cx, "folder-picker-0", false)?;
         self.wait(cx, "saved folder overview", |client| client.files_panes.main_active).await?;
         self.wait_visible(cx, "files-main-row-existing.md").await?;
+        self.assert_files_title(cx, "Notes")?;
+        self.click(cx, "files-main-row-existing.md")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "files-main-preview-text").await?;
+        self.assert_files_title(cx, "existing.md")?;
+        self.click(cx, "files-main-preview-close")?;
+        self.assert_files_title(cx, "Notes")?;
+        // The preview records history asynchronously so it does not hold up rendering.
+        let address = self.update(cx, |v, _, _| v.address)?;
+        let start = std::time::Instant::now();
+        loop {
+            let Response::Documents { documents } = crate::wire::command(address, &Request::ListRecentDocuments).await?
+            else { anyhow::bail!("Recent documents unavailable") };
+            if !documents.is_empty() {
+                ensure!(documents.len() == 1 && documents[0].locator.relative_path == "Notes/existing.md");
+                break;
+            }
+            ensure!(start.elapsed().as_secs() < 5, "Files preview missing from history");
+            smol::Timer::after(std::time::Duration::from_millis(20)).await;
+        }
+        self.click(cx, "title-add")?;
+        self.hover(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "recent-file-3").await.context("Preview in recent files")?;
+        self.assert_visible(cx, "recent-file-4", false)?;
+        self.click(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "folder-root-1").await?;
+        self.assert_visible(cx, "recent-file-3", false)?;
+        self.key(cx, "escape")?;
         self.verify_open_file(cx).await?;
-        self.click(cx, "sidebar-folder-menu")?;
+        self.verify_workspace_menu(cx).await?;
+        self.click(cx, "title-add")?;
         self.wait_visible(cx, "new-workspace-file").await?;
-        self.capture(cx, "dev-folder-sidebar.png")?;
+        self.capture(cx, "dev-folder-add.png")?;
         self.click(cx, "new-workspace-file")?;
         self.wait_visible(cx, "folder-root-1").await?;
         self.assert_visible(cx, "folder-root-2", false)?;
@@ -49,8 +83,8 @@ impl Runner {
             let root = bounds("folder-picker-0")?;
             let child = bounds("folder-picker-1")?;
             let grandchild = bounds("folder-picker-2")?;
-            let anchor = bounds("sidebar-folder-menu")?;
-            ensure!(root.left() == anchor.right() && root.top() == anchor.top());
+            let anchor = bounds("title-add")?;
+            ensure!(root.left() == anchor.right() && root.top() == anchor.bottom());
             ensure!(root.right() == child.left() && child.right() == grandchild.left());
             ensure!(grandchild.right() <= window.viewport_size().width - gpui_kit::component::window_paddings(window).right);
             ensure!(child.top() == bounds("folder-root-0")?.top());
@@ -82,11 +116,19 @@ impl Runner {
         self.click(cx, "dismiss-file-notice")?;
         self.click(cx, "document-source-editor")?;
         self.paste_editor(cx, "fn main() {}")?;
+        // Return to the same folder without replacing the unsaved editor.
+        self.click(cx, "files-sidebar-tab")?;
+        self.wait_visible(cx, "files-main-row-existing.md").await?;
+        self.assert_files_title(cx, "Notes")?;
+        self.capture(cx, "dev-sidebar-folder.png")?;
+        self.click(cx, "files-sidebar-close")?;
+        self.assert_visible(cx, "files-sidebar-row", false)?;
+        self.wait_visible(cx, "document-source-editor").await?;
         self.click(cx, "save-document-source")?;
         self.wait(cx, "source saved through Toryo", |_| {
             std::fs::read_to_string(archive.join("résumé.rs")).is_ok_and(|text| text.trim() == "fn main() {}")
         }).await?;
-        self.click(cx, "sidebar-folder-menu")?;
+        self.click(cx, "title-add")?;
         self.wait_visible(cx, "open-folder").await?;
         self.click(cx, "open-folder")?;
         self.wait_document_button(cx, "folder-root-1").await?;
@@ -116,6 +158,158 @@ impl Runner {
         })).await?;
         ensure!(std::fs::read(notes.parent().unwrap().join("image.png"))?.is_empty());
         self.capture(cx, "dev-folder-uneditable.png")?;
+        self.verify_desk_paper(cx).await?;
+        Ok(())
+    }
+
+    fn assert_files_title(&self, cx: &mut AsyncApp, title: &str) -> Result<()> {
+        self.assert_visible(cx, "tab-title-files", true)?;
+        self.assert_visible(cx, "files-sidebar-close", true)?;
+        self.assert_visible(cx, "sidebar-folder-menu", false)?;
+        ensure!(self.update(cx, |v, _, cx| v.files_panes.main()
+            .is_some_and(|tab| tab.read(cx).sidebar_title() == title))?, "Expected Files title {title}");
+        Ok(())
+    }
+
+    async fn verify_desk_paper(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.click(cx, "dismiss-file-notice")?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-thread")?;
+        self.wait(cx, "new paper discussion", |v| v.transcript.is_some() && v.tabs_available()).await?;
+        let send = |cx: &mut AsyncApp, text| {
+            self.update(cx, |v, window, cx| {
+                let input = &v.drafts[v.selected.as_ref().unwrap()].input;
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                v.send(window, cx);
+            })
+        };
+        let (count, chat) = self.update(cx, |v, _, _| (v.tabs.len(), v.active_tab.unwrap()))?;
+        send(cx, "Mention observations.pdf")?;
+        self.wait(cx, "plain mention finished", |v| v.selected.as_ref().is_some_and(|id|
+            v.drafts[id].post.is_none() && v.transcript.as_ref().is_some_and(|t| !t.active))).await?;
+        ensure!(self.update(cx, |v, _, _| v.tabs.len() == count)?);
+        send(cx, "Fixture discuss observations")?;
+        let (address, source, request_id) = self.update(cx, |v, _, _| {
+            let post = v.drafts[v.selected.as_ref().unwrap()].post.as_ref().unwrap();
+            (v.address, v.tabs[chat].opening.clone(), post.id.clone())
+        })?;
+        self.wait(cx, "desk requested a PDF tab", |v| v.tabs_available() && v.tabs.len() == count + 1
+            && v.active_tab.and_then(|i| v.tabs[i].document.as_ref())
+                .is_some_and(|doc| doc.locator.relative_path == "observations.pdf")).await?;
+        self.wait_visible(cx, "pdf-page-image-0").await?;
+        self.capture(cx, "dev-workspace-paper.png")?;
+        // Another connection retrying the same post gets only its original receipt.
+        let replay = Request::PostFromEditorTab {
+            source: source.clone(), client_request_id: request_id,
+            text: "Fixture discuss observations".into(), attachment_ids: Vec::new(),
+        };
+        let mut retry = crate::wire::Connection::open(address, &replay).await?;
+        ensure!(matches!(retry.bounded_receive().await?, Response::Accepted { .. }));
+        let closed = retry.bounded_receive().await.expect_err("Paper request replayed");
+        ensure!(closed.downcast_ref::<std::io::Error>().is_some_and(|error|
+            error.kind() == std::io::ErrorKind::UnexpectedEof));
+        let mut stale = source;
+        stale.generation += 1;
+        let denied = crate::wire::command(address, &Request::PostFromEditorTab {
+            source: stale, client_request_id: "stale-tab".into(),
+            text: "Fixture discuss observations".into(), attachment_ids: Vec::new(),
+        }).await?;
+        ensure!(matches!(denied, Response::Error { code, .. } if code == "tab_closed"));
+        self.click(cx, "title-add")?;
+        self.hover(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "recent-file-3").await?;
+        self.capture(cx, "dev-workspace-history.png")?;
+        self.key(cx, "escape")?;
+        self.assert_visible(cx, "folder-picker-0", false)?;
+        self.assert_visible(cx, "title-add-menu", false)?;
+
+        self.select_sidebar_tab(cx, chat).await?;
+        self.wait(cx, "paper discussion idle", |v| v.transcript.as_ref().is_some_and(|t| !t.active)).await?;
+        send(cx, "Fixture discuss observations")?;
+        self.update(cx, |v, window, cx| {
+            v.drafts[v.selected.as_ref().unwrap()].input.update(cx, |input, cx| {
+                input.set_value("Unsent draft", window, cx);
+            });
+        })?;
+        self.wait(cx, "second paper discussion", |v| v.tabs_available() && v.pending_papers.is_empty()
+            && v.selected.as_ref().is_some_and(|id| v.drafts[id].post.is_none())
+            && v.transcript.as_ref().is_some_and(|t| !t.active)).await?;
+        ensure!(self.update(cx, |v, _, cx| v.active_tab == Some(chat) && v.tabs.len() == count + 1
+            && v.drafts[v.selected.as_ref().unwrap()].input.read(cx).value() == "Unsent draft")?,
+            "Repeated paper request duplicated a tab or interrupted the draft");
+        let Response::Documents { documents } = crate::wire::command(address, &Request::ListRecentDocuments).await?
+        else { anyhow::bail!("Recent documents unavailable") };
+        ensure!(documents.first().is_some_and(|doc| doc.locator.relative_path == "observations.pdf"));
+        ensure!(documents.iter().filter(|doc| doc.locator.relative_path == "observations.pdf").count() == 1);
+        self.close_sidebar_tab(cx, count).await?;
+        self.wait(cx, "closed paper", |v| v.tabs_available() && v.tabs.len() == count).await?;
+        let paper = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?).join("observations.pdf");
+        std::fs::rename(&paper, paper.with_extension("removed"))?;
+        self.click(cx, "title-add")?;
+        self.hover(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "recent-file-3").await?;
+        self.click(cx, "recent-file-3")?;
+        self.wait_visible(cx, "recent-unavailable-3").await?;
+        self.capture(cx, "dev-workspace-missing.png")?;
+        ensure!(self.update(cx, |v, _, _| v.tabs.len() == count)?);
+        self.key(cx, "escape")?;
+        self.select_sidebar_tab(cx, chat).await?;
+        self.tap(cx, "title-add")?;
+        self.tap(cx, "open-files-main")?;
+        self.wait_visible(cx, "files-main-root-0").await?;
+        self.assert_visible(cx, "files-sidebar-tab", true)?;
+        self.click(cx, &format!("tab-{chat}"))?;
+        self.wait(cx, "chat restored with Files in background", |v| {
+            !v.files_panes.main_active && v.transcript.is_some()
+        }).await?;
+        self.click(cx, "files-sidebar-close")?;
+        self.assert_visible(cx, "files-sidebar-row", false)?;
+        ensure!(self.update(cx, |v, _, cx| v.active_tab == Some(chat) && v.tabs.len() == count
+            && v.drafts[v.selected.as_ref().unwrap()].input.read(cx).value() == "Unsent draft")?);
+        self.capture(cx, "dev-sidebar-closed.png")?;
+        Ok(())
+    }
+
+    async fn verify_workspace_menu(&self, cx: &mut AsyncApp) -> Result<()> {
+        let previous = self.update(cx, |_, window, _| window.viewport_size())?;
+        self.resize_scenario(cx, 1320., 800.).await?;
+        self.click(cx, "title-add")?;
+        self.wait_visible(cx, "browse-workspace").await?;
+        self.hover(cx, "new-workspace-file")?;
+        self.wait_visible(cx, "recent-file-3").await?;
+        self.hover(cx, "folder-root-0")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.hover(cx, "folder-row-1-Notes")?;
+        self.wait_visible(cx, "folder-row-2-Notes/existing.md").await?;
+        self.assert_visible(cx, "folder-here-2", true)?;
+        self.assert_visible(cx, "title-add-menu", true)?;
+        self.capture(cx, "dev-workspace-hover.png")?;
+        self.click(cx, "folder-row-2-Notes/existing.md")?;
+        self.assert_visible(cx, "title-add-menu", false)?;
+        self.wait(cx, "workspace file reused", |client| client.tabs_available()
+            && client.tabs.iter().filter(|tab| tab.document.as_ref()
+                .is_some_and(|doc| doc.locator.relative_path == "Notes/existing.md")).count() == 1).await?;
+        self.resize_scenario(cx, 420., 720.).await?;
+        self.tap(cx, "title-add")?;
+        self.capture(cx, "dev-workspace-add.png")?;
+        self.wait_visible(cx, "browse-workspace").await?;
+        self.tap(cx, "browse-workspace")?;
+        self.wait_visible(cx, "recent-file-4").await?;
+        self.capture(cx, "dev-workspace-recent.png")?;
+        self.tap(cx, "folder-root-0")?;
+        self.wait_visible(cx, "folder-row-1-Notes").await?;
+        self.tap(cx, "folder-row-1-Notes")?;
+        self.wait_visible(cx, "folder-row-2-Notes/Archive").await?;
+        self.capture(cx, "dev-workspace-touch.png")?;
+        self.tap(cx, "folder-back-2")?;
+        self.tap(cx, "folder-back-1")?;
+        self.tap(cx, "recent-file-4")?;
+        self.wait(cx, "recent TeX tab", |client| client.tabs_available() && client.active_tab
+            .and_then(|index| client.tabs[index].document.as_ref())
+            .is_some_and(|doc| doc.locator.relative_path == "Notes/Archive/Drafts/main.tex")).await?;
+        self.update(cx, |_, window, _| window.resize(previous))?;
+        self.wait_visible(cx, "files-sidebar-tab").await?;
+        self.assert_files_title(cx, "Notes")?;
         Ok(())
     }
 
@@ -155,7 +349,7 @@ impl Runner {
         self.capture(cx, "dev-file-open.png")?;
         self.hover(cx, drafts)?;
         let file = "folder-row-3-Notes/Archive/Drafts/main.tex";
-        self.wait_visible(cx, file).await?;
+        self.wait_document_button(cx, file).await.context("Hover into Drafts")?;
         self.assert_visible(cx, "folder-picker-3-more", true)?;
         self.capture(cx, "dev-file-deep.png")?;
         self.click(cx, file)?;
@@ -178,7 +372,7 @@ impl Runner {
         self.key(cx, "right")?;
         self.wait_visible(cx, drafts).await?;
         self.key(cx, "right")?;
-        self.wait_visible(cx, file).await?;
+        self.wait_document_button(cx, file).await.context("Keyboard navigation into Drafts")?;
         let last = "folder-row-3-Notes/Archive/Drafts/note63.md";
         self.assert_visible(cx, last, false)?;
         self.key(cx, "up")?;
@@ -218,6 +412,11 @@ impl Runner {
         let right_folder = format!("files-right-row-{folder}");
         self.click(cx, "title-main-menu")?;
         self.click(cx, "menu-file")?;
+        self.click(cx, "open-files-right")?;
+        self.wait_visible(cx, "files-right-root-0").await?;
+        self.assert_visible(cx, "files-sidebar-row", false)?;
+        self.click(cx, "files-right-close")?;
+        self.click(cx, "title-add")?;
         self.click(cx, "open-files-main")?;
         self.wait_visible(cx, "files-main-root-0").await?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -238,6 +437,7 @@ impl Runner {
         self.key(cx, "enter")?;
         self.wait_visible(cx, "files-main-row-field-notes10.txt")
             .await?;
+        self.assert_files_title(cx, &folder)?;
 
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
@@ -284,6 +484,7 @@ impl Runner {
         self.wait_visible(cx, "files-main-preview-text").await?;
         self.click(cx, "files-main-refresh")?;
         self.wait_visible(cx, "files-main-preview-text").await?;
+        self.assert_files_title(cx, "field-notes2.txt")?;
         self.capture(cx, "files-main.png")?;
 
         self.click(cx, "files-main-preview-other")?;

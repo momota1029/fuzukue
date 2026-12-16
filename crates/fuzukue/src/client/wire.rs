@@ -28,6 +28,29 @@ pub(crate) struct Connection {
     timing: Option<std::collections::VecDeque<(String, Instant, usize)>>,
 }
 
+// The connection belongs to this post until the desk finishes or asks
+// for a paper. A legacy peer only receives the original command.
+pub(super) async fn post(
+    address: SocketAddr, source: Option<&fuzukue_server_protocol::EditorTab>, request: Request,
+) -> Result<(Response, Option<Connection>)> {
+    let Some(source) = source.filter(|_| matches!(request, Request::PostMessage { .. })) else {
+        return Ok((command(address, &request).await?, None));
+    };
+    let mut stream = Connection::connect(address).await?;
+    if stream.supports(negotiation::DESK_PAPERS) != Some(true) {
+        return Ok((stream.exchange(&request).await?, None));
+    }
+    let Request::PostMessage { thread_id, client_request_id, text, attachment_ids } = request else {
+        unreachable!()
+    };
+    anyhow::ensure!(matches!(&source.target, fuzukue_server_protocol::EditorTabTarget::Conversation { thread_id: id } if id == &thread_id),
+        "Conversation changed before sending");
+    let response = stream.exchange(&Request::PostFromEditorTab {
+        source: source.clone(), client_request_id, text, attachment_ids,
+    }).await?;
+    Ok((response, Some(stream)))
+}
+
 impl Connection {
     pub(crate) async fn open(address: SocketAddr, request: &Request) -> Result<Self> {
         let mut connection = Self::connect(address).await?;
@@ -90,7 +113,7 @@ impl Connection {
             negotiation::THREAD_HISTORY_PAGES,
             negotiation::FILE_STREAM,
             negotiation::CREATE_FILE_PROTOCOL,
-            negotiation::TAB_WORK_EVENTS,
+            negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,

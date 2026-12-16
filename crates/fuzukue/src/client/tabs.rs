@@ -69,6 +69,7 @@ enum TabAction {
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
+    OpenPaper { source: EditorTab, document_id: String },
     Close(EditorTab),
     SetPinned(EditorTab, bool),
     Restore,
@@ -319,7 +320,14 @@ impl Client {
     }
 
     pub(super) fn open_queued_documents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tab_busy && self.close_request.is_none() && !self.pending_created_tabs.is_empty() {
+        if self.tab_busy || self.close_request.is_some() { return; }
+        while let Some((source, document_id)) = self.pending_papers.pop_front() {
+            if self.tabs.iter().any(|tab| tab.opening == source) {
+                self.change_tabs(TabAction::OpenPaper { source, document_id }, window, cx);
+                return;
+            }
+        }
+        if !self.pending_created_tabs.is_empty() {
             let queued = std::mem::take(&mut self.pending_created_tabs);
             self.change_tabs(TabAction::OpenCreated(queued), window, cx);
         }
@@ -369,6 +377,13 @@ impl Client {
                         },
                         client_request_id,
                     },
+                    TabAction::OpenPaper { source, document_id } => {
+                        focus_source = Some(source.clone());
+                        Request::OpenEditorTab {
+                            target: EditorTabTarget::Document { document_id: document_id.clone() },
+                            client_request_id,
+                        }
+                    }
                     TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
@@ -509,7 +524,14 @@ impl Client {
                 this.closing_tab = None;
                 this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
                 let focus = focus.filter(|_| focus_source.as_ref().is_none_or(|source| {
-                    this.active_tab.is_some_and(|index| this.tabs[index].opening == *source)
+                    this.active_tab.is_some_and(|index| {
+                        let active = &this.tabs[index];
+                        active.opening == *source && (!matches!(action, TabAction::OpenPaper { .. })
+                            || !this.tab_has_draft(active, cx) && !this.files_panes.main_active
+                                && !this.sidebar_search.visible && this.activating.is_none()
+                                && this.folder_picker.is_none() && !this.main_menu_open
+                                && !window.has_active_dialog(cx) && this.close_request.is_none())
+                    })
                 }));
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(

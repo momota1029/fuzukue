@@ -40,6 +40,7 @@ pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 /// SubscribeEditorTabWithDocumentEvents also carries OpenWork snapshots.
 /// Snapshots have no event cursor and are never replayed as history.
 pub const TAB_WORK_EVENTS: &str = "tab_work_events";
+pub const DESK_PAPERS: &str = "desk_papers";
 /// The host can select a per-directory policy for a particular worker mode.
 pub const DIRECTORY_MODE: &str = "directory_mode";
 pub const FILE_STREAM: &str = "file_stream";

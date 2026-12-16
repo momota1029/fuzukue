@@ -549,19 +549,8 @@ pub(super) fn registered_entries(
     relative_path: String,
     mut entries: Vec<FileEntry>,
 ) -> Response {
-    for entry in &mut entries {
-        if !entry.is_directory {
-            let locator = DocumentLocator {
-                toryo_id: toryo_id.clone(),
-                root_id: root_id.into(),
-                relative_path: entry.relative_path.clone(),
-            };
-            match store.register_document(&locator, &entry.name, None) {
-                Ok(DocumentOutcome::Accepted(document)) => entry.document_id = Some(document.id),
-                Ok(DocumentOutcome::RenamePending) => entry.document_id = None,
-                _ => return error("storage", "Could not register a document"),
-            }
-        }
+    if store.register_listing(&toryo_id, root_id, &mut entries).is_err() {
+        return error("storage", "Could not register a document");
     }
     Response::FileEntries { toryo_id, relative_path, entries }
 }

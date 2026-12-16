@@ -40,6 +40,7 @@ use fuzukue_server_protocol::{
 #[derive(Default)]
 pub struct Desk {
     pub(crate) activity: activity::Activities,
+    pub(crate) papers: crate::service::paper::Requests,
     codex: CodexDesk,
     pub(crate) rate_limits: std::sync::Arc<crate::rate_limits::Usage>,
     codex_models: ModelCache,

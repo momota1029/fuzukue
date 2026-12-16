@@ -135,6 +135,8 @@ pub(crate) fn front_instructions(cwd: &std::path::Path) -> Result<String> {
     developer.push_str("\n\n");
     developer.push_str(desk::SOURCE_INSTRUCTIONS);
     developer.push_str("\n\n");
+    developer.push_str(crate::service::paper::GUIDANCE);
+    developer.push_str("\n\n");
     developer.push_str(DELEGATION);
     developer.push_str("\nSet delegate.test.timeout_ms in milliseconds. For a 600-second command use 600000. The MCP response deadline is separate.");
     developer.push_str("\n\n");

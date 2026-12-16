@@ -361,6 +361,32 @@ fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
         .accessibility_label(name.to_owned())
 }
 
+fn tab_content(
+    index: impl std::fmt::Display, label: String, data: &'static [u8], foreground: gpui_kit::Hsla,
+) -> impl IntoElement {
+    h_flex()
+        .id(format!("tab-content-{index}"))
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            div().id(format!("tab-icon-{index}"))
+                .flex_none()
+                .child(icon(data)
+                    .with_size(crate::sizes::ICON_SIZE)
+                    .text_color(foreground.opacity(0.7))),
+        )
+        .child(
+            div().id(format!("tab-title-{index}"))
+                .flex_1()
+                .min_w_0()
+                .line_height(relative(1.5))
+                .truncate()
+                .text_left()
+                .child(label),
+        )
+}
+
 fn sidebar_tab_button(id: impl Into<ElementId>, foreground: gpui_kit::Hsla, cx: &Context<Client>) -> Button {
     let transparent = gpui_kit::transparent_black();
     touch_button(id)
@@ -586,20 +612,20 @@ impl Client {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
                 }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
             )
-            .child(self.files_sidebar_tab(cx))
+            .children(self.files_panes.main().map(|pane| {
+                self.files_sidebar_tab(pane.read(cx).sidebar_title(), cx)
+            }))
     }
 
-    fn files_sidebar_tab(&self, cx: &Context<Self>) -> impl IntoElement {
-        let view = cx.weak_entity();
-        let anchor = Rc::new(Cell::new(Default::default()));
-        let record = anchor.clone();
-        let label = self.locale.text("fuzukue-client-files");
-        let close = self.locale.text("fuzukue-client-close");
+    fn files_sidebar_tab(&self, label: String, cx: &Context<Self>) -> impl IntoElement {
+        let mut args = fuzukue_i18n::FluentArgs::new();
+        args.set("title", label.clone());
+        let close = self.locale.format("fuzukue-client-close-tab", &args);
         let selected = self.files_panes.main_active && !self.sidebar_search.visible;
         let pane = super::files_tab::Pane::Main;
         let theme = cx.theme();
         let foreground = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
-        let hover = theme.sidebar_foreground.opacity(0.06);
+        let hover = foreground.opacity(0.06);
         h_flex()
             .id("files-sidebar-row")
             .w_full()
@@ -609,22 +635,12 @@ impl Client {
             .when(selected, |row| row.bg(theme.sidebar_accent))
             .when(!selected, |row| row.hover(move |style| style.bg(hover)))
             .child(sidebar_tab_button("files-sidebar-tab", foreground, cx)
-                .justify_start()
-                .icon(icon(include_bytes!("../../assets/icons/folder.svg")))
-                .label(label).accessibility_label(label)
+                .accessibility_label(label.clone())
+                .tooltip(label.clone())
+                .child(tab_content("files", label, include_bytes!("../../assets/icons/folder.svg"), foreground))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_files(pane, window, cx))))
-            .child(div().relative().flex_none().on_prepaint(move |bounds, _, _| record.set(bounds))
-                .child(Popover::new("sidebar-folder-actions").anchor(Anchor::TopRight)
-                    .trigger(touch_button("sidebar-folder-menu").ghost().icon(icon(MORE))
-                        .tooltip(self.locale.text("workspace-browse")).accessibility_label(self.locale.text("workspace-browse")))
-                    .content(move |_, _, cx| {
-                        let popup = cx.weak_entity();
-                        view.update(cx, |this, cx| v_flex().min_w(px(224.)).gap(crate::sizes::TARGET_GAP)
-                            .children(this.folder_actions(Some(&popup), anchor.clone(), cx))).unwrap()
-                    })))
-            .when(self.files_panes.main().is_some(), |row| row.child(touch_button("files-sidebar-close").ghost()
-                .icon(icon(CLOSE)).tooltip(close).accessibility_label(close)
-                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx)))))
+            .child(icon_button("files-sidebar-close", &close, CLOSE, foreground, theme.ring)
+                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx))))
     }
 
     fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
@@ -736,29 +752,7 @@ impl Client {
                 sidebar_tab_button(format!("tab-{index}"), foreground, cx)
                     .accessibility_label(label.clone())
                     .tooltip(tooltip)
-                    .child(
-                        h_flex()
-                            .id(format!("tab-content-{index}"))
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .child(
-                                div().id(format!("tab-icon-{index}"))
-                                    .flex_none()
-                                    .child(icon(icon_for(&target))
-                                        .with_size(crate::sizes::ICON_SIZE)
-                                        .text_color(foreground.opacity(0.7))),
-                            )
-                            .child(
-                                div().id(format!("tab-title-{index}"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(relative(1.5))
-                                    .truncate()
-                                    .text_left()
-                                    .child(label),
-                            ),
-                    )
+                    .child(tab_content(index, label, icon_for(&target), foreground))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tab_index(&target) {
                             this.activate_tab(index, window, cx);

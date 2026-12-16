@@ -50,14 +50,16 @@ def codex_fixture():
             "threadId": thread, "turn": {"id": turn, "status": status},
         })
 
-    def call_tool(thread, name, **arguments):
+    def call_tool(thread, name, expect_error=False, **arguments):
         memory = memory_threads[thread]
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": name, "arguments": arguments}}
         headers = {**memory["http_headers"], "Content-Type": "application/json"}
         with urlopen(Request(memory["url"], json.dumps(body).encode(), headers), timeout=5) as response:
             result = json.load(response)["result"]
-        assert not result["isError"], result
+        assert result["isError"] == expect_error, result
+        if expect_error:
+            return
         return json.loads(result["content"][0]["text"])
 
     for line in sys.stdin:
@@ -125,12 +127,13 @@ def codex_fixture():
                 "delegate", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
                 "answer_worker", "cancel_job", "push", "retry_integration",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
-                "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git",
+                "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git", "open_paper",
             }
             if os.name == "posix":
                 expected_tools.add("folder_grants")
             assert set(memory["tools"]) == expected_tools, sorted(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]
+            assert "proactively use open_paper" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
             assert params["sandbox"] in {"read-only", "workspace-write", "danger-full-access"}
@@ -248,6 +251,9 @@ def codex_fixture():
                 answer(thread, turn, "Hello from Codex")
                 continue
             if state[thread][0] == "fixture-chat-title":
+                if received.get("user") == "Mention observations.pdf":
+                    answer(thread, turn, "Observations")
+                    continue
                 assert received == {"user": "Explain the Moon", "assistant": "Explain the Moon"}, received
                 with Path("title-requests.jsonl").open("a") as log:
                     print(json.dumps(received), file=log)
@@ -270,6 +276,16 @@ def codex_fixture():
                     advice = call_tool(parent, "consult", question=question)
                     answer(parent, current, json.dumps(advice))
                 threading.Thread(target=consult, args=(thread, turn, original)).start()
+                continue
+            if original == "Fixture discuss observations":
+                call_tool(thread, "open_paper", expect_error=True, path="../observations.pdf")
+                call_tool(thread, "open_paper", expect_error=True, path="missing.pdf")
+                call_tool(thread, "open_paper", expect_error=True, workspace="unknown", path="observations.pdf")
+                call_tool(thread, "open_paper", expect_error=True, thread_id="other", path="observations.pdf")
+                request = call_tool(thread, "open_paper", workspace="fixture-toryo", path="observations.pdf")
+                assert request["requested"]
+                call_tool(thread, "open_paper", expect_error=True, path="observations.pdf")
+                answer(thread, turn, "See the observations on the first page.")
                 continue
             if original.startswith("Fixture consult "):
                 result = call_tool(thread, "consult", question=original)

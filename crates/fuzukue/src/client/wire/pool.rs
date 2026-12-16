@@ -95,6 +95,7 @@ fn repeatable(request: &Request) -> bool {
             | Request::GetDocumentEditProposal { .. }
             | Request::ReadDocument { .. }
             | Request::ListDocuments
+            | Request::ListRecentDocuments
             | Request::ListDocumentRoots
             | Request::ListEnvironments
             | Request::ListFiles { .. }

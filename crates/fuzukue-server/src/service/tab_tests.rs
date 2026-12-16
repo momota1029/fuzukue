@@ -180,6 +180,66 @@ async fn document(server: &Arc<Server>, thread: &str) -> Result<Value> {
 }
 
 #[tokio::test]
+async fn paper_requests_belong_only_to_the_new_post_and_its_opening() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let thread = server.store.create("Discussion")?.id;
+    let target = json!({"type":"conversation", "thread_id":thread});
+    let tab = open(&server, &target, "open").await?;
+    let post = json!({"op":"post_from_editor_tab", "source":tab, "client_request_id":"post",
+        "text":"Discuss the paper", "attachment_ids":[]});
+    assert_eq!(rpc(&server, post.clone()).await?["code"], "unsupported_capability");
+    let connect = async || -> Result<_> {
+        let offer = Hello::local(&[negotiation::DESK_PAPERS]);
+        let mut peer = connection(&server, serde_json::to_value(Request::Hello { offer })?).await?;
+        assert_eq!(frame(&mut peer).await?.unwrap()["type"], "hello_ack");
+        peer.get_mut().write_all(format!("{post}\n").as_bytes()).await?;
+        Ok(peer)
+    };
+    let mut sender = connect().await?;
+    let receipt = frame(&mut sender).await?.unwrap();
+    assert_eq!(receipt["type"], "accepted");
+    let mut retry = connect().await?;
+    assert_eq!(frame(&mut retry).await?, Some(receipt));
+    assert!(frame(&mut retry).await?.is_none());
+    close(&server, &tab, "close").await?;
+    assert!(frame(&mut sender).await?.is_none());
+    open(&server, &target, "reopen").await?;
+    assert_eq!(frame(&mut connect().await?).await?.unwrap()["code"], "tab_closed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn recent_documents_track_opens_and_previews_but_ignore_replayed_receipts() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let mut ids = Vec::new();
+    for i in 0..18 {
+        let registered = rpc(&server, json!({
+            "op":"register_document", "display_name":"main.pdf",
+            "locator":{"toryo_id":format!("host-{i}"), "root_id":"project", "relative_path":"main.pdf"}
+        })).await?;
+        let id = registered["document"]["id"].clone();
+        let target = json!({"type":"document", "document_id":id});
+        let tab = open(&server, &target, &format!("open-{i}")).await?;
+        close(&server, &tab, &format!("close-{i}")).await?;
+        ids.push(id);
+    }
+    let preview = json!({"op":"record_document_preview", "document_id":ids[5]});
+    for _ in 0..2 {
+        assert_eq!(rpc(&server, preview.clone()).await?["type"], "document_preview_recorded");
+    }
+    open(&server, &json!({"type":"document", "document_id":ids[0]}), "open-0").await?;
+    let documents = server.store.recent_documents()?;
+    assert_eq!(documents.len(), 16);
+    assert_eq!(documents[0].locator.toryo_id, "host-5");
+    assert_eq!(documents[1].locator.toryo_id, "host-17");
+    assert_eq!(documents[15].locator.toryo_id, "host-2");
+    assert_eq!(documents.iter().filter(|d| d.locator.toryo_id == "host-5").count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn tab_work_shares_an_opted_in_stream_without_using_event_cursors() -> Result<()> {
     let home = tempfile::tempdir()?;
     let server = Arc::new(fixture(home.path())?);

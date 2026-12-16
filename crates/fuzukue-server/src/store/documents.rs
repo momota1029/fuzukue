@@ -2,7 +2,7 @@ use super::{desk_busy, create, create_turn, document_renames, last_cursor, title
 use anyhow::{Context, Result};
 use fuzukue_server_protocol::{
     Document, DocumentEditContext, DocumentEditProposal, DocumentLocator, DocumentParent,
-    DocumentParentExpectation, DocumentRoute, DocumentSummary, PermissionMode,
+    DocumentParentExpectation, DocumentRoute, DocumentSummary, FileEntry, PermissionMode,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::json;
@@ -50,7 +50,8 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 #[cfg(test)]
 pub(super) fn remove_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "DROP TABLE document_renames;
+        "DROP TABLE recent_documents;
+         DROP TABLE document_renames;
          DROP TABLE document_requests;
          DROP TABLE documents;
          DROP TABLE thread_archives;",
@@ -127,7 +128,82 @@ pub(super) fn register_generated(
     Ok(document)
 }
 
+// History belongs to the same server profile as the tabs. Keep only IDs
+// so a rename updates both the name and path. Seed older installations from
+// actual open/restore receipts, never from a directory listing.
+const RECENT_LIMIT: i64 = 16;
+
+pub(super) fn init_recents(tx: &Transaction<'_>) -> Result<()> {
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'recent_documents')",
+        [], |row| row.get::<_, bool>(0))? {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE recent_documents (
+             position INTEGER PRIMARY KEY,
+             document_id TEXT NOT NULL UNIQUE REFERENCES documents(id) ON DELETE CASCADE
+         );",
+    )?;
+    tx.execute(
+        r#"INSERT INTO recent_documents(position, document_id)
+         SELECT MAX(r.sequence), d.id FROM editor_tab_requests r
+         JOIN documents d ON d.id = CASE WHEN json_valid(r.result)
+             THEN json_extract(r.result, '$.target.document_id') END
+         WHERE CASE WHEN json_valid(r.action) THEN
+             r.action = '"restore"' OR json_type(r.action, '$.open') IS NOT NULL END
+         GROUP BY d.id ORDER BY MAX(r.sequence) DESC LIMIT ?1"#,
+        [RECENT_LIMIT],
+    )?;
+    Ok(())
+}
+
+pub(super) fn record_recent(tx: &Transaction<'_>, id: &str) -> Result<bool> {
+    // SQLite assigns a new rowid even on replacement. This orders opens
+    // within the same second and keeps a repeated open in just one row.
+    let changed = tx.execute(
+        "INSERT OR REPLACE INTO recent_documents(document_id) SELECT id FROM documents WHERE id = ?1",
+        [id],
+    )?;
+    tx.execute(
+        "DELETE FROM recent_documents WHERE position <= (
+             SELECT position FROM recent_documents ORDER BY position DESC LIMIT 1 OFFSET ?1
+         )",
+        [RECENT_LIMIT],
+    )?;
+    Ok(changed != 0)
+}
+
+fn document_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentSummary> {
+    Ok(DocumentSummary {
+        id: row.get(0)?,
+        display_name: row.get(1)?,
+        locator: DocumentLocator {
+            toryo_id: row.get(2)?,
+            root_id: row.get(3)?,
+            relative_path: row.get(4)?,
+        },
+    })
+}
+
 impl Store {
+    /// A hover can expose a whole directory. Commit all of its stable IDs
+    /// together instead of waiting for a separate SQLite commit for each row.
+    pub(crate) fn register_listing(&self, host: &str, root: &str, entries: &mut [FileEntry]) -> Result<()> {
+        self.write(|tx| {
+            for entry in entries.iter_mut().filter(|entry| !entry.is_directory) {
+                let locator = DocumentLocator {
+                    toryo_id: host.into(), root_id: root.into(), relative_path: entry.relative_path.clone(),
+                };
+                entry.document_id = match register(tx, &locator, &entry.name, None)? {
+                    DocumentOutcome::Accepted(document) => Some(document.id),
+                    DocumentOutcome::RenamePending => None,
+                    _ => anyhow::bail!("Could not register a document"),
+                };
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn register_document(
         &self,
         locator: &DocumentLocator,
@@ -137,23 +213,29 @@ impl Store {
         self.write(|tx| register(tx, locator, display_name, origin))
     }
 
+    pub(crate) fn recent_documents(&self) -> Result<Vec<DocumentSummary>> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT d.id, d.display_name, d.toryo_id, d.root_id, d.relative_path
+                 FROM recent_documents r JOIN documents d ON d.id = r.document_id
+                 ORDER BY r.position DESC",
+            )?;
+            let rows = stmt.query_map([], document_summary)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn record_document_preview(&self, id: &str) -> Result<bool> {
+        self.write(|tx| record_recent(tx, id))
+    }
+
     pub(crate) fn list_documents(&self) -> Result<Vec<DocumentSummary>> {
         self.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, display_name, toryo_id, root_id, relative_path
                  FROM documents ORDER BY display_name, id",
             )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(DocumentSummary {
-                    id: row.get(0)?,
-                    display_name: row.get(1)?,
-                    locator: DocumentLocator {
-                        toryo_id: row.get(2)?,
-                        root_id: row.get(3)?,
-                        relative_path: row.get(4)?,
-                    },
-                })
-            })?;
+            let rows = stmt.query_map([], document_summary)?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
