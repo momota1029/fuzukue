@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod cargo_tests;
 mod rust;
 mod seccomp;
 
@@ -234,10 +236,23 @@ impl LinuxSandboxRunner {
                 }
             } else {
                 let workspace = fs::read_link(cache.join("cargo-home")).ok();
+                let cargo_test = configured_test && rust::uses_cargo(&context);
+                if cargo_test {
+                    let name = match rust::workspace_wrapper(cache, context.working_tree) {
+                        Ok(name) => name,
+                        Err(error) => {
+                            let _ = writeln!(&stderr, "Could not identify Cargo test sources: {error}");
+                            return RunOutcome::StartFailed;
+                        }
+                    };
+                    let wrapper = format!("/opt/{name}");
+                    command.args(["--symlink", "/usr/bin/env", &wrapper]);
+                    command.args(["--setenv", rust::WORKSPACE_WRAPPER, &wrapper]);
+                }
                 rust::mount_cargo_home(
                     &mut command,
                     workspace.as_deref(),
-                    configured_test && !context.allow_network && rust::uses_cargo(&context),
+                    cargo_test && !context.allow_network,
                 );
             }
             command.args(["--setenv", "XDG_CACHE_HOME", "/build/cache"]);
@@ -447,6 +462,9 @@ fn configured_test_runs_locked_cargo_with_a_writable_target() {
             assert_eq!(env!("CARGO_HOME"), "/cargo-home");
             assert_eq!(env!("CARGO_TARGET_DIR"), "/build/target");
             assert_eq!(env!("CARGO_BUILD_BUILD_DIR"), "/build/target");
+            let wrapper = env!("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER");
+            assert!(wrapper.starts_with("/opt/rustc-workspace-"));
+            assert!(wrapper.ends_with("/env"));
             std::fs::write("/build/target/test-ran", "ok").unwrap();
         }
     "#,
