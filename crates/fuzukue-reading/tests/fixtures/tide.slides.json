@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "title": "架空の桟橋で潮位を比べる",
+  "metadata": {"private":true, "rights":"自作の架空教材。転載・改変可。"},
+  "slides": [
+    {
+      "id": "pier-a",
+      "title": "観測の目的",
+      "background": "#F8FAFA",
+      "notes": "同じ目盛りで観測したことを確認する。",
+      "items": [
+        {"id":"purpose","kind":"text","x":40,"y":32,"w":880,"h":56,"text":"同じ桟橋で、潮位はどれだけ変わったか","font_size":31,"bold":true,"color":"#123547"},
+        {"id":"source","kind":"text","x":40,"y":94,"w":880,"h":42,"text":"青波観測所（架空）　表 1 ・ 1〜2 行","link":"https://example.org/tide","source":"架空の実習記録、表 1","color":"#08647E"},
+        {"id":"panel","kind":"rect","x":40,"y":158,"w":404,"h":320,"fill":"#E3F1F3","color":"#51818C","group":"data"},
+        {"id":"eight","kind":"rect","x":108,"y":280,"w":95,"h":136,"fill":"#428192","group":"data","source":"表 1 ・ 1 行"},
+        {"id":"nine","kind":"rect","x":267,"y":208,"w":95,"h":208,"fill":"#206477","group":"data","source":"表 1 ・ 2 行"},
+        {"id":"labels","kind":"text","x":58,"y":430,"w":368,"h":40,"text":"8 時  34 cm　　　 9 時  52 cm","align":"center","group":"data"},
+        {"id":"pointer","kind":"arrow","x":375,"y":240,"w":104,"h":40,"rotate":180,"fill":"#B55431","color":"#B55431"},
+        {"id":"change","kind":"math","x":508,"y":230,"w":412,"h":64,"text":"52 - 34 = 18","font_size":32,"source":"表 1 ・ 1〜2 行"},
+        {"id":"explain","kind":"note","x":508,"y":312,"w":412,"h":112,"text":"1 時間で 18 cm 上昇した。\n満潮の時刻はまだ分からない。","color":"#123547","source":"表 1 ・ 1〜2 行"}
+      ]
+    }
+  ]
+}

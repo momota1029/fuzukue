@@ -1,0 +1,56 @@
+@page {
+  size: A4 portrait;
+  margin: 14mm 16mm 16mm;
+  @bottom-left { content: "個人用講義資料 · 非公開・配布不可"; color: #45534d; font-size: 8pt; }
+  @bottom-right { content: counter(page); color: #45534d; font-size: 8pt; }
+}
+
+:root {
+  color: #182520;
+  background: #fff;
+  font: 10.5pt/1.55 system-ui, "Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP", sans-serif;
+  overflow-wrap: anywhere;
+  line-break: strict;
+}
+
+body { margin: 0; }
+main { max-width: 178mm; margin: auto; }
+p, dd { margin: 0; white-space: pre-wrap; orphans: 2; widows: 2; }
+p + p { margin-top: 0.45em; }
+h1, h2, h3, h4, .label, .terms dt { margin: 0; break-after: avoid; }
+h1, h2, h3 { white-space: pre-wrap; }
+h1 { font-size: 21pt; line-height: 1.25; }
+h2 { font-size: 14pt; line-height: 1.35; }
+h3 { font-size: 11pt; margin-top: 2.5mm; }
+h4 { font-size: 9pt; }
+.cover { padding-bottom: 3mm; border-bottom: 0.8pt solid #53685e; break-after: avoid; }
+.cover p, .lesson-heading p, .label { color: #45534d; font-size: 8.5pt; font-weight: 600; }
+.cover p { margin-bottom: 1.5mm; }
+section { margin-top: 5mm; }
+.lesson-heading { break-inside: avoid; break-after: avoid; padding-top: 2mm; border-top: 0.5pt solid #8a9790; }
+.source { margin: 1.5mm 0 2mm; font-size: 8.5pt; }
+.source > div { break-inside: avoid; }
+.source dt { display: inline; font-weight: 600; margin-right: 0.7em; }
+.source dd { display: inline; }
+.lecture { margin-top: 2mm; }
+.lecture strong { color: #25483b; }
+.experiment { margin-bottom: 0.5mm; }
+.comparison { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 1.5mm 0 3mm; font-size: 9pt; }
+.comparison thead { display: table-header-group; break-after: avoid; }
+.comparison th, .comparison td { padding: 0.75mm 1.4mm; vertical-align: top; border-bottom: 0.5pt solid #aeb8b2; text-align: left; white-space: pre-wrap; }
+.comparison thead th:first-child { width: 24%; }
+.comparison thead th:last-child { width: 12%; }
+.comparison thead th { border-bottom: 0.75pt solid #53685e; }
+.comparison tbody th { font-weight: 500; }
+
+.pair { padding: 1mm 0 0 2.5mm; border-left: 0.5pt solid #8a9790; margin-top: 2mm; }
+.passage { margin-top: 1.2mm; }
+.notice { margin-top: 1.5mm; font-size: 8.5pt; color: #45534d; }
+.terms { margin: 1.5mm 0; }
+.terms dt { font-weight: 600; margin-top: 1.5mm; white-space: pre-wrap; }
+.terms dt span { font-weight: normal; }
+.terms dd { margin-left: 2.5mm; }
+
+@media screen {
+  body { padding: 18px 22px 30px; }
+}

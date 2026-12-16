@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "title": "芽の長さを比べる",
+  "rights": "自作の架空教材。図を含めて再利用可。",
+  "slides": [
+    {
+      "id": "measure",
+      "title": "二日間の記録",
+      "background": "#F8FAFB",
+      "notes": "発表メモ　縦軸のゼロをそろえる。",
+      "items": [
+        {"id":"title","kind":"text","x":48,"y":36,"w":860,"h":60,"text":"芽はどれだけ伸びたか","bold":true,"font_size":36,"color":"#123A50"},
+        {"id":"rule","kind":"rect","x":48,"y":108,"w":864,"h":3,"color":"#19998E","fill":"#19998E"},
+        {"id":"bars","kind":"image","x":64,"y":160,"w":384,"h":240,"text":"芽の長さを表す棒グラフ","src":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAAAyAgMAAAC2Q7RvAAAADFBMVEXl9PQZmY4USWLecDdh+TDCAAAEJUlEQVR4AQEaBOX7AP//////////////////////////AP//////////////////////////AP//////////////////////////AP//////////////////////////AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAAAAAAAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8AAAAVVVVVAAAAAKqqqqgAAAD/AP8ACqqqqqqqqqqqqqqqqqqqoAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAAAAAAAAAAAAAAAAAAAAAD/AP//////////////////////////AP//////////////////////////AP//////////////////////////AP//////////////////////////x7lN4mr6Go0AAAAASUVORK5CYII=","source":"架空の栽培日誌　図1","group":"plot","series":[16,24]},
+        {"id":"left","kind":"text","x":48,"y":408,"w":240,"h":48,"align":"center","text":"初日　16 mm","color":"#123A50","group":"plot"},
+        {"id":"right","kind":"text","x":240,"y":408,"w":240,"h":48,"align":"center","text":"翌日　24 mm","color":"#123A50","group":"plot"},
+        {"id":"pointer","kind":"arrow","x":504,"y":240,"w":84,"h":48,"color":"#CE5928","fill":"#CE5928"},
+        {"id":"result","kind":"text","x":620,"y":240,"w":308,"h":100,"text":"差を計算しよう","bold":true,"font_size":28,"color":"#123A50"},
+        {"id":"credit","kind":"text","x":48,"y":476,"w":864,"h":40,"text":"架空の栽培日誌　図1","link":"https://example.org/growth","source":"自作教材　図1","color":"#136578","font_size":16}
+      ]
+    },
+    {
+      "id": "review",
+      "title": "次の観察",
+      "background": "#123A50",
+      "items": [
+        {"id":"title","kind":"text","x":48,"y":36,"w":864,"h":64,"text":"明日も同じだけ伸びるかな","bold":true,"font_size":36,"color":"#FFFFFF"},
+        {"id":"rule","kind":"rect","x":48,"y":108,"w":864,"h":3,"color":"#48C8BB","fill":"#48C8BB"},
+        {"id":"result","kind":"text","x":48,"y":170,"w":864,"h":84,"text":"二日間の記録だけでは決められない。","font_size":30,"color":"#FFFFFF"},
+        {"id":"next","kind":"note","x":48,"y":326,"w":864,"h":90,"text":"次の観察でも同じ時刻に、土の表面から測ろう。","font_size":24,"color":"#A8F1E6"}
+      ]
+    }
+  ]
+}

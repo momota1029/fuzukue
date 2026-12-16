@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja" data-siblings="yes">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@@HASH@@'; style-src 'unsafe-inline'; img-src data:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fuzukue ・ 個人用講義</title>
+<style>@@CSS@@</style>
+</head>
+<body>
+<div id="app">
+<header>
+<div class="brand">文机 <small>STUDY</small></div>
+<strong id="name"></strong>
+<span class="private">個人用</span>
+<button id="save">保存</button><button id="share" class="accent">配布・印刷</button>
+</header>
+<nav>
+<button id="sync">節を同期</button><button id="swap">⇄ 入替</button>
+<button id="terms">? 用語</button><button id="highlight">選択にマーカー</button>
+<button id="undo">元に戻す</button><button id="redo">やり直す</button>
+<span id="status" role="status"></span>
+</nav>
+<div id="panes">
+<section id="left" aria-label="原資料">
+<div class="bar"><b>原資料</b><select id="sourceList" aria-label="資料の節"></select></div>
+<article id="source"></article>
+</section>
+<div id="split" role="separator" tabindex="0" aria-label="ペインの比率" aria-orientation="vertical" aria-valuemin="25" aria-valuemax="75"></div>
+<section id="right" aria-label="講義">
+<div class="bar"><button id="prev" aria-label="前へ">‹</button><select id="list" aria-label="講義の節"></select><button id="next" aria-label="次へ">›</button><button id="edit">写しを編集</button></div>
+<div class="bar tabs" id="tabs"></div>
+<article id="lesson"></article>
+</section>
+</div>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<dialog id="files"><button class="close">閉じる</button><h2>個人用の保存</h2>
+<p>原資料や注記を含むため、どちらも配布不可。信頼できる場所に保管。</p>
+<button id="snapshot" class="accent">編集可能な HTML</button>
+<p>個人メモ、マーカー、図、配置を含めて再開。PDF は開くたびに選び直し。</p>
+<button id="markdown">原稿の写し .study.md</button>
+<p>v1 の章・見出し・講義と節順を反映。原資料・対訳・注記を保持。個人メモ、マーカー、図版、配布用クレジットは対象外。</p></dialog>
+<dialog id="publish"><button class="close">閉じる</button><h2>配布する節を選ぶ</h2>
+<p>選んだ写しの章・見出し・講義・図版・配布用クレジットのみ。原資料、対訳、注記、個人メモは含まれない。印刷時はブラウザーのヘッダーとフッターをオフにする。</p>
+<p>本文と図の再配布権・必要な出典表示を確認し、制限のある節は選ばないこと。</p>
+<div id="checks"></div>
+<button id="handout">配布用 HTML</button>
+<button id="print">印刷 / PDF</button>
+<button id="pptx" class="accent">編集可能な PPTX</button></dialog>
+<main id="paper">「配布・印刷」から配布できる節を選択。</main>
+<script type="application/json" id="data" data-key="@@ID@@">@@DATA@@</script>
+<script type="application/json" id="state"></script>
+<script>@@JS@@</script>
+</body></html>

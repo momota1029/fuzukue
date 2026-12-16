@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "edits": [
+    {"slide":"measure","item":"bars","x":48,"y":144,"w":432,"h":252,"crop":[0.05,0.08,0.05,0.08]},
+    {"slide":"measure","item":"result","text":"8 mm 伸びた"}
+  ]
+}
