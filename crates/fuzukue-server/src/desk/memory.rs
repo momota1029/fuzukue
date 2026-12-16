@@ -50,7 +50,7 @@ pub(crate) async fn serve(listener: TcpListener, server: Arc<Server>) -> Result<
 
 pub(super) fn codex_config(connection: &AgentMcpConnection, mail: bool) -> Result<toml::Table> {
     let approvals: BTreeMap<_, _> = tools(mail)
-        .into_iter()
+        .iter()
         .filter_map(|tool| {
             Some((
                 tool["name"].as_str()?.to_owned(),
@@ -138,7 +138,7 @@ async fn handle(
             "serverInfo":{"name":NAME,"version":env!("CARGO_PKG_VERSION")}
         }),
         Some("ping") => json!({}),
-        Some("tools/list") => json!({"tools":tools(server.mail_enabled()).into_iter().filter(|tool|
+        Some("tools/list") => json!({"tools":tools(server.mail_enabled()).iter().filter(|tool|
             allowed(tool) || (completion.is_some() && tool["name"] == "todo_set_state")
         ).collect::<Vec<_>>()}),
         Some("fuzukue/approval") => json!({"action":"decline"}),
@@ -176,18 +176,20 @@ async fn handle(
                 #[cfg(not(unix))]
                 { Err(anyhow::anyhow!("Folder grants require a Unix host")) }
             } else if name == "consult" {
-                match (turn.as_ref(), args["question"].as_str()) {
-                    (Some(turn), Some(question)) if !question.trim().is_empty() && question.len() <= 65536 =>
-                        server.desk.consult(&server, turn, question).await.map(|text| json!({"advice":text})),
+                match (turn.as_ref(), model_arguments::<Consultation>(args)) {
+                    (Some(turn), Ok((query, hints))) if !query.question.trim().is_empty() && query.question.len() <= 65536 =>
+                        server.desk.consult(&server, turn, &query.question, hints).await.map(|text| json!({"advice":text})),
+                    (_, Err(error)) => Err(error),
                     _ => Err(anyhow::anyhow!("Supply a question of 1 to 65536 bytes during an active turn")),
                 }
             } else if name == "running_work_status" {
                 match turn.as_ref().filter(|turn| turn.source() == "user") {
-                    Some(_) => match serde_json::from_value::<fuzukue_server_protocol::RunningWorkQuery>(args) {
-                        Ok(query) if query.language.is_some() => server.running_work_status(Some(&thread), query).await
-                            .and_then(|report| Ok(serde_json::to_value(report)?)),
+                    Some(turn) => match model_arguments::<fuzukue_server_protocol::RunningWorkQuery>(args) {
+                        Ok((query, hints)) if query.language.is_some() => server
+                            .running_work_status_with_hint(Some(&thread), query, hints.request(turn))
+                            .await.and_then(|report| Ok(serde_json::to_value(report)?)),
                         Ok(_) => Err(anyhow::anyhow!("Supply the conversation language")),
-                        Err(error) => Err(error.into()),
+                        Err(error) => Err(error),
                     },
                     None => Err(anyhow::anyhow!("Running-work status requires a user turn")),
                 }
@@ -215,6 +217,22 @@ async fn handle(
         _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown MCP operation"}})).into_response(),
     };
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consultation {
+    question: String,
+}
+
+// Keep MCP model hints outside the signed RunningWorkQuery wire format.
+fn model_arguments<T: serde::de::DeserializeOwned>(mut args: Value) -> Result<(T, super::ModelHints)> {
+    let fast = args.as_object_mut().and_then(|fields| fields.remove("fast"))
+        .map(serde_json::from_value).transpose()?;
+    let effort: Option<String> = args.as_object_mut().and_then(|fields| fields.remove("effort"))
+        .map(serde_json::from_value).transpose()?;
+    anyhow::ensure!(effort.as_deref().is_none_or(crate::store::valid_model_id), "Invalid effort");
+    Ok((serde_json::from_value(args)?, super::ModelHints { fast, effort }))
 }
 
 #[derive(Deserialize)]
@@ -304,7 +322,15 @@ fn call_memo(store: &crate::store::Store, name: &str, args: Value) -> Result<Val
     }
 }
 
-fn tools(mail: bool) -> Vec<Value> {
+fn tools(mail: bool) -> &'static [Value] {
+    // Only immutable schemas are shared. Never cache session permissions,
+    // credentials, requests or results. Mail changes the advertised tools.
+    static BASIC: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| tool_definitions(false));
+    static WITH_MAIL: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| tool_definitions(true));
+    if mail { &WITH_MAIL } else { &BASIC }
+}
+
+fn tool_definitions(mail: bool) -> Vec<Value> {
     let id = json!({"type":"integer","minimum":1});
     let parent =
         json!({"type":"integer","minimum":0,"description":"Parent item ID, or 0 for the root."});
@@ -495,6 +521,52 @@ pub(super) fn claude_servers(server: &Server, turn: &Turn) -> Result<ClaudeServe
 #[cfg(test)]
 mod memo_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shared_tool_schemas_keep_mail_out_of_unconfigured_sessions() {
+        let basic = tools(false);
+        let enabled = tools(true);
+        let is_mail = |t: &Value| crate::mail::tools::handles(t["name"].as_str().unwrap());
+        assert!(!basic.iter().any(is_mail));
+        assert!(enabled.iter().any(is_mail));
+        assert!(basic.iter().all(|entry| enabled.contains(entry)));
+        assert!(std::ptr::eq(basic, tools(false)));
+        assert!(std::ptr::eq(enabled, tools(true)));
+    }
+
+    #[test]
+    fn optional_model_hints_stay_in_the_mcp_tools() -> Result<()> {
+        use fuzukue_server_protocol::RunningWorkQuery;
+
+        let definitions = tools(false);
+        for (name, required) in [("consult", "question"), ("running_work_status", "language")] {
+            let tool = definitions.iter().find(|tool| tool["name"] == name).unwrap();
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["properties"]["fast"]["type"], "boolean");
+            assert_eq!(schema["properties"]["effort"]["type"], "string");
+            assert_eq!(schema["required"], json!([required]));
+        }
+        for fast in [true, false] {
+            let (consult, hint) = model_arguments::<Consultation>(json!({"question":"Check", "fast":fast, "effort":"high"}))?;
+            assert_eq!((consult.question.as_str(), hint.fast), ("Check", Some(fast)));
+            assert_eq!(hint.effort.as_deref(), Some("high"));
+            let args = json!({"language":"ja", "job_id":"job-1", "fast":fast, "effort":"ultra"});
+            assert!(serde_json::from_value::<RunningWorkQuery>(args.clone()).is_err());
+            let (query, hint) = model_arguments::<RunningWorkQuery>(args)?;
+            assert_eq!(hint.fast, Some(fast));
+            assert_eq!(hint.effort.as_deref(), Some("ultra"));
+            assert_eq!(serde_json::to_value(query)?, json!({"language":"ja","job_id":"job-1"}));
+        }
+        assert_eq!(model_arguments::<RunningWorkQuery>(json!({"language":"ja"}))?.1.fast, None);
+        assert_eq!(model_arguments::<Consultation>(json!({"question":"Check"}))?.1.effort, None);
+        assert!(model_arguments::<RunningWorkQuery>(json!({"language":"ja", "effort":"bad level"})).is_err());
+        assert!(model_arguments::<Consultation>(json!({"question":"Check", "effort":1})).is_err());
+        assert!(model_arguments::<RunningWorkQuery>(json!({"language":"ja", "fast":"yes"})).is_err());
+        assert!(model_arguments::<RunningWorkQuery>(json!({"language":"ja", "extra":true})).is_err());
+        assert!(model_arguments::<Consultation>(json!({"question":"Check", "fast":1})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn response_agent_reads_the_same_saved_memo_after_restart() -> Result<()> {

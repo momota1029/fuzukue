@@ -46,7 +46,9 @@ mod dev_relay;
 
 #[cfg(test)]
 mod document_tests;
-#[cfg(all(test, any(target_os = "linux", windows)))]
+#[cfg(all(test, unix))]
+pub(crate) use document_tests::fixture as test_fixture;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod environment_tests;
 #[cfg(test)]
 mod protocol_tests;
@@ -86,6 +88,7 @@ impl Access<'_> {
 struct WorkCapabilities {
     orchestration: bool,
     followups: bool,
+    batch: bool,
     activity: bool,
 }
 
@@ -285,6 +288,9 @@ fn run_service(home: PathBuf, settings: Settings, native: Option<&NativeService<
                 document_paths: RwLock::new(()),
                 running_work_locks: Default::default(),
             });
+            for backend in server.store.automatic_backends()? {
+                server.desk.auto_catalog(&server.home, backend);
+            }
             let result = tokio::select! {
                 result = Arc::clone(&server).serve(native) => result,
                 result = memory::serve(listener, Arc::clone(&server)) => result,
@@ -709,12 +715,12 @@ impl Server {
         self.changed.subscribe()
     }
 
-    pub(crate) fn activity_changed(&self) {
+    pub(crate) fn announce_work(&self) {
         self.changed.send_replace(());
     }
 
     pub(crate) fn announce_changes(&self) {
-        self.changed.send_replace(());
+        self.announce_work();
         self.notify_jobs();
     }
 
@@ -846,6 +852,7 @@ impl Server {
                         negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS,
                         negotiation::DESK_REPLY_PREVIEW,
+                        negotiation::BATCH_WORK_ACTIONS,
                         negotiation::CHAT_FOLLOWUPS,
                         negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
                     ];
@@ -870,6 +877,7 @@ impl Server {
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     desk_reply_preview = ack.supports(negotiation::DESK_REPLY_PREVIEW);
+                    work_caps.batch = ack.supports(negotiation::BATCH_WORK_ACTIONS);
                     work_caps.followups = ack.supports(negotiation::CHAT_FOLLOWUPS);
                     work_caps.orchestration = ack.supports(negotiation::JOB_ORCHESTRATION);
                     work_caps.activity = ack.supports(negotiation::DESK_ACTIVITY);
@@ -947,6 +955,9 @@ impl Server {
                 }
                 Ok(Request::WatchConversationAlerts) => {
                     return self.watch_conversation_alerts(&mut input, &mut output, chat_title_updates).await;
+                }
+                Ok(Request::ApproveBatch { .. } | Request::RetryIntegrationBatch { .. }) if !work_caps.batch => {
+                    send(&mut output, error("unsupported_capability", "Negotiate batch_work_actions first")).await?;
                 }
                 Ok(Request::ChangeFollowup { .. }) if !work_caps.followups => {
                     send(&mut output, error("unsupported_capability", "Negotiate chat_followups first")).await?;
@@ -1126,7 +1137,7 @@ impl Server {
                     send(&mut output, self.document_request(request).await).await?;
                 }
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
-                    | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
+                    | Request::WriteDocument { .. } | Request::WriteDocumentAtLocation { .. } | Request::RenameDocument { .. })) => {
                     let response = match self.document_request(request).await {
                         Response::DocumentWrite { document_id, operation_id, outcome } =>
                             Response::DocumentWrite { document_id, operation_id, outcome: outcome.for_peer(writing) },
@@ -1223,6 +1234,14 @@ impl Server {
         if edit.is_some_and(|context| !context.is_valid()) {
             return Ok(error("invalid_document_edit", "Invalid base revision, text, or selection"));
         }
+        if let DocumentRoute::Passage { title, .. } = route {
+            if edit.is_some() || title.trim().is_empty() || title.len() > 256
+                || title.chars().any(char::is_control)
+                || text.len() > fuzukue_server_protocol::MAX_DOCUMENT_PASSAGE_REQUEST_BYTES
+            {
+                return Ok(error("invalid_request", "Invalid passage request"));
+            }
+        }
         Ok(document_response(
             self.store.post_document_instruction(
                 document_id, client_request_id, route, text, edit,
@@ -1280,7 +1299,8 @@ impl Server {
             }
             defaults.insert(role, default);
         }
-        Ok(Response::RoleModelSettings { defaults, overrides, catalog })
+        let last_auto = thread.map(|id| self.store.last_auto_models(id)).transpose()?.unwrap_or_default();
+        Ok(Response::RoleModelSettings { supports_auto_fast: true, defaults, overrides, catalog, last_auto: Some(last_auto) })
     }
 
     async fn set_role_model(
@@ -1296,14 +1316,30 @@ impl Server {
             };
             let configured = choice.backend == current.backend && choice.model == current.model
                 && (choice.effort.is_none() || choice.effort == current.effort);
-            if !configured && !self.desk.models(self, backend, true).await.unwrap_or_default().iter().any(|model| {
-                model.model == choice.model && choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort))
-            }) {
-                return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+            if choice.auto_fast && (!choice.automatic || choice.fast || backend != fuzukue_server_protocol::ConversationBackend::Codex) {
+                return Ok(error("conversation_model", "Automatic Fast requires an automatic Codex model and Fast not forced on"));
+            }
+            if choice.fast || choice.auto_fast || !configured {
+                let available = self.desk.models(self, backend, true).await.unwrap_or_default();
+                if !configured && !available.iter().any(|model| {
+                    model.model == choice.model && choice.effort.as_ref().is_none_or(|e| model.efforts.contains(e))
+                }) {
+                    return Ok(error("conversation_model", "The selected model or effort is unavailable"));
+                }
+                if (choice.fast || choice.auto_fast) && !available.iter().any(|model| {
+                    model.supports_fast && (choice.automatic || model.model == choice.model)
+                }) {
+                    return Ok(error("conversation_model", "Fast is unavailable for the selected model or service"));
+                }
             }
         }
         match self.store.set_role_model(thread, role, selection) {
-            Ok(()) => self.role_model_settings(thread, None),
+            Ok(()) => {
+                if let Some(backend) = selection.filter(|s| s.automatic).and_then(|s| s.backend) {
+                    self.desk.auto_catalog(&self.home, backend);
+                }
+                self.role_model_settings(thread, None)
+            },
             Err(err) => Ok(error("conversation_model", &err.to_string())),
         }
     }
@@ -1333,8 +1369,11 @@ impl Server {
             let Some(backend) = choice.backend else {
                 return Ok(error("conversation_model", "Choose a backend for the model"));
             };
+            if choice.auto_fast {
+                return Ok(error("conversation_model", "Choose automatic Fast in the role settings"));
+            }
             let available = self.desk.models(self, backend, false).await.unwrap_or_default();
-            if !available.iter().any(|model| model.model == choice.model &&
+            if !available.iter().any(|model| model.model == choice.model && (!choice.fast || model.supports_fast) &&
                 choice.effort.as_ref().is_none_or(|effort| model.efforts.contains(effort)))
             {
                 return Ok(error("conversation_model", "The selected model or effort is unavailable"));
@@ -1368,6 +1407,12 @@ impl Server {
             Request::ListThreads => Response::Threads {
                 threads: self.store.list()?,
             },
+            Request::AddLiteratureReviewTodos { thread_id, items } => {
+                match self.store.add_literature_review_todos(&thread_id, &items)? {
+                    Some(created) => Response::LiteratureReviewTodosAdded { thread_id, created },
+                    None => missing(),
+                }
+            }
             Request::GetChatDefaults => Response::ChatDefaults {
                 settings: self.settings.chat_defaults(),
             },
@@ -1493,29 +1538,9 @@ impl Server {
                 thread_id,
                 client_request_id,
                 text,
+                queue_if_busy,
                 attachment_ids,
-            } => {
-                if !valid_request_id(&client_request_id) {
-                    return Ok(error("invalid_request", "A client-generated request ID is required"));
-                }
-                if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
-                    || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
-                {
-                    return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
-                }
-                match self.store.admit_message(&thread_id, &client_request_id, &text, &attachment_ids)? {
-                    Admission::New(cursor) | Admission::Replay(cursor) => {
-                        Response::Accepted { thread_id, cursor }
-                    }
-                    Admission::Busy => error("busy", "The thread already has an active turn"),
-                    Admission::Conflict => error(
-                        "conflict",
-                        "The request ID was already used for a different message",
-                    ),
-                    Admission::Missing => missing(),
-                    Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
-                }
-            }
+            } => post_message(&self.store, thread_id, client_request_id, &text, &attachment_ids, queue_if_busy)?,
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
                 self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
             }
@@ -1592,6 +1617,16 @@ impl Server {
                 let action = self.store.answer(&thread_id, &prompt_id, &text)?;
                 action_response(thread_id, action)
             }
+            Request::ApproveBatch { thread_id, prompt_ids, approved } => {
+                let action = self.store.approve_batch(&thread_id, &prompt_ids, approved)?;
+                self.announce_changes();
+                action_response(thread_id, action)
+            }
+            Request::RetryIntegrationBatch { thread_id, jobs } => {
+                let action = self.store.queue_integration_batch(&thread_id, &jobs)?;
+                self.announce_changes();
+                action_response(thread_id, action)
+            }
             Request::RetryIntegration { thread_id, job_id, stopped_at } => {
                 let action = self.store.queue_integration_retry(&thread_id, &job_id, Some(stopped_at))?;
                 if matches!(action, Action::Conflict) {
@@ -1602,8 +1637,8 @@ impl Server {
                 self.announce_changes();
                 action_response(thread_id, action)
             }
-            Request::Cancel { thread_id } => {
-                let action = self.store.cancel(&thread_id)?;
+            Request::Cancel { thread_id, expected_cursor } => {
+                let action = self.store.cancel_turn(&thread_id, expected_cursor)?;
                 action_response(thread_id, action)
             }
             Request::Approve { thread_id, prompt_id, approved } => {
@@ -1625,7 +1660,7 @@ impl Server {
             | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
             | Request::ReadDocumentRange { .. }
-            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
+            | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. } | Request::WriteDocumentAtLocation { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
             | Request::ListCitationLocations { .. } | Request::ListCitationLiterature { .. }
@@ -1655,7 +1690,9 @@ impl Server {
         };
         if matches!(
             response,
-            Response::Accepted { .. } | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
+            Response::Accepted { .. } | Response::MessageQueued { .. }
+                | Response::DocumentParentChanged { .. } | Response::ThreadRenamed { .. }
+                | Response::LiteratureReviewTodosAdded { created: 1.., .. }
         ) {
             self.announce_changes();
         }
@@ -1753,12 +1790,26 @@ impl Server {
         let mut changed = self.subscribe_changes();
         let mut titles = None;
         let mut previous = self.store.conversation_event_tail()?;
+        let mut sounded = std::collections::HashMap::<(String, bool), std::time::Instant>::new();
         send(output, Response::ConversationAlertsReady).await?;
         loop {
             changed.borrow_and_update();
             let current = self.store.conversation_event_tail()?;
-            if current > previous && self.store.has_conversation_alert(previous, current)? {
-                send(output, Response::ConversationAlert).await?;
+            if current > previous {
+                // Ring immediately for the first item. Other threads or a new
+                // approval after a completion must remain independently audible.
+                let now = std::time::Instant::now();
+                sounded.retain(|_, at| now.duration_since(*at) < std::time::Duration::from_millis(1500));
+                let mut ring = false;
+                for key in self.store.conversation_alerts(previous, current)? {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = sounded.entry(key) {
+                        entry.insert(now);
+                        ring = true;
+                    }
+                }
+                if ring {
+                    send(output, Response::ConversationAlert).await?;
+                }
             }
             previous = current;
             if chat_title_updates {
@@ -1813,6 +1864,7 @@ impl Server {
                                 code: "cursor_expired".into(), thread, cursor,
                             }).await?;
                             after = cursor;
+                            previous = None;
                             break;
                         }
                         after = event.cursor;
@@ -1839,6 +1891,9 @@ impl Server {
                 }
             }
             let mut work = self.store.open_work(id)?;
+            if work_caps.batch {
+                work["batch_work_actions"] = true.into();
+            }
             if let Some(desk) = work["desk"].as_object_mut() {
                 if !work_caps.followups {
                     desk.remove("followups");
@@ -2044,6 +2099,52 @@ impl FixtureEditorTabs {
         })
     }
 
+    /// The isolated chat shot uses real admission and promotion. Only the desk
+    /// is simulated: hold the first reply until Stop, then echo the queue.
+    pub fn chat_followup(
+        &self, request: Request,
+    ) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        let (id, response) = match request {
+            Request::PostMessage { thread_id, client_request_id, text, attachment_ids, queue_if_busy } => {
+                let response = post_message(
+                    &self.store, thread_id.clone(), client_request_id, &text, &attachment_ids, queue_if_busy,
+                )?;
+                if matches!(response, Response::Accepted { cursor: 1, .. })
+                    && self.store.events_after(&thread_id, 1)?.is_empty()
+                {
+                    let turn = self.store.active_turn(&thread_id)?.context("Missing fixture turn")?;
+                    self.store.checkpoint(&turn, None, None, &[EventBody::ReplyDelta {
+                        text: "**Reading the notes…**\n\nMore notes.".into(), document_edit: None,
+                    }])?;
+                }
+                (thread_id, response)
+            }
+            Request::Cancel { thread_id, expected_cursor } => {
+                let Action::Accepted(cursor) = self.store.cancel_turn(&thread_id, expected_cursor)? else {
+                    return Ok((error("conflict", "Stale fixture turn"), None));
+                };
+                while let Some(turn) = self.store.active_turn(&thread_id)? {
+                    let events = if turn.cancel {
+                        vec![EventBody::TurnFinished { outcome: "cancelled".into() }]
+                    } else {
+                        vec![
+                            EventBody::ReplyDelta { text: turn.text.clone(), document_edit: None },
+                            EventBody::TurnFinished { outcome: "completed".into() },
+                        ]
+                    };
+                    self.store.checkpoint(&turn, None, None, &events)?;
+                }
+                (thread_id.clone(), Response::Accepted { thread_id, cursor })
+            }
+            _ => unreachable!("fixture chat command"),
+        };
+        Ok((response, self.store.get(&id)?))
+    }
+
+    pub fn chat_work(&self, thread: &str) -> Result<Value> {
+        self.store.open_work(thread)
+    }
+
     pub fn post_edit(
         &self,
         request: &Request,
@@ -2073,6 +2174,26 @@ impl FixtureEditorTabs {
             };
             self.store.checkpoint(&turn, Some(&serde_json::json!({"document_edit_proposal": proposal})), None, &[
                 EventBody::ReplyDelta { text: "Fixture document edit".into(), document_edit: Some(reference) },
+                EventBody::TurnFinished { outcome: "completed".into() },
+            ])?;
+        }
+        let thread = self.store.get(&thread_id)?;
+        Ok((Response::Accepted { thread_id, cursor }, thread))
+    }
+
+    pub fn post_passage(&self, request: &Request) -> Result<(Response, Option<fuzukue_server_protocol::Thread>)> {
+        let Request::PostDocumentInstruction { document_id, client_request_id, route, text } = request else {
+            unreachable!("fixture passage request");
+        };
+        let result = self.store.post_document_instruction(
+            document_id, client_request_id, route, text, None, PermissionMode::Plan,
+        )?;
+        let DocumentOutcome::Accepted((thread_id, cursor)) = result else {
+            return Ok((document_response(result, |_| unreachable!()), None));
+        };
+        if let Some(turn) = self.store.active_turn(&thread_id)?.filter(|turn| u64::try_from(turn.cursor) == Ok(cursor)) {
+            self.store.checkpoint(&turn, None, None, &[
+                EventBody::ReplyDelta { text: "Fixture passage response".into(), document_edit: None },
                 EventBody::TurnFinished { outcome: "completed".into() },
             ])?;
         }
@@ -2165,7 +2286,7 @@ impl FixtureEditorTabs {
                     }),
                 None => missing_document(),
             },
-            Request::ReadDocumentRange { document_id, offset, length, revision } => match self.document_file(document_id)? {
+            Request::ReadDocumentRange { document_id, offset, length, revision, .. } => match self.document_file(document_id)? {
                 Some((files, path)) => match files.core.read_document_range(
                     &files.actor, &files.workspace, &path, *offset, *length, revision.as_deref(),
                 ) {
@@ -2182,6 +2303,17 @@ impl FixtureEditorTabs {
                 },
                 None => missing_document(),
             },
+            #[cfg(any(target_os = "linux", windows))]
+            Request::WriteDocumentAtLocation { document_id, locator, operation_id, expected_revision, text } => {
+                if !self.store.document(document_id)?.is_some_and(|document| &document.locator == locator) {
+                    error("document_moved", "The document location changed")
+                } else {
+                    return self.dispatch(&Request::WriteDocument {
+                        document_id: document_id.clone(), operation_id: operation_id.clone(),
+                        expected_revision: expected_revision.clone(), text: text.clone(),
+                    });
+                }
+            }
             #[cfg(any(target_os = "linux", windows))]
             Request::WriteDocument { document_id, operation_id, expected_revision, text } =>
                 match self.document_file(document_id)? {
@@ -2263,6 +2395,28 @@ impl FixtureEditorTabs {
     }
 }
 
+fn post_message(
+    store: &Store, thread_id: String, client_request_id: String, text: &str,
+    attachment_ids: &[String], queue_if_busy: bool,
+) -> Result<Response> {
+    if !valid_request_id(&client_request_id) {
+        return Ok(error("invalid_request", "A client-generated request ID is required"));
+    }
+    if attachment_ids.len() > fuzukue_server_protocol::MAX_MESSAGE_ATTACHMENTS
+        || attachment_ids.iter().collect::<HashSet<_>>().len() != attachment_ids.len()
+    {
+        return Ok(error("invalid_request", "Specify at most eight distinct attachments"));
+    }
+    Ok(match store.admit_message(&thread_id, &client_request_id, text, attachment_ids, queue_if_busy)? {
+        Admission::New(cursor) | Admission::Replay(cursor) => Response::Accepted { thread_id, cursor },
+        Admission::Queued => Response::MessageQueued { thread_id, client_request_id },
+        Admission::Busy => error("busy", "The desk is busy or waiting for a response"),
+        Admission::Conflict => error("conflict", "The request ID was already used for a different message"),
+        Admission::Missing => missing(),
+        Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
+    })
+}
+
 fn valid_request_id(id: &str) -> bool {
     !id.is_empty() && !["worker:", "external:", "scheduled:", "regenerate:", "followups:"].iter().any(|prefix| id.starts_with(prefix))
 }
@@ -2296,6 +2450,7 @@ fn document_response<T>(outcome: DocumentOutcome<T>, accepted: impl FnOnce(T) ->
         DocumentOutcome::MissingDocument => missing_document(),
         DocumentOutcome::MissingThread => missing(),
         DocumentOutcome::ParentChanged => error("parent_changed", "Reload the document's conversation"),
+        DocumentOutcome::LocationChanged => error("document_moved", "The document location changed"),
         DocumentOutcome::RequestConflict => error("conflict", "The request ID was already used for a different document action"),
         DocumentOutcome::RenamePending => document_renames::rename_pending(),
         DocumentOutcome::Busy => error("busy", "The thread already has an active turn"),

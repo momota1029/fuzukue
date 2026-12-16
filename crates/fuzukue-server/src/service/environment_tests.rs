@@ -114,7 +114,8 @@ else:
 #[tokio::test]
 async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     let fixture_dir = tempfile::tempdir()?;
-    let root = fixture_dir.path();
+    let canonical_root = fixture_dir.path().canonicalize()?;
+    let root = canonical_root.as_path();
     let management = root.join("toryo");
     let project = root.join("arbitrary folder");
     fs::create_dir(&project)?;
@@ -355,6 +356,102 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn literature_environment_listing_and_reads_stay_on_the_owning_host() -> Result<()> {
+    use std::{os::unix::fs::symlink, path::Path};
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let shelf = root.join("研究 資料");
+    let card_dir = shelf.join("Lantern/pool/claims");
+    let generation = "a".repeat(32);
+    let detail_dir = shelf.join(format!("Lantern.literature-{generation}/0"));
+    fs::create_dir_all(&detail_dir)?;
+    fs::create_dir_all(&card_dir)?;
+    let index = shelf.join("Lantern.fuzukue-literature.json");
+    let detail = detail_dir.join("0.json");
+    let card = card_dir.join("図書.md");
+    let index_text = json!({
+        "format":"fuzukue-literature", "version":1, "generation":generation, "title":"Lantern",
+        "entries":[{"id":"reader","kind":"claim","title":"Reader","class":"gap"}],
+    }).to_string();
+    let detail_text = json!({
+        "id":"reader","kind":"claim","card":"pool/claims/図書.md","body":"雨の日",
+        "groups":{"supports":[],"against":[],"null":[],"context":[]},
+    }).to_string();
+    fs::write(&index, &index_text)?;
+    fs::write(&detail, &detail_text)?;
+    fs::write(&card, "雨の日")?;
+    let outside = root.join("outside.md");
+    fs::write(&outside, "synthetic outside file")?;
+    symlink(&outside, shelf.join("Alias.fuzukue-literature.json"))?;
+
+    let mut toryo = LocalServer::bind(
+        ToryoCore::with_components(root.join("toryo"), Arc::new(CopyBackend),
+            Arc::new(toryo_core::ProcessRunner), Retention::default())?,
+        ActorId("fixture".into()),
+    ).context("Bind the synthetic Toryo command socket")?;
+    fs::write(root.join("owner-key"), toryo.enable_agent_access()?)?;
+    let endpoints = root.join("endpoints.toml");
+    fs::write(&endpoints, format!(
+        "[[toryo]]\nhost = 'fixture-mac'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        toryo.socket_path().to_str().context("UTF-8 socket")?,
+    ))?;
+    let home = root.join("app");
+    fs::create_dir(&home)?;
+    fs::write(home.join("config.toml"), "[models]\nfront = 'fixture'\n")?;
+    let mut server = super::document_tests::fixture(&home)?;
+    server.settings = crate::settings::Settings::load_with_routes(&home, Some(&endpoints))?;
+    let serving = tokio::spawn(toryo.serve());
+
+    let list = |path: &Path| Request::ListEnvironmentFiles {
+        toryo_id: "fixture-mac".into(), path: path.to_str().unwrap().into(),
+    };
+    let Response::FileEntries { entries, .. } = server.document_request(list(&shelf)).await
+        else { anyhow::bail!("Could not list the environment folder"); };
+    assert!(!entries.iter().any(|entry| entry.name.starts_with("Alias")));
+    let index_entry = entries.iter().find(|entry| entry.relative_path == index.to_str().unwrap())
+        .context("Manifest missing from Files")?;
+    let get = |id: String| server.dispatch(Request::GetDocument { document_id: id });
+    let Response::Document { document: index_doc } = get(index_entry.document_id.clone().unwrap())?
+        else { anyhow::bail!("Could not open the manifest document"); };
+    let mut documents = vec![(index_doc, index_text)];
+    for (path, content) in [(&detail, detail_text), (&card, "雨の日".into())] {
+        let Response::FileEntries { entries, .. } = server.document_request(list(path)).await
+            else { anyhow::bail!("Could not resolve literature reference"); };
+        let [entry] = entries.as_slice() else { anyhow::bail!("Expected one exact file"); };
+        let Response::Document { document } = get(entry.document_id.clone().unwrap())?
+            else { anyhow::bail!("Missing registered reference"); };
+        assert_eq!(document.locator.relative_path, path.to_str().unwrap());
+        documents.push((document, content));
+    }
+    for (document, text) in &documents {
+        assert_eq!(document.locator.toryo_id, "fixture-mac");
+        assert_eq!(document.locator.root_id, ENVIRONMENT_DOCUMENT_ROOT);
+        assert!(matches!(server.document_request(Request::ReadDocumentRange {
+            document_id: document.id.clone(), expected_locator: Some(document.locator.clone()),
+            offset: 0, length: 4096, revision: None,
+        }).await, Response::DocumentRangeRead { chunk, .. } if &chunk.text == text));
+    }
+    let (card_doc, _) = documents.last().unwrap();
+    let range = |locator| Request::ReadDocumentRange {
+        document_id: card_doc.id.clone(), expected_locator: Some(locator),
+        offset: 0, length: 4096, revision: None,
+    };
+    let mut wrong_host = card_doc.locator.clone();
+    wrong_host.toryo_id = "other-mac".into();
+    assert!(matches!(server.document_request(range(wrong_host)).await,
+        Response::Error { code, .. } if code == "document_moved"));
+    fs::rename(&card_dir, root.join("moved-claims"))?;
+    symlink(root.join("moved-claims"), &card_dir)?;
+    assert!(matches!(server.document_request(list(&card)).await, Response::Error { .. }));
+    assert!(matches!(server.document_request(range(card_doc.locator.clone())).await,
+        Response::Error { code, .. } if code == "forbidden"));
+    serving.abort();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn directory_review_waits_for_the_owner_and_resumes_the_same_job() -> Result<()> {
     use fuzukue_server_protocol::PermissionMode::*;
     check_directory_review(Confirm, Review::Decide(false)).await?;
@@ -381,6 +478,32 @@ enum Review {
 
 #[cfg(unix)]
 async fn check_directory_review(mode: fuzukue_server_protocol::PermissionMode, review: Review) -> Result<()> {
+    directory_review_fixture(Arc::new(FixtureRunner), true, mode, review).await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn offline_allow_all_runs_a_fresh_directory_job_without_owner_consent() -> Result<()> {
+    struct OfflineMac;
+    impl toryo_core::Runner for OfflineMac {
+        fn name(&self) -> &'static str { "macos-seatbelt" }
+
+        fn isolation(&self) -> toryo_core::IsolationCapabilities {
+            toryo_core::IsolationCapabilities {
+                read_only_enforcement: true, network_isolation: true,
+                process_group_termination: true, ..Default::default()
+            }
+        }
+
+        fn run(&self, _: toryo_core::RunContext<'_>) -> toryo_core::RunOutcome {
+            panic!("Only the fixture agent should run");
+        }
+    }
+    directory_review_fixture(Arc::new(OfflineMac), false, fuzukue_server_protocol::PermissionMode::AllowAll, Review::Automatic).await
+}
+
+#[cfg(unix)]
+async fn directory_review_fixture(runner: Arc<dyn toryo_core::Runner>, network: bool, mode: fuzukue_server_protocol::PermissionMode, review: Review) -> Result<()> {
     use crate::store::Action;
     use fuzukue_server_protocol::{EventBody, PermissionMode, PromptKind};
     use std::os::unix::fs::PermissionsExt;
@@ -395,24 +518,51 @@ async fn check_directory_review(mode: fuzukue_server_protocol::PermissionMode, r
     fs::write(&executable, include_str!("../../../toryo-core/tests/lifecycle/codex_fixture.py"))?;
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
     let core = ToryoCore::with_codex_adapter(
-        home.join("toryo"), Arc::new(CopyBackend), Arc::new(FixtureRunner), Retention::default(),
+        home.join("toryo"), Arc::new(CopyBackend), runner, Retention::default(),
         toryo_core::CodexAdapter::new(executable),
     )?;
     let actor = ActorId("fixture".into());
     let mut toryo = LocalServer::bind(core.clone(), actor.clone())?;
     fs::write(home.join("owner-key"), toryo.enable_agent_access()?)?;
-    // A network opt-in exercises the real approval path even on Linux.
     fs::write(home.join("config.toml"), format!(
-        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'fixture-os'\nowner_key_file = 'owner-key'\nproject_model = 'ordinary'\nwritable = true\nallow_network = true\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
+        "[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'developer'\nowner_key_file = 'owner-key'\nproject_workspace = 'workspace-default'\nproject_model = 'ordinary'\nwritable = true\nallow_network = {network}\n[toryo.connection]\nkind = 'this_pc'\nendpoint = {:?}\n",
         toryo.socket_path().to_str().unwrap(),
     ))?;
     let mut server = fixture(home)?;
     server.settings = crate::settings::Settings::load_with_routes(home, None)?;
     let serving = tokio::spawn(toryo.serve());
+    if !network {
+        let thread = server.store.create_with_permission("Local", PermissionMode::AllowAll)?.id;
+        server.store.admit(&thread, "fresh", "Use the folder")?;
+        crate::jobs::tools::call(&server, &thread, "delegate", json!({
+            "workspace":"developer", "working_directory":project, "instruction":"check environment fixture",
+        }), None)?;
+        let job = server.store.active_workers()?.pop().unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        tokio::time::timeout(Duration::from_secs(30), crate::jobs::run_worker(&server, &job, rx)).await??;
+        let events = server.store.get(&thread)?.unwrap().events;
+        assert!(!events.iter().any(|e| matches!(&e.body,
+            EventBody::WorkerPrompt { prompt_id, .. } if prompt_id.starts_with("directory-"))));
+        assert_eq!(events.iter().filter(|e| matches!(&e.body, EventBody::AutoApproved { text, .. }
+            if text.contains(&job.id) && text.contains("new folder") && text.contains("macos-seatbelt"))).count(), 1);
+        for expected in ["running", "completed"] {
+            assert!(events.iter().any(|e| matches!(&e.body, EventBody::WorkerStatus { status, .. }
+                if status == expected)), "{events:?}");
+        }
+        assert!(!project.join("candidate.txt").exists());
+        let ws = core.list_workspaces(&actor, toryo_core::PageArgs {
+            after: None, limit: 10.try_into()?,
+        })?.items.pop().unwrap();
+        for mode in [toryo_core::Mode::Writable, toryo_core::Mode::ReadOnly] {
+            assert!(!core.workspace_execution(&actor, &ws.id, mode)?.approved);
+        }
+        serving.abort();
+        return Ok(());
+    }
     let thread = server.store.create_with_permission("Folder review", mode)?.id;
     server.store.admit(&thread, "request", "Use the folder")?;
     let queued = crate::jobs::tools::call(&server, &thread, "delegate", json!({
-        "workspace":"fixture-os", "working_directory":project, "instruction":"check environment fixture",
+        "workspace":"developer", "working_directory":project, "instruction":"check environment fixture",
     }), None)?;
     let turn = server.store.active_turn(&thread)?.unwrap();
     server.store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;

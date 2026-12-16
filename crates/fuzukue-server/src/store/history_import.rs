@@ -66,12 +66,20 @@ fn source_schema(
         .context("source schema")?;
     // Both versions can reopen with marker 14. Never infer v23 just because
     // github_intake is missing from what could be a damaged v24 database.
-    ensure!(SCHEMA_VERSION == 24, "source schema");
+    ensure!(SCHEMA_VERSION == 26, "source schema");
     let schema = match (marker, source_v23) {
         (23, _) | (14, true) => 23,
         (24 | 14, false) => 24,
+        (25, false) => 25,
+        (26, false) => 26,
         _ => anyhow::bail!("source schema"),
     };
+    if schema < 25 {
+        expected.retain(|(name, _)| name != "chat_followups");
+    }
+    if schema < 26 {
+        expected.retain(|(name, _)| name != "chat_steers");
+    }
     if schema == 23 {
         // v23 already had issue links, inbox and posted comments.
         expected.retain(|(name, _)| name != "github_intake");
@@ -79,8 +87,10 @@ fn source_schema(
     let actual = columns(src).context("source schema")?;
     // The additive per-desk state is absent from older snapshots and is
     // never imported. Still validate its columns when present.
-    if !actual.iter().any(|(table, _)| table == "desk_compactions") {
-        expected.retain(|(table, _)| table != "desk_compactions");
+    for optional in ["desk_compactions", "automatic_roles", "last_auto_models", "fast_roles", "auto_fast_roles", "fast_desk_sessions"] {
+        if !actual.iter().any(|(table, _)| table == optional) {
+            expected.retain(|(table, _)| table != optional);
+        }
     }
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {
@@ -469,7 +479,7 @@ fn verify(store: &Store) -> Result<()> {
     ensure!(store.active_workers()?.is_empty() && store.active_turns()?.is_empty());
     store.read(|db| {
         check(db)?;
-        ensure!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == 24);
+        ensure!(db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? == SCHEMA_VERSION);
         ensure!(!db.query_row(
             "SELECT EXISTS(SELECT 1 FROM events GROUP BY thread_id
             HAVING min(cursor)!=1 OR max(cursor)!=count(*))",
@@ -485,6 +495,8 @@ fn verify(store: &Store) -> Result<()> {
             "todo_worker_jobs",
             "schedules",
             "external_events",
+            "chat_followups",
+            "chat_steers",
             "github_intake",
             "github_inbox",
             "github_posted_comments",

@@ -87,7 +87,13 @@ impl Store {
             };
             if let Some((turn, _, _)) = super::active(tx, thread)? {
                 let queue = super::followups::load(tx, thread, turn)?;
-                if queue.items.iter().flat_map(|entry| &entry.attachments).any(|file| file.id == id) {
+                if queue.items.iter().flat_map(|entry| &entry.attachments).any(|file| file.id == id)
+                    || tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM chat_followups q, json_each(q.attachments) file
+                         WHERE q.thread_id = ?1 AND json_extract(file.value, '$.id') = ?2)",
+                        params![thread, id], |row| row.get::<_, bool>(0),
+                    )?
+                {
                     return Ok(AttachmentRemoval::Queued);
                 }
             }

@@ -1,9 +1,10 @@
 use super::*;
+#[cfg(any(target_os = "linux", windows))]
 use anyhow::ensure;
 use serde_json::json;
 use std::{path::Path, sync::Barrier};
 
-pub(super) fn fixture(home: &Path) -> Result<Server> {
+pub(crate) fn fixture(home: &Path) -> Result<Server> {
     Ok(Server {
         #[cfg(unix)]
         mail: None,
@@ -46,6 +47,78 @@ fn register(server: &Server, file: &str, origin: Option<&str>) -> Result<Value> 
 
 fn get(server: &Server, id: &Value) -> Result<Value> {
     rpc(server, json!({"op": "get_document", "document_id": id}))
+}
+
+#[tokio::test]
+async fn literature_write_refuses_moved_and_read_only_targets() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut server = fixture(home.path())?;
+    server.settings = toml::from_str(
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\nowner_key_file = 'unused'\nproject_model = 'fixture'\nwritable = false\n",
+    )?;
+    let registered = register(&server, "claims/lantern.md", None)?;
+    let document: fuzukue_server_protocol::Document = serde_json::from_value(registered["document"].clone())?;
+    let request = |locator| Request::WriteDocumentAtLocation {
+        document_id: document.id.clone(),
+        locator,
+        operation_id: "passage-fixture".into(),
+        expected_revision: fuzukue_server_protocol::DocumentSnapshot::new("old".into()).revision,
+        text: "revised".into(),
+    };
+    let mut wrong = document.locator.clone();
+    wrong.relative_path = "claims/other.md".into();
+    let moved = server.document_request(request(wrong)).await;
+    assert!(matches!(moved, Response::Error { code, .. } if code == "document_moved"));
+    let range = server.document_request(Request::ReadDocumentRange {
+        document_id: document.id.clone(),
+        expected_locator: Some(fuzukue_server_protocol::DocumentLocator {
+            toryo_id: "another-host".into(), ..document.locator.clone()
+        }),
+        offset: 0,
+        length: 4096,
+        revision: None,
+    }).await;
+    assert!(matches!(range, Response::Error { code, .. } if code == "document_moved"));
+    let read_only = server.document_request(request(document.locator.clone())).await;
+    assert!(matches!(read_only, Response::Error { code, .. } if code == "forbidden"));
+    Ok(())
+}
+
+#[test]
+fn literature_passage_receipts_bind_fresh_conversations_to_the_exact_document() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fixture(home.path())?;
+    let parent = rpc(&server, json!({"op": "create_thread", "title": "Prior research"}))?;
+    let document = register(&server, "claims/lantern.md", parent["thread"]["id"].as_str())?;
+    let document = &document["document"];
+    let post = |id: &str, title: &str, locator: &Value| {
+        rpc(&server, json!({
+            "op": "post_document_instruction",
+            "document_id": document["id"],
+            "client_request_id": id,
+            "route": {"type": "passage", "locator": locator, "title": title},
+            "text": "Selected passage only",
+        }))
+    };
+    let mut wrong = document["locator"].clone();
+    wrong["relative_path"] = json!("claims/another.md");
+    assert_eq!(post("moved", "Review", &wrong)?["code"], "document_moved");
+    let research = post("research", "Research", &document["locator"])?;
+    let review = post("review", "Review", &document["locator"])?;
+    assert_eq!(research, post("research", "Research", &document["locator"])?);
+    assert_eq!(review, post("review", "Review", &document["locator"])?);
+    assert_ne!(research["thread_id"], review["thread_id"]);
+    for receipt in [research, review] {
+        assert_eq!(receipt["type"], "accepted");
+        assert_ne!(receipt["thread_id"], parent["thread"]["id"]);
+        let turn = server.store.active_turn(receipt["thread_id"].as_str().unwrap())?.unwrap();
+        assert!(server.store.is_passage_turn(&turn)?);
+        assert_eq!(turn.permission_mode, PermissionMode::Plan);
+        assert_eq!(turn.text, "Selected passage only");
+        assert!(turn.attachments.is_empty());
+    }
+    assert_eq!(get(&server, &document["id"])?["document"], *document);
+    Ok(())
 }
 
 #[test]
@@ -587,7 +660,7 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     };
     let mut server = fixture(home.path())?;
     server.settings = toml::from_str(&format!(
-        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n",
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'fixture-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\nwritable = true\n",
         key_file, workspace.id.0,
     ))?;
     let serving = tokio::spawn(toryo.serve());
@@ -635,8 +708,14 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     assert_eq!(preview.text, "agent opening\nhuman save\nclosing\n");
     assert_eq!(preview.conflicts.len(), 1);
 
-    let write = |operation_id: &str, revision: String| Request::WriteDocument {
+    let locator = DocumentLocator {
+        toryo_id: "fixture-pc".into(),
+        root_id: workspace.id.0.clone(),
+        relative_path: "fixture.md".into(),
+    };
+    let write = |operation_id: &str, revision: String| Request::WriteDocumentAtLocation {
         document_id: id.clone(),
+        locator: locator.clone(),
         operation_id: operation_id.into(),
         expected_revision: revision,
         text: preview.text.clone(),
@@ -740,6 +819,7 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     fs::write(root.join("note.txt"), &manuscript)?;
     let range = |offset, revision| Request::ReadDocumentRange {
         document_id: note.clone(), offset, length: fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES, revision,
+        expected_locator: None,
     };
     let Response::DocumentRangeRead { chunk, .. } = server.document_request(range(0, None)).await
         else { anyhow::bail!("first text range failed") };

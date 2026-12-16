@@ -13,6 +13,7 @@ pub(crate) enum DocumentOutcome<T> {
     MissingDocument,
     MissingThread,
     ParentChanged,
+    LocationChanged,
     RequestConflict,
     RenamePending,
     Busy,
@@ -251,6 +252,17 @@ impl Store {
         })
     }
 
+    pub(crate) fn is_passage_turn(&self, turn: &Turn) -> Result<bool> {
+        self.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM document_requests
+                 WHERE thread_id = ?1 AND cursor = ?2 AND json_extract(operation, '$.instruction.type') = 'passage')",
+                params![turn.thread_id, turn.cursor],
+                |row| row.get(0),
+            )?)
+        })
+    }
+
     pub(crate) fn document_edit_proposal(
         &self,
         id: &str,
@@ -321,9 +333,18 @@ impl Store {
                         .as_ref()
                         .map(|parent| parent.thread_id.as_str())
                 }
+                DocumentRoute::Passage { locator, .. } => {
+                    if locator != &document.locator {
+                        return Ok(DocumentOutcome::LocationChanged);
+                    }
+                    None
+                }
             };
-            let thread_id = match destination {
-                Some(thread_id) => {
+            let thread_id = match (route, destination) {
+                (DocumentRoute::Passage { title, .. }, _) => {
+                    create(tx, title, "manual", PermissionMode::Plan)?.id
+                }
+                (_, Some(thread_id)) => {
                     if title(tx, thread_id)?.is_none() {
                         return Ok(DocumentOutcome::MissingThread);
                     }
@@ -332,7 +353,7 @@ impl Store {
                     }
                     thread_id.to_owned()
                 }
-                None => new_parent(tx, id, &document.display_name, default_permission)?,
+                (_, None) => new_parent(tx, id, &document.display_name, default_permission)?,
             };
             // The internal namespace keeps legacy and document turns distinct even
             // when their client-generated request IDs happen to match.
