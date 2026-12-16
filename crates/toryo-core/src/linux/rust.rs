@@ -82,6 +82,20 @@ pub(super) fn uses_cargo(context: &crate::RunContext<'_>) -> bool {
         || fs::symlink_metadata(context.cwd.join("Cargo.toml")).is_ok_and(|meta| meta.is_file())
 }
 
+pub(super) const WORKSPACE_WRAPPER: &str = "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER";
+
+// Cargo hashes the workspace wrapper path into workspace artifact filenames.
+// A different copy can otherwise replace a test executable or an rlib that
+// rustdoc will load via --extern after compilation. Use env as a pass-through
+// so dependencies outside the workspace keep their ordinary cache keys.
+pub(super) fn workspace_wrapper(output: &Path, work: &Path) -> std::io::Result<String> {
+    // An identical copy with newer mtimes can still make Cargo unlink an
+    // existing rlib. Include the active build slot as well as the digest.
+    let key = crate::build_copies::test_source_key(output, work)?;
+    // Multicall coreutils checks argv[0], so keep the program name intact.
+    Ok(format!("rustc-workspace-{key}/env"))
+}
+
 fn dependency_caches() -> impl Iterator<Item = (PathBuf, &'static str)> {
     cargo_home().into_iter().flat_map(|cargo| {
         ["registry", "git/db"].into_iter().filter_map(move |name| {

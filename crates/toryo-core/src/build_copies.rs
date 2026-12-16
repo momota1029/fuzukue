@@ -1,7 +1,7 @@
 use crate::{StopToken, now, store};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -58,7 +58,7 @@ impl Settings {
 
 #[derive(Default)]
 struct Admissions {
-    active: BTreeSet<PathBuf>,
+    active: BTreeMap<PathBuf, usize>,
     waiting: VecDeque<u64>,
     next: u64,
 }
@@ -178,10 +178,16 @@ impl BuildCopies {
                     .tempdir_in(&self.root);
                 self.ready.notify_all();
                 let path = copy?.keep();
-                state.active.insert(path.clone());
+                // A slot stays reserved through test execution, including rustdoc.
+                // Reuse idle slots so identical runs can reuse Cargo artifacts.
+                let slot = (0..parallelism)
+                    .find(|slot| !state.active.values().any(|used| used == slot))
+                    .expect("admitted build has a free slot");
+                state.active.insert(path.clone(), slot);
                 return Ok(Some(BuildCopy {
                     pool: self,
                     path,
+                    slot,
                     keep: false,
                 }));
             }
@@ -239,7 +245,7 @@ impl BuildCopies {
             let path = entry.path();
             if !entry.file_name().to_string_lossy().starts_with("copy-")
                 || !entry.file_type().is_ok_and(|kind| kind.is_dir())
-                || active.contains(&path)
+                || active.contains_key(&path)
                 || !expired(&path, self.ttl_ms())
             {
                 continue;
@@ -281,13 +287,17 @@ impl BuildCopies {
 pub(crate) struct BuildCopy<'a> {
     pool: &'a BuildCopies,
     pub(crate) path: PathBuf,
+    slot: usize,
     keep: bool,
 }
 
 impl BuildCopy<'_> {
     pub(crate) fn record_source(&self, work: &Path) -> Result<(), crate::Error> {
-        let digest = source_digest(work)?;
-        store::write_json(&self.path.join("baseline.json"), &Baseline { digest })
+        let baseline = Baseline {
+            digest: source_digest(work)?,
+            slot: self.slot,
+        };
+        store::write_json(&self.path.join("baseline.json"), &baseline)
     }
 
     pub(crate) fn keep(&mut self) {
@@ -373,6 +383,27 @@ fn reap_trash(root: &Path) {
 #[derive(Serialize, Deserialize)]
 struct Baseline {
     digest: [u8; 32],
+    #[serde(default)]
+    slot: usize,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn test_source_key(output: &Path, work: &Path) -> io::Result<String> {
+    // test_tree has already hashed the private copy. Direct runner calls may
+    // have no assigned slot, so distinguish their private output directories.
+    let baseline = match fs::read(output.with_file_name("baseline.json")) {
+        Ok(bytes) => serde_json::from_slice::<Baseline>(&bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let key = Sha256::new()
+                .chain_update(source_digest(work)?)
+                .chain_update(output.as_os_str().as_encoded_bytes())
+                .finalize();
+            return Ok(format!("direct-{key:x}"));
+        }
+        Err(error) => return Err(error),
+    };
+    let digest = sha2::digest::Output::<Sha256>::from(baseline.digest);
+    Ok(format!("{}-{digest:x}", baseline.slot))
 }
 
 fn source_digest(path: &Path) -> io::Result<[u8; 32]> {
@@ -622,6 +653,8 @@ mod tests {
         let first = pool.acquire(&stop, &log).unwrap().unwrap();
         let second = pool.acquire(&stop, &log).unwrap().unwrap();
         assert_ne!(first.path, second.path);
+        assert_ne!(first.slot, second.slot);
+        let first_slot = first.slot;
         fs::write(first.path.join("same-name"), "one").unwrap();
         fs::write(second.path.join("same-name"), "two").unwrap();
         std::thread::scope(|scope| {
@@ -629,6 +662,7 @@ mod tests {
             let (pool, stop, log) = (&pool, &stop, &log);
             let next = scope.spawn(move || {
                 let copy = pool.acquire(stop, log).unwrap().unwrap();
+                assert_eq!(copy.slot, first_slot);
                 send.send(copy.path.clone()).unwrap();
             });
             let until = std::time::Instant::now() + Duration::from_secs(5);
