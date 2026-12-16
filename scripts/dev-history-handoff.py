@@ -247,7 +247,7 @@ def inventory(output, staged, source_v23=False):
             fields[key] = int(value)
     require(fields.keys() == flags | numbers and fields.pop("staged") == staged
             and fields["pending_work"] == 0, "incomplete inventory or pending work")
-    allowed = {(23, 23), (23, 14)} if source_v23 else {(23, 23), (24, 14), (24, 24)}
+    allowed = {(23, 23), (23, 14)} if source_v23 else {(23, 23), (24, 14), (24, 24), (25, 25)}
     require((fields["schema"], fields["marker"]) in allowed
             and (fields["schema"] != 23 or fields["source_subscriptions"] == 0),
             "unsupported source schema or subscriptions")

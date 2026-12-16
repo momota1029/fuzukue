@@ -251,7 +251,7 @@ class Supervisor(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.box = Path(folder.name)
+        self.box = Path(folder.name).resolve()
         self.dev = Host(self.box)
         self.flow = Update(self.dev, self.box)
         self.dev.update = self.flow

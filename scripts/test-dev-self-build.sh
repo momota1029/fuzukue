@@ -12,8 +12,10 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess as sp
 import tempfile
+from unittest.mock import patch
 
 module = runpy.run_path("scripts/dev-self-build.py")
 Developer = module["Developer"]
@@ -76,7 +78,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert not (src / "ignored").exists()
             self.builds += 1
             for n in self.names:
-                (dest / n).write_text(f"#!/bin/sh\necho {sha}\n")
+                probe = ('[ "$*" != "research-harness method run --help" ] || '
+                         '{ echo "--preview --approved-plan"; exit 0; }\n' if n == "fuzukue-server" else "")
+                (dest / n).write_text(f"#!/bin/sh\n{probe}echo {sha}\n")
                 (dest / n).chmod(0o700)
                 if self.fail:
                     raise RuntimeError("simulated compile failure")
@@ -110,11 +114,21 @@ with tempfile.TemporaryDirectory() as tmp:
     git("switch", "-q", "--detach")
     refused(dev.build)
     git("switch", "-q", "topic")
-    for flag in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "rebase-apply", "BISECT_LOG", "sequencer"]:
+    with patch.object(dev, "git", wraps=dev.git) as calls:
+        dev.inspect()
+        assert sum("--git-path" in call.args for call in calls.call_args_list) == 1
+    for flag in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD",
+                 "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer", "index.lock"]:
         path = repo / ".git" / flag
         path.touch()
         refused(dev.build)
         path.unlink()
+
+    def partial_paths(*args):
+        return ".git/MERGE_HEAD" if "--git-path" in args else git(*args)
+
+    with patch.object(dev, "git", side_effect=partial_paths):
+        refused(dev.inspect)  # A partial response must not silently skip any guard.
     git("remote", "set-url", "upstream", "https://example.invalid/momota1029/fuzukue")
     refused(lambda: dev.build(True))
     git("remote", "set-url", "upstream", upstream)
@@ -260,7 +274,9 @@ if Path(sys.argv[0]).name == 'codesign':
     sys.exit(0)
 assert '--locked' in sys.argv and '--release' in sys.argv
 target = Path(sys.argv[sys.argv.index('--target-dir')+1]) / 'release'
-target.mkdir(parents=True)
+shared = 'fuzukue-client' in sys.argv and not sys.argv[0].endswith('.exe')
+assert (target / 'fuzukue-server').exists() == shared
+target.mkdir(parents=True, exist_ok=shared)
 for idx, arg in enumerate(sys.argv):
     if arg == '--bin':
         name = sys.argv[idx+1]
@@ -323,7 +339,11 @@ if name == 'toryo-server':
         os.mknod(endpoint, stat.S_IFSOCK | 0o600)
     else:
         listener = socket.socket(socket.AF_UNIX)
-        listener.bind(str(endpoint))
+        os.chdir(root)
+        try:
+            listener.bind(endpoint.name)
+        except PermissionError:
+            endpoint.touch()
     print(endpoint, flush=True)
 else:
     config = tomllib.loads((root / 'server/config.toml').read_text())
@@ -341,7 +361,11 @@ for _ in range(500):
                     hashes={n: module["digest"](folder / n) for n in supervisor.names})
     good, bad = bundle(first), bundle(tip, True)
     supervisor.publish(current=good, pending=bad)
-    supervisor.run(None)
+    # Mac sandboxes can disallow bind even inside the temporary home.
+    is_socket = Path.is_socket
+    with patch.object(Path, "is_socket", lambda path: is_socket(path) or
+                      (path == supervisor.root / "fixture.sock" and path.is_file())):
+        supervisor.run(None)
     assert (supervisor.root / "restored").exists()
     assert supervisor.state["current"] == good and supervisor.state["next"] is None
     status = json.loads((supervisor.box / "status.json").read_text())
@@ -373,14 +397,22 @@ for _ in range(500):
         path.write_text(f"#!{sys.executable}\nimport os, sys\nfrom pathlib import Path\n" + body)
         path.chmod(0o700)
 
-    stub("git", f"""
-if sys.argv[1] == "clone":
-    url = "https://github.com/contributor/fuzukue.git"
-    assert sys.argv[2:] == ["--origin", "origin", url, os.environ["CLONE_DEST"]]
-    sys.argv[1:1] = ["-c", "url." + os.environ["SEED"] + ".insteadOf=" + url]
-assert not set(sys.argv[1:]) & set("fetch merge push pull stash reset rebase".split())
-os.execv({original_git!r}, sys.argv)
+    # The remote update protocol rechecks the checkout within a short
+    # reservation. Avoid a Python interpreter startup for each Git probe.
+    (tools / "git").write_text(f"""#!/bin/sh
+set -eu
+if [ "$1" = clone ]; then
+    url=https://github.com/contributor/fuzukue.git
+    [ "$#" = 5 ] && [ "$2" = --origin ] && [ "$3" = origin ] &&
+        [ "$4" = "$url" ] && [ "$5" = "$CLONE_DEST" ] || exit 1
+    set -- -c "url.$SEED.insteadOf=$url" "$@"
+fi
+for arg do
+    case "$arg" in fetch|merge|push|pull|stash|reset|rebase) exit 1 ;; esac
+done
+exec {shlex.quote(original_git)} "$@"
 """)
+    (tools / "git").chmod(0o700)
     stub("gh", """
 args = sys.argv[1:3]
 if args == ["api", "user"]:
@@ -416,8 +448,10 @@ if os.getenv("HANDOFF"):
     with (Path.home() / "handoffs").open("a") as log:
         print(json.dumps(sys.argv), file=log)
 entry = runpy.run_path(sys.argv[0])
-if os.environ['FAKE_OS'] == 'darwin':
-    sys.platform = 'darwin'
+is_socket = Path.is_socket
+Path.is_socket = lambda path: is_socket(path) or (
+    path == Path.home() / ".fuzukue-dev/dev.sock" and path.is_file())
+sys.platform = 'darwin' if os.environ['FAKE_OS'] == 'darwin' else 'linux'
 if os.environ["FAKE_OS"] == "linux":
     os.uname = lambda: types.SimpleNamespace(release="6.12-linux", machine="x86_64")
 if os.environ['FAKE_OS'] == 'windows':
@@ -487,6 +521,7 @@ elif tool == "open":
     assert plist["CFBundleName"] == "fuzukue Dev"
     executable = path / "Contents/MacOS" / plist["CFBundleExecutable"]
     assert os.access(executable, os.X_OK) and str(launcher) in executable.read_text()
+    assert executable.read_text().endswith(" --open\n")
 elif tool == "gio":
     path = Path(os.environ["XDG_DATA_HOME"]) / "applications/fuzukue-dev.desktop"
     assert sys.argv[1:] == ["launch", str(path)]
@@ -668,7 +703,11 @@ if name == 'toryo-server':
         os.mknod(endpoint, stat.S_IFSOCK | 0o600)
     else:
         sock = socket.socket(socket.AF_UNIX)
-        sock.bind(str(endpoint))
+        os.chdir(root)
+        try:
+            sock.bind(endpoint.name)
+        except PermissionError:
+            endpoint.touch()
     print(endpoint, flush=True)
 elif name == 'fuzukue-server':
     assert args == ['serve', '--home', str(root / 'server')]
@@ -728,14 +767,20 @@ elif os.environ['FAKE_OS'] == 'windows':
 with (Path.home() / 'builds').open('a') as log:
     print(sha, file=log)
 target = Path(sys.argv[sys.argv.index('--target-dir')+1]) / 'release'
-target.mkdir(parents=True)
+shared = 'fuzukue-client' in sys.argv and not windows
+assert (target / 'fuzukue-server').exists() == shared
+target.mkdir(parents=True, exist_ok=shared)
 for i, arg in enumerate(sys.argv):
     if arg == '--bin':
         name = sys.argv[i+1]
         binary = target / (name + ('.exe' if windows else ''))
+        assert name != 'secretaire'
         revision = 'mismatch' if name == os.environ.get('BAD_ID') else sha
         probe = 'if [ "$2" = --dev-update ]; then echo ' + revision + ' dev-client-v1; exit 0; fi\n'
         probe += 'if [ "$2" = --dev-head ]; then echo ' + revision + ' dev-head-v1; exit 0; fi\n'
+        if name == 'fuzukue-server' and os.environ['FAKE_OS'] == 'darwin':
+            assert os.environ['FUZUKUE_SERVER_BUILD_ID'] == sha
+            probe += 'if [ "$*" = "research-harness method run --help" ]; then echo "--preview --approved-plan"; exit 0; fi\n'
         binary.write_text('#!/bin/sh\n' + probe + 'if [ "$1" = --build-id ]; then echo ' + revision +
                           '; else exec runtime ' + name + ' ' + sha + ' "$@"; fi\n')
         binary.chmod(0o700)
@@ -880,6 +925,8 @@ for i, arg in enumerate(sys.argv):
         assert state["platform"] == system and state["checkout"] == str(fork)
         assert state["next"] == "pending" and state["pending"]["commit"] == tree
         assert len(state["pending"]["hashes"]) == (5 if system == "windows" else 4)
+        assert "secretaire" not in state["pending"]["hashes"]
+        assert state["pending"].get("method_cli") == ("fuzukue-server" if system == "darwin" else None)
         assert os.access(launcher, os.X_OK) and not (root / "server").exists()
         assert (home / "sign").exists() == (system == "darwin")
         assert (home / "Windows Local/fuzukue-dev").exists() == (system == "windows")
@@ -905,7 +952,8 @@ for i, arg in enumerate(sys.argv):
         def launch():
             desktop_env = dict(env, PATH=str(tools) + os.pathsep + "/usr/bin:/bin", CHECK_LOCAL_CLI="1")
             proc = sp.run([launcher], env=desktop_env, capture_output=True, text=True, timeout=45)
-            assert proc.returncode == 0, proc.stderr + proc.stdout
+            assert proc.returncode == 0, proc.stderr + proc.stdout + "".join(
+                log.read_text() for log in root.glob("run-*/toryo.log"))
             return json.loads(record.read_text())
 
         state = launch()

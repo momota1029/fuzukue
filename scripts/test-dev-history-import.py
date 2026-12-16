@@ -98,6 +98,8 @@ endpoint="{sandbox}/fake.sock"
 
 def seed(db, schema):
     db.executescript("""
+        DROP TABLE chat_followups;
+        PRAGMA user_version=24;
         PRAGMA foreign_keys=ON;
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint=0;
@@ -225,7 +227,7 @@ name="windows"
     assert handoff["manifest"](profile) == receipt["data"]["profile"]
     assert handoff["manifest"](dev / "server") == receipt["data"]["server"]
     with contextlib.closing(sqlite3.connect(dev / "server" / DB)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (24,)
+        assert db.execute("PRAGMA user_version").fetchone() == (25,)
         assert not db.execute("SELECT * FROM github_intake").fetchall()
     # Retire only the two verified placements, leaving both originals untouched.
     profile.rename(profile.with_name("retired-profile"))
@@ -396,7 +398,7 @@ def exercise(base, schema):
                 (9, "workspace:developer", 8, 0, 10, 8), (10, "workspace:other", None, 0, None, None)]
             assert rows("SELECT id,sent,in_inbox FROM attachments") == [(FILE, 1, 0)]
             for table in ("turns worker_jobs worker_prompts worker_messages worker_job_drafts todo_worker_jobs "
-                          "schedules github_intake github_inbox github_issue_links github_posted_comments external_events desk_conversations unopened_chat_documents").split():
+                          "schedules github_intake github_inbox github_issue_links github_posted_comments external_events chat_followups desk_conversations unopened_chat_documents").split():
                 assert not rows("SELECT * FROM " + table)
             assert b"secret" not in (dest / DB).read_bytes()
     verify()
@@ -428,7 +430,7 @@ def exercise(base, schema):
     stage.rename(base / "independent")
     assert hashes(root) == frozen
     # Corrupt independent checkpointed fixtures, restoring the synthetic DB each time.
-    mutations = ["PRAGMA application_id=0", "PRAGMA user_version=22", "PRAGMA user_version=25",
+    mutations = ["PRAGMA application_id=0", "PRAGMA user_version=22", "PRAGMA user_version=26",
                  "ALTER TABLE threads DROP COLUMN title_attempted",
                  "ALTER TABLE worker_prompts DROP COLUMN opened_at_ms",
                  "DROP TABLE worker_job_drafts",
@@ -451,7 +453,7 @@ def exercise(base, schema):
         phase = "source tables"
         if mutation.startswith("PRAGMA application_id"):
             phase = "source identity or integrity"
-        elif mutation in ("PRAGMA user_version=22", "PRAGMA user_version=25"):
+        elif mutation in ("PRAGMA user_version=22", "PRAGMA user_version=26"):
             phase = "source schema"
         elif mutation.startswith("ALTER TABLE"):
             phase = "source columns"
