@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 
-const MAX_FRAME: u64 = 1024 * 1024;
+const MAX_FRAME: u64 = fuzukue_server_protocol::DOCUMENT_FRAME_BYTES as u64;
 const DEADLINE: Duration = Duration::from_secs(45);
 
 #[derive(Debug)]
@@ -305,6 +305,8 @@ impl Toryo {
         };
         ensure!(!key.is_empty(), "The Toryo owner key file is empty");
         let required_capability = match call["op"].as_str() {
+            Some("write_document") if call["text"].is_object() =>
+                Some(fuzukue_server_protocol::negotiation::LARGE_DOCUMENTS),
             Some("open_directory") if call.get("mode").is_some() => Some(DIRECTORY_MODE),
             Some("ordered_integration" | "observe_promotion") => Some(JOB_ORCHESTRATION),
             Some("integration" | "integration_status" | "push") => Some(INTEGRATION_QUEUE),

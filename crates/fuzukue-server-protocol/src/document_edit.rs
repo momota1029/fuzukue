@@ -1,8 +1,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Leaves room for escaped text in the 1 MiB server and Toryo request frames.
-pub const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
+/// Legacy peers only accept a JSON string up to this many UTF-8 bytes.
+pub const LEGACY_DOCUMENT_BYTES: usize = 64 * 1024;
+/// Inclusive limit per file. See document_text for the two-text frame budget.
+pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
+/// Includes the terminating newline on both hops.
+pub const DOCUMENT_FRAME_BYTES: usize = 1024 * 1024;
 
 /// View-only text never travels in a single frame or an edit context.
 pub const MAX_DOCUMENT_VIEW_BYTES: usize = 4 * 1024 * 1024;
@@ -40,6 +44,7 @@ impl DocumentChunk {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentSnapshot {
     pub revision: String,
+    #[serde(with = "crate::document_text")]
     pub text: String,
 }
 
@@ -97,6 +102,7 @@ pub struct DocumentEditReference {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentEditProposal {
     pub base_revision: String,
+    #[serde(with = "crate::document_text")]
     pub text: String,
 }
 
@@ -104,6 +110,7 @@ pub struct DocumentEditProposal {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentEditConflict {
     pub base_range: DocumentRange,
+    #[serde(with = "crate::document_text")]
     pub proposed_text: String,
 }
 
@@ -111,6 +118,7 @@ pub struct DocumentEditConflict {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DocumentEditPreview {
     pub current_revision: String,
+    #[serde(with = "crate::document_text")]
     pub text: String,
     pub conflicts: Vec<DocumentEditConflict>,
 }
@@ -136,6 +144,7 @@ pub enum DocumentWriteOutcome {
         current_revision: String,
         /// Only sent to peers that negotiated document_conflict_snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(with = "crate::document_text::optional")]
         latest: Option<String>,
     },
     RecoveryNeeded {
@@ -146,8 +155,10 @@ pub enum DocumentWriteOutcome {
 impl DocumentWriteOutcome {
     /// Each hop negotiates independently. A missing snapshot never weakens the check.
     pub fn for_peer(mut self, writing: crate::negotiation::WritingCapabilities) -> Self {
-        if !writing.conflict_snapshot {
-            if let Self::RevisionChanged { latest, .. } = &mut self {
+        if let Self::RevisionChanged { latest, .. } = &mut self {
+            if !writing.conflict_snapshot
+                || latest.as_ref().is_some_and(|text| text.len() > writing.document_limit())
+            {
                 *latest = None;
             }
         }

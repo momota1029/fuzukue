@@ -465,6 +465,9 @@ elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
         [[ -s $out/citation-$stage.png ]] || { echo "Missing citation capture $stage" >&2; exit 1; }
     done
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_FILES:-} != 1 ]]; then
+    for stage in oversized-draft reopened; do
+        [[ -s $out/$stage.png ]] || { echo "Missing large manuscript capture $stage" >&2; exit 1; }
+    done
     for stage in slides move swap positioned reopened; do
         [[ -s $out/beamer-$stage.png ]] || { echo "Missing Beamer capture $stage" >&2; exit 1; }
     done

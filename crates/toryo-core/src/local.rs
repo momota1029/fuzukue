@@ -32,7 +32,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 #[cfg(unix)]
 use tokio::net::UnixListener;
 
-const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
+const MAX_REQUEST_BYTES: u64 = fuzukue_server_protocol::DOCUMENT_FRAME_BYTES as u64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(windows)]
 pub(crate) const WINDOWS_ENDPOINT_FILE: &str = "endpoint";
@@ -118,6 +118,7 @@ pub enum Request {
         workspace: WorkspaceId,
         relative_path: String,
         expected_revision: String,
+        #[serde(with = "fuzukue_server_protocol::document_text")]
         text: String,
     },
     RenameDocument {
@@ -599,6 +600,9 @@ async fn serve_request(
         Request::CreateFile { workspace, reference, dir, name } => session
             .call(move |core, actor| core.create_file(actor, &workspace, reference.as_deref(), &dir, &name))
             .await.map(Response::FileCreated),
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Request::WriteDocument { ref text, .. } if text.len() > writing.document_limit() =>
+            Err(Error::DocumentTooLarge),
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Request::WriteDocument { workspace, relative_path, expected_revision, text } => session
             .call(move |core, actor| {

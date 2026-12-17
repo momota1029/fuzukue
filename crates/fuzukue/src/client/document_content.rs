@@ -26,13 +26,21 @@ pub(super) async fn write_document(
     text: String,
     locale: Locale,
 ) -> Result<DocumentWriteOutcome, String> {
+    if !fuzukue_server_protocol::valid_document_text(&text) {
+        return Err(locale.text("fuzukue-client-document-invalid-text").into());
+    }
     let operation_id = format!("{:032x}", rand::random::<u128>());
     let request = Request::WriteDocument {
         document_id: id.into(), operation_id: operation_id.clone(), expected_revision, text,
     };
     let unconfirmed = || locale.text("fuzukue-client-document-save-unconfirmed").to_owned();
-    let mut connection = wire::Connection::open(address, &request).await.map_err(|_| unconfirmed())?;
-    let response = smol::future::race(connection.receive(), async {
+    let update = || locale.text("fuzukue-client-document-old-limit").to_owned();
+    let mut connection = wire::Connection::connect(address).await.map_err(|_| unconfirmed())?;
+    if request.writing_capability().is_some() && !connection.writing().large_documents {
+        return Err(update());
+    }
+    connection.send(&request).await.map_err(|_| unconfirmed())?;
+    let response = smol::future::race(connection.receive_document(), async {
         smol::Timer::after(Duration::from_secs(30)).await;
         Err(anyhow::anyhow!("Document save confirmation timed out"))
     }).await;
@@ -57,6 +65,7 @@ pub(super) async fn write_document(
                 }
                 Ok(outcome)
             }
+        Ok(Response::Error { code, .. }) if code == "unsupported_capability" => Err(update()),
         Ok(Response::Error { code, .. }) if code == "toryo_unavailable" => Err(unconfirmed()),
         Ok(response) => Err(format!("{} {}",
             locale.text("fuzukue-client-document-save-error"), unexpected(response))),
@@ -110,8 +119,16 @@ impl From<&Document> for DocumentFile {
     }
 }
 
+// A range read can also mean an older server or Toryo. Never infer
+// editability from the length of a reassembled read-only snapshot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextAccess {
+    Edit,
+    View,
+}
+
 pub(super) enum Content {
-    Text(DocumentSnapshot),
+    Text(DocumentSnapshot, TextAccess),
     Pdf {
         revision: String,
         pdf_revision: Option<PdfRevision>,
@@ -182,9 +199,9 @@ impl DocumentFile {
             Media::Text => match self.read_text(address).await {
                 Err(error) if error.downcast_ref::<ReadResponseError>()
                     .is_some_and(|error| error.code == "file_too_large") => {
-                    self.read_view_text(address, locale).await.map(Content::Text)
+                    self.read_view_text(address, locale).await.map(|s| Content::Text(s, TextAccess::View))
                 }
-                result => result.map(Content::Text),
+                result => result.map(|s| Content::Text(s, TextAccess::Edit)),
             },
             media => {
                 // A file can change between chunks. Start over with a fresh first chunk.
@@ -368,7 +385,7 @@ impl DocumentFile {
 impl Content {
     pub fn revision(&self) -> &str {
         match self {
-            Self::Text(snapshot) => &snapshot.revision,
+            Self::Text(snapshot, _) => &snapshot.revision,
             Self::Pdf { revision, .. } | Self::Image { revision, .. } => revision,
         }
     }
@@ -379,6 +396,29 @@ mod stream_tests {
     use super::*;
     use fuzukue_server_protocol::{negotiation::{Hello, FILE_STREAM}, FileChunk};
     use smol::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, net::TcpListener};
+
+    #[test]
+    fn legacy_peer_never_receives_the_large_draft() {
+        smol::block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = async {
+                let mut peer = BufReader::new(listener.accept().await.unwrap().0);
+                let mut line = String::new();
+                peer.read_line(&mut line).await.unwrap();
+                let Request::Hello { offer } = serde_json::from_str(&line).unwrap() else { panic!() };
+                let ack = Hello::local(&[]).negotiate(&offer).unwrap();
+                let reply = serde_json::to_string(&Response::HelloAck { ack }).unwrap();
+                peer.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                line.clear();
+                assert_eq!(peer.read_line(&mut line).await.unwrap(), 0);
+            };
+            let locale = Locale::JAPANESE;
+            let client = write_document(address, "paper", "a".repeat(64), "文".repeat(30_000), locale);
+            let (_, result) = smol::future::zip(server, client).await;
+            assert_eq!(result.unwrap_err(), locale.text("fuzukue-client-document-old-limit"));
+        });
+    }
 
     #[test]
     fn file_stream_checks_final_hash_and_falls_back_only_before_the_first_chunk() {

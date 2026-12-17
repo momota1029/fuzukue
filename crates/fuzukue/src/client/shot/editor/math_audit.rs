@@ -3,6 +3,8 @@ use super::*;
 use gpui_kit::px;
 use sudare_gpui::SourceRange;
 
+pub(super) const MARKER: &str = "推敲テスト ";
+
 impl Runner {
     pub(super) async fn audit_math(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
         use crate::appearance::{select, Appearance};
@@ -15,14 +17,25 @@ impl Runner {
             // Always check the actual direct opening before the supplemental run.
             let original = fs::read_to_string(dir.join(name))?;
             self.open_editor_file(cx, name).await?;
-            self.wait_editor(cx, "read-only source", |viewer, cx| {
-                viewer.shot_content_ready()
-                    && viewer.shot_view_text_matches(&original, cx)
-                    && !viewer.is_editable_text()
-                    && viewer.shot_manuscript().is_none()
-            })
-            .await?;
-            self.capture(cx, "read-only.png")?;
+            if original.len() > fuzukue_server_protocol::MAX_DOCUMENT_BYTES {
+                self.wait_editor(cx, "read-only source", |viewer, cx| {
+                    viewer.shot_content_ready()
+                        && viewer.shot_view_text_matches(&original, cx)
+                        && !viewer.is_editable_text()
+                        && viewer.shot_manuscript().is_none()
+                })
+                .await?;
+                self.capture(cx, "read-only.png")?;
+            } else {
+                self.wait_editor(cx, "editable unsplit source", |viewer, cx| {
+                    viewer.shot_content_ready()
+                        && viewer.is_editable_text()
+                        && viewer.shot_working_source(cx) == original
+                        && viewer.shot_tex_segments().is_some()
+                })
+                .await?;
+                self.capture(cx, "before-split.png")?;
+            }
             name = "audit-split.tex";
         }
         let source = fs::read_to_string(dir.join(name))?;
@@ -90,6 +103,99 @@ impl Runner {
             })?;
             self.capture(cx, &format!("at-{target}.png"))?;
         }
+        if std::env::var_os("FUZUKUE_SHOT_MATH_ROUND_TRIP").is_some() {
+            ensure!(!split, "Round trips require an unsplit fixture");
+            self.verify_manuscript_save(dir, name, &source, cx).await?;
+        }
         Ok(())
+    }
+
+    // Called only on the isolated workspace copied by shot.sh, after recording
+    // all math with the caret away. Do not include source text in failures.
+    pub(super) async fn verify_manuscript_save(
+        &self,
+        dir: &Path,
+        name: &str,
+        source: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let path = dir.join(name);
+        let (index, count, paper) = self
+            .update(cx, |v, window, cx| -> Option<_> {
+                let index = v.active_tab?;
+                let paper = v.tabs[index].viewer.clone()?;
+                paper.read(cx).edit_focus(cx)?.focus(window, cx);
+                Some((index, v.tabs.len(), paper))
+            })?
+            .context("Missing manuscript editor")?;
+        self.key(cx, "ctrl-home")?;
+        let marker = MARKER;
+        ensure!(!source.contains(marker));
+        self.paste_editor(cx, marker)?;
+        let draft = self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))?;
+        ensure!(
+            draft.len() == source.len() + marker.len() && draft.replacen(marker, "", 1) == source,
+            "Insertion changed other source bytes"
+        );
+        self.key(cx, "ctrl-z")?;
+        self.wait_editor(cx, "byte-exact undo", |v, cx| {
+            v.shot_working_source(cx) == source && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        self.key(cx, "ctrl-y")?;
+        self.wait_editor(cx, "restored draft", |v, cx| {
+            v.shot_working_source(cx) == draft
+                && v.has_unsaved_changes(cx)
+                && v.command_context(cx)
+                    .is_some_and(|edit| edit.is_valid() && edit.base.text == draft)
+        })
+        .await?;
+        if draft.len() == fuzukue_server_protocol::MAX_DOCUMENT_BYTES {
+            self.paste_editor(cx, "!")?;
+            self.key(cx, "ctrl-s")?;
+            self.wait_editor(cx, "over-limit draft retained", |v, cx| {
+                v.shot_notice_contains("fuzukue-client-document-invalid-text")
+                    && v.has_unsaved_changes(cx)
+                    && !v.saving()
+                    && v.shot_working_source(cx).len() == draft.len() + 1
+            })
+            .await?;
+            self.capture(cx, "oversized-draft.png")?;
+            self.key(cx, "ctrl-z")?;
+            self.wait_editor(cx, "undo to inclusive limit", |v, cx| {
+                v.shot_working_source(cx) == draft
+            })
+            .await?;
+        }
+        ensure!(
+            fs::read_to_string(&path)? == source,
+            "Draft changed disk before save"
+        );
+        self.key(cx, "ctrl-s")?;
+        self.wait_editor(cx, "confirmed manuscript save", |v, cx| {
+            !v.saving() && !v.has_unsaved_changes(cx) && v.shot_working_source(cx) == draft
+        })
+        .await?;
+        ensure!(
+            fs::read_to_string(&path)? == draft,
+            "Saved bytes differ from draft"
+        );
+        self.close_sidebar_tab(cx, index).await?;
+        self.wait(cx, "closed manuscript", |v| {
+            !v.tab_busy && v.tabs.len() + 1 == count
+        })
+        .await?;
+        self.open_editor_file(cx, name).await?;
+        self.wait_editor(cx, "reopened editable manuscript", |v, cx| {
+            v.shot_content_ready()
+                && v.is_editable_text()
+                && !v.has_unsaved_changes(cx)
+                && v.shot_working_source(cx) == draft
+                && v.shot_tex_segments().is_some()
+                && v.shot_manuscript()
+                    .is_some_and(|m| m.read(cx).audit_manuscript().is_some())
+        })
+        .await?;
+        self.capture(cx, "reopened.png")
     }
 }

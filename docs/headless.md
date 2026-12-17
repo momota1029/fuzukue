@@ -127,19 +127,19 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 
 ## 編集中の TeX 数式を同じ原稿で比較する
 
-通常の `bash scripts/shot.sh --fuzukue-client-editor` は架空の原稿だけを使います。`paper-editor-numbering.png` で、親ファイルの演算子宣言と書体・テンソルのマクロが子ファイルでも組版されることを確認できます。集計と範囲の対応だけを架空のデータで検査するには `python3 -I -B scripts/test-audit-editable-math.py` を実行します。
+通常の `bash scripts/shot.sh --fuzukue-client-editor` は架空の原稿だけを使います。単一の日本語 TeX 原稿では 256 KiB を 1 バイト超える下書きの保存拒否（`oversized-draft.png`）、取り消し、上限ちょうどでの保存と再オープン（`reopened.png`）を検証します。`paper-editor-numbering.png` で、親ファイルの演算子宣言と書体・テンソルのマクロが子ファイルでも組版されることを確認できます。集計と範囲の対応だけを架空のデータで検査するには `python3 -I -B scripts/test-audit-editable-math.py` を実行します。
 
 手元の原稿を使う比較は明示的に実行します。`scripts/audit-editable-math.py` は #223 形式の独立した数式一覧を再利用します。原稿、一覧、ログ、PNG は非公開のまま、リポジトリの外に置いてください。通常のテストや `--all` では実行しません。
 
 1. `PAPERS` に原稿の共通親ディレクトリ、`BASELINE` に比較元のディレクトリ、`OUT` に未作成の出力ディレクトリを指定します。比較元と原稿の下には出力できません。
-2. 6 本の比較では、比較元の `summary.md` にある分割位置を使い、`SPLIT_A` と `SPLIT_B` にそれぞれ `ID=バイト位置` を設定します。位置は改行の直後を 0 始まりで指定します。直接開ける原稿だけなら `--split` は不要です。
+2. 以前に分割した原稿も標準ではそのまま開きます。保存も検証する原稿の ID を `--round-trip ID` で指定します。指定した一時コピーだけで、計測後に日本語の挿入、取り消し、やり直し、保存、タブを閉じて再オープンし、編集中とディスクのバイト列を比較します。
 3. 次のコマンドで全件を検査します。`--paper ID` を繰り返すと対象を絞れます。`--targets` は省略可能です。指定する場合は撮影ごとに `ID 投影後のバイト位置` を 1 行に書きます。後続のラベルは無視します。
 
 ```sh
 bash scripts/shot.sh --check-deps
 python3 -I -B scripts/audit-editable-math.py \
   --papers "$PAPERS" --baseline "$BASELINE" --out "$OUT" \
-  --split "$SPLIT_A" --split "$SPLIT_B" --targets "$BASELINE/targets"
+  --round-trip "$ID_A" --round-trip "$ID_B" --targets "$BASELINE/targets"
 ```
 
 比較元には次の 3 ファイルを置きます。原稿が変わった場合、位置や分母を使い回さず、対象版で一覧を作り直します。
@@ -148,9 +148,9 @@ python3 -I -B scripts/audit-editable-math.py \
 - `loading.tsv` は `paper`（英数字、ハイフン、下線からなる ID）、`root`（主原稿の相対パス）、`independent_units`（単位数）を含めます。
 - `inventory.tsv` は `paper`, `location`（相対パス:行:列）, `source_byte_start`, `source_byte_end`（UTF-8 の半開区間）, `kind`, `measured_route`（`direct` または `split copy`）, `status`（`typeset` または `raw`）, `cause` を含めます。区切り込みで 1 式を 1 単位とし、`align` と `align*` は行単位、内部の配列などは外の式に含めます。任意の `source` 列では改行を ⏎、タブを ⇥ で表し、CR を除きます。`first_blocker` 列があれば、組版できた式の描画入力にそのコマンドが残っていないことも確認します。
 
-原本の SHA-256 を実行前後に照合します。各原稿を一時コピーし、個別のループバックサーバーで `scripts/shot.sh --fuzukue-client-editor` を実行します。分割指定がある場合は、まず元の大きさで読み取り専用になることを確かめ、末尾を `\input` で読み込むコピーを別タブに開きます。ファイルの上限は変更しません。読み込みが完了し、選択がなく、カーソルが式の外にあり、編集中の数式も IME 入力もない状態で、編集用 SudaRe のソースマップと描画済みレイアウトを照合します。対応が一意に決まらない式や、一覧にない数式断片があれば検査を中止します。
+原本の SHA-256 を実行前後に照合します。各原稿を一時コピーし、個別のループバックサーバーで `scripts/shot.sh --fuzukue-client-editor` を実行します。補足として分割経路を再現する場合に限り、`--split ID=バイト位置`（改行直後を 0 始まりで指定）を使います。この場合は、まず元の大きさで編集可能か読み取り専用かを確かめ、末尾を `\input` で読み込むコピーを別タブに開きます。ファイルの上限は変更しません。読み込みが完了し、選択がなく、カーソルが式の外にあり、編集中の数式も IME 入力もない状態で、編集用 SudaRe のソースマップと描画済みレイアウトを照合します。対応が一意に決まらない式や、一覧にない数式断片があれば検査を中止します。
 
-`comparison.tsv` には投影後の範囲と比較前後の状態が残ります。`painted` は式の断片あり、`renderer` は描画段階での失敗、`projection` は式の範囲がソースのまま、`enclosing text` は式を含む広い範囲がテキストのままの状態です。直接開いた結果と分割コピーの集計は分けます。各 ID の下の `math.png`、`at-*.png`、分割前の `read-only.png` を開き、書体、添字、演算子の間隔、式番号、折り返しを目視します。断片数だけでは字形や位置の正しさは判定できません。
+`comparison.tsv` には投影後の範囲と比較前後の状態が残ります。`painted` は式の断片あり、`renderer` は描画段階での失敗、`projection` は式の範囲がソースのまま、`enclosing text` は式を含む広い範囲がテキストのままの状態です。`baseline_route` と `current_route` で前回と今回の読み込み方法を区別し、経路の組み合わせごとに集計します。各 ID の下の `math.png`、`at-*.png`、再オープン後の `reopened.png`、分割前の `before-split.png` または `read-only.png` を開き、書体、添字、演算子の間隔、式番号、折り返しを目視します。断片数だけでは字形や位置の正しさは判定できません。
 
 ## Linux の準備
 

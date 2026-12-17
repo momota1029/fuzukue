@@ -168,6 +168,12 @@ fn in_place_save_completed_after_final_check_is_recoverable() -> anyhow::Result<
 }
 
 #[test]
+fn displaced_large_manuscript_is_preserved_in_full() -> anyhow::Result<()> {
+    let bytes = "別の編集\n".repeat(20_000);
+    check_displaced_save(bytes.as_bytes(), |path| fs::write(path, &bytes).unwrap())
+}
+
+#[test]
 fn displaced_non_text_bytes_are_preserved() -> anyhow::Result<()> {
     let bytes = b"\0\xff";
     check_displaced_save(bytes, |path| fs::write(path, bytes).unwrap())

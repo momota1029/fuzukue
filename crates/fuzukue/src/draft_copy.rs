@@ -71,3 +71,14 @@ fn copies_are_unique_and_preserve_the_exact_draft() -> std::io::Result<()> {
     assert_eq!(std::fs::read_to_string(second)?, "second");
     Ok(())
 }
+
+#[test]
+fn recovery_copy_keeps_even_the_bytes_above_the_save_limit() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let line = "推敲中\r\n";
+    let draft = line.repeat(fuzukue_server_protocol::MAX_DOCUMENT_BYTES / line.len() + 1);
+    assert!(!fuzukue_server_protocol::valid_document_text(&draft));
+    let saved = write_copy(dir.path(), "原稿.tex", &draft)?;
+    assert!(std::fs::read(saved)? == draft.as_bytes());
+    Ok(())
+}

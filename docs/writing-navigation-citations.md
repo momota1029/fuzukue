@@ -86,7 +86,7 @@ requires a registered workspace, a single declared definition and at least
 one in-text citation. **Back to citing locations** restores the list. Opening
 the picker, typing and saving do not trigger a literature scan. The client
 allows up to 50 seconds for a literature reply while the host verifies the
-store. The existing 64 KiB limit per saved manuscript input still applies.
+store. The 256 KiB limit (64 KiB with older peers) per saved manuscript input still applies.
 
 Toryo rechecks the project and reconstructs the saved citation index on each
 request. In a registered project with a `.kyogo/` directory, a literal

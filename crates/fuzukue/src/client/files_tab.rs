@@ -584,19 +584,19 @@ impl PreviewFile {
             })?;
         let (revision, original) = match content {
             Content::Image { data, .. } => return Ok(Loaded::Standard(Preview::Image(data))),
-            Content::Text(snapshot)
+            Content::Text(snapshot, _)
                 if self.study.is_none() && !crate::reading::slides::is_beamer(&snapshot.text) =>
             {
                 return Ok(Loaded::Standard(Preview::Text(snapshot.text.into())))
             }
-            Content::Text(snapshot) => (snapshot.revision, reader::Original::Text(snapshot.text)),
+            Content::Text(snapshot, _) => (snapshot.revision, reader::Original::Text(snapshot.text)),
             Content::Pdf {
                 revision, bytes, ..
             } => (revision, reader::Original::Pdf(bytes)),
         };
         let study = if let Some(study) = self.study {
             Some(match study.read(address, locale, renderer).await {
-                Ok(Content::Text(snapshot)) => {
+                Ok(Content::Text(snapshot, _)) => {
                     let revision = revision.clone();
                     smol::unblock(move || Study::parse(&snapshot.text, &revision)).await
                 }

@@ -66,7 +66,11 @@ fn edit_prompt(
             "instruction": instruction,
             "document": document,
             "history": history,
-            "edit": edit,
+            // The provider needs the original text, independent of wire encoding.
+            "edit": {
+                "base": {"text": edit.base.text, "revision": edit.base.revision},
+                "selection": edit.selection,
+            },
             "selected_text": edit.selection.as_ref()
                 .and_then(|range| edit.base.text.get(range.start..range.end)),
         });
@@ -185,7 +189,7 @@ mod tests {
             },
             parent: None,
         };
-        let prefix = "同じ文字列。α + β\r\n".repeat(40);
+        let prefix = "同じ文字列。α + β\r\n".repeat(4000);
         let selected = "α + β";
         let suffix = "\n👋\nα + β\n";
         let edit = DocumentEditContext {
@@ -233,7 +237,10 @@ mod tests {
                 base: edit.base.clone(),
                 selection,
             };
-            assert_eq!(edit_prompt("変更", &document, &empty, &[]).0, INSTRUCTIONS);
+            let (instructions, prompt) = edit_prompt("変更", &document, &empty, &[]);
+            assert_eq!(instructions, INSTRUCTIONS);
+            let prompt: serde_json::Value = serde_json::from_str(&prompt).unwrap();
+            assert_eq!(prompt["edit"]["base"]["text"], empty.base.text);
             assert!(parse_reply(&empty, r#"{"replacement":"x","summary":"bad"}"#).is_err());
         }
         let short = DocumentEditContext {

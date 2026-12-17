@@ -9,6 +9,7 @@ pub mod server_home;
 pub mod resident;
 pub mod rate_limits;
 mod document_edit;
+pub mod document_text;
 mod document_creation;
 pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocuments};
 mod document_merge;
@@ -706,6 +707,7 @@ pub enum Request {
         document_id: DocumentId,
         operation_id: String,
         expected_revision: String,
+        #[serde(with = "document_text")]
         text: String,
     },
     ReconnectDocument {

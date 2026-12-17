@@ -385,31 +385,55 @@ async fn exchange(
     request: Value,
 ) -> Result<Response> {
     let mut reader = BufReader::new(reader);
-    match read_response(&mut reader).await? {
+    use fuzukue_server_protocol::negotiation::{Hello, DOCUMENT_CONFLICT_SNAPSHOT, LARGE_DOCUMENTS};
+    let greeting = read_frame(&mut reader).await?;
+    match serde_json::from_slice(&greeting)? {
         Response::Authenticated => {}
         Response::Error(error) => return Err(error.into()),
         _ => return Err(Error::Forbidden.into()),
     }
+    // Direct CLI calls also use the authenticated endpoint. Leave all
+    // non-document commands and older servers on their original handshake.
+    if request["call"]["op"] == "read_document" || request["command"]["op"] == "write_document" {
+        #[derive(serde::Deserialize)]
+        struct Greeting { hello: Option<Hello> }
+        let mut large = false;
+        if let Some(peer) = serde_json::from_slice::<Greeting>(&greeting)?.hello {
+            let offer = Hello::local(&[LARGE_DOCUMENTS, DOCUMENT_CONFLICT_SNAPSHOT]);
+            let mut hello = serde_json::to_vec(&Request::Hello { offer: offer.clone() })?;
+            hello.push(b'\n');
+            writer.write_all(&hello).await?;
+            writer.flush().await?;
+            let Response::HelloAck(ack) = serde_json::from_slice(&read_frame(&mut reader).await?)?
+                else { bail!("Expected a Toryo handshake") };
+            anyhow::ensure!(ack.offer == peer && offer.accepts(&ack), "Invalid Toryo handshake");
+            large = ack.supports(LARGE_DOCUMENTS);
+        }
+        anyhow::ensure!(large || !request["command"]["text"].is_object(),
+            "Update Toryo before saving large documents");
+    }
     let mut frame = serde_json::to_vec(&request)?;
     frame.push(b'\n');
+    anyhow::ensure!(frame.len() <= fuzukue_server_protocol::DOCUMENT_FRAME_BYTES,
+        "Toryo request exceeds 1 MiB");
     writer.write_all(&frame).await?;
     writer.flush().await?;
     // Keep the request direction open until the response arrives. EOF detaches
     // the server's waiter without affecting a job the server already accepted.
-    read_response(&mut reader).await
+    Ok(serde_json::from_slice(&read_frame(&mut reader).await?)?)
 }
 
-async fn read_response(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Response> {
+async fn read_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Vec<u8>> {
     let mut frame = Vec::new();
     reader
-        .take(1024 * 1024)
+        .take(fuzukue_server_protocol::DOCUMENT_FRAME_BYTES as u64)
         .read_until(b'\n', &mut frame)
         .await?;
     anyhow::ensure!(
         frame.ends_with(b"\n"),
         "Toryo closed before sending a complete reply"
     );
-    Ok(serde_json::from_slice(&frame)?)
+    Ok(frame)
 }
 
 fn wsl_command(distro: &str) -> tokio::process::Command {

@@ -536,7 +536,9 @@ impl Runner {
         self.verify_slides(&dir, cx).await?;
 
         // Exercise real multi-frame UTF-8 reads and the transition back to editable size.
-        let long = "# 調査記録\n\n".to_owned() + &"資料を読み、草稿と照らし合わせる。\n".repeat(4000);
+        let paragraph = "資料を読み、草稿と照らし合わせる。\n";
+        let long = "# 調査記録\n\n".to_owned()
+            + &paragraph.repeat(fuzukue_server_protocol::MAX_DOCUMENT_BYTES / paragraph.len() + 1);
         let path = dir.join("long.md");
         fs::write(&path, &long)?;
         self.open_editor_file(cx, "long.md").await?;
@@ -558,7 +560,32 @@ impl Runner {
         self.wait_editor(cx, "shorter manuscript", |viewer, cx| {
             viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
         }).await?;
-        self.verify_long_paper(&dir, cx).await
+        self.verify_long_paper(&dir, cx).await?;
+        self.verify_large_root(&dir, cx).await
+    }
+
+    async fn verify_large_root(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        let limit = fuzukue_server_protocol::MAX_DOCUMENT_BYTES - math_audit::MARKER.len();
+        let mut source = String::from(
+            "\\documentclass{article}\n\\title{観測記録}\n\\begin{document}\n\\maketitle\n\\section{観測}\n",
+        );
+        let paragraph = "観測した時刻と位置を記録し、二つの測定値の差を調べる。\n".repeat(8)
+            + "距離を $d(x,y)$ とする。\n\n";
+        let end = "\n\\end{document}\n";
+        while source.len() + paragraph.len() + end.len() < limit {
+            source.push_str(&paragraph);
+        }
+        source.push('%');
+        source.push_str(&"x".repeat(limit - source.len() - end.len()));
+        source.push_str(end);
+        fs::write(dir.join("large.tex"), &source)?;
+        self.open_editor_file(cx, "large.tex").await?;
+        self.wait_editor(cx, "large editable root", |v, cx| {
+            v.is_editable_text() && v.shot_working_source(cx) == source
+                && v.shot_tex_segments().is_some()
+        }).await?;
+        self.wait_tex_fragment(cx, "$d(x,y)$").await?;
+        self.verify_manuscript_save(dir, "large.tex", &source, cx).await
     }
 
     async fn verify_long_paper(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {

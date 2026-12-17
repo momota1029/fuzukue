@@ -117,10 +117,7 @@ pub(crate) async fn command(address: SocketAddr, request: &Request) -> Result<Re
         return super::bounded_for(Duration::from_secs(50), socket.receive()).await?;
     }
     if !repeatable(request) {
-        return Connection::open(address, request)
-            .await?
-            .bounded_receive()
-            .await;
+        return Connection::connect(address).await?.exchange(request).await;
     }
     if let Some(mut socket) = take(address) {
         if let Ok(reply) = socket.exchange(request).await {

@@ -2,7 +2,7 @@
 
 The server's `list_files` request takes a configured `toryo_id` and a workspace-relative directory (the empty string selects the root). The selected Toryo's configured project workspace owns the listing. Each regular file receives a persistent server document ID; directories have no document ID. The ID is the same one used by document registration and editor tabs. Symbolic links are omitted.
 
-Use `read_document` for UTF-8 text. Its content revision is the SHA-256 revision used by conditional document writes, and the existing 64 KiB text limit applies.
+Use `read_document` for UTF-8 text. Its content revision is the SHA-256 revision used by conditional document writes, and the 256 KiB text limit (64 KiB with older peers) applies.
 
 Use `read_file_chunk` for PDF, PNG, JPEG, GIF and WebP files. The request supplies a document ID and byte offset. The response contains the total size, media type, byte offset, base64 data (at most 384 KiB decoded), and SHA-256 revision of the entire file. Files up to 50 MiB are supported. Compare the revision and size across chunks and restart a read if either changes.
 

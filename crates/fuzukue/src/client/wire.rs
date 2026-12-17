@@ -149,7 +149,14 @@ impl Connection {
 
     pub(crate) async fn exchange(&mut self, request: &Request) -> Result<Response> {
         self.send(request).await?;
-        bounded(self.receive()).await?
+        if matches!(request, Request::ReadDocument { .. } | Request::ReadDocumentRange { .. }
+            | Request::GetDocumentEditProposal { .. } | Request::PreviewDocumentEdit { .. }
+            | Request::WriteDocument { .. } | Request::PostDocumentEdit { .. })
+        {
+            bounded(self.receive_document()).await?
+        } else {
+            self.bounded_receive().await
+        }
     }
 
     pub(crate) async fn bounded_receive(&mut self) -> Result<Response> {
@@ -214,6 +221,10 @@ impl Connection {
         let offset = buffer.len();
         serde_json::to_writer(&mut *buffer, legacy.as_ref().unwrap_or(request))?;
         buffer.push(b'\n');
+        if buffer.len() - offset > fuzukue_server_protocol::DOCUMENT_FRAME_BYTES {
+            buffer.truncate(offset);
+            bail!("Request exceeds the server's 1 MiB frame limit");
+        }
         if let Some(queue) = &mut self.timing {
             let line = &buffer[offset..];
             // Only the operation tag from our own serialized enum. Never
@@ -226,15 +237,25 @@ impl Connection {
         Ok(())
     }
 
+    pub(crate) async fn receive_document(&mut self) -> Result<Response> {
+        self.receive_line(fuzukue_server_protocol::DOCUMENT_FRAME_BYTES as u64).await
+    }
+
     pub(crate) async fn receive(&mut self) -> Result<Response> {
+        self.receive_line(u64::MAX).await
+    }
+
+    async fn receive_line(&mut self, limit: u64) -> Result<Response> {
+        use smol::io::AsyncReadExt as _;
         let mut line = String::new();
-        if self.stream.read_line(&mut line).await? == 0 {
+        if (&mut self.stream).take(limit).read_line(&mut line).await? == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "fuzukue-server closed the connection",
             )
             .into());
         }
+        anyhow::ensure!(line.ends_with('\n'), "Incomplete or oversized server response");
         let received = Instant::now();
         let response = serde_json::from_str(&line).context("Reading a fuzukue-server response")?;
         if let Some(queue) = &mut self.timing {
@@ -310,6 +331,35 @@ mod tests {
             assert!(connection.append_request(&mut buffer, rejected).is_err());
             connection.append_request(&mut buffer, accepted).unwrap();
             assert_eq!(buffer, format!("{}\n", serde_json::to_string(accepted).unwrap()).as_bytes());
+        }
+    }
+
+    #[test]
+    fn large_writes_require_negotiation_and_complete_bounded_frames() {
+        use fuzukue_server_protocol::{DOCUMENT_FRAME_BYTES, MAX_DOCUMENT_BYTES};
+        let mut connection = Connection {
+            stream: BufReader::new(Box::new(smol::io::Cursor::new(Vec::<u8>::new()))),
+            peer: None, enrolled: false, timing: None,
+        };
+        let request = Request::WriteDocument {
+            document_id: "id".into(), operation_id: "save".into(),
+            expected_revision: "a".repeat(64), text: "\x01".repeat(MAX_DOCUMENT_BYTES),
+        };
+        let mut batch = Vec::new();
+        assert!(connection.append_request(&mut batch, &request).is_err());
+        assert!(batch.is_empty());
+        let offer = Hello::local(&[]).with_writing();
+        connection.peer = offer.negotiate(&offer);
+        connection.append_request(&mut batch, &request).unwrap();
+        let sent = batch.len();
+        assert!(sent <= DOCUMENT_FRAME_BYTES);
+        let oversized = Request::ReadDocument { document_id: "x".repeat(DOCUMENT_FRAME_BYTES) };
+        assert!(connection.append_request(&mut batch, &oversized).is_err());
+        assert_eq!(batch.len(), sent);
+        for suffix in ["".to_owned(), " ".repeat(DOCUMENT_FRAME_BYTES) + "\n"] {
+            let line = r#"{"type":"error","code":"a","message":"b"}"#.to_owned() + &suffix;
+            connection.stream = BufReader::new(Box::new(smol::io::Cursor::new(line.into_bytes())));
+            assert!(smol::block_on(connection.receive_document()).is_err());
         }
     }
 

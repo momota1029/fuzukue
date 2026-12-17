@@ -12,6 +12,10 @@ toryo <socket> <owner-key-file|-> <owner|agent>
 
 実装結果のコミット、共有テスト、ローカルブランチへの統合の手順は [Toryo で実装・テスト・ローカル統合を行う](toryo-development.md) を参照してください。
 
+## 原稿の本文を受け渡す
+
+`agent` の `read_document` と `owner` の `write_document` は、接続時に `large_documents_v1` を交渉します。両者が対応する場合、本文の上限は UTF-8 で 256 KiB です。応答の `text` と競合時の `latest` は、64 KiB まで JSON 文字列、それを超えると `{"utf8_base64":"…"}` です。標準 Base64 を復号したバイト列で SHA-256 と `revision`（競合時は `current_revision`）を照合します。保存時の `text` はどちらの形式でも入力できます。期待する版を `expected_revision` に指定します。旧版で 64 KiB を超える場合は [範囲取得](format-support.md#長いテキストの一部を読む)を利用してください。
+
 ## 作業コピーから除外された項目
 
 Toryo はシンボリックリンクをたどらず、コピー内に収まる相対リンクを元のリンク先の文字列で再作成します。絶対リンク、コピーの外に出るリンク、循環するリンク、サブモジュール（gitlink）は作業コピーから除外します。統合時には、除外されたパスの元の Git エントリを保持します。

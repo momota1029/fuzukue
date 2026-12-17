@@ -244,3 +244,36 @@ async fn preflight_and_observation_are_available_over_the_owner_socket() -> anyh
     serving.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn large_document_round_trips_over_the_authenticated_owner_socket() -> anyhow::Result<()> {
+    use crate::{client::Endpoint, local::{AgentCall, LocalServer, Request, Response}};
+    use fuzukue_server_protocol::{DocumentWriteOutcome, LEGACY_DOCUMENT_BYTES};
+    let (dir, core, actor, ws) = fixture()?;
+    let file = dir.path().join("repo/large.tex");
+    let original = DocumentSnapshot::new("語".repeat(LEGACY_DOCUMENT_BYTES / 3 + 1));
+    fs::write(&file, &original.text)?;
+    let mut server = LocalServer::bind(core, actor)?;
+    let key = server.enable_agent_access()?.to_owned();
+    let endpoint = Endpoint::Unix(server.socket_path().to_owned());
+    let serving = tokio::spawn(server.serve());
+    let read = || AgentCall::ReadDocument {
+        workspace: ws.clone(), relative_path: "large.tex".into(),
+    };
+    let save = |text| Request::WriteDocument {
+        workspace: ws.clone(), relative_path: "large.tex".into(),
+        expected_revision: original.revision.clone(), text,
+    };
+    assert!(endpoint.agent_call(&key, read()).await? == Response::DocumentSnapshot(original.clone()));
+    let text = "\x01".repeat(MAX_DOCUMENT_BYTES - 3) + "終";
+    let expected = DocumentSnapshot::new(text.clone());
+    assert!(matches!(endpoint.owner_call(&key, save(text)).await?,
+        Response::DocumentWrite(DocumentWriteOutcome::Saved { revision, .. }) if revision == expected.revision));
+    assert!(matches!(endpoint.owner_call(&key, save("old".into())).await?,
+        Response::DocumentWrite(DocumentWriteOutcome::RevisionChanged { latest: Some(text), .. })
+        if text == expected.text));
+    assert!(fs::read(&file)? == expected.text.as_bytes());
+    assert!(endpoint.agent_call(&key, read()).await? == Response::DocumentSnapshot(expected));
+    serving.abort();
+    Ok(())
+}

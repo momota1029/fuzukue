@@ -11,7 +11,7 @@ use gpui_kit::{component::input::{Editor, EditorState}, img, ObjectFit, RenderIm
 use super::*;
 mod conflict;
 use conflict::Conflict;
-use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media};
+use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media, TextAccess};
 
 pub(super) struct Remote {
     pub(super) address: SocketAddr,
@@ -25,7 +25,7 @@ pub(super) struct Remote {
     read_notice: Option<String>,
     save_notice: Option<SaveNotice>,
     view_text: Option<Entity<EditorState>>,
-    latest: Option<DocumentSnapshot>,
+    latest: Option<(DocumentSnapshot, TextAccess)>,
     pub(super) pdf: Option<Entity<gpui_pdf::PdfView>>,
     pub(super) navigation: synctex_navigation::Navigation,
     image: Option<Arc<RenderImage>>,
@@ -270,7 +270,10 @@ impl Viewer {
                 remote.pdf_revision.clone_from(pdf_revision);
             }
         }
-        if remote.revision.as_deref() == Some(content.revision()) {
+        if remote.revision.as_deref() == Some(content.revision())
+            && !matches!(&content, Content::Text(_, access)
+                if (*access == TextAccess::View) != remote.view_text.is_some())
+        {
             remote.latest = None;
             if matches!(&remote.save_notice, Some(SaveNotice::Conflict(conflict)) if conflict.file.id == remote.file.id) {
                 remote.save_notice = None;
@@ -278,14 +281,19 @@ impl Viewer {
             if let Some(edit) = &mut self.edit {
                 edit.conflict = None;
             }
-        } else if let Content::Text(snapshot) = content {
+        } else if let Content::Text(snapshot, access) = content {
             if dirty {
                 if let Some(SaveNotice::Conflict(conflict)) = &mut remote.save_notice {
                     if conflict.file.id == remote.file.id {
-                        conflict.refresh(&snapshot);
+                        if access == TextAccess::Edit {
+                            conflict.refresh(&snapshot);
+                        } else {
+                            // A read-only replacement cannot be reloaded as an editable base.
+                            conflict.invalidate();
+                        }
                     }
                 }
-                remote.latest = Some(snapshot);
+                remote.latest = Some((snapshot, access));
                 self.update_block_conflict();
             } else {
                 remote.latest = None;
@@ -300,7 +308,7 @@ impl Viewer {
                     fuzukue_view::parse_file_ref(&format!("{path}#{fragment}")).1.is_none()
                 });
                 // Keep long sources out of the rich parser, editable TeX inputs and drafts.
-                if snapshot.text.len() > fuzukue_server_protocol::MAX_DOCUMENT_BYTES {
+                if access == TextAccess::View {
                     remote.view_text = Some(cx.new(|cx| {
                         EditorState::new(window, cx).soft_wrap(true).default_value(snapshot.text)
                     }));
@@ -386,8 +394,8 @@ impl Viewer {
             remote.save_notice = None;
             cx.notify();
         }
-        if let Some(snapshot) = remote.latest.take() {
-            self.receive_content(Ok(Content::Text(snapshot)), window, cx);
+        if let Some((snapshot, access)) = remote.latest.take() {
+            self.receive_content(Ok(Content::Text(snapshot, access)), window, cx);
         }
     }
 
@@ -424,7 +432,7 @@ impl Viewer {
     }
 
     fn update_block_conflict(&mut self) {
-        if let Some((edit, latest)) = self
+        if let Some((edit, (latest, TextAccess::Edit))) = self
             .edit
             .as_mut()
             .zip(self.remote.as_ref().and_then(|r| r.latest.as_ref()))

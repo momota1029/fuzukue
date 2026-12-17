@@ -31,6 +31,10 @@ class Audit(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual((rows[0][6], rows[0][8]), expected)
 
+    def test_direct_measurement_preserves_split_baseline_label(self):
+        rows = measure(layout, files, root, None, [dict(unit, measured_route="split copy")])
+        self.assertEqual((rows[0][1], rows[0][-1]), ("split copy", "direct"))
+
     def test_rejects_unreliable_measurements(self):
         for change in [
             dict(caret=split + 1),

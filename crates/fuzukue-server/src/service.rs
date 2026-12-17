@@ -58,7 +58,7 @@ mod desk_tool_tests;
 #[cfg(all(test, unix))]
 mod worker_tests;
 
-const MAX_REQUEST: u64 = 1024 * 1024;
+const MAX_REQUEST: u64 = fuzukue_server_protocol::DOCUMENT_FRAME_BYTES as u64;
 
 enum Access<'a> {
     Local,
@@ -810,6 +810,11 @@ impl Server {
                 permit.take();
             }
             match request {
+                Ok(ref request) if !writing.large_documents
+                    && request.writing_capability() == Some(negotiation::LARGE_DOCUMENTS) =>
+                {
+                    send(&mut output, error("unsupported_capability", "Negotiate large document editing first")).await?;
+                }
                 Ok(Request::RunningWorkChallenge) if local => {
                     let nonce = rand::random();
                     status_nonce = Some(nonce);
@@ -1164,6 +1169,10 @@ impl Server {
                 Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     let response = match self.document_request(request).await {
+                        Response::DocumentRead { ref snapshot, .. } if snapshot.text.len() > writing.document_limit() =>
+                            document_edits::file_too_large(),
+                        Response::DocumentEditPreview { ref preview, .. } if preview.text.len() > writing.document_limit() =>
+                            document_edits::file_too_large(),
                         Response::DocumentWrite { document_id, operation_id, outcome } =>
                             Response::DocumentWrite { document_id, operation_id, outcome: outcome.for_peer(writing) },
                         response => response,
@@ -1220,6 +1229,9 @@ impl Server {
                         request => self.dispatch(request),
                     };
                     let response = match result {
+                        Ok(Response::DocumentEditProposal { ref edit, ref proposal, .. })
+                            if edit.base.text.len().max(proposal.text.len()) > writing.document_limit() =>
+                            document_edits::file_too_large(),
                         Ok(Response::Thread { mut thread }) => {
                             for event in &mut thread.events {
                                 compatible_event(event, true, desk_reply_preview);
@@ -1938,6 +1950,14 @@ impl Server {
 async fn send(output: &mut (impl AsyncWrite + Unpin), response: Response) -> Result<()> {
     let mut frame = serde_json::to_vec(&response)?;
     frame.push(b'\n');
+    if frame.len() > fuzukue_server_protocol::DOCUMENT_FRAME_BYTES
+        && matches!(response, Response::DocumentRead { .. } | Response::DocumentRangeRead { .. }
+            | Response::DocumentEditProposal { .. } | Response::DocumentEditPreview { .. }
+            | Response::DocumentWrite { .. })
+    {
+        frame = serde_json::to_vec(&error("document_frame_too_large", "Document reply exceeds 1 MiB"))?;
+        frame.push(b'\n');
+    }
     output.write_all(&frame).await?;
     Ok(())
 }

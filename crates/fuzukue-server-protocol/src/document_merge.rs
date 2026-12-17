@@ -25,6 +25,22 @@ pub fn preview_document_edit(
     } else {
         merge(&base.text, &current.text, &proposal.text)
     };
+    // Disjoint insertions can overflow even with three valid inputs. Also
+    // bound conflict metadata and the combined JSON escaping of small hunks.
+    // Withhold the entire proposal in those cases, retaining both exact texts.
+    if text.len() > crate::MAX_DOCUMENT_BYTES || conflicts.len() > 1024
+        || (conflicts.len() > 1 && conflicts.iter().map(|c| c.proposed_text.len()).sum::<usize>()
+            > crate::LEGACY_DOCUMENT_BYTES)
+    {
+        return Some(DocumentEditPreview {
+            current_revision: current.revision.clone(),
+            text: current.text.clone(),
+            conflicts: vec![DocumentEditConflict {
+                base_range: DocumentRange { start: 0, end: base.text.len() },
+                proposed_text: proposal.text.clone(),
+            }],
+        });
+    }
     Some(DocumentEditPreview {
         current_revision: current.revision.clone(),
         text,

@@ -20,6 +20,8 @@ pub const CITATION_LOCATIONS: &str = "citation_locations";
 pub const CITATION_LITERATURE: &str = "citation_literature";
 /// Include the exact bytes that failed the write precondition in a conflict receipt.
 pub const DOCUMENT_CONFLICT_SNAPSHOT: &str = "document_conflict_snapshot";
+/// A 256 KiB editable snapshot with bounded base64 fields above 64 KiB.
+pub const LARGE_DOCUMENTS: &str = "large_documents_v1";
 pub const DOCUMENT_EVENTS: &str = "document_events";
 pub const UPDATE_STATUS: &str = "update_status";
 pub const CONVERSATION_MODEL_CHOICES: &str = "conversation_model_choices";
@@ -78,6 +80,7 @@ pub struct WritingCapabilities {
     pub citation_locations: bool,
     pub citation_literature: bool,
     pub conflict_snapshot: bool,
+    pub large_documents: bool,
 }
 
 impl WritingCapabilities {
@@ -87,7 +90,12 @@ impl WritingCapabilities {
         citation_locations: true,
         citation_literature: true,
         conflict_snapshot: true,
+        large_documents: true,
     };
+
+    pub fn document_limit(self) -> usize {
+        if self.large_documents { crate::MAX_DOCUMENT_BYTES } else { crate::LEGACY_DOCUMENT_BYTES }
+    }
 
     pub fn supports(self, capability: &str) -> bool {
         match capability {
@@ -96,6 +104,7 @@ impl WritingCapabilities {
             CITATION_LOCATIONS => self.citation_locations,
             CITATION_LITERATURE => self.citation_literature,
             DOCUMENT_CONFLICT_SNAPSHOT => self.conflict_snapshot,
+            LARGE_DOCUMENTS => self.large_documents,
             _ => false,
         }
     }
@@ -104,6 +113,10 @@ impl WritingCapabilities {
 impl crate::Request {
     pub fn writing_capability(&self) -> Option<&'static str> {
         match self {
+            Self::WriteDocument { text, .. } if text.len() > crate::LEGACY_DOCUMENT_BYTES => Some(LARGE_DOCUMENTS),
+            Self::PostDocumentEdit { edit, .. } if edit.base.text.len() > crate::LEGACY_DOCUMENT_BYTES => Some(LARGE_DOCUMENTS),
+            Self::PreviewDocumentEdit { base, proposal, .. }
+                if base.text.len().max(proposal.text.len()) > crate::LEGACY_DOCUMENT_BYTES => Some(LARGE_DOCUMENTS),
             Self::LocatePdf { .. } | Self::LocateSourceInPdf { .. } => Some(SYNCTEX_NAVIGATION),
             Self::SearchCitations { .. } | Self::CheckCitations { .. } => Some(CITATIONS),
             Self::ListCitationLocations { .. } => Some(CITATION_LOCATIONS),
@@ -134,7 +147,7 @@ impl Hello {
 
     /// Offer each implemented writing feature on a document connection.
     pub fn with_writing(mut self) -> Self {
-        for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, CITATION_LITERATURE, DOCUMENT_CONFLICT_SNAPSHOT] {
+        for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, CITATION_LITERATURE, DOCUMENT_CONFLICT_SNAPSHOT, LARGE_DOCUMENTS] {
             if WritingCapabilities::IMPLEMENTED.supports(capability)
                 && !self
                     .capabilities
@@ -164,7 +177,7 @@ impl Hello {
                 .iter()
                 .filter(|cap| {
                     version > LEGACY
-                        && (version >= 3 || !matches!(cap.as_str(), SYNCTEX_NAVIGATION | CITATIONS | CITATION_LOCATIONS | CITATION_LITERATURE | DOCUMENT_CONFLICT_SNAPSHOT))
+                        && (version >= 3 || !matches!(cap.as_str(), SYNCTEX_NAVIGATION | CITATIONS | CITATION_LOCATIONS | CITATION_LITERATURE | DOCUMENT_CONFLICT_SNAPSHOT | LARGE_DOCUMENTS))
                         && peer.capabilities.contains(cap)
                 })
                 .cloned()
@@ -185,6 +198,7 @@ impl HelloAck {
             citation_locations: self.supports(CITATION_LOCATIONS),
             citation_literature: self.supports(CITATION_LITERATURE),
             conflict_snapshot: self.supports(DOCUMENT_CONFLICT_SNAPSHOT),
+            large_documents: self.supports(LARGE_DOCUMENTS),
         }
     }
 

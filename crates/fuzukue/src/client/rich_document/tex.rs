@@ -310,6 +310,9 @@ struct Assembly {
     visits: usize,
     unresolved: bool,
     bytes_left: usize,
+    // The lookup cache also holds the base of each draft and inputs which
+    // could not be expanded. Bound it independently of projected bytes.
+    cache_left: usize,
     manuscript: Manuscript,
 }
 
@@ -323,6 +326,7 @@ impl Assembly {
             visits: 0,
             unresolved: false,
             bytes_left: MAX_EXPANDED_BYTES,
+            cache_left: MAX_EXPANDED_BYTES,
             manuscript: Manuscript::default(),
         }
     }
@@ -339,14 +343,18 @@ impl Assembly {
         for (range, name) in scan::literal_inputs(source) {
             self.manuscript.append(source, cursor..range.start, origin);
             cursor = range.end;
-            if stack.len() >= MAX_INCLUDE_DEPTH || self.visits >= MAX_INCLUDE_VISITS {
+            if stack.len() >= MAX_INCLUDE_DEPTH || self.visits >= MAX_INCLUDE_VISITS
+                || self.bytes_left < 4
+            {
                 self.manuscript.text.push_str(&source[range]);
                 continue;
             }
             self.visits += 1;
             let Some(input) = self.input(&file.locator, name).await else {
                 self.manuscript.text.push_str(&source[range]);
-                self.unresolved = true;
+                // Exhausting the cache is permanent for this assembly. Retrying
+                // every five seconds would re-fetch the same large inputs.
+                self.unresolved |= self.cache_left != 0;
                 continue;
             };
             let input = self.drafts.get(&input.file.id).cloned().unwrap_or(input);
@@ -389,6 +397,9 @@ impl Assembly {
                 }
                 continue;
             }
+            if self.cache_left == 0 {
+                return None;
+            }
             let locator = DocumentLocator {
                 relative_path: path.clone(),
                 ..self.root.clone()
@@ -403,6 +414,14 @@ impl Assembly {
                 }))
             }
             .await;
+            if let Some(input) = &input {
+                // Never try a different sibling for a resolved oversized input.
+                if input.text.len() > self.cache_left {
+                    self.cache_left = 0;
+                    return None;
+                }
+                self.cache_left -= input.text.len();
+            }
             self.lookups.insert(path, input.clone());
             if input.is_some() {
                 return input;

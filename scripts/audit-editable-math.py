@@ -113,13 +113,13 @@ def measure(record, files, root, split, units):
         require(before in ("typeset", "raw"), "Unknown baseline status")
         after = "typeset" if stage == "painted" else "raw"
         results.append((unit["paper"], unit["measured_route"], lo, hi, unit["kind"],
-                        before, after, unit["cause"], stage))
+                        before, after, unit["cause"], stage, "split copy" if split is not None else "direct"))
     require(len(candidates) == len(set(candidates)) and set(candidates) <= seen,
             "Unmatched or duplicate formula candidate")
     return results
 
 
-def run_case(out, files, root, split, targets, units):
+def run_case(out, files, root, split, targets, units, round_trip):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         folder = Path(tmp) / "fixture"
         folder.mkdir()
@@ -128,8 +128,12 @@ def run_case(out, files, root, split, targets, units):
         shots = Path(tmp) / "shots"
         env = {k: v for k, v in os.environ.items() if not k.startswith("FUZUKUE_SHOT_")}
         env["FUZUKUE_SHOT_MATH_AUDIT"] = str(folder)
+        if round_trip:
+            env["FUZUKUE_SHOT_MATH_ROUND_TRIP"] = "1"
         subprocess.run(["bash", "scripts/shot.sh", "--fuzukue-client-editor", shots],
                        cwd=PROJECT, env=env, check=True)
+        if round_trip:
+            require((shots / "reopened.png").is_file(), "Missing save and reopen verification")
         record = json.loads((shots / "math.json").read_bytes())
         results = measure(record, files, root, split, units)
         for image in shots.glob("*.png"):
@@ -144,6 +148,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paper", action="append", help="only this ID (repeatable)")
     parser.add_argument("--split", action="append", default=[], metavar="ID=BYTE")
+    parser.add_argument("--round-trip", action="append", default=[], metavar="ID",
+                        help="after measuring, edit, undo, redo, save and reopen this unsplit fixture")
     parser.add_argument("--targets", type=Path, help="optional lines of ID, projected byte, [label]")
     args = parser.parse_args()
     papers, out = args.papers.resolve(), args.out.resolve()
@@ -154,6 +160,7 @@ def main():
     splits = {key: int(value) for key, value in (s.split("=") for s in args.split)}
     selected = args.paper or list(cases)
     require(selected and (set(selected) | set(splits)) <= cases.keys(), "Unknown or empty case list")
+    require(set(args.round_trip) <= set(selected) - splits.keys(), "Round trips require unsplit cases")
     targets = {}
     if args.targets:
         for line in args.targets.read_text().splitlines():
@@ -165,7 +172,7 @@ def main():
         totals = {}
         with (out / "comparison.tsv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-            writer.writerow("paper route start end kind before after baseline_cause stage".split())
+            writer.writerow("paper baseline_route start end kind before after baseline_cause stage current_route".split())
             for key in selected:
                 require(re.fullmatch(r"[a-zA-Z0-9_-]+", key), "Invalid case ID")
                 root = Path(cases[key]["root"])
@@ -173,18 +180,20 @@ def main():
                 units = [u for u in inventory if u["paper"] == key]
                 split = splits.get(key)
                 route = "direct" if split is None else "split copy"
-                require(units and len(units) == int(cases[key]["independent_units"]) and
-                        all(u["measured_route"] == route for u in units), "Check inventory and --split")
+                previous = {u["measured_route"] for u in units}
+                require(len(units) == int(cases[key]["independent_units"]) and
+                        previous in ({"direct"}, {"split copy"}), "Check baseline inventory and route")
+                comparison = f"{previous.pop()} -> {route}"
                 (out / key).mkdir()
-                rows = run_case(out / key, files, root, split, targets.get(key, []), units)
+                rows = run_case(out / key, files, root, split, targets.get(key, []), units, key in args.round_trip)
                 writer.writerows(rows)
                 stream.flush()
                 before = sum(r[5] == "raw" for r in rows)
                 after = sum(r[6] == "raw" for r in rows)
                 lost = sum(r[5:7] == ("typeset", "raw") for r in rows)
-                print(f"{key} ({route}) raw {before} -> {after} / {len(rows)}, regressions {lost}",
+                print(f"{key} ({comparison}) raw {before} -> {after} / {len(rows)}, regressions {lost}",
                       flush=True)
-                totals.setdefault(route, []).extend(rows)
+                totals.setdefault(comparison, []).extend(rows)
         for route, rows in totals.items():
             before = sum(r[5] == "raw" for r in rows)
             after = sum(r[6] == "raw" for r in rows)

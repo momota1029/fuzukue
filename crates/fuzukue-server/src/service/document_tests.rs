@@ -419,9 +419,12 @@ async fn edit_context_and_proposal_survive_retry_and_reopen() -> Result<()> {
     let server = fixture(home.path())?;
     let parent_thread = server.store.create("Parent conversation")?.id;
     let document = register(&server, "edit.md", Some(&parent_thread))?["document"]["id"].clone();
-    let base = DocumentSnapshot::new("猫 in the heading\n".into());
+    let base = DocumentSnapshot::new("猫 in the heading\n".repeat(9000));
     let edit = json!({"base": base, "selection": {"start": 0, "end": 3}});
-    let proposal = json!({"base_revision": base.revision, "text": "猫 in the title\n"});
+    let proposal = json!(fuzukue_server_protocol::DocumentEditProposal {
+        base_revision: base.revision.clone(),
+        text: "猫 in the title\n".repeat(9000),
+    });
     let mut request = instruction(&document, "edit-one", parent(thread(&parent_thread)));
     request["op"] = "post_document_edit".into();
     request["edit"] = edit.clone();
@@ -542,12 +545,21 @@ esac
         assert_eq!(value["operation_id"], text);
         assert_eq!(value["outcome"], outcome);
     }
+    // The bridge above has no capability greeting. A new server must stop
+    // before forwarding the encoded draft, even after client negotiation.
+    let response = server.document_request(Request::WriteDocument {
+        document_id: document,
+        operation_id: "large".into(),
+        expected_revision: "base".into(),
+        text: "文".repeat(fuzukue_server_protocol::LEGACY_DOCUMENT_BYTES / 3 + 1),
+    }).await;
+    assert!(matches!(response, Response::Error { code, .. } if code == "unsupported_capability"));
     Ok(())
 }
 
 #[cfg(any(target_os = "linux", windows))]
 #[tokio::test]
-#[ignore = "on Linux, requires FUZUKUE_EDIT_TEST_BRIDGE pointing to the built toryo-server binary"]
+#[cfg_attr(windows, ignore = "requires native pipe support")]
 async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> {
     use fuzukue_server_protocol::{DocumentEditProposal, DocumentSnapshot, DocumentWriteOutcome};
     use std::{fs, process::Command};
@@ -580,10 +592,12 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
     };
     #[cfg(target_os = "linux")]
     let transport = {
-        let bridge = PathBuf::from(std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE")
-            .context("Set FUZUKUE_EDIT_TEST_BRIDGE to the built toryo-server executable")?);
-        format!("distro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = {:?}\n",
-            bridge, toryo.socket_path())
+        if let Some(bridge) = std::env::var_os("FUZUKUE_EDIT_TEST_BRIDGE") {
+            format!("distro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = {:?}\n",
+                PathBuf::from(bridge), toryo.socket_path())
+        } else {
+            format!("connection = {{ kind = 'this_pc', endpoint = {:?} }}\n", toryo.socket_path())
+        }
     };
     let mut server = fixture(home.path())?;
     server.settings = toml::from_str(&format!(
@@ -660,6 +674,7 @@ async fn document_preview_and_write_cross_the_real_toryo_bridge() -> Result<()> 
         outcome: DocumentWriteOutcome::RevisionChanged { current_revision, latest: Some(_) }, ..
     } if current_revision == revision));
 
+    large_document_frames(&server, &id, &path, revision).await?;
     fs::remove_file(&path)?;
     let missing = server.document_request(Request::ReadDocument { document_id: id }).await;
     assert_eq!(serde_json::to_value(missing)?["code"], "not_found");
@@ -841,5 +856,67 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
     drop(client_read);
     tokio::time::timeout(Duration::from_secs(5), task).await???;
     serving.abort();
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn large_document_frames(server: &Server, id: &str, path: &Path, revision: String) -> Result<()> {
+    use fuzukue_server_protocol::{
+        DocumentEditProposal, DocumentSnapshot, DocumentWriteOutcome, MAX_DOCUMENT_BYTES,
+    };
+    async fn exchange(server: &Server, request: Request, modern: bool) -> Result<Response> {
+        let mut input = Vec::new();
+        if modern {
+            serde_json::to_writer(&mut input, &Request::Hello { offer: Hello::local(&[]).with_writing() })?;
+            input.push(b'\n');
+        }
+        serde_json::to_writer(&mut input, &request)?;
+        input.push(b'\n');
+        let mut output = Vec::new();
+        server.client(&input[..], &mut output).await?;
+        let mut frames = output.split_inclusive(|&b| b == b'\n');
+        if modern {
+            let Response::HelloAck { ack } = serde_json::from_slice(frames.next().unwrap())?
+                else { anyhow::bail!("missing negotiation") };
+            ensure!(ack.writing().large_documents);
+        }
+        let line = frames.next().context("missing reply")?;
+        ensure!(line.len() as u64 <= MAX_REQUEST && frames.next().is_none());
+        Ok(serde_json::from_slice(line)?)
+    }
+    let suffix = "\r\n日本語🚀\\\"";
+    let large = DocumentSnapshot::new("\x01".repeat(MAX_DOCUMENT_BYTES - suffix.len()) + suffix);
+    let write = |text: String, expected: &str| Request::WriteDocument {
+        document_id: id.into(), operation_id: "save-large".into(),
+        expected_revision: expected.into(), text,
+    };
+    let read = || Request::ReadDocument { document_id: id.into() };
+    let save = write(large.text.clone(), &revision);
+    ensure!(matches!(exchange(server, save.clone(), false).await?,
+        Response::Error { code, .. } if code == "unsupported_capability"));
+    ensure!(matches!(exchange(server, save.clone(), true).await?,
+        Response::DocumentWrite { outcome: DocumentWriteOutcome::Saved { revision, .. }, .. }
+        if revision == large.revision));
+    ensure!(std::fs::read(path)? == large.text.as_bytes());
+    ensure!(matches!(exchange(server, read(), false).await?,
+        Response::Error { code, .. } if code == "file_too_large"));
+    ensure!(matches!(exchange(server, read(), true).await?,
+        Response::DocumentRead { snapshot, .. } if snapshot == large));
+    ensure!(matches!(exchange(server, save, true).await?,
+        Response::DocumentWrite { outcome: DocumentWriteOutcome::RevisionChanged {
+            current_revision, latest: Some(text) }, .. } if text == large.text && current_revision == large.revision));
+    let proposal = DocumentEditProposal {
+        text: "\x02".repeat(MAX_DOCUMENT_BYTES), base_revision: large.revision.clone(),
+    };
+    let request = Request::PreviewDocumentEdit {
+        document_id: id.into(), base: large.clone(), proposal: proposal.clone(),
+    };
+    ensure!(matches!(exchange(server, request, true).await?,
+        Response::DocumentEditPreview { preview, .. }
+        if preview.text == proposal.text && preview.current_revision == large.revision));
+    for invalid in [large.text.clone() + "!", "bad\0text".into()] {
+        ensure!(matches!(exchange(server, write(invalid, &large.revision), true).await?, Response::Error { .. }));
+        ensure!(std::fs::read(path)? == large.text.as_bytes());
+    }
     Ok(())
 }

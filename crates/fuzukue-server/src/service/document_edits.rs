@@ -163,7 +163,9 @@ impl Server {
                 expected_revision,
                 text,
             } => {
-                if !valid_request_id(&operation_id) || !valid_document_text(&text) {
+                if !valid_request_id(&operation_id) || operation_id.len() > 4096
+                    || !valid_document_text(&text)
+                {
                     return error("invalid_document_edit", "Invalid document save ID or text");
                 }
                 match self
@@ -442,12 +444,11 @@ impl Server {
         let (locator, route) = self.document_route(id)?;
         let outcome = route
             .command(
-                json!({
-                    "op": "write_document",
-                    "workspace": locator.root_id,
-                    "relative_path": locator.relative_path,
-                    "expected_revision": expected_revision,
-                    "text": text,
+                json!(toryo_core::local::Request::WriteDocument {
+                    workspace: WorkspaceId(locator.root_id),
+                    relative_path: locator.relative_path,
+                    expected_revision,
+                    text,
                 }),
                 "document_write",
             )
@@ -460,6 +461,9 @@ impl Server {
                     Some("Forbidden" | "OutsideWorkspace") => {
                         error("forbidden", "Toryo denied access to the document")
                     }
+                    _ if cause.is::<crate::bridge::MissingCapability>() => error(
+                        "unsupported_capability", "Update Toryo before saving large documents",
+                    ),
                     Some("DocumentWriteUnavailable" | "InvalidInput") => error(
                         "document_write_unavailable",
                         "Toryo does not support recoverable saves for this document",

@@ -268,7 +268,7 @@ fn handle(s: &mut State, q: Q) -> R {
             None => error("not_found", "thread not found"),
         },
         Q::Hello { offer } => {
-            let mut local = Hello::local(&[negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::ROLE_MODEL_FAST, negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS]);
+            let mut local = Hello::local(&[negotiation::LARGE_DOCUMENTS, negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::ROLE_MODEL_FAST, negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS]);
             if std::env::var_os("FUZUKUE_SHOT_CITATIONS").is_some() {
                 local.capabilities.extend([negotiation::CITATIONS.to_owned(), negotiation::CITATION_LOCATIONS.to_owned(), negotiation::CITATION_LITERATURE.to_owned()]);
             }

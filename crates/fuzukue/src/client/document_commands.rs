@@ -607,7 +607,8 @@ async fn fetch_preview(
             proposal,
         } if id == *document_id => {
             ensure!(
-                edit.is_valid() && proposal.base_revision == edit.base.revision,
+                edit.is_valid() && proposal.base_revision == edit.base.revision
+                    && fuzukue_server_protocol::valid_document_text(&proposal.text),
                 "Invalid document edit proposal"
             );
             (edit.base, proposal)
@@ -627,7 +628,8 @@ async fn fetch_preview(
         Response::DocumentEditPreview {
             document_id: id,
             preview,
-        } if id == *document_id => Ok(preview),
+        } if id == *document_id && fuzukue_server_protocol::valid_document_text(&preview.text) =>
+            Ok(preview),
         response => Err(unexpected(response)),
     }
 }

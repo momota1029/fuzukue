@@ -409,7 +409,13 @@ pub(super) async fn serve(
         AgentCall::ReadDocument { workspace, relative_path } => session
             .call(move |core, actor| core.read_document(actor, &workspace, &relative_path))
             .await
-            .map(Response::DocumentSnapshot),
+            .and_then(|snapshot| {
+                if snapshot.text.len() > writing.document_limit() {
+                    Err(Error::DocumentTooLarge)
+                } else {
+                    Ok(Response::DocumentSnapshot(snapshot))
+                }
+            }),
         AgentCall::StageAttachment { id, size, offset, data } => session
             .call(move |core, _| core.stage_agent_attachment(&id, size, offset, &data))
             .await
