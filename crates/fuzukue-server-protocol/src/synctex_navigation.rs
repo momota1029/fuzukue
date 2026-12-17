@@ -10,14 +10,16 @@ pub const IMPLEMENTED: bool = true;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfRevision {
     /// Lowercase SHA-256 of the exact PDF bytes, matching FileChunk.revision.
-    #[serde(deserialize_with = "digest")]
+    #[serde(deserialize_with = "deserialize_sha256")]
     pub pdf_sha256: String,
     /// Lowercase SHA-256 of the exact sidecar bytes (compressed if .gz).
-    #[serde(deserialize_with = "digest")]
+    #[serde(deserialize_with = "deserialize_sha256")]
     pub synctex_sha256: String,
 }
 
-fn digest<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub(crate) fn deserialize_sha256<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     if value.len() != 64
         || !value
