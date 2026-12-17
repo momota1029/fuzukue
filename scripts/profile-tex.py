@@ -35,7 +35,8 @@ def summarize(samples, out):
     with (out / "summary.tsv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
         fields = ("builds", "preview_builds", "layout_hits", "formula_hits", "formula_misses",
-                  "glyph_hits", "glyph_misses", "rows", "width", "cache_bytes", "rss_kib")
+                  "glyph_hits", "glyph_misses", "rows", "width", "cache_bytes", "rss_kib",
+                  "incremental", "rebuilt", "retained_prefix", "retained_suffix")
         writer.writerow(("case", "action", "n", "median_ms", "p95_ms",
                          "total_builds", "max_builds", *fields))
         for (case, action), rows in samples.items():

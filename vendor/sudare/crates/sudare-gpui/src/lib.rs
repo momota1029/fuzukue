@@ -428,7 +428,7 @@ impl SudaRe {
             })).then_some(updated)
         });
         self.press = None;
-        self.invalidate_layout();
+        self.reflow_layout();
         let end = event.range.start + event.replacement.len();
         self.set_head(SourcePoint::new(end, Affinity::After), false, cx);
         self.reveal_caret = self.accept_edit.is_some() && self.beamer.is_none();
@@ -471,7 +471,7 @@ impl SudaRe {
             if self.selection.anchor.byte == at && span.start < at && at < span.end {
                 self.selection = collapsed(SourcePoint::new(span.end, Affinity::After));
             }
-            self.invalidate_layout();
+            self.reflow_layout();
             cx.notify();
         }
     }
@@ -885,7 +885,7 @@ impl SudaRe {
                     .is_some_and(|hit| hit == (inside, span)))
         {
             self.open_formula = Some(span);
-            self.invalidate_layout();
+            self.reflow_layout();
             self.set_head(inside, false, cx);
             window.notify_text_input_changed(&self.focus);
         }
@@ -971,6 +971,11 @@ impl SudaRe {
 
     fn invalidate_layout(&mut self) {
         self.layouts.get_mut().invalidate();
+        self.reflow_layout();
+    }
+
+    fn reflow_layout(&mut self) {
+        self.layouts.get_mut().edit();
         if let Some(geometry) = &mut self.geometry {
             geometry.layout = None;
         }

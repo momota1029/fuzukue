@@ -1,3 +1,4 @@
+mod reflow;
 mod slides;
 mod table;
 #[cfg(test)]
@@ -66,13 +67,20 @@ pub(crate) fn formula_preview(body: String, theme: Theme) -> impl IntoElement {
         )
 }
 
-// Only the current exact content width needs a layout. Invalidation drops
-// it even if an input-method query built it before the next painted frame.
+// Invalidation immediately detaches painted geometry. An edit can keep the
+// last measurement as input to reflow, never as a valid layout or hit target.
 #[derive(Default)]
 pub(crate) struct LayoutCache {
     context: Option<LayoutContext>,
-    measured: Option<(Pixels, Rc<DocumentLayout>)>,
+    measured: Option<Measurement>,
+    dirty: bool,
     math: MathCache,
+}
+
+struct Measurement {
+    width: Pixels,
+    layout: Rc<DocumentLayout>,
+    plan: Option<reflow::Plan>,
 }
 
 #[derive(PartialEq)]
@@ -83,11 +91,16 @@ struct LayoutContext {
     scale: f32,
     rem: Pixels,
     theme: Theme,
+    wrap: bool,
 }
 
 impl LayoutCache {
     pub fn invalidate(&mut self) {
         self.measured = None;
+    }
+
+    pub fn edit(&mut self) {
+        self.dirty = true;
     }
 }
 
@@ -113,6 +126,7 @@ impl SudaRe {
             scale: window.scale_factor(),
             rem: window.rem_size(),
             theme: self.theme,
+            wrap: self.options.wrap,
         };
         if cache.context.as_ref() != Some(&context) {
             *cache = LayoutCache {
@@ -120,54 +134,57 @@ impl SudaRe {
                 ..Default::default()
             };
         }
-        if let Some((previous, layout)) = &cache.measured
-            && *previous == width
+        if let Some(measured) = &cache.measured
+            && !cache.dirty && measured.width == width
         {
             #[cfg(any(test, feature = "math-audit"))]
             crate::profile::record(|s| s.layout_hits += 1);
-            return layout.clone();
+            return measured.layout.clone();
         }
 
-        #[cfg(any(test, feature = "math-audit"))]
-        crate::profile::record(|s| {
-            if self.read_only {
-                s.preview_builds += 1
-            } else {
-                s.builds += 1
-            }
-        });
         let cache = &mut *cache;
+        let previous = cache.measured.take().filter(|m| m.width == width);
         let mut typesetter = Typesetter {
             window,
             font: &cache.context.as_ref().unwrap().font,
             math: &mut cache.math,
         };
+        let mut plan = None;
         let layout = if let Some((parts, slides)) = self.slide_parts() {
             DocumentLayout::slides(&parts, width, self.theme, &mut typesetter, &slides)
         } else {
-            let overlay;
-            let parts = if self.visible_range.is_some()
+            let manuscript = self.visible_range.is_some()
                 && self.beamer.is_none()
-                && self.mode == crate::ViewMode::Mixed
-                && self.open_formula.is_none()
-                && self.composition.is_none()
-            {
+                && self.mode == crate::ViewMode::Mixed;
+            let overlay;
+            let parts = if manuscript && self.open_formula.is_none() && self.composition.is_none() {
                 self.manuscript_parts()
             } else {
                 overlay = self.display_parts();
                 &overlay
             };
-            DocumentLayout::new(
-                parts,
-                width,
-                self.options.wrap,
-                self.theme,
-                &mut typesetter,
-                true,
-            )
+            if manuscript && self.accept_edit.is_some() {
+                plan = reflow::Plan::new(parts);
+            }
+            if let Some(plan) = &mut plan {
+                plan.layout(previous.as_ref(), width, self.options.wrap, self.theme, &mut typesetter)
+            } else {
+                DocumentLayout::new(parts, width, self.options.wrap, self.theme, &mut typesetter, true)
+            }
         };
+        #[cfg(any(test, feature = "math-audit"))]
+        if plan.is_none() {
+            crate::profile::record(|s| {
+                if self.read_only {
+                    s.preview_builds += 1;
+                } else {
+                    s.builds += 1;
+                }
+            });
+        }
         let layout = Rc::new(layout);
-        cache.measured = Some((width, layout.clone()));
+        cache.measured = Some(Measurement { width, layout: layout.clone(), plan });
+        cache.dirty = false;
         layout
     }
 }
@@ -389,9 +406,13 @@ pub(crate) struct DocumentLayout {
     theme: Theme,
 }
 
+#[derive(Clone)]
 struct Row {
+    // All source coordinates in this row, including formula bodies, are
+    // relative to the same origin. Moving a paragraph only changes this byte.
+    base: usize,
     cell: Option<table::Position>,
-    tag: Option<(Pixels, ShapedLine)>,
+    tag: Option<(Pixels, Rc<ShapedLine>)>,
     alignment: Option<Pixels>,
     start: usize,
     end: usize,
@@ -400,7 +421,7 @@ struct Row {
     width: Pixels,
     ascent: Pixels,
     descent: Pixels,
-    fragments: Vec<Fragment>,
+    fragments: Rc<Vec<Fragment>>,
 }
 
 struct Fragment {
@@ -437,6 +458,7 @@ impl Content {
 impl Row {
     fn new(at: usize) -> Self {
         Self {
+            base: 0,
             cell: None,
             tag: None,
             alignment: None,
@@ -447,8 +469,20 @@ impl Row {
             width: px(0.),
             ascent: px(BODY_SIZE),
             descent: px(5.),
-            fragments: Vec::new(),
+            fragments: Rc::default(),
         }
+    }
+
+    fn source_start(&self) -> usize {
+        self.base + self.start
+    }
+
+    fn source_span(&self, span: SourceRange) -> SourceRange {
+        SourceRange::new(self.base + span.start, self.base + span.end)
+    }
+
+    fn local_range(&self, span: SourceRange) -> SourceRange {
+        SourceRange::new(span.start.saturating_sub(self.base), span.end.saturating_sub(self.base))
     }
 
     fn height(&self) -> Pixels {
@@ -462,11 +496,17 @@ impl Row {
     }
 
     fn point_at(&self, x: Pixels, extend: bool) -> SourcePoint {
+        let mut at = self.local_point_at(x, extend);
+        at.byte += self.base;
+        at
+    }
+
+    fn local_point_at(&self, x: Pixels, extend: bool) -> SourcePoint {
         let x = x - self.x;
         if x < px(0.) || self.fragments.is_empty() {
             return SourcePoint::new(self.start, Affinity::After);
         }
-        for fragment in &self.fragments {
+        for fragment in self.fragments.iter() {
             let local = x - fragment.x;
             let (width, _, _) = fragment.content.metrics();
             if local > width {
@@ -518,7 +558,8 @@ impl Row {
     }
 
     fn x_for(&self, byte: usize) -> Pixels {
-        for fragment in &self.fragments {
+        let byte = byte.saturating_sub(self.base);
+        for fragment in self.fragments.iter() {
             if byte <= fragment.span.end {
                 return self.x + fragment.x + fragment.x_for(byte);
             }
@@ -558,6 +599,19 @@ impl DocumentLayout {
         prose: bool,
     ) -> Self {
         let first = parts.first().map_or(0, |part| part.span.start);
+        let rows = Self::wrap_rows(parts, first, width, wrap, theme, typesetter, prose);
+        Self::place(rows, width, theme, prose)
+    }
+
+    fn wrap_rows(
+        parts: &[Part],
+        first: usize,
+        width: Pixels,
+        wrap: bool,
+        theme: Theme,
+        typesetter: &mut Typesetter<'_>,
+        prose: bool,
+    ) -> Vec<Row> {
         let mut flow = Flow {
             rows: vec![Row::new(first)],
             indent: px(0.),
@@ -663,7 +717,7 @@ impl DocumentLayout {
                                 && let Content::Text { line, .. } =
                                     shape(&format!("({n})"), TextStyle::Prose, theme, typesetter)
                             {
-                                row.tag = Some((width - line.width, line));
+                                row.tag = Some((width - line.width, Rc::new(line)));
                             }
                             row.center(width, row.width / 2., row.width / 2.);
                         }
@@ -675,18 +729,26 @@ impl DocumentLayout {
             flow.block_end = matches!(part.block, Block::Both | Block::End);
         }
 
+        flow.rows
+    }
+
+    fn place(mut rows: Vec<Row>, width: Pixels, theme: Theme, prose: bool) -> Self {
         // Align the first outer & in each consecutive group of display rows.
-        for group in flow.rows.split_mut(|row| row.alignment.is_none()) {
+        for group in rows.split_mut(|row| row.alignment.is_none()) {
             let left = group.iter().map(|r| r.alignment.unwrap()).fold(px(0.), Pixels::max);
             let right = group.iter().map(|r| r.width - r.alignment.unwrap()).fold(px(0.), Pixels::max);
             for row in group {
+                // A previous alignment group may have pushed this tag out.
+                if let Some((x, tag)) = &mut row.tag {
+                    *x = width - tag.width;
+                }
                 row.center(width, left, right);
             }
         }
         let mut height = px(0.);
         let mut line_top = px(0.);
         let mut content_width = width;
-        for row in &mut flow.rows {
+        for row in &mut rows {
             // Leave room between wrapped lines of full-height glyphs. Keep
             // explicit blank lines and slide layout at their original height.
             if prose && !row.fragments.is_empty() {
@@ -704,13 +766,13 @@ impl DocumentLayout {
             }
         }
         let mut source_order = Vec::new();
-        if !flow.rows.is_sorted_by_key(|row| row.start) {
-            source_order.extend(0..flow.rows.len());
-            source_order.sort_by_key(|&i| flow.rows[i].start);
+        if !rows.is_sorted_by_key(Row::source_start) {
+            source_order.extend(0..rows.len());
+            source_order.sort_by_key(|&i| rows[i].source_start());
         }
         Self {
             board: None,
-            rows: flow.rows,
+            rows,
             source_order,
             size: size(content_width, height),
             theme,
@@ -748,7 +810,7 @@ impl DocumentLayout {
 
     fn row_for_point(&self, at: SourcePoint) -> usize {
         let precedes = |row: &Row| {
-            row.start < at.byte || row.start == at.byte && at.affinity == Affinity::After
+            row.source_start() < at.byte || row.source_start() == at.byte && at.affinity == Affinity::After
         };
         if self.source_order.is_empty() {
             self.rows.partition_point(precedes).saturating_sub(1)
@@ -774,14 +836,16 @@ impl DocumentLayout {
             && *x <= position.x && position.x <= *x + tag.width
             && let Some(Fragment { content: Content::Math { spans, .. }, .. }) = row.fragments.first()
         {
-            return Some((spans.inside(Side::End), spans.whole));
+            let mut at = spans.inside(Side::End);
+            at.byte += row.base;
+            return Some((at, row.source_span(spans.whole)));
         }
         let fragment = row.fragments.iter().find(|fragment| {
             let (width, _, _) = fragment.content.metrics();
             let x = row.x + fragment.x;
             x <= position.x && position.x <= x + width
         })?;
-        Some((row.point_at(position.x, false), fragment.span))
+        Some((row.point_at(position.x, false), row.source_span(fragment.span)))
     }
 
     pub(crate) fn line_edge(&self, from: SourcePoint, end: bool) -> SourcePoint {
@@ -817,7 +881,7 @@ impl DocumentLayout {
     pub(crate) fn bounds(&self, at: SourcePoint, end: usize) -> Bounds<Pixels> {
         let row = &self.rows[self.row_for_point(at)];
         let start_x = row.x_for(at.byte);
-        let end_x = row.x_for(end.min(row.end));
+        let end_x = row.x_for(end.min(row.base + row.end));
         Bounds::new(
             point(start_x.min(end_x), row.top),
             size((end_x - start_x).abs().max(px(1.)), row.height()),
@@ -828,7 +892,7 @@ impl DocumentLayout {
         self.rows.iter().any(|row| {
             row.fragments
                 .iter()
-                .any(|fragment| fragment.span == span && matches!(fragment.content, Content::Math { .. }))
+                .any(|fragment| row.source_span(fragment.span) == span && matches!(fragment.content, Content::Math { .. }))
         })
     }
 
@@ -858,7 +922,9 @@ impl DocumentLayout {
                     tag.ascent + tag.descent, TextAlign::Left, None, window, cx,
                 );
             }
-            for fragment in &row.fragments {
+            let selected = row.local_range(selected);
+            let marked = marked.map(|span| row.local_range(span));
+            for fragment in row.fragments.iter() {
                 let x = origin.x + row.x + fragment.x;
                 let (width, ascent, descent) = fragment.content.metrics();
                 let top = baseline - ascent;
@@ -1061,7 +1127,9 @@ impl Flow {
         row.end = span.end;
         row.ascent = row.ascent.max(ascent);
         row.descent = row.descent.max(descent);
-        row.fragments.push(Fragment { span, x, content });
+        Rc::get_mut(&mut row.fragments)
+            .expect("only newly wrapped rows accept fragments")
+            .push(Fragment { span, x, content });
     }
 }
 

@@ -5,6 +5,10 @@ use std::cell::Cell;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Counters {
     pub builds: usize,
+    pub incremental: usize,
+    pub rebuilt: usize,
+    pub retained_prefix: usize,
+    pub retained_suffix: usize,
     pub preview_builds: usize,
     pub layout_hits: usize,
     pub formula_hits: usize,

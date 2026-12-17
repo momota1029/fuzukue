@@ -3,6 +3,7 @@ use crate::projection::{Alignment, Column};
 
 const TABLE_MARGIN: f32 = 8.;
 
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Position {
     pub continuation: bool,
     rule: Option<(Pixels, Pixels, bool, bool)>,

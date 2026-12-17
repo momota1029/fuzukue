@@ -52,9 +52,20 @@ the nearest edge of the final grapheme when locating a caret.
 
 The editor retains one exact-width layout per view. GPUI places a width
 probe before the scroll subtree so wrapping, content height, navigation
-and hit testing use the same snapped edges. Invalidate the layout on any
-projection change, including composition and formula reveal. The font
-registration generation comes from the vendored GPUI text system.
+and hit testing use the same snapped edges. An edit, composition or formula
+reveal detaches the painted geometry immediately. At the same width and
+font, scale and palette settings, the next measurement can reuse rows from
+the previous projection. Font registration uses the vendored GPUI generation.
+
+The editable mixed manuscript still parses and projects the entire source.
+Compare the resolved parts relative to each hard line break outside lists
+and tables. This includes generated references, styles, expanded formulas,
+alignment and numbering. Keep list gutters and table columns together.
+Share the unchanged prefix and suffix fragment arrays and wrap the changed
+interval. Every row carries its paragraph's byte origin. Recompute display
+alignment, row tops, source order and scroll extents in document order.
+Unbalanced block markers use the continuous layout. The tests compare both
+paths with a fresh, unpartitioned layout and a separate formula cache.
 
 Expanded formulas and baseline-relative glyph meshes share a per-view
 cache across edits. A generation holds up to 2,048 formulas and 1,024

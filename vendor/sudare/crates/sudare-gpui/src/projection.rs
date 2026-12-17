@@ -45,7 +45,7 @@ pub(crate) enum Block {
     TableEnd { rule: bool },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Part {
     pub span: SourceRange,
     pub text: String,
@@ -53,7 +53,7 @@ pub(crate) struct Part {
     pub block: Block,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum PartKind {
     // A single hit target, regardless of the length of its displayed text.
     Generated(TextStyle),

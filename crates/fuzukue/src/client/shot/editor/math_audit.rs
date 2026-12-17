@@ -5,6 +5,15 @@ use sudare_gpui::SourceRange;
 
 pub(super) const MARKER: &str = "推敲テスト ";
 
+#[derive(PartialEq)]
+struct MappedFormula {
+    file: Option<String>,
+    start: usize,
+    end: usize,
+    kind: &'static str,
+    body: String,
+}
+
 impl Runner {
     pub(super) async fn audit_math(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
         use crate::appearance::{select, Appearance};
@@ -110,6 +119,46 @@ impl Runner {
         Ok(())
     }
 
+    // Compare rendered occurrences across a real edit and a fresh reopen.
+    // Masked front matter can change length on reload, so use file offsets.
+    fn mapped_formulas(&self, cx: &mut AsyncApp, root: &str) -> Result<Vec<MappedFormula>> {
+        self.editor_bounds(cx, "document-tex-preview")?;
+        self.update(cx, |client, _, cx| {
+            let viewer = client.tabs[client.active_tab.context("Missing tab")?]
+                .viewer.as_ref().context("Missing viewer")?.read(cx);
+            let segments = viewer.shot_tex_segments().context("Missing source map")?;
+            let editor = viewer.shot_manuscript().context("Missing editor")?;
+            let view = editor.read(cx);
+            let mut result = Vec::new();
+            let marker = root.find(MARKER);
+            for (span, kind, body) in view.audit_manuscript().context("Missing layout")? {
+                if !matches!(kind, "math" | "failed") {
+                    continue;
+                }
+                let &(base, _, offset, file) = segments.iter()
+                    .find(|(a, b, _, _)| *a <= span.start && span.end <= *b)
+                    .context("Unmapped formula after edit")?;
+                let mut start = offset + (span.start - base);
+                let mut end = offset + (span.end - base);
+                if file.is_none() {
+                    ensure!(root.get(start..end) == span.slice(view.source()), "Formula source mismatch");
+                    if let Some(at) = marker {
+                        if start >= at + MARKER.len() {
+                            start -= MARKER.len();
+                            end -= MARKER.len();
+                        } else {
+                            ensure!(end <= at, "Insertion overlaps a formula");
+                        }
+                    }
+                }
+                result.push(MappedFormula {
+                    file: file.map(str::to_owned), start, end, kind, body: body.to_owned(),
+                });
+            }
+            Ok(result)
+        })?
+    }
+
     // Called only on the isolated workspace copied by shot.sh, after recording
     // all math with the caret away. Do not include source text in failures.
     pub(super) async fn verify_manuscript_save(
@@ -130,17 +179,20 @@ impl Runner {
         self.key(cx, "ctrl-home")?;
         let marker = MARKER;
         ensure!(!source.contains(marker));
+        let formulas = self.mapped_formulas(cx, source)?;
         self.paste_editor(cx, marker)?;
         let draft = self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))?;
         ensure!(
             draft.len() == source.len() + marker.len() && draft.replacen(marker, "", 1) == source,
             "Insertion changed other source bytes"
         );
+        ensure!(self.mapped_formulas(cx, &draft)? == formulas, "Formulas changed on insert");
         self.key(cx, "ctrl-z")?;
         self.wait_editor(cx, "byte-exact undo", |v, cx| {
             v.shot_working_source(cx) == source && !v.has_unsaved_changes(cx)
         })
         .await?;
+        ensure!(self.mapped_formulas(cx, source)? == formulas, "Formulas changed on undo");
         self.key(cx, "ctrl-y")?;
         self.wait_editor(cx, "restored draft", |v, cx| {
             v.shot_working_source(cx) == draft
@@ -149,6 +201,7 @@ impl Runner {
                     .is_some_and(|edit| edit.is_valid() && edit.base.text == draft)
         })
         .await?;
+        ensure!(self.mapped_formulas(cx, &draft)? == formulas, "Formulas changed on redo");
         if draft.len() == fuzukue_server_protocol::MAX_DOCUMENT_BYTES {
             self.paste_editor(cx, "!")?;
             self.key(cx, "ctrl-s")?;
@@ -167,6 +220,7 @@ impl Runner {
             .await?;
         }
         self.save_and_reopen(dir, name, source, &draft, cx).await?;
+        ensure!(self.mapped_formulas(cx, &draft)? == formulas, "Formulas changed on reopen");
         self.capture(cx, "reopened.png")
     }
 

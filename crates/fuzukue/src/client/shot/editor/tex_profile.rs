@@ -63,7 +63,7 @@ impl Runner {
         let (rss, peak) = memory_kib()?;
         writeln!(
             samples,
-            "{action}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{rss}\t{peak}",
+            "{action}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{rss}\t{peak}\t{}\t{}\t{}\t{}",
             elapsed.as_secs_f64() * 1000.,
             s.builds,
             s.preview_builds,
@@ -77,7 +77,11 @@ impl Runner {
             s.width,
             s.formula_entries,
             s.glyph_entries,
-            s.cache_bytes
+            s.cache_bytes,
+            s.incremental,
+            s.rebuilt,
+            s.retained_prefix,
+            s.retained_suffix,
         )?;
         Ok(())
     }
@@ -101,7 +105,7 @@ impl Runner {
             .context("Missing file row")?
             .center();
         let mut samples = String::from(
-            "action\tms\tbuilds\tpreview_builds\tlayout_hits\tformula_hits\tformula_misses\tglyph_hits\tglyph_misses\tpaints\trows\twidth\tformulas\tglyphs\tcache_bytes\trss_kib\tpeak_kib\n",
+            "action\tms\tbuilds\tpreview_builds\tlayout_hits\tformula_hits\tformula_misses\tglyph_hits\tglyph_misses\tpaints\trows\twidth\tformulas\tglyphs\tcache_bytes\trss_kib\tpeak_kib\tincremental\trebuilt\tretained_prefix\tretained_suffix\n",
         );
         let (before, _) = memory_kib()?;
         self.tex_event(cx, &mut samples, "cold", |w, cx| click_at(w, cx, at))

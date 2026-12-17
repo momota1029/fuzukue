@@ -33,7 +33,7 @@ impl Composition {
 impl SudaRe {
     pub(crate) fn cancel_composition(&mut self, cx: &mut Context<Self>) -> bool {
         if self.composition.take().is_some() {
-            self.invalidate_layout();
+            self.reflow_layout();
             self.desired_x = None;
             cx.notify();
             true
@@ -81,7 +81,7 @@ impl SudaRe {
 
     fn commit_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mark) = self.composition.take() {
-            self.invalidate_layout();
+            self.reflow_layout();
             if self.replace_range(mark.source_range, mark.replacement().to_owned(), cx)
                 .expect("composition range matches the committed source")
             {
@@ -201,7 +201,7 @@ impl EntityInputHandler for SudaRe {
         self.composition = Some(Composition {
             source_range, visible_range, marked, selection, text: input,
         });
-        self.invalidate_layout();
+        self.reflow_layout();
         self.desired_x = None;
         cx.notify();
         window.notify_text_input_changed(&self.focus);
