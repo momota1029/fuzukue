@@ -172,7 +172,7 @@ fn handle(s: &mut State, q: Q) -> R {
             let linked = s.threads.iter().find(|t| t.id == thread_id).is_some_and(|t|
                 t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
             );
-            if linked && result_id == "fixture-result" {
+            if linked && (result_id == "fixture-result" || std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some()) {
                 R::Result {
                     result: serde_json::json!({"content": "Fixture result content"}),
                 }
@@ -271,6 +271,9 @@ fn handle(s: &mut State, q: Q) -> R {
             let mut local = Hello::local(&[negotiation::LARGE_DOCUMENTS, negotiation::CONVERSATION_MODEL_CHOICES, negotiation::ROLE_MODEL_SETTINGS, negotiation::ROLE_MODEL_FAST, negotiation::CHAT_DEFAULTS, negotiation::TORYO_WORKSPACE_SLOTS]);
             if std::env::var_os("FUZUKUE_SHOT_CITATIONS").is_some() {
                 local.capabilities.extend([negotiation::CITATIONS.to_owned(), negotiation::CITATION_LOCATIONS.to_owned(), negotiation::CITATION_LITERATURE.to_owned()]);
+            }
+            if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some() {
+                local.capabilities.push(negotiation::RESEARCH_DESK.to_owned());
             }
             match local.negotiate(&offer) {
                 Some(ack) => R::HelloAck { ack },
@@ -708,7 +711,24 @@ fn client(
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
         let creating = matches!(q, Q::CreateThread { .. });
-        let response = if matches!(q, Q::PostDocumentEdit { .. }) {
+        // Drop the first handoff receipt after committing its worker. The
+        // capture must recover it by reading the linked user message alone.
+        let drop_receipt = matches!(&q, Q::ResearchDesk {
+            action: fuzukue_server_protocol::research_desk::ResearchAction::Post { .. }, ..
+        }) && next.threads.iter().all(|t| t.events.is_empty());
+        let response = if let Q::ResearchDesk { thread_id, action } = q {
+            if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_none() {
+                error("unsupported_capability", "Research fixture disabled")
+            } else {
+                let (response, thread) = tabs.research_fixture(thread_id, action).map_err(io::Error::other)?;
+                if let Some(thread) = thread {
+                    if let Some(existing) = next.threads.iter_mut().find(|t| t.id == thread.id) {
+                        *existing = thread;
+                    }
+                }
+                response
+            }
+        } else if matches!(q, Q::PostDocumentEdit { .. }) {
             for thread in &next.threads {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
             }
@@ -742,6 +762,9 @@ fn client(
                 continue;
             }
             *s = next;
+        }
+        if drop_receipt && matches!(response, R::Accepted { .. }) {
+            return Ok(());
         }
         send(&mut stream, &response)?;
         line.clear();

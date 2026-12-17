@@ -12,8 +12,8 @@
 
 | Phase | Deliverable and acceptance check |
 | --- | --- |
-| 1. Foundation (here) | Persist questions and link explicit chat posts to durable evidence. Retry a lost acknowledgement without duplicate work. |
-| 2. Desk | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
+| 1. Foundation | Persist questions and link explicit chat posts to durable evidence. Retry a lost acknowledgement without duplicate work. |
+| 2. Desk (here) | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
 | 3. Manuscript | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
 | 4. References | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
 | 5. Resume | Restore the selected question, location, open points and unseen results across sessions. Reconcile edits on reconnect. |
@@ -49,3 +49,28 @@ Scope local state to the server profile, `thread_id` and `question_id`. Generate
 - Refetch on reconnect, chat activity or focus. Question metadata has no push stream. On a replay gap reload from zero. The [store](../crates/fuzukue-server/src/store/research.rs) adds three tables on open, with no historical guesses. It keeps current metadata and event pointers. Earlier edits, transcript bodies and remote artifacts have no second archive. The offline Dev history importer excludes questions and links along with live turns.
 
 Focused checks use temporary databases and loopback fixtures. Run `cargo test --offline --locked -p fuzukue-server --lib research::` and `cargo test --offline --locked -p fuzukue-server-protocol --test research_desk`.
+
+## Phase 2 · Research desk / 研究机
+
+Open **＋ → Open research desk** (研究机を開く). The desk is a closable, client-side tab. It starts with the displayed chat when opened from ＋. The sidebar tab returns to its own last destination. Choose another conversation in the header or create one there. A manuscript is optional. The server still admits only one chat turn at a time. Workers for earlier questions can continue during later turns.
+
+1. Choose **New question**. Write a question and optionally list open points, one per line. **Save question** stores both in that conversation's research data. No chat message is created.
+2. Check **Preview message** for the chat title, thread ID and exact text. **Send to chat** sends only the displayed question. Open points and source references stay out of the model input. A busy chat leaves the saved question available for a later explicit send.
+3. Expand **Details** to see earlier handoffs, worker milestones, brief outcomes and replies. **Open chat** returns to the accepted message. **Open result** uses its linked result ID in the same thread. A server can withdraw a result.
+4. **Mark reviewed** saves the displayed linked cursor. Newer activity stays unread. **Archive** moves a question off the desk without stopping it or marking it read. **Archived → Details → Restore** brings it back. Neither visiting a chat nor opening an artifact changes these flags.
+
+While visible, the desk checks its destination every five seconds and on activation. Refresh also reloads the conversation list. It pages through metadata and fetches only changed histories from the last linked cursor. After an interruption it reads from zero. Polling has no send path. A missing capability disables saves and handoffs. A dropped connection, an inconsistent snapshot, and an unknown state are distinct from a failed turn. The last successful check uses the client's local clock. After 15 seconds without confirmation the previous observation is stale. Step counts come only from linked worker milestones. A desk turn finishing does not complete outstanding workers.
+
+The client keeps one working draft per conversation and unconfirmed posts per question, in plaintext under the client profile's `research-desk/` directory. The filename hashes the endpoint and thread ID. Closing the tab keeps drafts. Reopening never posts. An unconfirmed send is reconciled against the linked user message, request ID, revision and any acknowledged cursor. An explicit retry uses the frozen binding. A revision conflict preserves the edit for comparison and offers to save it as a separate question. Cross-device draft merging and restoring the selected question at startup remain in Phase 5.
+
+### Isolated Linux validation
+
+Run the server and protocol checks above. For the separate client workspace and the headless scenario, use the following commands with an offline Cargo cache and loopback access.
+
+```sh
+RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot --bin fuzukue-client research::
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/research-ja
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/research-en
+```
+
+The positional fixture uses temporary SQLite storage, real chat admission and synthetic worker checkpoints. The scenario creates a first chat from an empty desk, then chooses a different conversation for the handoffs. The fixture drops the first post receipt after commit. The client recovers the handoff by reading its linked message. The first worker returns a result during the second question's turn. That turn fails, and a third question asks for input. The scenario checks the actual chat transcript before and after confirmation, follows the result and tests review and archive separately. See [headless setup](headless.md) for fonts, link libraries and Windows-only checks.

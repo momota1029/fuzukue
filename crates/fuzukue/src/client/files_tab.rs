@@ -87,9 +87,6 @@ pub(super) struct FilesPanes {
     pub(super) tabs: Vec<Entity<FilesTab>>,
     right: Option<Entity<FilesTab>>,
     pub(super) active: Option<EntityId>,
-    // A server tab request can finish after another folder was selected, even
-    // after switching back to the original folder.
-    pub(super) selection_version: u64,
 }
 
 impl FilesPanes {
@@ -209,8 +206,9 @@ impl Client {
         };
         let focus = tab.read(cx).focus.clone();
         self.activating = None;
+        self.research.active = false;
         self.files_panes.active = Some(id);
-        self.files_panes.selection_version += 1;
+        self.local_selection_version += 1;
         self.sidebar_search.visible = false;
         self.clear_conversation();
         if self.right_area == Some(RightArea::History) {

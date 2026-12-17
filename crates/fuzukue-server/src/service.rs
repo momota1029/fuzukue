@@ -39,6 +39,7 @@ pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
 mod research;
+mod fixture_research;
 pub(crate) mod paper;
 #[cfg(windows)]
 mod native;

@@ -300,6 +300,9 @@ impl Client {
         &self, popup: &WeakEntity<PopoverState>, anchor: FolderAnchor, cx: &Context<Self>,
     ) -> impl IntoElement {
         let (mut actions, create) = self.file_actions(Some(popup), anchor, cx);
+        actions.insert(1, touch_button("open-research").ghost()
+            .label(self.locale.text("research-open"))
+            .on_click(self.menu_action(Some(popup), cx, |this, window, cx| this.open_research(true, window, cx))));
         actions.push(self.files_pane_action(Some(popup), "menu-files-tab", cx));
         let bounds = FolderAnchor::default();
         let record = bounds.clone();

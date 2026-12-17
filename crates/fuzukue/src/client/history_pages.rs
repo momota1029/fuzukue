@@ -160,7 +160,9 @@ impl Client {
                     .map(|event| (event.cursor, event))
                     .collect(),
             });
-            if self.right_area_needs_history() {
+            if self.research.jump.is_some() {
+                self.load_older_history(true, cx);
+            } else if self.right_area_needs_history() {
                 let view = cx.weak_entity();
                 let opening = opening.clone();
                 window.on_next_frame(move |_, cx| {
@@ -286,6 +288,7 @@ impl Client {
             }
         }
         self.transcript = Some(transcript);
+        self.locate_research_post();
     }
 }
 

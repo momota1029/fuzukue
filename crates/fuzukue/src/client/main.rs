@@ -47,6 +47,7 @@ mod memo;
 mod preferences;
 mod reading;
 mod replay;
+mod research;
 mod rich_document;
 mod sidebar;
 #[path = "../sidebar_flyout.rs"]
@@ -149,6 +150,9 @@ struct Client {
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
     files_panes: files_tab::FilesPanes,
+    research: research::Desk,
+    // A late server tab response must respect newer local tab selections.
+    local_selection_version: u64,
     selected_opening: Option<EditorTab>,
     tab_busy: bool,
     tab_session: Option<tabs::Session>,
@@ -224,6 +228,11 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::install_tab_handlers(window, cx);
+        cx.observe_window_activation(window, |this, window, cx| {
+            if this.research.active && window.is_window_active() {
+                this.refresh_research(cx);
+            }
+        }).detach();
         let locale = client_locale();
         let sidebar_search = sidebar::Search::new(locale, window, cx);
 
@@ -265,6 +274,8 @@ impl Client {
             tabs: Vec::new(),
             active_tab: None,
             files_panes: files_tab::FilesPanes::default(),
+            research: Default::default(),
+            local_selection_version: 0,
             selected_opening: None,
             tab_busy: false,
             tab_session: None,
@@ -328,6 +339,11 @@ impl Client {
     }
 
     fn load_threads(&mut self, title: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_threads_for(title, false, window, cx);
+    }
+
+    fn load_threads_for(&mut self, title: Option<String>, for_research: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.local_selection_version;
         if self.fetching {
             return;
         }
@@ -379,7 +395,13 @@ impl Client {
                     Err(err) => this.list_error = Some(err.to_string()),
                 }
                 if let Some(thread) = created {
-                    this.open_conversation(thread.id, window, cx);
+                    if for_research {
+                        if this.research.active && selection == this.local_selection_version {
+                            this.research_thread(thread.id, window, cx);
+                        }
+                    } else if selection == this.local_selection_version {
+                        this.open_conversation(thread.id, window, cx);
+                    }
                 }
                 this.open_queued_documents(window, cx);
                 cx.notify();
@@ -401,6 +423,7 @@ impl Client {
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_overview.reset(0);
+        self.research.jump = None;
         self.selected = None;
         self.chat_role_models = None;
         self.chat_image_limit_task = None;
@@ -439,6 +462,7 @@ impl Client {
         self.reset_history_pages();
         self.selected_opening = Some(opening.clone());
         self.chat_link_task = None;
+        self.research.jump = self.research.jump.take().filter(|(thread, _, _)| thread == &id);
         self.selected = Some(id.clone());
         self.transcript = None;
         self.stream_error = None;
@@ -454,6 +478,9 @@ impl Client {
         self.work_selection = None;
         self.work_items_page = 0;
         self.work_overview.reset(0);
+        if let Some((_, _, Some(result))) = &self.research.jump {
+            self.get_result(id.clone(), result.clone(), window, cx);
+        }
         self.chat_image_limit = None;
         self.chat_role_models = None;
         self.work_watch = None;
@@ -801,6 +828,7 @@ impl Client {
         self.open_queued_documents(window, cx);
         self.scroll.reset_with_uniform_height(self.transcript.as_ref().unwrap().lines.len(), px(72.));
         self.scroll.set_follow_mode(FollowMode::Tail);
+        self.locate_research_post();
         self.stream_error = None;
         cx.notify();
     }
@@ -1146,7 +1174,8 @@ impl Client {
     ) {
         self.show_work(Some(work_pane::WorkSelection::Result(result_id.clone())), cx);
         let key = (thread_id.clone(), result_id.clone());
-        self.results.insert(key.clone(), "Loading result…".into());
+        let locale = self.locale;
+        self.results.insert(key.clone(), locale.text("fuzukue-client-folder-loading").into());
         cx.notify();
         let address = self.address;
         cx.spawn_in(window, async move |view, cx| {
@@ -1162,6 +1191,7 @@ impl Client {
                 Ok(Response::Result { result }) => {
                     serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string())
                 }
+                Ok(Response::Error { code, .. }) if code=="not_found" => locale.text("research-unavailable").into(),
                 Ok(Response::Error { code, message }) => format!("{code}: {message}"),
                 Ok(response) => unexpected(response).to_string(),
                 Err(error) => error.to_string(),
@@ -1673,6 +1703,8 @@ impl Render for Client {
             (search, true)
         } else if self.right_area == Some(RightArea::History) {
             (self.history_panel(cx), true)
+        } else if self.research.active {
+            (self.research_panel(window.viewport_size().width - document_inset, cx), true)
         } else if let Some(files) = self.files_panes.main() {
             (files.clone().into_any_element(), true)
         } else if let Some(memo) = self.active_memo(cx) {

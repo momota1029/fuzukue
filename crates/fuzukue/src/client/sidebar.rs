@@ -612,6 +612,28 @@ impl Client {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
                 }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
             )
+            .when(self.research.open, |tabs| {
+                let theme = cx.theme();
+                let selected = self.research.active && !self.sidebar_search.visible;
+                let fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+                let label = self.locale.text("research-title");
+                let mut args = fuzukue_i18n::FluentArgs::new();
+                args.set("title", label);
+                let close = self.locale.format("fuzukue-client-close-tab", &args);
+                tabs.child(h_flex().w_full().flex_none().gap(crate::sizes::TARGET_GAP).pr(TOUCH_TARGET / 2.)
+                    .when(selected, |row| row.bg(theme.sidebar_accent))
+                    .when(!selected, |row| row.hover(move |style| style.bg(fg.opacity(0.06))))
+                    .child(sidebar_tab_button("research-tab".to_owned(), fg, cx)
+                        .accessibility_label(label)
+                        .child(h_flex().w_full().gap_2()
+                            .child(icon(include_bytes!("../../assets/icons/book-open.svg"))
+                                .with_size(crate::sizes::ICON_SIZE).text_color(fg.opacity(0.7)))
+                            .child(div().truncate().child(label)))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_research(false, window, cx))))
+                    .child(icon_button("research-close".to_owned(), &close, CLOSE, fg, theme.ring)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(|this, _, window, cx| this.close_research(window, cx)))))
+            })
             .children(self.files_panes.tabs.iter().zip(self.files_panes.labels(cx))
                 .map(|(tab, label)| self.files_sidebar_tab(tab.entity_id(), label, cx)))
     }
@@ -657,7 +679,7 @@ impl Client {
             || label.clone(),
             |document| document.locator.relative_path.clone(),
         );
-        let active = !self.sidebar_search.visible && self.files_panes.active.is_none() && self.active_tab == Some(index);
+        let active = !self.sidebar_search.visible && !self.local_tab_active() && self.active_tab == Some(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
         let selected = theme.sidebar_accent;
