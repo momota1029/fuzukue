@@ -36,6 +36,36 @@ fn equations(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
 }
 
 #[test]
+fn abstract_has_a_generated_heading_and_source_backed_prose_and_math() {
+    let source = r"\begin{abstract}[概要] A path $x$.
+See \ref{intro}.\end{abstract}
+\section{Introduction}\label{intro}";
+    let parts = preview(source, false);
+    assert_eq!(generated(&parts), ["Abstract", "1", "1"]);
+    let opening = &parts[0];
+    assert_eq!(opening.span.slice(source), Some(r"\begin{abstract}"));
+    assert!(opening.block == Block::Both);
+    assert!(
+        parts.iter().any(
+            |p| p.text.starts_with("[概要] A path") && matches!(p.kind, PartKind::Text(TextStyle::Prose))
+        )
+    );
+    assert_eq!(equations(&parts), [("x", None)]);
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.span.slice(source) == Some(r"\end{abstract}")
+                && p.text.is_empty()
+                && p.block == Block::End)
+    );
+    assert!(
+        !parts
+            .iter()
+            .any(|p| matches!(p.kind, PartKind::Text(TextStyle::Source)))
+    );
+}
+
+#[test]
 fn numbered_headings_forward_refs_and_missing_targets_are_source_backed() {
     let source = r"参照 \ref{sec:next}, \autoref{sub}, \eqref{a}, \ref{bad}, \cite{foo,bar}.
 \section*[short]{Preface}\label{bad}

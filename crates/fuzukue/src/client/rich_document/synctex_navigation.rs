@@ -174,44 +174,7 @@ fn manuscript_caret(
     files.first()?;
     let mut expanded = Expansion::default();
     expanded.expand(0, files, &mut Vec::new())?;
-    let body = &expanded.text;
-    let offset = if let Some((begin, end)) = scan::document(body) {
-        let start = scan::whitespace(body, begin.end).min(end.start);
-        let visible = &body[start..end.start];
-        if display.get(start..end.start) == Some(visible) {
-            (start..=end.start).contains(&byte).then_some(byte)?
-        } else {
-            let rest = visible.strip_prefix("\\maketitle")?;
-            let title = display.strip_suffix(rest)?;
-            if byte >= title.len() {
-                end.start.checked_sub(display.len().checked_sub(byte)?)?
-            } else {
-                // The title and author are rendered using their literal arguments.
-                let pre = &body[..begin.start];
-                let mut cursor = start + "\\section*{".len();
-                let mut mapped = None;
-                for command in ["\\title", "\\author"] {
-                    let Some(token) = scan::tokens(pre)
-                        .filter(|t| &pre[t.clone()] == command)
-                        .last()
-                    else {
-                        continue;
-                    };
-                    let (value, after) = scan::argument(pre, token.end, '{', '}')?;
-                    if display.get(cursor..cursor + value.len())? != value {
-                        return None;
-                    }
-                    if (cursor..=cursor + value.len()).contains(&byte) {
-                        mapped = Some(after - 1 - value.len() + (byte - cursor));
-                    }
-                    cursor += value.len() + 2;
-                }
-                mapped?
-            }
-        }
-    } else {
-        (display == body).then_some(byte)?
-    };
+    let offset = tex::preview_offset(&expanded.text, display, byte)?;
     let mut hits = expanded
         .spans
         .iter()
@@ -317,6 +280,11 @@ impl Viewer {
                 column,
             });
         }
+        self.manuscript_location(cx)
+    }
+
+    fn manuscript_location(&self, cx: &App) -> Option<Source> {
+        let remote = self.remote.as_ref()?;
         let manuscript = self.manuscript_input()?.read(cx);
         let mut files = vec![(&remote.file.locator, self.document.source.as_str())];
         files.extend(
@@ -563,6 +531,14 @@ impl Viewer {
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_synctex_caret(&self, cx: &App) -> Option<(u64, u64)> {
+        // The file fixture has no PDF build. Check the position that would
+        // be sent on a connection with SyncTeX navigation enabled.
+        let position = self.manuscript_location(cx)?;
+        (position.file == self.remote.as_ref()?.file.locator).then_some((position.line, position.column))
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn shot_location_matches(&self, file: &str, key: &str, cx: &App) -> bool {
         self.remote.as_ref().and_then(|r| r.navigation.source.as_ref()).is_some_and(|(label, input)| {
             let input = input.read(cx);
@@ -731,6 +707,38 @@ mod tests {
             4
         );
         assert!(manuscript_caret(&display, start + 2, &files).is_none());
+    }
+
+    #[test]
+    fn abstract_before_title_maps_edits_and_included_prose_to_original_lines() {
+        let root = locator("manuscript/main.tex");
+        let sub = locator("manuscript/part.tex");
+        let source = concat!(
+            "\\title{改訂版}\n\\author{Writer}\n\\begin{document}\n",
+            "\\begin{abstract}\nSummary \\input{part}\n\\end{abstract}\n",
+            "\\maketitle\n\\section{Introduction}\n\\end{document}"
+        );
+        let files = [(&root, source), (&sub, "子資料")];
+        // The live projection still has the shorter preamble from before
+        // the title edit. All following file offsets must use the new text.
+        let start = source.find(r"\begin{abstract}").unwrap() - "改訂".len();
+        let display = format!(
+            "{}\\section*{{改訂版}}\nWriter\n\\begin{{abstract}}\nSummary 子資料\n\n\
+             \\end{{abstract}}\n\\section{{Introduction}}\n",
+            " ".repeat(start)
+        );
+        for (word, file, line, column) in [
+            ("版", &root, 1, 14),
+            ("Writer", &root, 2, 9),
+            ("Summary", &root, 5, 1),
+            ("資料", &sub, 1, 4),
+            ("Introduction", &root, 8, 10),
+        ] {
+            let hit = manuscript_caret(&display, display.find(word).unwrap(), &files).unwrap();
+            assert_eq!((&hit.file, hit.line, hit.column), (file, line, column));
+        }
+        assert!(manuscript_caret(&display, start + 1, &files).is_none());
+        assert!(manuscript_caret(&display.replace("Summary", "Changed"), start + 10, &files).is_none());
     }
 
     #[test]

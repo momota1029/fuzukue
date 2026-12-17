@@ -88,6 +88,7 @@ pub struct SudaRe {
     composition: Option<Composition>,
     focus: FocusHandle,
     scroll: gpui_kit::ScrollHandle,
+    reveal_caret: bool,
     blur: Option<Subscription>,
     geometry: Option<Geometry>,
     visible_range: Option<SourceRange>,
@@ -123,6 +124,7 @@ impl SudaRe {
             composition: None,
             focus: cx.focus_handle(),
             scroll: gpui_kit::ScrollHandle::new(),
+            reveal_caret: false,
             blur: None,
             geometry: None,
             visible_range: None,
@@ -272,6 +274,11 @@ impl SudaRe {
         self.selection
     }
 
+    /// The same viewport used by wheel input and manuscript navigation.
+    pub fn scroll_handle(&self) -> &gpui_kit::ScrollHandle {
+        &self.scroll
+    }
+
     /// Restore a manuscript position after the host rebuilt the projection.
     /// Reuse only a selection in an unchanged prefix or suffix, without
     /// carrying over composition, pending gestures or edits from the old map.
@@ -385,6 +392,7 @@ impl SudaRe {
         self.invalidate_layout();
         let end = event.range.start + event.replacement.len();
         self.set_head(SourcePoint::new(end, Affinity::After), false, cx);
+        self.reveal_caret = self.accept_edit.is_some() && self.beamer.is_none();
         cx.emit(event);
     }
 
@@ -678,6 +686,7 @@ impl SudaRe {
             }
             return;
         }
+        let manuscript = self.accept_edit.is_some() && self.beamer.is_none();
         if (modifiers.control || modifiers.platform) && !modifiers.alt {
             match key {
                 "a" => {
@@ -717,6 +726,14 @@ impl SudaRe {
                 "right" => self.move_horizontally(true, extend, window, cx),
                 "up" => self.move_vertically(false, extend, window, cx),
                 "down" => self.move_vertically(true, extend, window, cx),
+                "pageup" | "pagedown" if manuscript && !extend => {
+                    let mut offset = self.scroll.offset();
+                    let page = self.scroll.bounds().size.height * 0.9;
+                    offset.y += if key == "pagedown" { -page } else { page };
+                    offset.y = offset.y.clamp(-self.scroll.max_offset().y, px(0.));
+                    self.scroll.set_offset(offset);
+                    cx.notify();
+                }
                 "home" | "end" => {
                     if let Some(layout) = self.layout_for_navigation(window) {
                         let point = layout.line_edge(self.selection.head, key == "end");
@@ -734,6 +751,9 @@ impl SudaRe {
             }
         } else {
             return;
+        }
+        if manuscript && matches!(key, "left" | "right" | "up" | "down" | "home" | "end") {
+            self.reveal_caret = true;
         }
         window.notify_text_input_changed(&self.focus);
         cx.stop_propagation();

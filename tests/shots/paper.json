@@ -1,7 +1,11 @@
 {
-  "comment": "TeX の複数ファイルを読み、節番号、数式と PDF を確認",
+  "comment": "TeX の複数ファイルを読み、節番号、数式と PDF、長い原稿の表題・要旨とスクロールを確認",
   "steps": [
     {"action": "screenshot", "suite": "editor", "name": "paper-editor-numbering"},
-    {"action": "screenshot", "suite": "editor", "name": "paper-editor-preview"}
+    {"action": "screenshot", "suite": "editor", "name": "paper-editor-preview"},
+    {"action": "screenshot", "suite": "editor", "name": "paper-abstract-top"},
+    {"action": "screenshot", "suite": "editor", "name": "paper-abstract-dragged"},
+    {"action": "screenshot", "suite": "editor", "name": "paper-abstract-light"},
+    {"action": "screenshot", "suite": "editor", "name": "paper-title-first"}
   ]
 }
