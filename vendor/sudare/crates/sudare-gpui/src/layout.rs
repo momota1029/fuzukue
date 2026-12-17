@@ -384,6 +384,30 @@ impl DocumentElement {
                     cx.notify();
                 }
             }
+            // Use the same wrapped row as keyboard navigation, including after
+            // scroll/resize. No source scan or second layout for host actions.
+            let mut position = None;
+            if cursor.is_some() && view.accept_edit.is_some() && view.beamer.is_none()
+                && view.press.is_none() && marked.is_none()
+                && selection.head.byte != selection.anchor.byte
+            {
+                let viewport = view.scroll.bounds();
+                let mut points = [selection.head, selection.anchor];
+                points.sort_by_key(|p| std::cmp::Reverse(p.byte));
+                for point in points {
+                    let mut edge = layout.bounds(point, point.byte);
+                    edge.origin += bounds.origin;
+                    if viewport.contains(&edge.center()) {
+                        edge.origin -= viewport.origin;
+                        position = Some(edge);
+                        break;
+                    }
+                }
+            }
+            if view.selection_bounds.0 != position {
+                view.selection_bounds = crate::SelectionBounds(position);
+                cx.emit(view.selection_bounds);
+            }
             view.geometry = Some(Geometry {
                 bounds,
                 layout: Some(layout.clone()),

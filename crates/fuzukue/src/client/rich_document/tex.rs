@@ -7,6 +7,7 @@ use sudare_gpui::{Affinity, EditAction, SourceEdit, SourceRange, SudaRe, SudaReO
 
 use super::*;
 use crate::document_content::DocumentFile;
+use crate::manuscript_comments::{Anchor, Position, Span, StartComment};
 
 const MANUSCRIPT_WIDTH: Pixels = px(840.);
 const MAX_INCLUDE_DEPTH: usize = 64;
@@ -526,6 +527,8 @@ impl SourceMap {
 pub(super) struct Preview {
     view: Entity<SudaRe>,
     map: SourceMap,
+    action: Option<Bounds<Pixels>>,
+    edits: usize,
     loading: bool,
 }
 
@@ -596,6 +599,9 @@ impl Viewer {
                 }
             })
             .is_some();
+        if accepted {
+            preview.edits += 1;
+        }
         self.notice = (!accepted).then(|| self.locale().text("fuzukue-client-document-tex-unmapped").into());
         cx.notify();
         accepted
@@ -663,6 +669,12 @@ impl Viewer {
             if let Some(previous) = self.workspace.as_mut().and_then(|w| w.previous_manuscript.take()) {
                 view.update(cx, |view, cx| view.resume_from(&previous, cx));
             }
+            cx.subscribe(&view, |this, view, bounds: &sudare_gpui::SelectionBounds, cx| {
+                if let Some(preview) = this.tex_preview.as_mut().filter(|p| p.view == view) {
+                    preview.action = bounds.0;
+                    cx.notify();
+                }
+            }).detach();
             cx.subscribe_in(&view, window, |this, view, _: &SourceEdit, window, cx| {
                 if !this.tex_preview.as_ref().is_some_and(|p| &p.view == view) {
                     return;
@@ -685,6 +697,8 @@ impl Viewer {
         }
         self.tex_preview = Some(Preview {
             view,
+            action: None,
+            edits: 0,
             map: SourceMap {
                 segments,
                 ..Default::default()
@@ -817,6 +831,32 @@ impl Viewer {
         }
         let slides = view.read(cx).beamer().is_some();
         let scroll = view.read(cx).scroll_handle().clone();
+        let action = self.tex_preview.as_ref().and_then(|p| p.action)
+            .filter(|_| self.comment_manuscript(cx).is_some() && !view.read(cx).is_composing())
+            .map(|head| {
+                let viewport = scroll.bounds().size;
+                let left = head.left().clamp(px(0.), (viewport.width - px(110.)).max(px(0.)));
+                let top = if head.bottom() + px(52.) <= viewport.height {
+                    head.bottom() + px(4.)
+                } else {
+                    (head.top() - px(50.)).max(px(0.))
+                };
+                div().absolute().left(left).top(top).occlude()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        touch_button("manuscript-comment")
+                            .primary()
+                            .label(self.locale().text("editor-comment-add"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(anchor) = this.comment_selection(cx) {
+                                    cx.emit(StartComment(anchor));
+                                }
+                            })),
+                    )
+            });
         div().flex_1().min_h_0().min_w_0().child(
             div()
                 .id("document-tex-preview")
@@ -835,7 +875,9 @@ impl Viewer {
                             page.max_w(MANUSCRIPT_WIDTH + Scrollbar::width()).pr(Scrollbar::width())
                         })
                         .min_h(crate::sizes::TOUCH_TARGET)
-                        .child(view),
+                        .relative()
+                        .child(view)
+                        .children(action),
                 )
                 .when(!slides, |pane| {
                     pane.child(
@@ -1158,5 +1200,78 @@ Second}
             .unwrap();
         assert_eq!(source, "子");
         assert_eq!(map.owner(delete.range, EditAction::Redo), Some(i));
+    }
+}
+
+impl gpui_kit::EventEmitter<StartComment> for Viewer {}
+
+impl Viewer {
+    pub(crate) fn comment_manuscript<'a>(&self, cx: &'a App) -> Option<&'a SudaRe> {
+        if !self.is_tex() || !self.is_editable_text() || self.origin.is_some()
+            || self.workspace.as_ref()?.source_input().is_some()
+        {
+            return None;
+        }
+        let editor = self.manuscript_input()?.read(cx);
+        editor.beamer().is_none().then_some(editor)
+    }
+
+    // Project the selection back to the live root and included drafts. Only
+    // mapped bytes belong to the author (e.g. not the synthetic title heading).
+    fn comment_spans(&self, range: Range<usize>) -> Vec<Span> {
+        let Some(preview) = &self.tex_preview else { return Vec::new() };
+        preview.map.segments.iter().filter_map(|segment| {
+            let start = segment.expanded.start.max(range.start);
+            let end = segment.expanded.end.min(range.end);
+            if start >= end { return None; }
+            Some(Span {
+                path: match &segment.origin {
+                    None => None,
+                    Some(id) => Some(self.tex_files.get(id)?.file.locator.relative_path.clone()),
+                },
+                start: segment.source_start + (start - segment.expanded.start),
+                bytes: start - range.start..end - range.start,
+            })
+        }).collect()
+    }
+
+    pub(crate) fn comment_selection(&self, cx: &App) -> Option<Anchor> {
+        let view = self.comment_manuscript(cx)?;
+        if view.is_composing() { return None; }
+        let range = view.selection().range();
+        let text = range.slice(view.source())?;
+        if text.trim().is_empty() { return None; }
+        let range = range.start..range.end;
+        let anchor = Anchor {
+            spans: self.comment_spans(range.clone()),
+            source: fuzukue_proto::CommentSource {
+                context: fuzukue_view::comment_anchor::selection_context(view.source(), &range),
+                range, text: text.to_owned(),
+            },
+        };
+        (!anchor.quote().trim().is_empty()).then_some(anchor)
+    }
+
+    pub(crate) fn comment_revision(&self) -> Option<(gpui_kit::EntityId, usize)> {
+        let preview = self.tex_preview.as_ref()?;
+        Some((preview.view.entity_id(), preview.edits))
+    }
+
+    pub(crate) fn comment_position(&self, anchor: &Anchor, cx: &App) -> Position {
+        let Some(view) = self.comment_manuscript(cx) else { return Position::Missing };
+        anchor.locate(view.source(), || self.comment_spans(anchor.source.range.clone()))
+    }
+
+    pub(crate) fn jump_to_comment(&self, anchor: &Anchor, window: &mut Window, cx: &mut App) {
+        let range = match self.comment_position(anchor, cx) {
+            Position::Current => anchor.source.range.clone(),
+            Position::Changed(Some(range)) => range,
+            _ => return,
+        };
+        if let Some(view) = self.manuscript_input() {
+            view.update(cx, |view, cx| {
+                view.reveal_selection(SourceRange::new(range.start, range.end), window, cx);
+            });
+        }
     }
 }

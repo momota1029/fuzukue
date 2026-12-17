@@ -573,7 +573,7 @@ impl Client {
                         .label(document.display_name.clone())
                         .tooltip(document.locator.relative_path.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_document_id(id.clone(), window, cx);
+                            this.open_chat_document(id.clone(), window, cx);
                         }))
                 }))
                 .children(draft.attachments.inbox.iter().map(|file| {

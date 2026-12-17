@@ -36,6 +36,7 @@
 | [issue-intake](../tests/shots/issue-intake.json) | client | Issue の受信設定、受信箱、転送前の確認 |
 | [issue-threads](../tests/shots/issue-threads.json) | client | 会話に紐づいた Issue の詳細と返信欄 |
 | [manuscript-math-selection](../tests/shots/manuscript-math-selection.json) | editor | TeX 原稿で数式のドラッグ選択、コピーと編集を検査 |
+| [manuscript-comments](../tests/shots/manuscript-comments.json) | manuscript-comments | 選択した TeX の引用、下書きの再表示、位置の付け直し、会話への一括送信 |
 | [materials-folder-tree](../tests/shots/materials-folder-tree.json) | tree、editor | フォルダー内を移動して資料の PDF と文書を開く |
 | [math-select](../tests/shots/math-select.json) | editor | 数式の範囲選択と TeX のコピー |
 | [memos](../tests/shots/memos.json) | client、tabs | メモの自動保存と切断後の復元 |

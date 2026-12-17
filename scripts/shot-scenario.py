@@ -29,6 +29,7 @@ SUITES = {
     "history": ("", {"LONG_CONVERSATION": "1"}),
     "tabs": ("-tabs", {}),
     "editor": ("-editor", {}),
+    "manuscript-comments": ("-editor", {"MANUSCRIPT_COMMENTS": "1"}),
     "editor-wrap": ("-editor", {"EDITOR_WRAP": "1"}),
     "japanese": ("-editor", {"FORMULA": "japanese"}),
     "matrix": ("-editor", {"FORMULA": "matrix"}),

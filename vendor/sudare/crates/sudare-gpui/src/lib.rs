@@ -75,6 +75,11 @@ struct Press {
     candidate: Option<(SourcePoint, SourceRange)>,
 }
 
+/// Position of a completed manuscript selection, relative to the viewport.
+/// Emitted only when the position changes or the selection goes away.
+#[derive(Clone, Copy, PartialEq)]
+pub struct SelectionBounds(pub Option<gpui_kit::Bounds<Pixels>>);
+
 /// A GPUI view that owns its source and reports each effective replacement as a [SourceEdit].
 pub struct SudaRe {
     chapters: bool,
@@ -94,6 +99,7 @@ pub struct SudaRe {
     focus: FocusHandle,
     scroll: gpui_kit::ScrollHandle,
     reveal_caret: bool,
+    selection_bounds: SelectionBounds,
     blur: Option<Subscription>,
     geometry: Option<Geometry>,
     layouts: RefCell<layout::LayoutCache>,
@@ -131,6 +137,7 @@ impl SudaRe {
             focus: cx.focus_handle(),
             scroll: gpui_kit::ScrollHandle::new(),
             reveal_caret: false,
+            selection_bounds: SelectionBounds(None),
             blur: None,
             geometry: None,
             layouts: RefCell::default(),
@@ -309,6 +316,27 @@ impl SudaRe {
     /// Returns the source selection, including its direction and boundary affinities.
     pub fn selection(&self) -> Selection {
         self.selection
+    }
+
+    /// Select an existing passage and bring its beginning into view without
+    /// editing the buffer or opening a typeset formula.
+    pub fn reveal_selection(&mut self, range: SourceRange, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let visible = self.visible();
+        if self.is_composing() || self.press.is_some() || self.beamer.is_some()
+            || range.start < visible.start || range.end > visible.end
+            || range.start >= range.end || range.slice(self.source()).is_none()
+        {
+            return false;
+        }
+        self.close_formula(cx);
+        self.set_selection(Selection {
+            anchor: SourcePoint::new(range.end, Affinity::Before),
+            head: SourcePoint::new(range.start, Affinity::After),
+        }, cx);
+        self.reveal_caret = true;
+        window.focus(&self.focus, cx);
+        window.notify_text_selection_changed(&self.focus);
+        true
     }
 
     /// The same viewport used by wheel input and manuscript navigation.
@@ -868,6 +896,9 @@ impl SudaRe {
             return;
         }
         let Some(press) = self.press.take() else { return };
+        if self.selection.head.byte != self.selection.anchor.byte {
+            cx.notify();
+        }
         let delta = event.position - press.position;
         if delta.x.abs() > px(3.) || delta.y.abs() > px(3.) {
             self.extend_to(event.position, window, cx);
@@ -958,6 +989,7 @@ impl Focusable for SudaRe {
 }
 
 impl EventEmitter<SourceEdit> for SudaRe {}
+impl EventEmitter<SelectionBounds> for SudaRe {}
 
 impl SudaRe {
     fn painted_layout(&self) -> Option<&DocumentLayout> {

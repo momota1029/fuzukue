@@ -91,6 +91,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 幅 420 px のソースと資料の上下表示は `markdown-source-narrow.png`、`markdown-reference-narrow.png`、`paper-manuscript-narrow.png`、`paper-reference-narrow.png`、`paper-source-narrow.png` で確認します。TeX は子ファイルを編集中にタブを切り替え、選択位置とフォーカス、保存前後のツールバーと本文の位置を照合します。`paper-japanese.png` では主原稿のソースに日本語の段落を加え、読み込み先の同じ語にカーソルが戻ることを検査します。引用シナリオでは `citation-tools-narrow.png` のメニューから引用検索を開きます。Windows 実機では日本語 IME の候補位置、変換中のモード切り替えと保存の抑止を確認します。
 
+[TeX 原稿の選択コメント](manuscript-comments.md) の検証には `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh tests/shots/manuscript-comments.json` を使います。別行立ての数式から本文をまたいでインライン数式まで逆向きに選択し、コピーとコメントの引用に区切りを含む TeX が残ることを確認します。`comment-selection.png` は選択直後、`comment-draft.png` は入力中、`comment-review.png` と `comment-narrow.png` は通常幅と 420 px の下書き一覧、`comment-stale.png` は原稿を編集して位置が変わった状態です。`comment-missing.png` では会話から開いた原稿で引用箇所を置き換え、元の引用と送信先が残っていることを確認します。入力と送信先選択のキャンセル、引用への移動、付け直し、保存と再オープンも検査します。架空の会話が応答中で送信を拒否した場合に下書きが残り、再送で指定した会話だけに一通届くことを照合します。英語表示は `FUZUKUE_HARNESS_LANG=en` で確認できます。
+
 `scripts/shot.sh tests/shots/save-conflict.json` は、原稿に外部の変更を加え、保存時の競合、差分、下書きのコピーと TeX の子ファイルの競合を検査します。
 
 原稿に外部の変更を加えた後、保存時の競合を `document-save-conflict.png`、差分を `document-save-compare.png`、下書きのコピーの保存先を `document-save-copy.png` に撮影します。コピーが手元の編集内容と一致し、再読み込みで外部の変更が反映されることも検査します。TeX の子ファイルの競合と差分は `paper-editor-child-conflict.png` に保存します。

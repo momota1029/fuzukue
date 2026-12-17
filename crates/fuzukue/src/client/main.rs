@@ -42,6 +42,7 @@ mod files_tab;
 mod font_preferences;
 mod fonts;
 mod github;
+mod manuscript_comments;
 mod memo;
 mod preferences;
 mod reading;
@@ -161,6 +162,7 @@ struct Client {
     close_request: Option<CloseRequest>,
     document_error: Option<String>,
     creation_notice: Option<String>,
+    manuscript_comments: HashMap<String, manuscript_comments::Comments>,
     document_commands: HashMap<String, document_commands::DocumentCommand>,
     edit_reviews: HashMap<fuzukue_server_protocol::DocumentEditReference, document_commands::EditReview>,
     transcript: Option<Transcript>,
@@ -276,6 +278,7 @@ impl Client {
             close_request: None,
             document_error: None,
             creation_notice: None,
+            manuscript_comments: HashMap::new(),
             document_commands: HashMap::new(),
             edit_reviews: HashMap::new(),
             transcript: None,
@@ -1284,7 +1287,7 @@ impl Client {
                                     .ghost()
                                     .disabled(self.tab_busy)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_document_id(id.clone(), window, cx);
+                                        this.open_chat_document(id.clone(), window, cx);
                                     }))
                             })),
                     )

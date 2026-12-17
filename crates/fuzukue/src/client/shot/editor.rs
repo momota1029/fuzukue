@@ -15,6 +15,7 @@ use crate::rich_document::Viewer;
 
 use super::Runner;
 
+mod comments;
 mod math_audit;
 mod tex_profile;
 mod wrapped;
@@ -162,6 +163,9 @@ impl Runner {
                 return self.profile_tex(&dir, cx).await;
             }
             return self.audit_math(&dir, cx).await;
+        }
+        if std::env::var_os("FUZUKUE_SHOT_MANUSCRIPT_COMMENTS").is_some() {
+            return self.verify_manuscript_comments(&dir, cx).await;
         }
         if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
             return self.verify_wrapped_editors(&dir, cx).await;
