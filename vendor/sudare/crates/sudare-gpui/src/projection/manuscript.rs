@@ -402,9 +402,26 @@ impl Builder {
         if end.required()? != name || end.end() != span.end || close.span.start < args.end() {
             return None;
         }
+        let body = SourceRange::new(args.end(), close.span.start);
         if matches!(name, "equation" | "equation*" | "align" | "align*") {
-            let body = SourceRange::new(args.end(), close.span.start);
             self.equations(doc, span, body, name);
+            return Some(());
+        }
+        if name == "abstract" {
+            let style = TextStyle::Heading(HeadingLevel::Subsection);
+            self.generated(
+                SourceRange::new(span.start, body.start),
+                "Abstract".into(),
+                style,
+                Block::Both,
+            );
+            self.environment_body(source, body, None, depth);
+            self.generated(
+                SourceRange::new(body.end, span.end),
+                String::new(),
+                style,
+                Block::End,
+            );
             return Some(());
         }
 
@@ -428,20 +445,13 @@ impl Builder {
         }
         heading.push_str(". ");
         let start = args.end();
-        let body = &source[start..close.span.start];
         self.generated(
             SourceRange::new(span.start, start),
             heading,
             TextStyle::Theorem,
             Block::Start,
         );
-        // The lossless parser deliberately treats unknown environments as opaque.
-        // Parse the supported body and lift its local byte ranges.
-        let base = self.parts.len();
-        self.visit(&Snapshot::parse(body.to_owned()), target, depth + 1);
-        for part in &mut self.parts[base..] {
-            part.shift(start);
-        }
+        self.environment_body(source, SourceRange::new(start, close.span.start), target, depth);
         self.generated(
             SourceRange::new(close.span.start, span.end),
             String::new(),
@@ -449,6 +459,20 @@ impl Builder {
             Block::End,
         );
         Some(())
+    }
+
+    // The lossless parser treats unknown environments as opaque. Parse the
+    // supported body and lift every local range back to manuscript bytes.
+    fn environment_body(&mut self, source: &str, body: SourceRange, target: Option<Target>, depth: usize) {
+        let base = self.parts.len();
+        self.visit(
+            &Snapshot::parse(source[body.start..body.end].to_owned()),
+            target,
+            depth + 1,
+        );
+        for part in &mut self.parts[base..] {
+            part.shift(body.start);
+        }
     }
 
     fn math(

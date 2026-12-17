@@ -211,7 +211,27 @@ impl Element for DocumentElement {
             );
         }
         layout.paint(bounds.origin, selection, marked, cursor, window, cx);
-        self.view.update(cx, |view, _| {
+        self.view.update(cx, |view, cx| {
+            // Use the newly wrapped row once after keyboard navigation or an
+            // edit. Wheel and thumb scrolling must never snap back to it.
+            if std::mem::take(&mut view.reveal_caret) {
+                let mut caret = layout.bounds(selection.head, selection.head.byte);
+                caret.origin += bounds.origin;
+                let viewport = view.scroll.bounds();
+                let mut offset = view.scroll.offset();
+                let dy = if caret.top() < viewport.top() {
+                    viewport.top() - caret.top() + px(14.)
+                } else if caret.bottom() > viewport.bottom() {
+                    viewport.bottom() - caret.bottom() - px(14.)
+                } else {
+                    px(0.)
+                };
+                if dy != px(0.) {
+                    offset.y = (offset.y + dy).clamp(-view.scroll.max_offset().y, px(0.));
+                    view.scroll.set_offset(offset);
+                    cx.notify();
+                }
+            }
             view.geometry = Some(Geometry {
                 bounds,
                 layout: Some(layout.clone()),

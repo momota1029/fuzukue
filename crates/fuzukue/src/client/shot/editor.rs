@@ -550,6 +550,183 @@ impl Runner {
         self.wait_editor(cx, "shorter manuscript", |viewer, cx| {
             viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
         }).await?;
+        self.verify_long_paper(&dir, cx).await
+    }
+
+    async fn verify_long_paper(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        use crate::appearance::{select, Appearance};
+        use gpui_kit::{px, ScrollDelta, ScrollEvent};
+
+        let mut source = String::from(
+            r"\documentclass{article}
+\title{Limits of Circular Observations}
+\author{Aya Mori}
+\begin{document}
+\begin{abstract}
+We study sequences of observations on a circle. After unwrapping each
+trajectory, we compare the distribution of its increments with the
+distribution obtained by reversing time. A sample of $n$ observations
+retains the direction of travel even in the presence of noise.
+\end{abstract}
+\maketitle
+\section{Introduction}
+The sensors record angles at regular intervals. We start with a single path.
+",
+        );
+        for i in 1..=32 {
+            source.push_str(&format!(
+                "\n\\subsection{{Experiment {i}}}\nWe sample the path at a rate of {i} Hz. \
+                 For each pair of successive observations we record the shorter arc and its direction.\n"
+            ));
+        }
+        source.push_str("\\end{document}\n");
+        let path = dir.join("circular.tex");
+        fs::write(&path, &source)?;
+        self.resize_scenario(cx, 1180., 820.).await?;
+        self.update(cx, |_, window, cx| select(Appearance::Dark, window, cx))?;
+        self.open_editor_file(cx, "circular.tex").await?;
+        self.wait_editor(cx, "long editable paper", |viewer, cx| {
+            viewer.is_editable_text()
+                && viewer.shot_working_source(cx) == source
+                && viewer.shot_manuscript().is_some()
+        })
+        .await?;
+        self.wait_tex_fragment(cx, "$n$").await?;
+        let prose = self.wait_tex_fragment(cx, "unwrapping").await?;
+        let paper = self
+            .update(cx, |v, _, _| v.tabs.get(v.active_tab?)?.viewer.clone())?
+            .context("Missing paper tab")?;
+        let manuscript = self
+            .update(cx, |_, _, cx| paper.read(cx).shot_manuscript())?
+            .context("Missing mixed editor")?;
+        let pane = self
+            .editor_bounds(cx, "document-tex-preview")?
+            .context("Missing viewport")?;
+        let scroll = self.update(cx, |_, _, cx| manuscript.read(cx).scroll_handle().clone())?;
+        ensure!(scroll.max_offset().y > pane.size.height && scroll.offset().y == px(0.));
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, prose.center())
+        })?;
+        self.key(cx, "home")?;
+        let location = |cx: &mut AsyncApp| self.update(cx, |_, _, cx| paper.read(cx).shot_synctex_caret(cx));
+        ensure!(
+            location(cx)? == Some((6, 1)),
+            "Wrong SyncTeX position in abstract"
+        );
+        self.paste_editor(cx, "Draft ")?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))?
+                == source.replace("We study", "Draft We study"),
+            "Wrong abstract edit"
+        );
+        self.key(cx, "ctrl-z")?;
+        let selection = self.update(cx, |_, _, cx| manuscript.read(cx).selection())?;
+        self.capture(cx, "paper-abstract-top.png")?;
+        let start = point(pane.right() - px(8.), pane.top() + px(20.));
+        let end = point(start.x, pane.center().y);
+        for event in [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: start,
+                ..Default::default()
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: start,
+                click_count: 1,
+                ..Default::default()
+            }),
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: end,
+                click_count: 1,
+                ..Default::default()
+            }),
+        ] {
+            cx.update_window(self.handle, |_, window, cx| {
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+            })?;
+        }
+        let dragged = scroll.offset().y;
+        ensure!(
+            (0.4..0.7).contains(&(-dragged / scroll.max_offset().y)),
+            "Thumb drag failed: {dragged:?}"
+        );
+        self.capture(cx, "paper-abstract-dragged.png")?;
+        cx.update_window(self.handle, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: pane.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(90.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            window.draw(cx).clear(cx);
+        })?;
+        ensure!(scroll.offset().y > dragged, "Wheel failed after drag");
+        self.key(cx, "pagedown")?;
+        ensure!(scroll.offset().y < dragged, "Page Down failed after wheel");
+        ensure!(
+            self.update(cx, |_, window, cx| {
+                paper
+                    .read(cx)
+                    .edit_focus(cx)
+                    .is_some_and(|f| f.is_focused(window))
+                    && manuscript.read(cx).selection() == selection
+            })?,
+            "Scrolling moved the caret or took focus"
+        );
+        self.update(cx, |_, window, cx| select(Appearance::Light, window, cx))?;
+        self.key(cx, "ctrl-end")?;
+        self.editor_bounds(cx, "document-tex-preview")?;
+        self.capture(cx, "paper-abstract-light.png")?;
+        let caret = self
+            .update(cx, |_, _, cx| {
+                let editor = manuscript.read(cx);
+                editor.source_bounds(editor.selection().range())
+            })?
+            .context("Missing end caret")?;
+        ensure!(
+            caret.top() >= pane.top() && caret.bottom() <= pane.bottom(),
+            "End caret outside viewport: {caret:?} in {pane:?}"
+        );
+        self.key(cx, "ctrl-home")?;
+        self.wait_tex_fragment(cx, "$n$").await?;
+        self.paste_editor(cx, "New ")?;
+        ensure!(
+            location(cx)? == Some((2, 12)),
+            "Wrong SyncTeX position in edited title"
+        );
+        let expected = source.replace("Limits of", "New Limits of");
+        self.key(cx, "ctrl-s")?;
+        self.wait_editor(cx, "title save", |v, cx| {
+            v.shot_working_source(cx) == expected && !v.saving() && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        ensure!(
+            fs::read_to_string(path)? == expected,
+            "Saving rewrote front matter"
+        );
+        self.click(cx, "toggle-document-source")?;
+        self.wait_document_button(cx, "document-source-editor").await?;
+        ensure!(self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))? == expected);
+        let title_first = expected
+            .replace("\\maketitle\n", "")
+            .replace("\\begin{abstract}", "\\maketitle\n\\begin{abstract}");
+        self.key(cx, "ctrl-a")?;
+        self.paste_editor(cx, &title_first)?;
+        self.click(cx, "toggle-document-source")?;
+        self.wait_tex_fragment(cx, "$n$").await?;
+        ensure!(self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))? == title_first);
+        ensure!(
+            location(cx)? == Some((2, 12)),
+            "Source round trip lost the title caret"
+        );
+        self.capture(cx, "paper-title-first.png")?;
         Ok(())
     }
 

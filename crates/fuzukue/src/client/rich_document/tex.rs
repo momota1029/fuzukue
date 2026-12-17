@@ -2,6 +2,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use fuzukue_cards::latex_book::scan;
 use fuzukue_server_protocol::{DocumentLocator, DocumentSnapshot};
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use sudare_gpui::{Affinity, EditAction, SourceEdit, SourceRange, SudaRe, SudaReOptions, Theme};
 
 use super::*;
@@ -135,18 +136,63 @@ impl Manuscript {
         (SourceRange::new(start, finish), chapters)
     }
 
-    // Expand a literal opening \maketitle, with hits going to the
-    // corresponding arguments in the preamble, never to synthetic TeX.
+    // Only consume literal front matter. In particular a commented, grouped
+    // or nested \maketitle is not a request to expand the title.
+    fn opening_title(body: &str) -> Option<(Range<usize>, usize)> {
+        let mut at = 0;
+        let mut abstract_range = None;
+        let mut depth = 0usize;
+        for token in scan::tokens(body) {
+            if token.start < at {
+                continue;
+            }
+            let command = &body[token.clone()];
+            if depth > 0 {
+                match command {
+                    "{" | r"\begin" => depth += 1,
+                    "}" | r"\end" => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    let (name, end) = scan::argument(body, token.end, '{', '}')?;
+                    if command != r"\end" || name != "abstract" {
+                        return None;
+                    }
+                    abstract_range = Some(at..end);
+                    at = scan::whitespace(body, end);
+                }
+                continue;
+            }
+            if token.start != at {
+                return None;
+            }
+            match command {
+                r"\title" | r"\author" | r"\date" if abstract_range.is_none() => {
+                    let (_, end) = scan::argument(body, scan::optional(body, token.end), '{', '}')?;
+                    at = scan::whitespace(body, end);
+                }
+                r"\begin" if abstract_range.is_none() => {
+                    let ("abstract", _) = scan::argument(body, token.end, '{', '}')? else {
+                        return None;
+                    };
+                    depth = 1;
+                }
+                r"\maketitle" => return Some((abstract_range.unwrap_or(at..at), token.end)),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    // Put the title above the abstract in either source order. Only the
+    // literal arguments and original body own editable byte ranges.
     fn with_title(&self, visible: Range<usize>) -> Option<Self> {
         let body = &self.text[visible.clone()];
-        let command = scan::tokens(body).next()?;
-        if command.start != 0 || &body[command.clone()] != r"\maketitle" {
-            return None;
-        }
+        let (front, after_title) = Self::opening_title(body)?;
         let mut title = None;
         let mut author = None;
         let mut depth = 0usize;
-        let preamble = &self.text[..visible.start];
+        let preamble = &self.text[..visible.start + front.start];
         for token in scan::tokens(preamble) {
             let field = match &preamble[token.clone()] {
                 "{" => {
@@ -161,12 +207,13 @@ impl Manuscript {
                 r"\author" if depth == 0 => &mut author,
                 _ => continue,
             };
-            if let Some((text, end)) = scan::argument(preamble, token.end, '{', '}') {
+            let at = scan::optional(preamble, token.end);
+            if let Some((text, end)) = scan::argument(preamble, at, '{', '}') {
                 *field = Some(end - 1 - text.len()..end - 1);
             }
         }
         let mut display = Self::default();
-        display.text.push_str(preamble);
+        display.text.push_str(&self.text[..visible.start]);
         display.text.push_str(r"\section*{");
         display.append_mapped(self, title?);
         display.text.push('}');
@@ -174,7 +221,11 @@ impl Manuscript {
             display.text.push('\n');
             display.append_mapped(self, author);
         }
-        display.append_mapped(self, visible.start + command.end..visible.end);
+        if !front.is_empty() {
+            display.text.push('\n');
+            display.append_mapped(self, visible.start + front.start..visible.start + front.end);
+        }
+        display.append_mapped(self, visible.start + after_title..visible.end);
         Some(display)
     }
 
@@ -206,6 +257,36 @@ impl Manuscript {
             origin: origin.map(str::to_owned),
         });
     }
+}
+
+// SyncTeX has already resolved the inputs. Reuse the same front matter
+// projection and validate the visible bytes against the live editor. The
+// masked preamble may still contain an older copy of an edited title.
+pub(super) fn preview_offset(source: &str, display: &str, byte: usize) -> Option<usize> {
+    let mut manuscript = Manuscript::default();
+    manuscript.append(source, 0..source.len(), None);
+    let (visible, _) = manuscript.prepare_preview();
+    // The projected buffer ends at the last visible byte when a title is
+    // expanded. Align from that end if an edit changed the preamble length.
+    let byte = if visible.end == manuscript.text.len() && visible.start != 0 {
+        let prefix = display.strip_suffix(visible.slice(&manuscript.text)?)?;
+        visible.start + byte.checked_sub(prefix.len())?
+    } else {
+        if display.len() != manuscript.text.len()
+            || visible.slice(display)? != visible.slice(&manuscript.text)?
+        {
+            return None;
+        }
+        byte
+    };
+    if !(visible.start..=visible.end).contains(&byte) {
+        return None;
+    }
+    let segment = manuscript
+        .segments
+        .iter()
+        .find(|s| s.expanded.start <= byte && byte <= s.expanded.end)?;
+    Some(segment.source_start + (byte - segment.expanded.start))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -715,10 +796,13 @@ impl Viewer {
         if *view.read(cx).theme() != theme {
             view.update(cx, |view, cx| view.set_theme(theme, cx));
         }
+        let slides = view.read(cx).beamer().is_some();
+        let scroll = view.read(cx).scroll_handle().clone();
         div().flex_1().min_h_0().min_w_0().child(
             div()
                 .id("document-tex-preview")
                 .size_full()
+                .relative()
                 .flex()
                 .justify_center()
                 .child(
@@ -726,10 +810,27 @@ impl Viewer {
                         .id("document-tex-manuscript")
                         .w_full()
                         .h_full()
-                        .max_w(if view.read(cx).beamer().is_some() { px(740.) } else { MANUSCRIPT_WIDTH })
+                        .map(|page| if slides {
+                            page.max_w(px(740.))
+                        } else {
+                            page.max_w(MANUSCRIPT_WIDTH + Scrollbar::width()).pr(Scrollbar::width())
+                        })
                         .min_h(crate::sizes::TOUCH_TARGET)
                         .child(view),
-                ),
+                )
+                .when(!slides, |pane| {
+                    pane.child(
+                        Scrollbar::vertical(&scroll)
+                            .id("document-tex-scrollbar")
+                            .mode(ScrollbarMode::Always)
+                            .styles(|s| {
+                                s.thumb(|t| t.bg(theme.text.opacity(0.55)))
+                                    .thumb_hover(|t| t.bg(theme.text.opacity(0.75)))
+                                    .thumb_active(|t| t.bg(theme.heading))
+                            })
+                            .viewport_from_layout(),
+                    )
+                }),
         )
     }
 
@@ -852,6 +953,76 @@ mod tests {
     }
 
     const TYPE: EditAction = EditAction::Replace(Affinity::After);
+
+    #[test]
+    fn front_matter_edits_map_in_both_orders_and_survive_reassembly() {
+        let summary = "\\begin{abstract}\r\n概要 $n$ and \\input{part}\r\n\\end{abstract}";
+        for front in [
+            format!("{summary}\r\n% front matter\r\n\\maketitle"),
+            format!("\\maketitle\r\n{summary}"),
+        ] {
+            let mut root = format!(
+                "\\documentclass{{article}}\r\n\\author{{Mori}}\\title[Short]{{題名}}\r\n\
+                     \\begin{{document}}\r\n{front}\r\n\\section{{Introduction}}\r\n\\end{{document}}\r\n"
+            );
+            let original = root.clone();
+            let mut child = "paths".to_string();
+            let (mut display, mut map) = assemble(&root, &[("part", &child)]);
+            let visible = &display[display.find(r"\section*").unwrap()..];
+            assert!(visible.starts_with("\\section*{題名}\nMori"));
+            assert!(!visible.contains(r"\maketitle"));
+            for needle in ["題名", "Mori", "概要", "paths", "Introduction"] {
+                assert_eq!(visible.matches(needle).count(), 1);
+            }
+            for (needle, value, origin) in [
+                ("題名", "Long title", None),
+                ("Mori", "森", None),
+                ("概要", "要約文", None),
+                ("paths", "trajectories", Some("part")),
+                ("Introduction", "序論", None),
+            ] {
+                let edit = replacement(&display, needle, value);
+                let index = map.owner(edit.range, TYPE).unwrap();
+                assert_eq!(map.segments[index].origin.as_deref(), origin);
+                let source = if origin.is_some() { &mut child } else { &mut root };
+                map.replace(&display, &edit, TYPE, index, source).unwrap();
+                edit.apply_to(&mut display).unwrap();
+            }
+            assert_eq!(
+                root,
+                original
+                    .replace("題名", "Long title")
+                    .replace("Mori", "森")
+                    .replace("概要", "要約文")
+                    .replace("Introduction", "序論")
+            );
+            assert_eq!(child, "trajectories");
+            let (reloaded, _) = assemble(&root, &[("part", &child)]);
+            assert_eq!(
+                &display[display.find(r"\section*").unwrap()..],
+                &reloaded[reloaded.find(r"\section*").unwrap()..]
+            );
+        }
+    }
+
+    #[test]
+    fn only_expand_literal_opening_title_commands() {
+        for body in [
+            r"% \maketitle",
+            r"\verb|\maketitle|",
+            r"{\maketitle}",
+            r"\begin{abstract}unfinished\maketitle",
+            r"\begin{abstract}nested \maketitle\end{abstract}",
+            r"\begin{abstract}summary\end{abstract}\maketitleextra",
+        ] {
+            assert!(Manuscript::opening_title(body).is_none(), "{body}");
+        }
+        let (display, _) = assemble(
+            r"\begin{document}\title{Title}\author{Writer}\begin{abstract}Text\end{abstract}\maketitle\end{document}",
+            &[],
+        );
+        assert!(display.ends_with("\\section*{Title}\nWriter\n\\begin{abstract}Text\\end{abstract}"));
+    }
 
     #[test]
     fn mixed_edits_keep_original_offsets_and_wrappers() {
