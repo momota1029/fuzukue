@@ -1670,7 +1670,7 @@ impl Render for Client {
             (search, true)
         } else if self.right_area == Some(RightArea::History) {
             (self.history_panel(cx), true)
-        } else if let Some(files) = self.files_panes.main().filter(|_| self.files_panes.main_active) {
+        } else if let Some(files) = self.files_panes.main() {
             (files.clone().into_any_element(), true)
         } else if let Some(memo) = self.active_memo(cx) {
             (memo, true)

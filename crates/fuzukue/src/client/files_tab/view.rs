@@ -4,7 +4,7 @@ use fuzukue_i18n::FluentArgs;
 use fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT;
 use gpui_kit::{
     assets::IconName,
-    base::{Selectable as _, StyledExt as _},
+    base::{Disableable as _, Selectable as _, StyledExt as _},
     canvas,
     component::{
         button::ButtonVariants as _, h_flex, input::Input, popover::Popover, v_flex,
@@ -47,6 +47,7 @@ impl gpui_kit::Render for FilesTab {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.root_scroll)
                     .gap_1()
                     .p_2()
                     .children(roots.into_iter().enumerate().map(|(index, root)| {
@@ -58,9 +59,15 @@ impl gpui_kit::Render for FilesTab {
                                     "fuzukue-client-files-workspace"
                                 });
                         let label = root.name.clone();
-                        touch_button(self.pane.id(&format!("root-{index}")))
+                        let folder = Folder {
+                            root,
+                            path: String::new(),
+                        };
+                        let target = folder.clone();
+                        let button = touch_button(self.pane.id(&format!("root-{index}")))
                             .ghost()
-                            .w_full()
+                            .min_w_0()
+                            .flex_1()
                             .justify_start()
                             .child(
                                 h_flex()
@@ -87,22 +94,16 @@ impl gpui_kit::Render for FilesTab {
                             )
                             .accessibility_label(format!("{label} ({route})"))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.navigate(
-                                    Some(Folder {
-                                        root: root.clone(),
-                                        path: String::new(),
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                            }))
+                                this.navigate(Some(target.clone()), window, cx);
+                            }));
+                        self.folder_actions(format!("root-{index}"), folder, button, cx)
                     }))
                     .into_any_element()
             }
             Listing::Rows(rows) => self.file_rows(rows.len(), cx),
         };
         v_flex()
-            .id(self.pane.id("tab"))
+            .id(format!("{}-{}", self.pane.id("tab"), cx.entity_id()))
             .relative()
             .size_full()
             .min_h_0()
@@ -113,15 +114,20 @@ impl gpui_kit::Render for FilesTab {
             .child(bounds)
             .child(toolbar)
             .children(breadcrumbs)
-            .when(!matches!(self.preview, Some((_, Preview::Reader(_)))), |root| root.child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::row_key))
-                    .child(content),
-            ))
+            .when(
+                !matches!(self.preview, Some((_, Preview::Reader(_)))),
+                |root| {
+                    root.child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .track_focus(&self.focus)
+                            .on_key_down(cx.listener(Self::row_key))
+                            .child(content),
+                    )
+                },
+            )
             .children(preview)
     }
 }
@@ -155,41 +161,77 @@ impl FilesTab {
         let refresh = label("fuzukue-client-refresh");
         let close = label("fuzukue-client-close");
         let pane = self.pane;
-        h_flex()
-            .w_full()
-            .flex_none()
-            .min_h(TOUCH_TARGET)
-            .pl_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let back = label("fuzukue-client-folder-back");
+        let forward = label("fuzukue-client-folder-forward");
+        let history = h_flex()
+            .flex_1()
+            .min_w(TOUCH_TARGET * 2.)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_semibold()
-                    .child(label("fuzukue-client-files")),
-            )
-            .child(self.view_menu(cx))
-            .child(
-                touch_button(pane.id("refresh"))
-                    .ghost()
-                    .icon(IconName::Redo)
-                    .tooltip(refresh)
-                    .accessibility_label(refresh)
-                    .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
+                    .pl_2()
+                    .child(self.sidebar_title()),
             )
             .child(
-                touch_button(pane.id("close"))
+                touch_button(pane.id("back"))
                     .ghost()
-                    .icon(IconName::Close)
-                    .tooltip(close)
-                    .accessibility_label(close)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let _ = this
-                            .client
-                            .update(cx, |client, cx| client.close_files(pane, window, cx));
-                    })),
+                    .icon(
+                        Icon::default()
+                            .data(include_bytes!("../../../assets/icons/arrow-left.svg")),
+                    )
+                    .tooltip(back)
+                    .accessibility_label(back)
+                    .disabled(self.history.back.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.travel(false, window, cx))),
+            )
+            .child(
+                touch_button(pane.id("forward"))
+                    .ghost()
+                    .icon(
+                        Icon::default()
+                            .data(include_bytes!("../../../assets/icons/arrow-right.svg")),
+                    )
+                    .tooltip(forward)
+                    .accessibility_label(forward)
+                    .disabled(self.history.forward.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.travel(true, window, cx))),
+            );
+        h_flex()
+            .w_full()
+            .flex_none()
+            .flex_wrap()
+            .min_h(TOUCH_TARGET)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(history)
+            .child(
+                h_flex()
+                    .flex_none()
+                    .child(self.view_menu(cx))
+                    .child(
+                        touch_button(pane.id("refresh"))
+                            .ghost()
+                            .icon(IconName::Redo)
+                            .tooltip(refresh)
+                            .accessibility_label(refresh)
+                            .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
+                    )
+                    .child(
+                        touch_button(pane.id("close"))
+                            .ghost()
+                            .icon(IconName::Close)
+                            .tooltip(close)
+                            .accessibility_label(close)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let id = cx.entity_id();
+                                let _ = this
+                                    .client
+                                    .update(cx, |client, cx| client.close_files(id, window, cx));
+                            })),
+                    ),
             )
     }
 
@@ -198,7 +240,7 @@ impl FilesTab {
         let font_label = self.locale.text("fuzukue-client-files-font");
         let weak = cx.weak_entity();
         let prefs = self.view.columns();
-        let has_folder = self.folder.is_some();
+        let has_folder = self.history.current.is_some();
         let pane = self.pane;
         let locale = self.locale;
         Popover::new(pane.id("column-menu"))
@@ -269,7 +311,7 @@ impl FilesTab {
     }
 
     fn breadcrumb_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let folder = self.folder.as_ref()?;
+        let folder = self.history.current.as_ref()?;
         let crumbs = breadcrumbs(&folder.path);
         let is_environment = folder.is_environment();
         let location = self.locale.text("fuzukue-client-files-location");
@@ -280,7 +322,7 @@ impl FilesTab {
             touch_button(pane.id(&format!("crumb-{index}")))
                 .ghost()
                 .flex_none()
-                .max_w(px(168.))
+                .max_w(px(self.width.clamp(88., 168.)))
                 .tooltip(label.clone())
                 .accessibility_label(label.clone())
                 .child(div().min_w_0().truncate().child(label))
@@ -295,6 +337,7 @@ impl FilesTab {
             .min_h(TOUCH_TARGET)
             .flex_none()
             .overflow_x_scroll()
+            .track_scroll(&self.crumb_scroll)
             .child(crumb(
                 0,
                 self.locale.text("fuzukue-client-environments").into(),
@@ -372,7 +415,16 @@ impl FilesTab {
     }
 
     fn row_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.number_of_modifiers() != 0 {
+        let key = &event.keystroke;
+        if key.modifiers.alt
+            && key.modifiers.number_of_modifiers() == 1
+            && matches!(key.key.as_str(), "left" | "right")
+        {
+            self.travel(key.key == "right", window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.modifiers.number_of_modifiers() != 0 {
             return;
         }
         let Listing::Rows(rows) = &self.listing else {
@@ -402,7 +454,16 @@ impl FilesTab {
 
     fn file_rows(&self, count: usize, cx: &Context<Self>) -> AnyElement {
         let prefs = self.view.columns();
-        let columns = project_columns(self.width, prefs, false);
+        // Folders sort first. Reserve one touch target for their action menu,
+        // and keep the name cell within the pane when the sidebar is expanded.
+        let menu = if self.row_is_folder(0) {
+            f32::from(TOUCH_TARGET)
+        } else {
+            0.
+        };
+        let width = self.width - menu;
+        let mut columns = project_columns(width, prefs, false);
+        columns.name_width = columns.name_width.min((width - 2. * ROW_PADDING_X).max(0.));
         let header = h_flex()
             .h(TOUCH_TARGET)
             .flex_none()
@@ -433,6 +494,8 @@ impl FilesTab {
                     .child(
                         self.font()
                             .styled(div().text_sm())
+                            .w_full()
+                            .text_left()
                             .truncate()
                             .child(format!("{label}{marker}")),
                     )
@@ -483,12 +546,13 @@ impl FilesTab {
         let label = row.name.clone();
         let unknown = self.locale.text("fuzukue-client-files-unknown");
         let prefs = self.view.columns();
-        h_flex()
+        let content = h_flex()
             .id(pane.id(&format!("row-{}", row.name)))
             .role(gpui_kit::Role::Button)
             .aria_label(label.clone())
             .h(TOUCH_TARGET)
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .px(px(ROW_PADDING_X))
             .overflow_hidden()
             .cursor_pointer()
@@ -552,7 +616,75 @@ impl FilesTab {
                         this.activate_row(index, window, cx);
                     }
                 }
+            }));
+        if let Some(folder) = self
+            .history
+            .current
+            .as_ref()
+            .filter(|_| row.kind == EntryKind::Folder)
+        {
+            self.folder_actions(
+                format!("row-{}", row.name),
+                folder.at(row.key.path.clone()),
+                content,
+                cx,
+            )
+        } else {
+            h_flex().w_full().child(content).into_any_element()
+        }
+    }
+
+    fn folder_actions(
+        &self,
+        id: String,
+        folder: Folder,
+        content: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let pane = self.pane;
+        let open = self.locale.text("fuzukue-client-files-new-tab");
+        let actions = self.locale.text("fuzukue-client-folder-actions");
+        let view = cx.weak_entity();
+        let target = folder.clone();
+        h_flex()
+            .id(pane.id(&format!("folder-{id}")))
+            .w_full()
+            .flex_none()
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    cx.stop_propagation();
+                    this.open_folder_tab(target.clone(), window, cx);
+                }
             }))
+            .child(content)
+            .child(
+                Popover::new(pane.id(&format!("actions-{id}")))
+                    .anchor(Anchor::TopRight)
+                    .trigger(
+                        touch_button(pane.id(&format!("menu-{id}")))
+                            .ghost()
+                            .icon(
+                                Icon::default()
+                                    .data(include_bytes!("../../../assets/icons/ellipsis.svg")),
+                            )
+                            .tooltip(actions)
+                            .accessibility_label(format!("{actions} · {}", folder.name())),
+                    )
+                    .content(move |_, _, cx| {
+                        let view = view.clone();
+                        let folder = folder.clone();
+                        touch_button(pane.id("open-new-tab"))
+                            .ghost()
+                            .label(open)
+                            .accessibility_label(open)
+                            .on_click(cx.listener(move |menu, _, window, cx| {
+                                menu.dismiss(window, cx);
+                                let _ = view.update(cx, |this, cx| {
+                                    this.open_folder_tab(folder.clone(), window, cx);
+                                });
+                            }))
+                    }),
+            )
             .into_any_element()
     }
 
@@ -575,7 +707,9 @@ impl FilesTab {
         let body = match preview {
             Preview::Reader(reader) => {
                 let reader = reader.clone();
-                reader.update(cx, |reader, _| reader.layout(self.width, self.view.font.clone()));
+                reader.update(cx, |reader, _| {
+                    reader.layout(self.width, self.view.font.clone())
+                });
                 reader.into_any_element()
             }
             Preview::Text(text) => self
@@ -634,25 +768,29 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
-                        .when(matches!(preview, Preview::Reader(_)), |row| row.child(
-                            touch_button(self.pane.id("slides"))
-                                .ghost()
-                                .child(self.locale.text("fuzukue-client-slides"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some((_, Preview::Reader(reader))) = &this.preview {
-                                        reader.update(cx, |reader, cx| reader.toggle_slides(cx));
-                                    }
-                                })),
-                        ).child(
-                            touch_button(self.pane.id("reading-toggle"))
-                                .ghost()
-                                .child(self.locale.text("fuzukue-client-reading-toggle"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some((_, Preview::Reader(reader))) = &this.preview {
-                                        reader.update(cx, |reader, cx| reader.toggle(cx));
-                                    }
-                                })),
-                        ))
+                        .when(matches!(preview, Preview::Reader(_)), |row| {
+                            row.child(
+                                touch_button(self.pane.id("slides"))
+                                    .ghost()
+                                    .child(self.locale.text("fuzukue-client-slides"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, Preview::Reader(reader))) = &this.preview {
+                                            reader
+                                                .update(cx, |reader, cx| reader.toggle_slides(cx));
+                                        }
+                                    })),
+                            )
+                            .child(
+                                touch_button(self.pane.id("reading-toggle"))
+                                    .ghost()
+                                    .child(self.locale.text("fuzukue-client-reading-toggle"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, Preview::Reader(reader))) = &this.preview {
+                                            reader.update(cx, |reader, cx| reader.toggle(cx));
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
                             touch_button(self.pane.id("preview-other"))
                                 .ghost()

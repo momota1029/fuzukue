@@ -115,6 +115,8 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 
 同じシナリオで、一覧を開く前のサイドバーを `dev-sidebar-empty.png`、編集中の文書から「Notes」タブに戻った状態を `dev-sidebar-folder.png`、チャットの下書きを残して一覧を閉じた状態を `dev-sidebar-closed.png` に保存します。一覧を閉じた後に未保存のソースを保存して内容を照合し、チャットの下書きも検査します。
 
+同名の「Drafts」を別々に開き、会話から元の選択とプレビューに戻った画面を `folder-tabs.png`、幅 420 px でフォルダーの［…］から「新しいタブで開く」を選ぶ画面を `folder-tabs-narrow.png` に保存します。同じ幅でサイドバーを開いた状態は `folder-tabs-sidebar-narrow.png` です。［＋］からの繰り返し表示、中クリック、戻る・進む、並び順とスクロール位置、選択中と背面のタブを閉じて開き直す操作も検査します。
+
 `scripts/shot.sh tests/shots/open-file.json` ではタイトルバーの「ファイル」から「ファイルを開く…」を選びます。登録済みのフォルダーとワークスペースの一覧を `dev-file-roots.png`、`Notes` → `Archive` とたどった状態を `dev-file-open.png`、さらに `Drafts` を展開した状態を `dev-file-deep.png`、`main.tex` を開いた画面を `dev-file-opened.png` に保存します。Ctrl+O から長い一覧の末尾に移動し、Esc で検索欄にフォーカスが戻ることと、検索画面からも同じメニューで文書を開けることを確認します。
 
 どちらのシナリオでも列の位置、既存ファイルの内容、ソースの編集と保存、タップと Esc、矢印キーと Enter でのワークスペース直下への作成も検査します。`folder-actions.json` では画像の編集不可の案内を `dev-folder-uneditable.png` に保存します。英語では `FUZUKUE_HARNESS_LANG=en` と別の出力先を指定します。Windows 実機では IME の変換確定、タッチでの階層移動、認証済みの別端末から作成したファイルの保存と再読み込みを確認してください。

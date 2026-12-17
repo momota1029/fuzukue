@@ -287,7 +287,20 @@ impl Runner {
         }
         self.wait_visible(cx, &format!("document-entry:{file}"))
             .await?;
-        self.key(cx, "escape")?;
+        if compare_widths {
+            self.tap(cx, "document-folder-up")?;
+            let menu = format!("document-entry-menu:{chapter}");
+            self.wait_visible(cx, &menu).await?;
+            self.tap(cx, &menu)?;
+            self.wait_visible(cx, "document-menu-new-tab").await?;
+            self.tap(cx, "document-menu-new-tab")?;
+            self.wait_visible(cx, "files-main-row-field-notes.md").await?;
+            ensure!(self.update(cx, |v, _, cx| v.files_panes.main()
+                .is_some_and(|tab| tab.read(cx).sidebar_title() == "chapter2"))?);
+            self.click(cx, "files-main-close")?;
+        } else {
+            self.key(cx, "escape")?;
+        }
         Ok(())
     }
 }

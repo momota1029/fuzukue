@@ -757,13 +757,14 @@ impl Runner {
     }
 
     pub(super) async fn select_sidebar_tab(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
+        self.wait(cx, "sidebar ready for selection", |view| !view.tab_busy).await?;
         if !self.update(cx, |view, _, _| {
-            view.active_tab == Some(index) && !view.sidebar_search.visible
+            view.files_panes.active.is_none() && view.active_tab == Some(index) && !view.sidebar_search.visible
         })? {
             self.click(cx, &format!("tab-{index}"))?;
         }
         self.wait(cx, "sidebar tab selected", |view| {
-            view.active_tab == Some(index) && !view.sidebar_search.visible && !view.tab_busy
+            view.files_panes.active.is_none() && view.active_tab == Some(index) && !view.sidebar_search.visible && !view.tab_busy
         })
         .await
     }

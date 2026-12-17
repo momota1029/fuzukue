@@ -6,7 +6,7 @@ use crate::{
 use fuzukue_server_protocol::{DocumentSummary, ReferenceFolder};
 use gpui_kit::{
     component::{popover::PopoverState, scroll::ScrollableElement as _, Icon, Sizable as _},
-    point, size, uniform_list, Bounds, FocusHandle, KeyDownEvent, Pixels, Role, Task, UniformListScrollHandle,
+    point, size, uniform_list, Bounds, ClickEvent, FocusHandle, KeyDownEvent, Pixels, Role, Task, UniformListScrollHandle,
 };
 use std::collections::HashSet;
 
@@ -401,6 +401,7 @@ impl FolderPicker {
             client.folder_picker = None;
             cx.notify();
             match selection {
+                Some(Row::Folder(folder, _)) => client.open_folder_overview(folder.root, folder.path, window, cx),
                 Some(Row::CreateHere(folder)) => client.name_file(folder, window, cx),
                 Some(Row::OpenHere(folder)) => {
                     let reference = ReferenceFolder { toryo_id: folder.root.toryo_id.clone(), path: folder.path };
@@ -453,6 +454,13 @@ impl FolderPicker {
         }
     }
 
+    fn open_folder_tab(&mut self, depth: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resolving.is_some() { return; }
+        if let Some(item @ Row::Folder(..)) = self.columns.get(depth).and_then(|column| column.rows.get(index)) {
+            self.close(Some(item.clone()), window, cx);
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hover.cancel();
         let depth = self.columns.len() - 1;
@@ -468,6 +476,9 @@ impl FolderPicker {
                 }
                 cx.notify();
             }
+            "enter" if event.keystroke.modifiers.control && matches!(column.rows.get(self.keyboard.unwrap_or(0)), Some(Row::Folder(..))) => {
+                self.open_folder_tab(depth, self.keyboard.unwrap_or(0), window, cx);
+            }
             key @ ("right" | "enter" | "space") => {
                 let row = self.keyboard.unwrap_or(0);
                 if key != "right" || matches!(column.rows.get(row), Some(Row::Folder(..))) {
@@ -479,7 +490,7 @@ impl FolderPicker {
         cx.stop_propagation();
     }
 
-    fn render_row(&self, depth: usize, index: usize, width: Pixels, cx: &Context<Self>) -> gpui_kit::AnyElement {
+    fn render_row(&self, depth: usize, index: usize, cx: &Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme();
         let Some(item) = self.columns[depth].rows.get(index) else {
             return touch_button(("folder-back", depth)).ghost().w_full().h(ROW_HEIGHT)
@@ -520,13 +531,31 @@ impl FolderPicker {
             Row::CreateHere(_) => here("file-create-here", include_bytes!("../../../assets/icons/plus.svg")),
             Row::Folder(folder, hint) => {
                 let id = if depth == 0 { format!("folder-root-{index}") } else { format!("folder-row-{depth}-{}", folder.path) };
+                let open = self.locale.text("fuzukue-client-files-new-tab");
+                let action = touch_button(format!("new-tab-{id}"))
+                    .ghost().flex_none()
+                    .icon(icon(include_bytes!("../../../assets/icons/plus.svg"), cx))
+                    .tooltip(open)
+                    .accessibility_label(format!("{open} · {}", folder.display_path()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_folder_tab(depth, index, window, cx);
+                    }));
                 row(id)
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            this.open_folder_tab(depth, index, window, cx);
+                        }
+                    }))
                     .aria_label(folder.display_path())
                     .aria_expanded(expanded)
                     .child(icon(include_bytes!("../../../assets/icons/folder.svg"), cx))
-                    .child(div().flex_1().min_w_0().truncate().child(folder.name().to_owned()))
-                    .children(hint.clone().map(|hint| div().max_w(width * 0.5).truncate().text_xs()
-                        .text_color(theme.muted_foreground).child(hint)))
+                    .child(v_flex().flex_1().min_w_0().line_height(px(19.))
+                        .child(div().truncate().child(folder.name().to_owned()))
+                        .children(hint.clone().map(|hint| div().truncate().text_xs()
+                            .text_color(theme.muted_foreground).child(hint))))
+                    .child(action)
                     .child(icon(include_bytes!("../../../assets/icons/chevron-right.svg"), cx))
                     .into_any_element()
             }
@@ -607,7 +636,7 @@ impl gpui_kit::Render for FolderPicker {
             let view = cx.weak_entity();
             let list = uniform_list(("folder-picker-list", depth), rows + usize::from(back), move |range, _, cx| {
                 view.update(cx, |this, cx| {
-                    range.map(|index| this.render_row(depth, index, bounds.size.width, cx)).collect()
+                    range.map(|index| this.render_row(depth, index, cx)).collect()
                 }).unwrap_or_default()
             })
             .track_scroll(&column.list_scroll)

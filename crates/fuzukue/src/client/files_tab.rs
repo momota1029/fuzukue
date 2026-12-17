@@ -11,12 +11,12 @@ use fuzukue_server_protocol::{
 };
 use gpui_kit::{
     component::input::{InputEvent, InputState},
-    AppContext as _, Context, Entity, FocusHandle, RenderImage, ScrollHandle, ScrollStrategy, Task,
-    UniformListScrollHandle, WeakEntity, Window,
+    AppContext as _, Context, Entity, EntityId, FocusHandle, RenderImage, ScrollHandle,
+    ScrollStrategy, Task, UniformListScrollHandle, WeakEntity, Window,
 };
 use serde::{Deserialize, Serialize};
 
-use self::location::{Folder, Row};
+use self::location::{Folder, History, Row};
 use super::{
     document_browser::document_roots_with_legacy,
     document_content::{Content, DocumentFile, Media, ReadResponseError},
@@ -84,14 +84,18 @@ impl ViewPreferences {
 
 #[derive(Default)]
 pub(super) struct FilesPanes {
-    main: Option<Entity<FilesTab>>,
+    pub(super) tabs: Vec<Entity<FilesTab>>,
     right: Option<Entity<FilesTab>>,
-    pub main_active: bool,
+    pub(super) active: Option<EntityId>,
+    // A server tab request can finish after another folder was selected, even
+    // after switching back to the original folder.
+    pub(super) selection_version: u64,
 }
 
 impl FilesPanes {
     pub(super) fn main(&self) -> Option<&Entity<FilesTab>> {
-        self.main.as_ref()
+        let id = self.active?;
+        self.tabs.iter().find(|tab| tab.entity_id() == id)
     }
 
     pub(super) fn right(&self) -> Option<&Entity<FilesTab>> {
@@ -111,8 +115,7 @@ impl Client {
             self.open_document_id(file.id, window, cx);
             return;
         }
-        self.open_files(Pane::Right, window, cx);
-        if let Some(tab) = self.files_panes.right() {
+        if let Some(tab) = self.show_files(Pane::Right, None, window, cx) {
             let name = file
                 .locator
                 .relative_path
@@ -136,74 +139,129 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_files(Pane::Main, window, cx);
-        if let Some(tab) = self.files_panes.main() {
-            tab.update(cx, |tab, cx| {
-                tab.navigate(Some(Folder { root, path }), window, cx)
-            });
-        }
+        self.show_files(Pane::Main, Some(Folder { root, path }), window, cx);
     }
 
     pub(super) fn refresh_file_listings(&self, cx: &mut Context<Self>) {
-        for tab in [self.files_panes.main(), self.files_panes.right()]
-            .into_iter()
-            .flatten()
-        {
+        for tab in self.files_panes.tabs.iter().chain(self.files_panes.right()) {
             tab.update(cx, |tab, cx| tab.load_listing(cx));
         }
     }
 
     pub(super) fn open_files(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_files(pane, None, window, cx);
+    }
+
+    fn show_files(
+        &mut self,
+        pane: Pane,
+        folder: Option<Folder>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FilesTab>> {
+        if self.close_request.is_some() {
+            return None;
+        }
+        let client = cx.weak_entity();
+        let (address, locale) = (self.address, self.locale);
+        let new_tab = |cx: &mut Context<Self>, window: &mut Window| {
+            cx.new(|cx| FilesTab::new(client, pane, address, locale, folder, window, cx))
+        };
+        let tab = match pane {
+            Pane::Main => {
+                let tab = new_tab(cx, window);
+                cx.observe(&tab, |_, _, cx| cx.notify()).detach();
+                self.files_panes.tabs.push(tab.clone());
+                self.activate_files(tab.entity_id(), window, cx);
+                tab
+            }
+            Pane::Right => {
+                let tab = self
+                    .files_panes
+                    .right
+                    .get_or_insert_with(|| new_tab(cx, window))
+                    .clone();
+                self.select_right_area(Some(RightArea::Files), cx);
+                tab.read(cx).focus.clone().focus(window, cx);
+                cx.notify();
+                tab
+            }
+        };
+        Some(tab)
+    }
+
+    pub(super) fn activate_files(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.close_request.is_some() {
             return;
         }
-        let entity = match pane {
-            Pane::Main => &mut self.files_panes.main,
-            Pane::Right => &mut self.files_panes.right,
+        let Some(tab) = self
+            .files_panes
+            .tabs
+            .iter()
+            .find(|tab| tab.entity_id() == id)
+        else {
+            return;
         };
-        let tab = entity
-            .get_or_insert_with(|| {
-                let client = cx.weak_entity();
-                let tab = cx.new(|cx| FilesTab::new(client, pane, self.address, self.locale, window, cx));
-                if pane == Pane::Main {
-                    // Navigation and preview changes also update the sidebar title.
-                    cx.observe(&tab, |_, _, cx| cx.notify()).detach();
-                }
-                tab
-            })
-            .clone();
-        match pane {
-            Pane::Main => {
-                self.activating = None;
-                self.files_panes.main_active = true;
-                self.sidebar_search.visible = false;
-                self.clear_conversation();
-                if self.right_area == Some(RightArea::History) {
-                    self.select_right_area(None, cx);
-                }
-            }
-            Pane::Right => self.select_right_area(Some(RightArea::Files), cx),
+        let focus = tab.read(cx).focus.clone();
+        self.activating = None;
+        self.files_panes.active = Some(id);
+        self.files_panes.selection_version += 1;
+        self.sidebar_search.visible = false;
+        self.clear_conversation();
+        if self.right_area == Some(RightArea::History) {
+            self.select_right_area(None, cx);
         }
-        tab.read(cx).focus.clone().focus(window, cx);
+        focus.focus(window, cx);
         cx.notify();
     }
 
-    pub(super) fn close_files(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        match pane {
-            Pane::Main => {
-                self.files_panes.main = None;
-                if std::mem::take(&mut self.files_panes.main_active) {
-                    if let Some(index) = self.active_tab {
-                        self.focus_tab(index, window, cx);
-                    } else {
-                        self.tab_focus.focus(window, cx);
-                    }
+    pub(super) fn close_files(
+        &mut self,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.close_request.is_some() {
+            return;
+        }
+        if self
+            .files_panes
+            .right()
+            .is_some_and(|tab| tab.entity_id() == id)
+        {
+            self.files_panes.right = None;
+            self.select_right_area(None, cx);
+            let focus = self
+                .files_panes
+                .main()
+                .map(|tab| tab.read(cx).focus.clone())
+                .unwrap_or_else(|| self.tab_focus.clone());
+            focus.focus(window, cx);
+        } else if let Some(index) = self
+            .files_panes
+            .tabs
+            .iter()
+            .position(|tab| tab.entity_id() == id)
+        {
+            self.files_panes.tabs.remove(index);
+            if self.files_panes.active == Some(id) {
+                self.files_panes.active = None;
+                let tabs = &self.files_panes.tabs;
+                if let Some(next) = tabs.get(index).or_else(|| tabs.last()) {
+                    self.activate_files(next.entity_id(), window, cx);
+                } else if let Some(index) = self
+                    .active_tab
+                    .or_else(|| (!self.tabs.is_empty()).then_some(0))
+                {
+                    self.focus_tab(index, window, cx);
+                } else {
+                    self.tab_focus.focus(window, cx);
                 }
-            }
-            Pane::Right => {
-                self.files_panes.right = None;
-                self.select_right_area(None, cx);
-                self.tab_focus.focus(window, cx);
             }
         }
         cx.notify();
@@ -245,7 +303,7 @@ pub(super) struct FilesTab {
     pane: Pane,
     address: SocketAddr,
     locale: Locale,
-    folder: Option<Folder>,
+    history: History,
     listing: Listing,
     selected: Option<String>,
     preview: Option<(PreviewFile, Preview)>,
@@ -258,20 +316,58 @@ pub(super) struct FilesTab {
     focus: FocusHandle,
     path_input: Entity<InputState>,
     invalid_path: bool,
+    root_scroll: ScrollHandle,
+    crumb_scroll: ScrollHandle,
     row_scroll: UniformListScrollHandle,
     preview_scroll: ScrollHandle,
 }
 
+pub(super) struct TabLabel {
+    pub title: String,
+    pub detail: String,
+    pub tooltip: String,
+}
+
+impl FilesPanes {
+    pub(super) fn labels(&self, cx: &Context<Client>) -> Vec<TabLabel> {
+        let tabs: Vec<_> = self.tabs.iter().map(|tab| tab.read(cx)).collect();
+        let folders: Vec<_> = tabs
+            .iter()
+            .map(|tab| tab.history.current.as_ref())
+            .collect();
+        let hints = location::folder_hints(&folders);
+        tabs.into_iter()
+            .zip(hints)
+            .map(|(tab, hint)| {
+                let title = tab.sidebar_title();
+                let mut tooltip = tab
+                    .history
+                    .current
+                    .as_ref()
+                    .map_or_else(|| title.clone(), Folder::display_path);
+                let preview = tab.preview.as_ref().map(|(file, _)| file.name.clone());
+                if let Some(name) = &preview {
+                    tooltip.push_str(&format!(" · {name}"));
+                }
+                if let Some(number) = hint.as_ref().filter(|hint| hint.starts_with('#')) {
+                    tooltip.push_str(&format!(" · {number}"));
+                }
+                TabLabel {
+                    title,
+                    detail: hint.or(preview).unwrap_or_default(),
+                    tooltip,
+                }
+            })
+            .collect()
+    }
+}
+
 impl FilesTab {
     pub(super) fn sidebar_title(&self) -> String {
-        if let Some((preview, _)) = &self.preview {
-            return preview.name.clone();
-        }
-        if let Some(folder) = &self.folder {
-            return location::breadcrumbs(&folder.path).pop()
-                .map_or_else(|| folder.root.name.clone(), |(name, _)| name);
-        }
-        self.locale.text("fuzukue-client-files").to_owned()
+        self.history.current.as_ref().map_or_else(
+            || self.locale.text("fuzukue-client-files").to_owned(),
+            Folder::name,
+        )
     }
 
     fn new(
@@ -279,6 +375,7 @@ impl FilesTab {
         pane: Pane,
         address: SocketAddr,
         locale: Locale,
+        folder: Option<Folder>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -293,13 +390,16 @@ impl FilesTab {
             }
         })
         .detach();
+        if let Some(folder) = &folder {
+            path_input.update(cx, |input, cx| input.set_value(&folder.path, window, cx));
+        }
         let mut tab = Self {
             client,
             pane,
             address,
             locale,
             path_input,
-            folder: None,
+            history: History::new(folder),
             listing: Listing::Loading,
             selected: None,
             preview: None,
@@ -311,11 +411,22 @@ impl FilesTab {
             width: 0.,
             focus: cx.focus_handle(),
             invalid_path: false,
+            root_scroll: ScrollHandle::new(),
+            crumb_scroll: ScrollHandle::new(),
             row_scroll: UniformListScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
         };
         tab.load_listing(cx);
         tab
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn shot_state(&self) -> (SortState, Option<String>, gpui_kit::Pixels) {
+        (
+            self.sort,
+            self.selected.clone(),
+            self.row_scroll.0.borrow().base_handle.offset().y,
+        )
     }
 
     pub(super) fn font(&self) -> &FontChoice {
@@ -339,21 +450,38 @@ impl FilesTab {
     }
 
     fn navigate(&mut self, folder: Option<Folder>, window: &mut Window, cx: &mut Context<Self>) {
-        let path = folder.as_ref().map_or("", |folder| folder.path.as_str());
+        self.history.visit(folder);
+        self.location_changed(window, cx);
+    }
+
+    fn travel(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.travel(forward) {
+            self.location_changed(window, cx);
+        }
+    }
+
+    fn location_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self
+            .history
+            .current
+            .as_ref()
+            .map_or("", |folder| folder.path.as_str());
         self.path_input
             .update(cx, |input, cx| input.set_value(path, window, cx));
-        self.folder = folder;
         self.selected = None;
         self.preview = None;
         self.preview_task = None;
         self.invalid_path = false;
+        self.crumb_scroll = ScrollHandle::new();
         self.row_scroll = UniformListScrollHandle::new();
         self.focus.focus(window, cx);
         self.load_listing(cx);
     }
 
     fn open_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = &self.folder else { return };
+        let Some(folder) = &self.history.current else {
+            return;
+        };
         let path = self.path_input.read(cx).value().to_string();
         if path.is_empty() || is_environment_path(&path) {
             self.navigate(Some(folder.at(path)), window, cx);
@@ -365,7 +493,7 @@ impl FilesTab {
 
     fn load_listing(&mut self, cx: &mut Context<Self>) {
         self.listing = Listing::Loading;
-        let folder = self.folder.clone();
+        let folder = self.history.current.clone();
         let address = self.address;
         self.listing_task = Some(cx.spawn(async move |view, cx| {
             let result = if let Some(folder) = folder {
@@ -427,7 +555,7 @@ impl FilesTab {
         let Listing::Rows(rows) = &self.listing else {
             return;
         };
-        let (Some(row), Some(folder)) = (rows.get(index), &self.folder) else {
+        let (Some(row), Some(folder)) = (rows.get(index), &self.history.current) else {
             return;
         };
         if row.kind == EntryKind::Folder {
@@ -442,6 +570,10 @@ impl FilesTab {
                 relative_path: row.key.path.clone(),
             },
         });
+        // Opening the preview reduces the height of the list. Reveal the
+        // selected row in the next layout, including keyboard activation.
+        self.row_scroll
+            .scroll_to_item(index, ScrollStrategy::Nearest);
         self.open_preview(
             PreviewFile {
                 name: row.name.clone(),
@@ -458,23 +590,36 @@ impl FilesTab {
         self.load_preview(preview, true, window, cx);
     }
 
-    fn load_preview(&mut self, preview: PreviewFile, remember: bool, window: &Window, cx: &mut Context<Self>) {
+    fn load_preview(
+        &mut self,
+        preview: PreviewFile,
+        remember: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.preview_task = None;
         self.preview_scroll = ScrollHandle::new();
         self.preview = Some((preview.clone(), Preview::Loading));
         let address = self.address;
         let locale = self.locale;
         let renderer = cx.svg_renderer();
-        let recent = preview.file.as_ref().filter(|_| remember).map(|file| file.id.clone());
+        let recent = preview
+            .file
+            .as_ref()
+            .filter(|_| remember)
+            .map(|file| file.id.clone());
         self.preview_task = Some(cx.spawn_in(window, async move |view, cx| {
             let state = preview.read(address, locale, renderer).await;
             let _ = view.update_in(cx, |this, window, cx| {
                 if let Some((_, preview)) = &mut this.preview {
                     if let Some(document_id) = recent.filter(|_| state.is_ok()) {
                         cx.spawn(async move |_, _| {
-                            let request = fuzukue_server_protocol::Request::RecordDocumentPreview { document_id };
+                            let request = fuzukue_server_protocol::Request::RecordDocumentPreview {
+                                document_id,
+                            };
                             let _ = crate::wire::command(address, &request).await;
-                        }).detach();
+                        })
+                        .detach();
                     }
                     *preview = match state {
                         Ok(Loaded::Reading(input)) => Preview::Reader(
@@ -505,18 +650,24 @@ impl FilesTab {
         cx.notify();
     }
 
+    fn open_folder_tab(&self, folder: Folder, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.client.update(cx, |client, cx| {
+            client.open_folder_overview(folder.root, folder.path, window, cx);
+        });
+    }
+
     fn open_in_other_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((file, _)) = &self.preview else {
             return;
         };
         let other = self.pane.other();
         let _ = self.client.update(cx, |client, cx| {
-            client.open_files(other, window, cx);
-            let tab = match other {
-                Pane::Main => client.files_panes.main(),
-                Pane::Right => client.files_panes.right(),
+            let folder = if other == Pane::Main {
+                self.history.current.clone()
+            } else {
+                None
             };
-            if let Some(tab) = tab {
+            if let Some(tab) = client.show_files(other, folder, window, cx) {
                 tab.update(cx, |tab, cx| tab.open_preview(file.clone(), window, cx));
             }
         });
@@ -589,7 +740,9 @@ impl PreviewFile {
             {
                 return Ok(Loaded::Standard(Preview::Text(snapshot.text.into())))
             }
-            Content::Text(snapshot, _) => (snapshot.revision, reader::Original::Text(snapshot.text)),
+            Content::Text(snapshot, _) => {
+                (snapshot.revision, reader::Original::Text(snapshot.text))
+            }
             Content::Pdf {
                 revision, bytes, ..
             } => (revision, reader::Original::Pdf(bytes)),

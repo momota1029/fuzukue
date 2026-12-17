@@ -137,7 +137,7 @@ impl Client {
                         && (mods.control || mods.platform)
                         && mods.number_of_modifiers() == 1
                         && this.close_request.is_none()
-                        && !this.files_panes.main_active
+                        && this.files_panes.active.is_none()
                     {
                         if let Some(Ok(viewer)) = this.active_document() {
                             if viewer.update(cx, |viewer, cx| viewer.save_focused_manuscript(window, cx)) {
@@ -341,7 +341,7 @@ impl Client {
         self.document_error = None;
         if let TabAction::Close(tab) = &action {
             self.closing_tab = Some(tab.clone());
-            if self
+            if self.files_panes.active.is_none() && self
                 .active_tab
                 .is_some_and(|index| self.tabs[index].opening == *tab)
             {
@@ -353,6 +353,7 @@ impl Client {
         let address = self.address;
         let mut session = self.take_tab_session();
         let paths = self.document_paths.clone();
+        let files_version = self.files_panes.selection_version;
         let mut loaded = self
             .tabs
             .iter()
@@ -523,11 +524,15 @@ impl Client {
                 this.tab_busy = false;
                 this.closing_tab = None;
                 this.document_error = error.or_else(|| migrations.as_ref().err().map(ToString::to_string));
+                // Apply the metadata even when a newer folder selection owns focus.
+                let focus = focus.filter(|_| files_version == this.files_panes.selection_version
+                    && !(this.files_panes.active.is_some() && matches!(action,
+                        TabAction::Close(_) | TabAction::Startup(_) | TabAction::OpenCreated(_))));
                 let focus = focus.filter(|_| focus_source.as_ref().is_none_or(|source| {
                     this.active_tab.is_some_and(|index| {
                         let active = &this.tabs[index];
                         active.opening == *source && (!matches!(action, TabAction::OpenPaper { .. })
-                            || !this.tab_has_draft(active, cx) && !this.files_panes.main_active
+                            || !this.tab_has_draft(active, cx) && this.files_panes.active.is_none()
                                 && !this.sidebar_search.visible && this.activating.is_none()
                                 && this.folder_picker.is_none() && !this.main_menu_open
                                 && !window.has_active_dialog(cx) && this.close_request.is_none())
@@ -663,7 +668,7 @@ impl Client {
         self.active_tab = index;
         if let Some(index) = focused {
             self.focus_tab_with_page(index, first_page, window, cx);
-        } else if let Some(index) = index.filter(|_| !self.files_panes.main_active) {
+        } else if let Some(index) = index.filter(|_| self.files_panes.active.is_none()) {
             // A concurrent reopen may require new subscriptions for the current
             // conversation. A background refresh leaves focus where it is.
             let opening = &self.tabs[index].opening;
@@ -712,7 +717,7 @@ impl Client {
         &mut self, index: usize, page: Option<fuzukue_server_protocol::ThreadPage>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        self.files_panes.main_active = false;
+        self.files_panes.active = None;
         self.sidebar_search.visible = false;
         if self.right_area == Some(RightArea::History) {
             self.select_right_area(None, cx);
@@ -778,6 +783,10 @@ impl Client {
         cx.notify();
         let active = self.active_tab?;
         if active == index {
+            if self.files_panes.active.is_some() {
+                self.active_tab = self.tabs.len().checked_sub(1).map(|last| index.min(last));
+                return None;
+            }
             self.active_tab = None;
             self.clear_conversation();
             return Some(index);

@@ -11,7 +11,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, Anchor, AnyElement, ClipboardItem, Context, Div, ScrollHandle, Stateful, Window,
+    px, Anchor, AnyElement, ClickEvent, ClipboardItem, Context, Div, ScrollHandle, Stateful, Window,
 };
 
 use super::{list_environment_files, touch_button, wire, DocumentBrowser, DocumentFile};
@@ -283,6 +283,16 @@ impl DocumentBrowser {
         let selected = self.tree.revealed.as_ref() == Some(&path)
             || self.tree.selected_folder.as_ref() == Some(&path);
         h_flex()
+            .id(format!("document-row:{path}"))
+            .when(directory && self.tab_owner.is_some(), |row| {
+                let path = path.clone();
+                row.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.open_folder_tab(index, path.clone(), window, cx);
+                    }
+                }))
+            })
             .min_w_0()
             .min_h(ROW_HEIGHT)
             .pl(indent)
@@ -346,6 +356,12 @@ impl DocumentBrowser {
             .into_any_element()
     }
 
+    fn open_folder_tab(&self, index: usize, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(owner), Some(root)) = (&self.tab_owner, self.roots.get(index)) else { return };
+        window.close_dialog(cx);
+        let _ = owner.update(cx, |client, cx| client.open_folder_overview(root.clone(), path, window, cx));
+    }
+
     fn tree_entry_menu(
         &self,
         index: usize,
@@ -361,6 +377,7 @@ impl DocumentBrowser {
         let parent = parent.to_owned();
         let relative = relative.to_owned();
         let view = cx.weak_entity();
+        let can_open_tab = directory && self.tab_owner.is_some();
         let tab_owner = self.tab_owner.clone().filter(|_| file.is_some());
         let pinned = tab_owner
             .as_ref()
@@ -371,7 +388,7 @@ impl DocumentBrowser {
                     .ok()
             })
             .unwrap_or(false);
-        let actions = locale.text("editor-file-actions");
+        let actions = locale.text(if directory { "fuzukue-client-folder-actions" } else { "editor-file-actions" });
         touch_button(format!("document-entry-menu:{path}"))
             .ghost()
             .flex_none()
@@ -408,6 +425,19 @@ impl DocumentBrowser {
                         });
                     }),
                 );
+                if can_open_tab {
+                    let folder_view = view.clone();
+                    let folder_path = path.clone();
+                    menu = menu.item(menu_item(
+                        "document-menu-new-tab",
+                        locale.text("fuzukue-client-files-new-tab"),
+                        include_bytes!("../../../assets/icons/plus.svg"),
+                    ).on_click(move |_, window, cx| {
+                        let _ = folder_view.update(cx, |this, cx| {
+                            this.open_folder_tab(index, folder_path.clone(), window, cx);
+                        });
+                    }));
+                }
                 let reveal_view = view.clone();
                 let reveal_path = path.clone();
                 let parent = parent.clone();

@@ -576,15 +576,20 @@ impl Client {
     pub(super) fn save_reference_folder(&mut self, folder: ReferenceFolder, overview: Option<fuzukue_server_protocol::DocumentRoot>,
         window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address;
-        let path = folder.path.clone();
-        cx.spawn_in(window, async move |view, cx| {
+        // Open once at the time of the choice. A late save receipt must not
+        // reopen a closed folder or take focus back from a newer selection.
+        if let Some(root) = overview {
+            self.open_folder_overview(root, folder.path.clone(), window, cx);
+        }
+        cx.spawn(async move |view, cx| {
             let response = wire::command(address, &Request::AddReferenceFolder { folder }).await;
-            let _ = view.update_in(cx, |this, window, cx| {
+            let _ = view.update(cx, |this, cx| {
                 match response {
                     Ok(Response::ReferenceFolders { folders }) => {
-                        this.reference_folders = folders;
-                        if let Some(root) = overview {
-                            this.open_folder_overview(root, path, window, cx);
+                        for folder in folders {
+                            if !this.reference_folders.contains(&folder) {
+                                this.reference_folders.push(folder);
+                            }
                         }
                     }
                     Ok(response) => this.document_error = Some(unexpected(response).to_string()),

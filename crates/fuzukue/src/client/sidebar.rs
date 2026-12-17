@@ -612,35 +612,41 @@ impl Client {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
                 }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
             )
-            .children(self.files_panes.main().map(|pane| {
-                self.files_sidebar_tab(pane.read(cx).sidebar_title(), cx)
-            }))
+            .children(self.files_panes.tabs.iter().zip(self.files_panes.labels(cx))
+                .map(|(tab, label)| self.files_sidebar_tab(tab.entity_id(), label, cx)))
     }
 
-    fn files_sidebar_tab(&self, label: String, cx: &Context<Self>) -> impl IntoElement {
+    fn files_sidebar_tab(&self, id: gpui_kit::EntityId, label: super::files_tab::TabLabel, cx: &Context<Self>) -> impl IntoElement {
         let mut args = fuzukue_i18n::FluentArgs::new();
-        args.set("title", label.clone());
+        args.set("title", label.tooltip.clone());
         let close = self.locale.format("fuzukue-client-close-tab", &args);
-        let selected = self.files_panes.main_active && !self.sidebar_search.visible;
-        let pane = super::files_tab::Pane::Main;
+        let selected = self.files_panes.active == Some(id) && !self.sidebar_search.visible;
         let theme = cx.theme();
         let foreground = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
         let hover = foreground.opacity(0.06);
         h_flex()
-            .id("files-sidebar-row")
+            .id(format!("files-sidebar-row-{id}"))
             .w_full()
             .flex_none()
             .gap(crate::sizes::TARGET_GAP)
             .pr(TOUCH_TARGET / 2.)
             .when(selected, |row| row.bg(theme.sidebar_accent))
             .when(!selected, |row| row.hover(move |style| style.bg(hover)))
-            .child(sidebar_tab_button("files-sidebar-tab", foreground, cx)
-                .accessibility_label(label.clone())
-                .tooltip(label.clone())
-                .child(tab_content("files", label, include_bytes!("../../assets/icons/folder.svg"), foreground))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_files(pane, window, cx))))
-            .child(icon_button("files-sidebar-close", &close, CLOSE, foreground, theme.ring)
-                .on_click(cx.listener(move |this, _, window, cx| this.close_files(pane, window, cx))))
+            .child(sidebar_tab_button(format!("files-sidebar-tab-{id}"), foreground, cx)
+                .accessibility_label(label.tooltip.clone())
+                .tooltip(label.tooltip)
+                .child(h_flex().w_full().min_w_0().gap_2()
+                    .child(icon(include_bytes!("../../assets/icons/folder.svg"))
+                        .with_size(crate::sizes::ICON_SIZE).text_color(foreground.opacity(0.7)).flex_none())
+                    .child(v_flex().flex_1().min_w_0().text_left().line_height(px(19.))
+                        .child(div().id(format!("tab-title-files-{id}")).truncate().child(label.title))
+                        .when(!label.detail.is_empty(), |content| content.child(
+                            div().truncate().text_xs().text_color(foreground.opacity(0.8)).child(label.detail)
+                        ))))
+                .on_click(cx.listener(move |this, _, window, cx| this.activate_files(id, window, cx))))
+            .child(icon_button(format!("files-sidebar-close-{id}"), &close, CLOSE, foreground, theme.ring)
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, window, cx| this.close_files(id, window, cx))))
     }
 
     fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
@@ -651,7 +657,7 @@ impl Client {
             || label.clone(),
             |document| document.locator.relative_path.clone(),
         );
-        let active = !self.sidebar_search.visible && !self.files_panes.main_active && self.active_tab == Some(index);
+        let active = !self.sidebar_search.visible && self.files_panes.active.is_none() && self.active_tab == Some(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
         let selected = theme.sidebar_accent;
