@@ -216,6 +216,12 @@ fn arxiv_entry(entry: &bibtex::Entry) -> Option<&str> {
     None
 }
 
+// A bare arXiv ID can locate a work, but does not identify an edition.
+fn arxiv_release(value: &str) -> Option<&str> {
+    let id = value.trim();
+    (arxiv(id)? != id.strip_prefix("arXiv:").unwrap_or(id)).then_some(id)
+}
+
 fn candidate(source: &Value, key: &str, entry: &bibtex::Entry) -> Option<LiteratureMatch> {
     if source["bibkey"].as_str() == Some(key) {
         return Some(LiteratureMatch::Bibkey);
@@ -237,15 +243,63 @@ struct Claim {
     id: String,
     statement: String,
     edges: Vec<(EvidenceRole, String)>,
+    links: BTreeMap<String, Option<String>>,
     searches: Vec<String>,
     target: CitationLocation,
 }
 
+struct Record {
+    source: String,
+    location: Option<String>,
+    release: Option<String>,
+    independent: bool,
+    revision: String,
+}
+
 struct Source {
+    bibkey: Option<String>,
     matched_by: Option<LiteratureMatch>,
     release: Option<String>,
+    cited_release: Option<String>,
     state: Option<String>,
+    edition_revision: String,
     target: CitationLocation,
+}
+
+impl Claim {
+    fn append_evidence<'a>(
+        &self,
+        records: &'a BTreeMap<String, Record>,
+        sources: &BTreeMap<String, Source>,
+        related: &mut BTreeSet<&'a str>,
+        rows: &mut Projection<ReviewRow>,
+    ) -> Result<()> {
+        for (role, id) in &self.edges {
+            let Some(record) = records.get(id) else {
+                rows.push(ReviewRow::Unavailable {
+                    path: self.target.file.clone(),
+                })?;
+                continue;
+            };
+            related.insert(&record.source);
+            let src = &sources[&record.source];
+            rows.push(ReviewRow::Evidence {
+                role: *role,
+                record: id.clone(),
+                source: record.source.clone(),
+                target: src.target.clone(),
+                location: record.location.clone(),
+                record_release: record.release.clone(),
+                source_release: src.release.clone(),
+                state: src.state.clone(),
+                matched_by: src.matched_by,
+                cited_release: src.cited_release.clone(),
+                // Both inputs are fixed-width SHA-256 digests.
+                revision: revision(&format!("{}{}", record.revision, src.edition_revision)),
+            })?;
+        }
+        Ok(())
+    }
 }
 
 fn claims(input: &mut Input) -> Result<Vec<Claim>> {
@@ -304,10 +358,114 @@ fn claims(input: &mut Input) -> Result<Vec<Claim>> {
             statement,
             target: line_target(&path, &original, line)?,
             edges,
+            links: dependents::links("lit", &path, &front)?,
             searches,
         });
     }
     Ok(claims)
+}
+
+fn read_records(
+    input: &mut Input,
+    needed: &BTreeSet<&str>,
+    duplicates: &mut BTreeSet<String>,
+) -> Result<BTreeMap<String, Record>> {
+    let mut records = BTreeMap::new();
+    for path in input.list("pool/records", ".yaml")? {
+        let Value::Sequence(rows) = yaml(&path, &input.read(&path)?)? else {
+            return Err(invalid(&path));
+        };
+        for row in rows {
+            let id = required(&row, "id", &path)?;
+            if needed.contains(id) && !duplicates.contains(id) {
+                let src = required(&row, "src", &path)?.to_owned();
+                let basis = serde_yaml::to_string(&row).map_err(|_| invalid(&path))?;
+                let record = Record {
+                    source: src,
+                    location: scalar(&row["loc"]),
+                    release: scalar(&row["src_release"]),
+                    independent: row["same_data_as"].is_null(),
+                    revision: revision(&basis),
+                };
+                if records.insert(id.to_owned(), record).is_some() {
+                    // A bare pool reference cannot select a library.
+                    records.remove(id);
+                    duplicates.insert(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(records)
+}
+
+fn read_sources(
+    input: &mut Input,
+    records: &BTreeMap<String, Record>,
+    key: &str,
+    entry: &bibtex::Entry,
+) -> Result<BTreeMap<String, Source>> {
+    let cited = ["edition", "version"]
+        .into_iter()
+        .filter_map(|field| entry.fields.get(field))
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .or_else(|| arxiv_entry(entry).and_then(arxiv_release));
+    let mut sources = BTreeMap::new();
+    for record in records.values() {
+        let src = &record.source;
+        if sources.contains_key(src) {
+            continue;
+        }
+        if sources.len() >= 10_000 {
+            return Err(LiteratureIssue::LimitExceeded);
+        }
+        let path = format!("src/{src}.md");
+        let original = input.raw(&path)?;
+        let text = original.replace("\r\n", "\n");
+        let (source, body) = card(&path, &text)?;
+        if source["kind"].as_str() != Some("source") {
+            return Err(invalid(&path));
+        }
+        let matched_by = candidate(&source, key, entry);
+        let cited_release = matched_by.and(cited).map(str::to_owned);
+        let edition = scalar(&source["edition"]);
+        let release = scalar(&source["release"]);
+        let preprint = source["arxiv"].as_str().and_then(arxiv_release);
+        let state = scalar(&source["state"]);
+        // Pin even secondary edition fields when a display label takes
+        // precedence. Exclude private source notes and historical reviews.
+        let basis = serde_json::to_string(&(
+            &release,
+            &edition,
+            preprint,
+            &state,
+            matched_by,
+            &cited_release,
+        ))
+        .map_err(|_| invalid(&path))?;
+        // Select a field in the source card without copying other front
+        // matter or any source notes into the preview.
+        let header = &text[..text.len() - body.len()];
+        let line = ["release:", "edition:", "arxiv:", "id:"]
+            .iter()
+            .find_map(|field| header.lines().position(|l| l.starts_with(field)))
+            .unwrap_or(1);
+        let mut target = line_target(&path, &original, line)?;
+        target.preview = src.clone();
+        sources.insert(
+            src.clone(),
+            Source {
+                bibkey: source["bibkey"].as_str().map(str::to_owned),
+                matched_by,
+                release: release.or(edition).or_else(|| preprint.map(str::to_owned)),
+                cited_release,
+                state,
+                edition_revision: revision(&basis),
+                target,
+            },
+        );
+    }
+    Ok(sources)
 }
 
 pub(super) fn read(
@@ -322,7 +480,7 @@ pub(super) fn read(
         remaining: 32 * 1024 * 1024,
         files: 10_000,
     };
-    let claims = claims(&mut input)?;
+    let mut claims = claims(&mut input)?;
     let needed: BTreeSet<_> = claims
         .iter()
         .flat_map(|c| c.edges.iter().map(|(_, id)| id.as_str()))
@@ -330,62 +488,43 @@ pub(super) fn read(
     if needed.is_empty() {
         return Ok(vec![]);
     }
-    let mut records = BTreeMap::new();
-    for path in input.list("pool/records", ".yaml")? {
-        let Value::Sequence(rows) = yaml(&path, &input.read(&path)?)? else {
-            return Err(invalid(&path));
-        };
-        for row in rows {
-            let id = required(&row, "id", &path)?;
-            if needed.contains(id) {
-                let src = required(&row, "src", &path)?.to_owned();
-                let basis = serde_yaml::to_string(&row).map_err(|_| invalid(&path))?;
-                if records
-                    .insert(id.to_owned(), (src, row, revision(&basis)))
-                    .is_some()
-                {
-                    return Err(invalid(&path));
-                }
-            }
-        }
-    }
+    let mut duplicates = BTreeSet::new();
+    let records = read_records(&mut input, &needed, &mut duplicates)?;
+    let sources = read_sources(&mut input, &records, key, entry)?;
 
-    let mut sources = BTreeMap::new();
-    for (src, _, _) in records.values() {
-        if sources.contains_key(src) {
+    // A source can also be counterevidence or context for the selected
+    // claim. Trace its other users without repeating direct matches.
+    let mut direct = Vec::new();
+    let mut review_rows = Projection::default();
+    for (index, claim) in claims.iter_mut().enumerate() {
+        let mut matched = false;
+        let mut incomplete = false;
+        for (_, id) in &claim.edges {
+            if duplicates.contains(id) {
+                incomplete = true;
+                continue;
+            }
+            let record = records.get(id).ok_or_else(|| invalid(&claim.target.file))?;
+            matched |= sources[&record.source].matched_by.is_some();
+        }
+        if matched {
+            direct.push(index);
             continue;
         }
-        if sources.len() >= 10_000 {
-            return Err(LiteratureIssue::LimitExceeded);
+        if incomplete {
+            review_rows.push(ReviewRow::Unavailable {
+                path: claim.target.file.clone(),
+            })?;
         }
-        let path = format!("src/{src}.md");
-        let original = input.raw(&path)?;
-        let text = original.replace("\r\n", "\n");
-        let (source, body) = card(&path, &text)?;
-        if source["kind"].as_str() != Some("source") {
-            return Err(invalid(&path));
+        for (_, id) in &claim.edges {
+            if let Some(record) = records.get(id) {
+                claim.links.entry(format!("lit:{id}")).or_default();
+                claim
+                    .links
+                    .entry(format!("lit:{}", record.source))
+                    .or_default();
+            }
         }
-        let release = scalar(&source["release"])
-            .or_else(|| scalar(&source["edition"]))
-            .or_else(|| scalar(&source["arxiv"]));
-        // Select a field in the source card without copying other front
-        // matter or any source notes into the preview.
-        let header = &text[..text.len() - body.len()];
-        let line = ["release:", "edition:", "arxiv:", "id:"]
-            .iter()
-            .find_map(|field| header.lines().position(|l| l.starts_with(field)))
-            .unwrap_or(1);
-        let mut target = line_target(&path, &original, line)?;
-        target.preview = src.clone();
-        sources.insert(
-            src.clone(),
-            Source {
-                matched_by: candidate(&source, key, entry),
-                release,
-                state: scalar(&source["state"]),
-                target,
-            },
-        );
     }
 
     let path = "pool/reviews.yaml";
@@ -397,35 +536,44 @@ pub(super) fn read(
     if !reviews.is_null() && !reviews.is_mapping() {
         return Err(invalid(path));
     }
-    let cited = entry
-        .fields
-        .get("edition")
-        .or_else(|| entry.fields.get("version"))
-        .map(String::as_str)
-        .or_else(|| arxiv_entry(entry));
     let mut output = Projection::default();
-    let mut review_rows = Projection::default();
-    let mut graph = None;
     let mut searches = BTreeMap::new();
-    for claim in claims {
+    let by_id: BTreeMap<_, _> = claims.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut names = BTreeSet::new();
+    let mut ambiguous = duplicates;
+    let search_ids: BTreeSet<_> = claims.iter().flat_map(|c| &c.searches).collect();
+    for name in claims
+        .iter()
+        .map(|c| &c.id)
+        .chain(records.keys())
+        .chain(sources.keys())
+        .chain(search_ids)
+    {
+        if !names.insert(name) {
+            ambiguous.insert(name.clone());
+        }
+    }
+    if direct.is_empty() {
+        *checks = review_rows;
+        return Ok(vec![]);
+    }
+    let graph = dependents::Graph::read(&mut input, manuscript, &claims, &ambiguous);
+    for index in direct {
+        let claim = &claims[index];
         let mut supporting = BTreeSet::new();
         let mut conflict = false;
-        let mut matched = false;
         let mut roots = BTreeSet::from([format!("lit:{}", claim.id)]);
         for (role, record) in &claim.edges {
-            let (source, evidence, _) = records
-                .get(record)
-                .ok_or_else(|| invalid(&format!("pool/claims/{}.md", claim.id)))?;
-            matched |= sources[source].matched_by.is_some();
             conflict |= *role == EvidenceRole::Against;
-            if *role == EvidenceRole::Supports && evidence["same_data_as"].is_null() {
+            let Some(evidence) = records.get(record) else {
+                continue;
+            };
+            let source = &evidence.source;
+            if *role == EvidenceRole::Supports && evidence.independent {
                 supporting.insert(source);
             }
             roots.insert(format!("lit:{record}"));
             roots.insert(format!("lit:{source}"));
-        }
-        if !matched {
-            continue;
         }
         let classification = match (conflict, supporting.len()) {
             (true, _) => EvidenceClass::Conflict,
@@ -436,7 +584,7 @@ pub(super) fn read(
         review_rows.push(ReviewRow::Claim {
             id: claim.id.clone(),
             classification,
-            target: claim.target,
+            target: claim.target.clone(),
         })?;
         if reviews
             .get(&claim.id)
@@ -453,60 +601,102 @@ pub(super) fn read(
                 result: scalar(&r["result"]),
                 report: scalar(&r["report"]),
             });
-        for (role, record) in claim.edges {
-            let (source, evidence, basis) = &records[&record];
-            let src = &sources[source];
-            let location = scalar(&evidence["loc"]);
-            let record_release = scalar(&evidence["src_release"]);
-            let cited_release = src.matched_by.and(cited).map(str::to_owned);
-            review_rows.push(ReviewRow::Evidence {
-                role,
-                record: record.clone(),
-                source: source.clone(),
-                target: src.target.clone(),
-                location: location.clone(),
-                record_release: record_release.clone(),
-                source_release: src.release.clone(),
-                state: src.state.clone(),
-                matched_by: src.matched_by,
-                cited_release: cited_release.clone(),
-                revision: basis.clone(),
-            })?;
+        let mut related = BTreeSet::new();
+        claim.append_evidence(&records, &sources, &mut related, &mut review_rows)?;
+        for (role, record) in &claim.edges {
+            let Some(evidence) = records.get(record) else {
+                continue;
+            };
+            let src = &sources[&evidence.source];
             let Some(matched_by) = src.matched_by else {
                 continue;
             };
             output.push(LiteratureItem::Claim {
                 id: claim.id.clone(),
                 statement: claim.statement.clone(),
-                role,
-                record,
-                source: source.clone(),
+                role: *role,
+                record: record.clone(),
+                source: evidence.source.clone(),
                 matched_by,
-                location,
-                record_release,
+                location: evidence.location.clone(),
+                record_release: evidence.release.clone(),
                 source_release: src.release.clone(),
-                cited_release,
+                cited_release: src.cited_release.clone(),
                 review: review.clone(),
             })?;
         }
-        for id in claim.searches.into_iter().collect::<BTreeSet<_>>() {
+        for id in claim.searches.iter().cloned().collect::<BTreeSet<_>>() {
             roots.insert(format!("lit:{id}"));
             let row = searches
                 .entry(id.clone())
                 .or_insert_with(|| screening::read(&mut input, &id).unwrap_or_else(unavailable));
             review_rows.push(row.clone())?;
         }
-        let graph = graph.get_or_insert_with(|| dependents::Graph::read(&mut input, manuscript));
-        match graph {
-            Ok(graph) => graph.append(roots, &mut review_rows)?,
-            Err(issue) => review_rows.push(unavailable(issue.clone()))?,
+        if let Ok(graph) = &graph {
+            graph.append(roots, &mut review_rows, |id, rows| {
+                by_id[id].append_evidence(&records, &sources, &mut related, rows)
+            })?;
         }
+        append_citations(root, manuscript, key, related, &sources, &mut review_rows)?;
     }
-    if let Some(Ok(graph)) = graph {
-        graph.diagnostics(&mut review_rows)?;
+    match graph {
+        Ok(graph) => graph.diagnostics(&mut review_rows)?,
+        Err(issue) => review_rows.push(unavailable(issue))?,
     }
     *checks = review_rows;
     Ok(output.items)
+}
+
+// The selected key already has its own paged locations list. For other
+// evidence use only explicit bibkeys and the loaded manuscript's references.
+fn append_citations(
+    root: &Path,
+    manuscript: &Manuscript,
+    selected: &str,
+    related: BTreeSet<&str>,
+    sources: &BTreeMap<String, Source>,
+    rows: &mut Projection<ReviewRow>,
+) -> Result<()> {
+    let mut seen = BTreeSet::from([selected]);
+    for source in related {
+        let Some(key) = sources[source].bibkey.as_deref() else {
+            continue;
+        };
+        if !seen.insert(key) {
+            continue;
+        }
+        let Some(refs) = manuscript
+            .index
+            .get(key)
+            .filter(|r| r.definitions.len() == 1)
+        else {
+            continue;
+        };
+        for &index in &refs.sites {
+            let site = &manuscript.sites[index];
+            if site.listed {
+                continue;
+            }
+            let mut target = manuscript.location(site);
+            target.file = manuscript
+                .root
+                .join(&site.file)
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| invalid(&site.file))?
+                .replace('\\', "/");
+            rows.push(ReviewRow::Dependent {
+                id: format!("cite:{key}"),
+                via: format!("lit:{source}"),
+                target,
+                anchor: None,
+                excerpt: None,
+                run: None,
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn unavailable(issue: LiteratureIssue) -> ReviewRow {

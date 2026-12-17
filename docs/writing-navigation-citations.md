@@ -125,8 +125,9 @@ or the base arXiv ID (`archivePrefix = arXiv` and `eprint` in BibTeX,
 `arxiv` on the source card). Each match remains a candidate for a person to
 identify. The source, evidence record and cited entry retain separate edition
 labels (source `release` or `edition`, record `src_release`, BibTeX `edition` or `version`).
-An arXiv identifier retains its version suffix for display when the corresponding
-edition label is absent.
+A versioned arXiv identifier supplies the fallback label when the corresponding
+edition label is absent. A bare arXiv ID can locate a candidate but supplies
+no edition.
 An optional `pool/reviews.yaml` mapping keyed by claim ID contributes only
 historical reviewer, date, result and report ID. A missing reviewer is shown
 as unknown. An old `pass` never confirms a group or carries over to another
@@ -146,9 +147,20 @@ The old result and attribution remain in the claims view.
 The optional `review_needed` rows form a list grouped by claim. Each claim
 starts with its statement location, followed by all its evidence, including
 counterevidence from other sources. Only citation candidates carry
-`matched_by` and the cited version. Unequal available labels are flagged.
-Missing labels appear as a dash. Corrected, withdrawn and superseded sources
-remain visible. A counterexample takes precedence over the count of distinct
+`matched_by` and the cited version. The client compares the existing evidence
+fields on each row, without a new protocol field.
+
+* **Edition labels match** requires equal nonblank record and source labels,
+  plus the cited label for a candidate. The comparison trims outer whitespace
+  and preserves case.
+* **Edition labels differ** flags any known difference, even if another label
+  is missing.
+* **Missing edition information** means at least one required label is absent
+  and no known pair differs. A dash marks the missing value. A historical
+  review, a matching work identifier or a saved anchor cannot fill it in.
+
+Corrected, withdrawn and superseded sources remain visible independently of
+label agreement. A counterexample takes precedence over the count of distinct
 supporting sources. Background, null results and records marked `same_data_as`
 do not increase that count. This descriptive count makes no judgment about
 the validity of the research.
@@ -171,9 +183,26 @@ with `evidence: [method:compare]` and a lesson with
 to the same namespace. The other link fields are `realizes`, `shows`,
 `produced_by` and `explains`. Breadth-first traversal shows one path per
 consumer per claim, stops at cycles and excludes duplicate card identities.
+Literature claims can also use these link fields. A local reference on a
+claim uses `lit:`. A name shared by multiple literature types is ambiguous
+and cannot establish a reverse link. Identical local names in different
+namespaces remain distinct. When multiple record files define the same ID,
+the list flags the affected claim and omits that ambiguous record. Other
+evidence remains available.
+
+The list also follows shared records and sources, including a source used
+as counterevidence. A dependent claim links to its saved statement and shows
+its own evidence. This link does not make the claim a direct citation match.
+The walk continues through explicit consumers of that claim. It does not
+expand every other user of the dependent claim's prerequisites.
 Saved `anchors` and `evidence_anchors` are historical fingerprints. No
-external fingerprint producer is invoked. Ordinary citations are separate
-links to the loaded citing locations. Return to that list to load more sites.
+external fingerprint producer is invoked.
+
+Related citation links use explicit source `bibkey` values from this evidence
+and existing in-text sites in the same manuscript. They omit ambiguous or
+undeclared definitions and `\nocite` entries. Each site appears once per
+claim group. A citation alone implies no support. The selected key retains
+its own list of loaded citing locations. Return to that list to load more sites.
 
 An optional card `excerpt` contains project-relative `path`, one-based
 inclusive `first_line` and `last_line`, `sha256` and `citation`. Only an
@@ -203,6 +232,9 @@ SHA-256 over the trimmed lines joined with LF when `ids_fp` is present.
 Start at offset zero. Follow `next_offset` only while the reply revision
 matches. Offsets count `items` followed by `review_needed` across the same
 stream. A later page may contain just checklist rows. Append both fields.
+An evidence row's opaque revision covers the record, source release, edition,
+versioned arXiv ID, source state, matching method and applicable cited label.
+Editing a source edition or state alone therefore changes the review identity.
 The digest covers the selected entry, saved citing versions, ordered rows
 and issues. A page has at most 24 rows and 28 KiB of encoded row data.
 The verified store budget is 10,000 objects and 128 MiB. The legacy reader

@@ -134,6 +134,7 @@ pub enum ReviewRow {
         /// Missing for other evidence of the same claim, including counterevidence.
         matched_by: Option<LiteratureMatch>,
         cited_release: Option<String>,
+        /// Opaque identity of the record and its edition context.
         revision: String,
     },
     Search {
@@ -163,25 +164,49 @@ pub enum EvidenceClass {
     Unsupported,
 }
 
+/// Compares only the edition labels on an evidence edge. Agreement does
+/// not establish work identity, source validity or independent review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseComparison {
+    Match,
+    Changed,
+    Unknown,
+}
+
 impl ReviewRow {
-    /// A discrepancy warrants review. Equal labels still require a person to
-    /// identify the edition. Do not equate a DOI, preprint and published work.
-    pub fn release_discrepancy(&self) -> bool {
+    /// A known difference is useful even if the third label is absent.
+    /// A match requires every applicable label, including the recorded basis.
+    pub fn release_comparison(&self) -> ReleaseComparison {
         let Self::Evidence {
             record_release,
             source_release,
+            matched_by,
             cited_release,
             ..
         } = self
         else {
-            return false;
+            return ReleaseComparison::Unknown;
         };
-        let mut labels = [record_release, source_release, cited_release]
+        let labels = [record_release, source_release]
             .into_iter()
-            .flatten();
-        labels
-            .next()
-            .is_some_and(|first| labels.any(|label| label != first))
+            .chain(matched_by.map(|_| cited_release));
+        let mut first = None;
+        let mut result = ReleaseComparison::Match;
+        for label in labels {
+            let Some(label) = label.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+                result = ReleaseComparison::Unknown;
+                continue;
+            };
+            if first.is_some_and(|previous| previous != label) {
+                return ReleaseComparison::Changed;
+            }
+            first = Some(label);
+        }
+        result
+    }
+
+    pub fn release_discrepancy(&self) -> bool {
+        self.release_comparison() == ReleaseComparison::Changed
     }
 }
 

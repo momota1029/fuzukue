@@ -232,6 +232,19 @@ impl Manuscript {
         }
     }
 
+    fn location(&self, site: &Site) -> CitationLocation {
+        let snapshot = &self.sources[&site.file];
+        CitationLocation {
+            file: site.file.clone(),
+            revision: snapshot.revision.clone(),
+            range: site.range.clone(),
+            line: site.line,
+            column: site.column,
+            listed: site.listed,
+            preview: preview(&snapshot.text, site.range.start),
+        }
+    }
+
     fn locations(
         &self,
         key: &str,
@@ -254,18 +267,7 @@ impl Manuscript {
             .get(offset..end)
             .ok_or(Error::InvalidInput)?
             .iter()
-            .map(|site| {
-                let snapshot = &self.sources[&site.file];
-                CitationLocation {
-                    file: site.file.clone(),
-                    revision: snapshot.revision.clone(),
-                    range: site.range.clone(),
-                    line: site.line,
-                    column: site.column,
-                    listed: site.listed,
-                    preview: preview(&snapshot.text, site.range.start),
-                }
-            })
+            .map(|site| self.location(site))
             .collect();
         Ok(CitationLocations {
             root: self.entry.clone(),
