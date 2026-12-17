@@ -15,6 +15,7 @@ pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocum
 mod document_merge;
 pub mod citations;
 pub mod synctex_navigation;
+pub mod source_reference;
 pub use citations::{
     CitationDiagnostics, CitationLiterature, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
     UndefinedCitation, UnusedCitation,
