@@ -1,0 +1,17 @@
+{
+  "comment": "日本語の長い段落で折り返しをまたぐ移動・選択、IME の取消と確定、取り消し・やり直し、プレビューとタブの復元を検査",
+  "steps": [
+    {"action": "screenshot", "suite": "editor-wrap", "name": "markdown-wrap-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "markdown-ime-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "markdown-wrap-1280", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "markdown-ime-1280", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "manuscript-wrap-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "manuscript-ime-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "manuscript-wrap-1280", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "manuscript-ime-1280", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "tex-wrap-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "tex-ime-420", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "tex-wrap-1280", "locale": "ja"},
+    {"action": "screenshot", "suite": "editor-wrap", "name": "tex-ime-1280", "locale": "ja"}
+  ]
+}

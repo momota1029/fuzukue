@@ -939,6 +939,10 @@ impl Viewer {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
+    pub(crate) fn shot_source_input(&self) -> Option<Entity<EditorState>> {
+        self.workspace.as_ref()?.source_input().cloned()
+    }
+
     pub(crate) fn shot_source_position(
         &self,
         window: &Window,

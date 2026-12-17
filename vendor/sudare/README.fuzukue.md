@@ -19,6 +19,9 @@ It keeps generated text separate from the editable source. The host supplies
 `with_chapter_numbering` before displaying a book or report because it masks
 the document class. Include this projection, layout and editing support and
 the chapter heading in `sudare-core` when syncing with upstream.
+The local manuscript layout also retains prose styling at masked document
+boundaries, keeps common Japanese punctuation with adjacent text, and uses
+the nearest edge of the final grapheme when locating a caret.
 
 Once compatible releases provide the needed APIs, update the dependencies in
 `crates/fuzukue/Cargo.toml` and regenerate `crates/fuzukue/Cargo.lock`.

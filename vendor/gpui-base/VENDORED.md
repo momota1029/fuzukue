@@ -8,3 +8,5 @@ display, wrapping and indentation, focus and popup placement, and scrolling.
 Text changes cover document layout, Markdown hooks, inline object layout,
 selection and copying, styling, and CJK emphasis marks. The application
 supplies its own spacing rules through the added hooks.
+The source editor restores the displaced text and selection when an IME
+cancels an implicit replacement.

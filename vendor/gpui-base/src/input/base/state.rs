@@ -451,6 +451,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) ime_marked_range: Option<CursorSelection>,
     /// Text before an unannounced IME composition, until the next change.
     ime_original_text: Option<Rope>,
+    /// Selection displaced by an implicit source-editor preedit, including its direction.
+    ime_replaced_selection: Option<CursorSelection>,
     pub(super) last_layout: Option<LastLayout>,
     /// Fresh caret geometry stashed during prepaint for caret-anchored popups.
     ///
@@ -1022,6 +1024,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selected_word_range: None,
             ime_marked_range: None,
             ime_original_text: None,
+            ime_replaced_selection: None,
             input_bounds: Bounds::default(),
             selecting: false,
             touch_selection: Default::default(),
@@ -4772,6 +4775,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.ime_marked_range.take();
+        self.ime_replaced_selection = None;
         self.update_preferred_column();
         self.dismiss_touch_selection(cx);
         if self.is_multi_line() {
@@ -4897,6 +4901,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.ime_replaced_selection = None;
         if self.ime_marked_range.take().is_some() {
             cx.notify();
         }
@@ -4930,6 +4935,19 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         // Committing a composition ends the transaction it opened, whether or
         // not the platform follows up with `unmark_text`.
         let ends_composition = self.ime_marked_range.is_some();
+
+        // Windows can clear the preedit with an empty insert instead of
+        // an empty mark. Keep explicit deletions, Cut and Backspace distinct.
+        if ends_composition
+            && self.ime_replaced_selection.is_some()
+            && new_text.is_empty()
+            && range_utf16.is_none()
+            && requested_intent.is_none()
+            && !self.silent_replace_text
+        {
+            self.replace_and_mark_text_in_range(None, "", None, window, cx);
+            return;
+        }
 
         self.pause_blink_cursor(cx);
 
@@ -5192,6 +5210,14 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             // side; its no-op transaction must not reconnect those gestures.
             self.undo_manager.break_transaction_coalescing();
             self.undo_manager.begin_transaction();
+            self.ime_replaced_selection = (self.is_code_editor()
+                && !selection_before.is_empty()
+                && !new_text.is_empty())
+                .then_some(selection_before);
+        }
+        if range_utf16.is_some() {
+            // A platform-specified range need not cover the displaced selection.
+            self.ime_replaced_selection = None;
         }
 
         // Collapse any extra cursors so we never leave stale secondary cursors behind.
@@ -5206,6 +5232,14 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.normalize_input(new_text)
         };
         let new_text: &str = &new_text;
+
+        // Restore through the normal marked-edit path so wrapping and syntax
+        // stay in sync and the undo transaction ends where it started.
+        let cancelled = new_text.is_empty();
+        let restore = self.ime_replaced_selection.filter(|_| cancelled);
+        let original = self.ime_original_text.as_ref().zip(restore)
+            .map(|(text, sel)| text.slice(sel.start..sel.end).to_string());
+        let new_text = original.as_deref().unwrap_or(new_text);
 
         let range = range_utf16
             .as_ref()
@@ -5270,10 +5304,17 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
-        if new_text.is_empty() {
-            // Cancel selection, when cancel IME input.
-            self.set_cursor_to(range.start);
+        if cancelled {
+            if let Some(selection) = restore {
+                *self.active_selection_mut() = selection;
+            } else {
+                self.set_cursor_to(range.start);
+            }
             self.ime_marked_range = None;
+            self.ime_replaced_selection = None;
+            if self.ime_original_text.as_ref() == Some(&self.text) {
+                self.ime_original_text = None;
+            }
         } else {
             self.ime_marked_range = Some((range.start..range.start + new_text.len()).into());
             let new_range = new_selected_range_utf16
@@ -5304,7 +5345,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 self.mode.auto_closed_pairs().clone(),
             );
         }
-        if new_text.is_empty() {
+        if cancelled {
             self.undo_manager.commit_transaction();
         }
         self.scroll_to(self.active_selection().cursor_offset(), None, cx);

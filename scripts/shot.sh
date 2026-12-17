@@ -448,7 +448,13 @@ PY
         "${capture[@]}"
     fi
 )
-if [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
+if [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
+    for editor in markdown manuscript tex; do
+        for width in 420 1280; do
+            [[ -s $out/$editor-wrap-$width.png ]] || { echo "Missing $editor wrap capture at $width" >&2; exit 1; }
+        done
+    done
+elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
     for stage in counts locations jump; do
         [[ -s $out/citation-$stage.png ]] || { echo "Missing citation capture $stage" >&2; exit 1; }
     done

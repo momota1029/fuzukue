@@ -153,7 +153,11 @@ pub(crate) fn clip(parts: &mut Vec<Part>, source: &str, visible: SourceRange) {
         if span != part.span {
             part.text = span.slice(source).unwrap().to_owned();
             part.span = span;
-            part.kind = PartKind::Text(TextStyle::Source);
+            // Plain prose can share a run with the spaces masking the preamble
+            // or document delimiters. Trimming it must not switch fonts.
+            if !matches!(part.kind, PartKind::Text(TextStyle::Prose)) {
+                part.kind = PartKind::Text(TextStyle::Source);
+            }
         }
         true
     });

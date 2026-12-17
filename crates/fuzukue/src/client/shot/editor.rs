@@ -15,6 +15,8 @@ use crate::rich_document::Viewer;
 
 use super::Runner;
 
+mod wrapped;
+
 const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
 const PAPER_SECTION: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor-section.tex");
@@ -26,6 +28,17 @@ const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みな�
 
 pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
     let introduction = dir.join("introduction.md");
+    if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
+        fs::write(&introduction, format!("# 観測記録\n\n{}\n", wrapped::PARAGRAPH))?;
+        fs::write(
+            dir.join("notes.tex"),
+            format!(
+                "\\documentclass{{article}}\n\\begin{{document}}\n{}\n\n\\(A\\) は湖畔、\\(B\\) は橋の上の記録を使う。\n\\end{{document}}\n",
+                wrapped::PARAGRAPH
+            ),
+        )?;
+        return Ok(introduction);
+    }
     fs::write(&introduction, INTRODUCTION)?;
     fs::write(
         dir.join("methods.md"),
@@ -138,6 +151,9 @@ impl Runner {
             viewer.shot_content_ready()
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
+            return self.verify_wrapped_editors(&dir, cx).await;
+        }
         ensure!(
             self.editor_element(cx, "document-toolbar")?
                 && self.editor_element(cx, "toggle-document-source")?,

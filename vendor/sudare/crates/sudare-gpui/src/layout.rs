@@ -328,7 +328,17 @@ impl Row {
                 }
                 Content::Text { line, .. } => {
                     let offset = line.closest_index_for_x(local).min(line.text.len());
-                    let offset = line.text.floor_char_boundary(offset);
+                    let mut offset = line.text.floor_char_boundary(offset);
+                    // GPUI can return the byte length anywhere past the last
+                    // glyph's origin. A Japanese fragment is often one glyph.
+                    if offset == line.text.len()
+                        && let Some((last, _)) = line.text.grapheme_indices(true).next_back()
+                    {
+                        let left = line.x_for_index(last);
+                        if left <= local && local - left <= width - local {
+                            offset = last;
+                        }
+                    }
                     let affinity = if offset == line.text.len() || local < line.x_for_index(offset) {
                         Affinity::Before
                     } else {
@@ -379,6 +389,7 @@ impl DocumentLayout {
             rows: vec![Row::new(first)],
             width,
             wrap,
+            prose,
             block_end: false,
             theme,
         };
@@ -651,6 +662,7 @@ struct Flow {
     rows: Vec<Row>,
     width: Pixels,
     wrap: bool,
+    prose: bool,
     block_end: bool,
     theme: Theme,
 }
@@ -712,7 +724,19 @@ impl Flow {
             );
             return;
         }
-        for word in text.split_word_bounds() {
+        // Keep opening brackets with the following word and sentence
+        // punctuation with the preceding one, including during preedit.
+        let mut start = 0;
+        for (index, word) in text.split_word_bound_indices() {
+            let end = index + word.len();
+            if self.prose && style == TextStyle::Prose && end < text.len()
+                && (word.ends_with(['（', '「', '『'])
+                    || text[end..].starts_with(['、', '。', '）', '」', '』']))
+            {
+                continue;
+            }
+            let word = &text[start..end];
+            start = end;
             let shaped = shape(word, style, self.theme, window);
             if shaped.metrics().0 <= self.width || word.graphemes(true).count() == 1 {
                 self.push(SourceRange::new(at, at + word.len()), shaped);

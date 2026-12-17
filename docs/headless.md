@@ -85,6 +85,10 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 原稿の編集では `FUZUKUE_HARNESS_LANG=ja` を付け、日本語の Markdown のプレビュー、ソース、ブロックを `markdown-review.png`、`markdown-source.png`、`markdown-block.png` で確認します。`markdown-resumed.png` は長い下書きで逆方向に選択し、プレビューから戻った直後の画面です。選択範囲・向き・スクロール位置・フォーカスを照合し、別タブから戻った後の置換と取り消しも検査します。
 
+`bash scripts/shot.sh tests/shots/editor-wrap.json` は幅 420 px と 1280 px で、Markdown ソース（`markdown`）、TeX 原稿（`manuscript`）、TeX ソース（`tex`）を検査します。英数字・句読点・結合文字を含む改行のない日本語の段落で、上下キーが表示上の隣の行へ移ること、Shift を押したまま選択の起点を越えて往復できること、濁点やアクセントが分離しないことを確認します。TeX 原稿では冒頭と数式の間で同じ語の幅を照合します。
+
+変換中の画面は `markdown-ime-420.png`、取り消して逆向きの選択に戻った画面は `markdown-wrap-420.png` です。ほかの形式や幅では接頭辞と末尾の数値が変わります。GPUI の入力ハンドラーに未確定文字の更新、空文字による取消、確定を送り、変換中の保存・表示切り替えの抑止、確定後の取り消しとやり直し、プレビューや別タブから戻ったときの選択とフォーカスを検査します。Windows 実機では日本語 IME の候補送り、折り返し位置での候補ウィンドウ、Enter での確定と Esc での取消を確認します。
+
 幅 420 px のソースと資料の上下表示は `markdown-source-narrow.png`、`markdown-reference-narrow.png`、`paper-manuscript-narrow.png`、`paper-reference-narrow.png`、`paper-source-narrow.png` で確認します。TeX は子ファイルを編集中にタブを切り替え、選択位置とフォーカス、保存前後のツールバーと本文の位置を照合します。`paper-japanese.png` では主原稿のソースに日本語の段落を加え、読み込み先の同じ語にカーソルが戻ることを検査します。引用シナリオでは `citation-tools-narrow.png` のメニューから引用検索を開きます。Windows 実機では日本語 IME の候補位置、変換中のモード切り替えと保存の抑止を確認します。
 
 `scripts/shot.sh tests/shots/save-conflict.json` は、原稿に外部の変更を加え、保存時の競合、差分、下書きのコピーと TeX の子ファイルの競合を検査します。
