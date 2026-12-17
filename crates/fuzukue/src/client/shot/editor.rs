@@ -66,6 +66,59 @@ pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
 }
 
 impl Runner {
+    fn check_editor_toolbar(&self, cx: &mut AsyncApp) -> Result<Bounds<Pixels>> {
+        let bar = self
+            .editor_bounds(cx, "document-toolbar")?
+            .context("Missing toolbar")?;
+        let mut targets = Vec::new();
+        for id in [
+            "toggle-document-source",
+            "current-document-mode",
+            "toggle-document-reference",
+            "more-document-tools",
+            "insert-citation",
+            "show-in-pdf",
+            "show-citing-locations",
+            "save-document-source",
+        ] {
+            let Some(button) = self.editor_bounds(cx, id)? else {
+                continue;
+            };
+            ensure!(
+                button.left() >= bar.left()
+                    && button.right() <= bar.right()
+                    && button.top() >= bar.top()
+                    && button.bottom() <= bar.bottom(),
+                "{id} clipped at {button:?} in {bar:?}"
+            );
+            targets.push(button);
+        }
+        targets.sort_by_key(|b| b.left());
+        ensure!(
+            targets.windows(2).all(|pair| pair[0].right() <= pair[1].left()),
+            "Overlapping tools"
+        );
+        ensure!(bar.size.height <= gpui_kit::px(46.), "Toolbar wrapped");
+        self.editor_bounds(cx, "save-document-source")?
+            .context("Missing save status")
+    }
+
+    async fn capture_narrow_editor(&self, cx: &mut AsyncApp, file: &str) -> Result<()> {
+        let previous = self.update(cx, |_, window, _| window.viewport_size())?;
+        self.resize_scenario(cx, 420., 820.).await?;
+        self.check_editor_toolbar(cx)?;
+        if let Some(pane) = self.editor_bounds(cx, "document-reference-pane")? {
+            let bar = self.editor_bounds(cx, "document-toolbar")?.unwrap();
+            ensure!(
+                pane.top() >= bar.bottom() && pane.size.width == bar.size.width,
+                "Narrow reference should sit below the editor"
+            );
+        }
+        self.capture(cx, file)?;
+        self.resize_scenario(cx, previous.width.into(), previous.height.into())
+            .await
+    }
+
     pub(super) async fn verify_editor_workspace(&self, introduction: &Path, cx: &mut AsyncApp) -> Result<()> {
         let dir = introduction
             .parent()
@@ -95,6 +148,47 @@ impl Runner {
             "Unexpected reference pane"
         );
 
+        self.capture(cx, "markdown-review.png")?;
+        self.focus_editor_window(cx).await?;
+        self.click(cx, "toggle-document-source")?;
+        self.capture(cx, "markdown-source.png")?;
+        self.capture_narrow_editor(cx, "markdown-source-narrow.png")
+            .await?;
+        let clean = self.check_editor_toolbar(cx)?;
+        self.key(cx, "ctrl-end")?;
+        self.paste_editor(cx, &"日本語の段落を推敲する。\n".repeat(48))?;
+        self.key(cx, "left")?;
+        self.key(cx, "shift-left")?;
+        self.key(cx, "shift-left")?;
+        ensure!(
+            self.check_editor_toolbar(cx)? == clean,
+            "Save moved on first edit"
+        );
+        let position = self
+            .update(cx, |_, window, cx| {
+                intro_viewer.read(cx).shot_source_position(window, cx)
+            })?
+            .context("Markdown source lost focus")?;
+        ensure!(
+            position.1 && position.2.y < gpui_kit::px(0.),
+            "Expected a reversed selection in scrolled text"
+        );
+        self.click(cx, "toggle-document-source")?;
+        self.click(cx, "toggle-document-source")?;
+        self.capture(cx, "markdown-resumed.png")?;
+        ensure!(
+            self.update(cx, |_, window, cx| intro_viewer
+                .read(cx)
+                .shot_source_position(window, cx))?
+                == Some(position),
+            "Preview reset source selection, focus or scroll"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(
+            self.update(cx, |_, _, cx| intro_viewer.read(cx).shot_working_source(cx))? == INTRODUCTION,
+            "Undo after preview lost the original text"
+        );
+        self.click(cx, "toggle-document-source")?;
         self.click(cx, "toggle-document-reference")?;
         let pdf = dir.join("reference.pdf");
         self.click(cx, "pick-document-reference")?;
@@ -118,6 +212,9 @@ impl Runner {
         self.key(cx, "down")?;
         self.key(cx, "end")?;
         self.paste_editor(cx, "（下書き）")?;
+        self.wait_document_button(cx, "save-rich-block").await?;
+        smol::Timer::after(Duration::from_millis(100)).await;
+        self.capture(cx, "markdown-block.png")?;
         self.click(cx, "toggle-document-source")?;
         ensure!(
             self.editor_element(cx, "document-source-editor")?,
@@ -131,6 +228,7 @@ impl Runner {
             "Switching to source lost the rich block draft"
         );
         self.capture(cx, "stage2-source-with-pdf.png")?;
+        self.capture_narrow_editor(cx, "markdown-reference-narrow.png").await?;
 
         self.key(cx, "ctrl-end")?;
         self.paste_editor(cx, "\n追加の段落。\n")?;
@@ -170,6 +268,13 @@ impl Runner {
             !viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved
         })
         .await?;
+        self.key(cx, "ctrl-end")?;
+        self.paste_editor(cx, "編集中の段落")?;
+        self.key(cx, "shift-left")?;
+        self.key(cx, "shift-left")?;
+        self.check_editor_toolbar(cx)?;
+        let tab_position = self.update(cx, |_, window, cx| intro_viewer.read(cx).shot_source_position(window, cx))?
+            .context("Expected focused draft before switching tabs")?;
 
         self.open_editor_file(cx, "methods.md").await?;
         self.wait(cx, "second document", |view| view.active_tab == Some(1))
@@ -235,6 +340,25 @@ impl Runner {
         );
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "stage2-switched-back.png")?;
+        ensure!(
+            self.update(cx, |_, window, cx| intro_viewer
+                .read(cx)
+                .shot_source_position(window, cx))?
+                == Some(tab_position),
+            "Tab switch reset a Markdown draft"
+        );
+        self.paste_editor(cx, "原稿")?;
+        ensure!(
+            self.update(cx, |_, _, cx| intro_viewer.read(cx).shot_working_source(cx))?
+                == format!("{saved}編集中の原稿"),
+            "Returning to the tab edited the wrong range"
+        );
+        self.key(cx, "ctrl-z")?;
+        self.key(cx, "ctrl-z")?;
+        self.wait_editor(cx, "undo edits across tabs", |viewer, cx| {
+            !viewer.has_unsaved_changes(cx) && viewer.shot_working_source(cx) == saved
+        })
+        .await?;
         self.close_sidebar_tab(cx, 0).await?;
         self.wait(cx, "first document closed", |view| {
             !view.tab_busy && view.tabs.len() == 1
@@ -334,7 +458,7 @@ impl Runner {
         fs::write(&outcome_file, serde_json::to_vec(&outcome)?)?;
         self.key(cx, "ctrl-end")?;
         self.paste_editor(cx, "\nRecovery draft.")?;
-        self.click(cx, "save-document-source")?;
+        self.key(cx, "ctrl-s")?;
         self.wait_editor(cx, "save recovery notice", |viewer, cx| {
             viewer.has_unsaved_changes(cx) && viewer.shot_notice_mentions(recovery_path)
         })
@@ -640,6 +764,7 @@ impl Runner {
         self.wait_tex_fragment(cx, r"\eqref{eq:lengths}").await?;
         self.wait_tex_fragment(cx, r"\ref{sec:example}").await?;
         self.capture(cx, "paper-editor-numbering.png")?;
+        self.capture_narrow_editor(cx, "paper-manuscript-narrow.png").await?;
         self.click(cx, "toggle-document-reference")?;
         self.click(cx, "pick-document-reference")?;
         self.pick_editor_reference(cx, dir, "reference.pdf").await?;
@@ -962,6 +1087,26 @@ impl Runner {
             "Leaving the formula did not re-typeset it"
         );
         self.capture(cx, "paper-editor-retypeset.png")?;
+        self.capture_narrow_editor(cx, "paper-reference-narrow.png")
+            .await?;
+        let manuscript = self
+            .update(cx, |_, _, cx| paper.read(cx).shot_manuscript())?
+            .unwrap();
+        let selection = self.update(cx, |_, _, cx| manuscript.read(cx).selection())?;
+        self.select_sidebar_tab(cx, 1).await?;
+        self.select_sidebar_tab(cx, 3).await?;
+        self.wait_tex_fragment(cx, &edited).await?;
+        ensure!(
+            self.update(cx, |_, window, cx| {
+                let viewer = paper.read(cx);
+                viewer.edit_focus(cx).is_some_and(|f| f.is_focused(window))
+                    && viewer.shot_manuscript().as_ref() == Some(&manuscript)
+                    && manuscript.read(cx).selection() == selection
+            })?,
+            "Tab switch lost the TeX draft or caret"
+        );
+        let dirty_button = self.check_editor_toolbar(cx)?;
+        let dirty_page = self.editor_bounds(cx, "document-tex-manuscript")?;
         ensure!(
             fs::read_to_string(dir.join("paper-editor-section.tex"))? == PAPER_SECTION,
             "TeX draft reached disk before save"
@@ -998,11 +1143,63 @@ impl Runner {
         self.wait_tex_fragment(cx, EXAMPLE_FORMULA).await?;
         self.wait_for_pdf(cx).await?;
         self.capture(cx, "paper-editor-saved.png")?;
+        ensure!(
+            self.check_editor_toolbar(cx)? == dirty_button
+                && self.editor_bounds(cx, "document-tex-manuscript")? == dirty_page,
+            "Successful save shifted the toolbar or manuscript"
+        );
         self.click(cx, "toggle-document-source")?;
         self.wait_document_button(cx, "document-source-editor").await?;
         ensure!(
             self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx) == PAPER)?,
             "Explicit source lost the preamble or include commands"
+        );
+        self.capture(cx, "paper-source.png")?;
+        self.capture_narrow_editor(cx, "paper-source-narrow.png").await?;
+        // Change the root before the selected child. The assembled manuscript
+        // must resume inside that child, taking the new byte offsets into account.
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..9 {
+            self.key(cx, "down")?;
+        }
+        self.key(cx, "home")?;
+        let paragraph =
+            "直交する二つのベクトルを考える。ここでは長さの二乗に着目し、成分ごとの関係から等式を導く。\n";
+        self.paste_editor(cx, paragraph)?;
+        self.key(cx, "shift-left")?;
+        self.check_editor_toolbar(cx)?;
+        let raw = self
+            .update(cx, |_, window, cx| {
+                paper.read(cx).shot_source_position(window, cx)
+            })?
+            .context("Expected a focused TeX source draft")?;
+        self.click(cx, "toggle-document-source")?;
+        self.wait_tex_fragment(cx, &edited).await?;
+        self.capture(cx, "paper-japanese.png")?;
+        ensure!(
+            self.update(cx, |_, window, cx| {
+                let viewer = paper.read(cx);
+                let current = viewer.shot_manuscript().unwrap();
+                let state = current.read(cx);
+                state.source().contains(paragraph)
+                    && state.selection().head.byte == selection.head.byte + paragraph.len()
+                    && viewer.edit_focus(cx).is_some_and(|f| f.is_focused(window))
+            })?,
+            "Rebuilding the TeX projection lost the child caret"
+        );
+        self.click(cx, "toggle-document-source")?;
+        self.check_editor_toolbar(cx)?;
+        ensure!(
+            self.update(cx, |_, window, cx| paper
+                .read(cx)
+                .shot_source_position(window, cx))?
+                == Some(raw),
+            "Manuscript preview reset TeX source selection or focus"
+        );
+        self.key(cx, "ctrl-z")?;
+        ensure!(
+            self.update(cx, |_, _, cx| paper.read(cx).shot_working_source(cx))? == PAPER,
+            "TeX source undo lost the original preamble or includes"
         );
         self.click(cx, "toggle-document-source")?;
         self.wait_tex_fragment(cx, &edited).await?;

@@ -100,6 +100,20 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "citation-diagnostics.png")?;
+        let normal = self.update(cx, |_, window, _| window.viewport_size())?;
+        for width in [320., 360., 380., 460., 550., 680.] {
+            self.resize_scenario(cx, width, 820.).await?;
+            self.check_editor_toolbar(cx)?;
+        }
+        self.resize_scenario(cx, 420., 820.).await?;
+        self.check_editor_toolbar(cx)?;
+        self.click(cx, "more-document-tools")?;
+        self.wait_document_button(cx, "insert-citation").await?;
+        self.capture(cx, "citation-tools-narrow.png")?;
+        self.click(cx, "insert-citation")?;
+        self.wait_document_button(cx, "citation-query").await?;
+        self.key(cx, "escape")?;
+        self.resize_scenario(cx, normal.width.into(), normal.height.into()).await?;
         self.key(cx, "ctrl-end")?;
         self.key(cx, "left")?;
         self.key(cx, "ctrl-shift-k")?;

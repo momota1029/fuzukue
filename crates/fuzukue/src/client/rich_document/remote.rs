@@ -33,6 +33,7 @@ pub(super) struct Remote {
 }
 
 enum SaveNotice {
+    Saved(&'static str),
     Conflict(Box<Conflict>),
     Status(String),
 }
@@ -40,6 +41,7 @@ enum SaveNotice {
 impl SaveNotice {
     fn text(&self) -> &str {
         match self {
+            Self::Saved(message) => message,
             Self::Conflict(conflict) => &conflict.message,
             Self::Status(message) => message,
         }
@@ -287,6 +289,9 @@ impl Viewer {
                 self.update_block_conflict();
             } else {
                 remote.latest = None;
+                if matches!(remote.save_notice, Some(SaveNotice::Saved(_))) {
+                    remote.save_notice = None;
+                }
                 remote.revision = Some(snapshot.revision);
                 // Reader anchors are consumed by the jump. Line references keep selecting
                 // the same excerpt when the original is rendered or refreshed.
@@ -413,7 +418,7 @@ impl Viewer {
     pub(crate) fn shot_notice_mentions(&self, text: &str) -> bool {
         [self.workspace_notice(), self.notice.as_deref()]
             .into_iter()
-            .chain(self.remote_notices())
+            .chain(self.remote_notices(true))
             .flatten()
             .any(|notice| notice.contains(text))
     }
@@ -504,7 +509,11 @@ impl Viewer {
         None
     }
 
-    pub(super) fn remote_notices(&self) -> [Option<&str>; 3] {
+    pub(super) fn saved(&self) -> bool {
+        matches!(self.remote.as_ref().and_then(|r| r.save_notice.as_ref()), Some(SaveNotice::Saved(_)))
+    }
+
+    pub(super) fn remote_notices(&self, include_saved: bool) -> [Option<&str>; 3] {
         self.remote.as_ref().map_or([None; 3], |remote| {
             [
                 remote.read_notice.as_deref().or_else(|| remote.view_text.as_ref()
@@ -512,6 +521,9 @@ impl Viewer {
                 remote
                     .save_notice
                     .as_ref()
+                    // The toolbar replaces only a plain receipt. Keep every
+                    // conflict, recovery instruction and warning visible.
+                    .filter(|notice| include_saved || !matches!(notice, SaveNotice::Saved(_)))
                     .map(|notice| notice.text()),
                 remote
                     .latest
@@ -615,7 +627,7 @@ impl Viewer {
                 remote.save_notice = Some(if let Some(changed) = conflict {
                     SaveNotice::Conflict(changed)
                 } else if messages.is_empty() {
-                    SaveNotice::Status(locale.text("fuzukue-client-document-saved").into())
+                    SaveNotice::Saved(locale.text("fuzukue-client-document-saved"))
                 } else {
                     SaveNotice::Status(messages.join("\n"))
                 });
@@ -710,13 +722,13 @@ impl Viewer {
                         .map(|_| text.clone());
                     self.update_document(text);
                 }
-                SaveNotice::Status(warning.unwrap_or_else(|| {
-                    locale.text(if matches!(save, Save::Position) {
-                        "fuzukue-client-document-position-saved"
-                    } else {
-                        "fuzukue-client-document-saved"
-                    }).to_owned()
-                }))
+                match warning {
+                    Some(warning) => SaveNotice::Status(warning),
+                    None if matches!(save, Save::Position) => SaveNotice::Status(
+                        locale.text("fuzukue-client-document-position-saved").into(),
+                    ),
+                    None => SaveNotice::Saved(locale.text("fuzukue-client-document-saved")),
+                }
             }
             Err(notice) => notice,
         };

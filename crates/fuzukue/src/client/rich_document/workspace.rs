@@ -13,10 +13,13 @@ use fuzukue_server_protocol::{negotiation::WritingCapabilities, DocumentLocator}
 use gpui_kit::{
     base::{Disableable as _, Selectable as _},
     component::{
+        button::Button,
         h_flex,
         input::{Editor, EditorState, InputEvent},
+        popover::Popover,
+        v_flex, Icon,
     },
-    relative, Task,
+    relative, Anchor, StyleRefinement, Task,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -64,6 +67,99 @@ fn writing_commands(
     }
 }
 
+fn caption(text: &'static str) -> Div {
+    div().text_size(px(14.)).whitespace_nowrap().child(text)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tool {
+    Cite,
+    Pdf,
+    Locations,
+    Reference,
+}
+
+fn writing_tools(writing: WritingCapabilities) -> impl Iterator<Item = Tool> {
+    [
+        writing.citations.then_some(Tool::Cite),
+        writing.synctex_navigation.then_some(Tool::Pdf),
+        (writing.citations && writing.citation_locations).then_some(Tool::Locations),
+        Some(Tool::Reference),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+impl Tool {
+    // Reserve both mode buttons, the reference toggle and the widest save label.
+    fn minimum_width(self) -> Pixels {
+        px(match self {
+            Self::Reference => 318.,
+            Self::Cite => 420.,
+            Self::Pdf => 510.,
+            Self::Locations => 640.,
+        })
+    }
+
+    fn button(self, locale: Locale, reference: bool, busy: bool, menu: bool) -> Button {
+        let (id, key, short) = match self {
+            Self::Cite => (
+                "insert-citation",
+                "fuzukue-client-insert-citation",
+                locale.text("editor-cite"),
+            ),
+            Self::Pdf => ("show-in-pdf", "fuzukue-client-show-in-pdf", "PDF"),
+            Self::Locations => (
+                "show-citing-locations",
+                "citations-show",
+                locale.text("editor-citing-locations"),
+            ),
+            Self::Reference => (
+                "toggle-document-reference",
+                if reference {
+                    "editor-hide-reference"
+                } else {
+                    "fuzukue-client-show-reference"
+                },
+                locale.text("fuzukue-client-reference"),
+            ),
+        };
+        let label = locale.text(key);
+        let button = touch_button(id)
+            .ghost()
+            .flex_none()
+            .accessibility_label(label)
+            .disabled(busy && self != Self::Reference)
+            .when(self == Self::Reference, |b| {
+                b.selected(reference).toggled(reference)
+            });
+        if menu {
+            button.w_full().justify_start().child(caption(label))
+        } else if self == Self::Reference {
+            button
+                .tooltip(label)
+                .icon(Icon::default().data(include_bytes!("../../../assets/icons/book-open.svg")))
+        } else {
+            button
+                .tooltip(if self == Self::Locations {
+                    locale.text("citations-at-key")
+                } else {
+                    label
+                })
+                .child(caption(short))
+        }
+    }
+
+    fn run(self, viewer: &mut Viewer, window: &mut Window, cx: &mut Context<Viewer>) {
+        match self {
+            Self::Cite => viewer.insert_citation(window, cx),
+            Self::Pdf => viewer.show_in_pdf(window, cx),
+            Self::Locations => viewer.show_citing_locations(window, cx),
+            Self::Reference => viewer.toggle_reference(window, cx),
+        }
+    }
+}
+
 fn format(path: &Path) -> Format {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext)
@@ -85,6 +181,9 @@ pub(super) struct Workspace {
     settings: Preferences,
     settings_error: Option<String>,
     source: Option<Entity<EditorState>>,
+    // Inactive inputs must not participate in saving, shortcuts or citation insertion.
+    paused_source: Option<Entity<EditorState>>,
+    pub(super) previous_manuscript: Option<Entity<sudare_gpui::SudaRe>>,
     // The disk version while the shared document has unapplied changes.
     pub(super) draft_base: Option<String>,
     pub(super) reference: Option<Entity<Viewer>>,
@@ -131,6 +230,8 @@ impl Workspace {
             settings: settings.unwrap_or_default(),
             settings_error,
             source: None,
+            paused_source: None,
+            previous_manuscript: None,
             draft_base: None,
             reference: None,
             reference_error: None,
@@ -164,7 +265,7 @@ impl Workspace {
     }
 
     pub(super) fn reference_width(&self, available: Pixels) -> Pixels {
-        if self.settings.reference_open {
+        if self.settings.reference_open && available >= px(660.) {
             (available * 0.38).clamp(px(0.), px(580.))
         } else {
             px(0.)
@@ -237,6 +338,8 @@ impl Viewer {
     pub(super) fn close_source_editor(&mut self) {
         if let Some(workspace) = &mut self.workspace {
             workspace.source = None;
+            workspace.paused_source = None;
+            workspace.previous_manuscript = None;
         }
     }
 
@@ -263,10 +366,18 @@ impl Viewer {
     }
 
     fn start_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let language = fuzukue_view::source_language_with_text(
-            &self.path.to_string_lossy(),
-            &self.document.source,
-        );
+        let language =
+            fuzukue_view::source_language_with_text(&self.path.to_string_lossy(), &self.document.source);
+        let workspace = self.workspace.as_mut().unwrap();
+        // Reuse the editor only while its text still matches the current draft. A
+        // block edit, manuscript edit or watch update must never revive stale text.
+        if let Some(input) = workspace.paused_source.take().filter(|input| {
+            let state = input.read(cx);
+            state.language_name().as_ref() == language && state.text() == self.document.source.as_str()
+        }) {
+            workspace.source = Some(input);
+            return;
+        }
         let input = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -287,8 +398,12 @@ impl Viewer {
         if source == self.document.source {
             return;
         }
+        let manuscript = self.manuscript_input().cloned();
         let previous = std::mem::take(&mut self.document.source);
         let workspace = self.workspace.as_mut().unwrap();
+        if manuscript.is_some() {
+            workspace.previous_manuscript = manuscript;
+        }
         let base = workspace.draft_base.take().unwrap_or(previous);
         if source != base {
             workspace.draft_base = Some(base);
@@ -297,12 +412,14 @@ impl Viewer {
     }
 
     fn switch_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving() || !self.is_editable_text() || window.has_marked_text(cx) {
+        if self.saving() || !self.is_editable_text() || window.has_marked_text(cx) || self.tex_composing(cx) {
             return;
         }
         let workspace = self.workspace.as_mut().unwrap();
         if let Some(input) = workspace.source.take() {
-            self.apply_source(input.read(cx).value().to_string());
+            let text = input.read(cx).value().to_string();
+            workspace.paused_source = Some(input);
+            self.apply_source(text);
             if self.is_tex() && self.is_editable_text() {
                 self.ensure_manuscript(window, cx);
                 if let Some(focus) = self.tex_focus(cx) {
@@ -336,12 +453,12 @@ impl Viewer {
         cx.notify();
     }
 
-    pub(crate) fn save_focused_tex_source(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.is_tex()
+    pub(crate) fn save_focused_manuscript(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !(self.is_tex()
+            || self
+                .workspace
+                .as_ref()
+                .is_some_and(|workspace| workspace.format == Format::Markdown && workspace.source.is_some()))
             || !self.edit_focus(cx).is_some_and(|focus| focus.is_focused(window))
             || !self.source_is_dirty(cx)
         {
@@ -495,110 +612,184 @@ impl Viewer {
         }
     }
 
-    pub(super) fn workspace_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn workspace_toolbar(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
         let workspace = self.workspace.as_ref().unwrap();
+        let locale = workspace.locale;
         let source = workspace.source.is_some();
+        let editable = self.is_editable_text();
         let writing = writing_commands(
             workspace.format,
             source,
-            self.is_editable_text() && (source || self.manuscript_input().is_some()),
-            self.remote.as_ref().map(|remote| remote.writing).unwrap_or_default(),
+            editable && (source || self.manuscript_input().is_some()),
+            self.remote.as_ref().map(|r| r.writing).unwrap_or_default(),
         );
-        let theme = cx.theme();
-        let source_label = workspace.locale.text(match (workspace.format, source) {
-            (Format::Tex, true) => "fuzukue-client-document-manuscript",
-            (Format::Tex, false) => "fuzukue-client-document-tex-source",
-            (_, true) => "fuzukue-client-light-editing",
-            (_, false) => "fuzukue-client-show-source",
-        });
-        h_flex()
+        let saving = self.saving();
+        let busy = saving || self.rename_pending;
+        let reference = workspace.settings.reference_open;
+        let mut row = h_flex()
             .id("document-toolbar")
-            .h(crate::sizes::CONTROL_HEIGHT)
+            .min_h(crate::sizes::CONTROL_HEIGHT)
             .flex_none()
-            .justify_end()
-            .gap_2()
-            .px_3()
+            .flex_wrap()
+            .px(if width < px(250.) { px(0.) } else { px(4.) })
             .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
+            .border_color(cx.theme().border);
+
+        if editable && (workspace.format != Format::Source || !source) {
+            let tex = workspace.format == Format::Tex;
+            let preview = locale.text(if tex {
+                "editor-manuscript"
+            } else if self.edit.is_some() {
+                "editor-block"
+            } else {
+                "editor-preview"
+            });
+            let raw = match (tex, width >= px(510.)) {
+                (true, true) => locale.text("fuzukue-client-document-tex-source"),
+                (true, false) => "TeX",
+                _ => locale.text("editor-source"),
+            };
+            let switch = locale.text(match (tex, source) {
+                (true, true) => "fuzukue-client-document-manuscript",
+                (true, false) => "fuzukue-client-document-tex-source",
+                (_, true) => "fuzukue-client-light-editing",
+                (_, false) => "fuzukue-client-show-source",
+            });
+            let toggle = touch_button("toggle-document-source")
+                .ghost()
+                .flex_none()
+                .disabled(saving)
+                .tooltip(switch)
+                .accessibility_label(switch)
+                .on_click(cx.listener(|this, _, window, cx| this.switch_source(window, cx)));
+            let current = if source { raw } else { preview };
+            if width < px(334.) {
+                let mode = format!("{current} · {switch}");
+                row = row.child(
+                    toggle
+                        .tooltip(mode.clone())
+                        .accessibility_label(mode)
+                        .when(width >= px(274.), |b| {
+                            b.icon(
+                                Icon::default()
+                                    .data(include_bytes!("../../../assets/icons/arrow-left-right.svg")),
+                            )
+                        })
+                        .when(width >= px(238.), |b| b.child(caption(current)))
+                        .when(width < px(238.), |b| {
+                            b.icon(Icon::default().data(if source {
+                                include_bytes!("../../../assets/icons/file-text.svg").as_slice()
+                            } else {
+                                include_bytes!("../../../assets/icons/book-open.svg").as_slice()
+                            }))
+                        }),
+                );
+            } else {
+                let active = touch_button("current-document-mode")
+                    .ghost()
                     .flex_none()
-                    .gap(crate::sizes::TARGET_GAP)
-                    .when(
-                        self.edit.is_none() && (self.source_is_dirty(cx) || self.saving()),
-                        |row| {
-                            row.child(
-                                touch_button("save-document-source")
-                                    .label(workspace.locale.text(if self.saving() {
-                                        "fuzukue-client-document-saving"
-                                    } else {
-                                        "fuzukue-client-document-save"
-                                    }))
-                                    .disabled(self.saving() || self.rename_pending)
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_source(window, cx)
-                                    })),
-                            )
-                        },
+                    .selected(true)
+                    .toggled(true)
+                    .accessibility_label(current)
+                    .child(caption(current));
+                row = if source {
+                    row.child(toggle.child(caption(preview))).child(active)
+                } else {
+                    row.child(active).child(toggle.child(caption(raw)))
+                };
+            }
+        }
+        row = row.child(div().flex_1().min_w_0());
+
+        let mut overflow = Vec::new();
+        for tool in writing_tools(writing) {
+            if width >= tool.minimum_width() {
+                row = row.child(
+                    tool.button(locale, reference, busy, false)
+                        .when(tool == Tool::Reference && width >= px(630.), |button| {
+                            button.child(caption(locale.text("fuzukue-client-reference")))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| tool.run(this, window, cx))),
+                );
+            } else {
+                overflow.push(tool);
+            }
+        }
+        if !overflow.is_empty() {
+            let viewer = cx.weak_entity();
+            let more = locale.text("editor-more");
+            row = row.child(
+                Popover::new("document-tools")
+                    .anchor(Anchor::TopRight)
+                    .trigger_style(
+                        StyleRefinement::default()
+                            .size(crate::sizes::TOUCH_TARGET)
+                            .flex_none(),
                     )
-                    .when(
-                        (workspace.format != Format::Source || !source) && self.is_editable_text(),
-                        |row| {
-                            row.child(
-                                touch_button("toggle-document-source")
-                                    .label(if workspace.format == Format::Tex { source_label } else { "⟨/⟩" })
-                                    .ghost()
-                                    .selected(source)
-                                    .disabled(self.saving())
-                                    .tooltip(source_label)
-                                    .accessibility_label(source_label)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.switch_source(window, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .when(writing.synctex_navigation, |row| {
-                        row.child(
-                            touch_button("show-in-pdf")
-                                .label(workspace.locale.text("fuzukue-client-show-in-pdf"))
-                                .ghost()
-                                .disabled(self.saving() || self.rename_pending)
-                                .on_click(cx.listener(|this, _, window, cx| this.show_in_pdf(window, cx))),
-                        )
-                    })
-                    .when(writing.citations, |row| {
-                        row.child(
-                            touch_button("insert-citation")
-                                .label(workspace.locale.text("fuzukue-client-insert-citation"))
-                                .ghost()
-                                .disabled(self.saving() || self.rename_pending)
-                                .on_click(cx.listener(|this, _, window, cx| this.insert_citation(window, cx))),
-                        )
-                    })
-                    .when(writing.citations && writing.citation_locations, |row| {
-                        row.child(
-                            touch_button("show-citing-locations")
-                                .label(workspace.locale.text("citations-show"))
-                                .ghost()
-                                .tooltip(workspace.locale.text("citations-at-key"))
-                                .disabled(self.saving() || self.rename_pending)
-                                .on_click(cx.listener(|this, _, window, cx| this.show_citing_locations(window, cx))),
-                        )
-                    })
-                    .child(
-                        touch_button("toggle-document-reference")
-                            .label(workspace.locale.text("fuzukue-client-show-reference"))
+                    .trigger(
+                        touch_button("more-document-tools")
                             .ghost()
-                            .selected(workspace.settings.reference_open)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_reference(window, cx)
-                                }),
-                            ),
-                    ),
-            )
+                            .icon(Icon::default().data(include_bytes!("../../../assets/icons/ellipsis.svg")))
+                            .accessibility_label(more)
+                            .tooltip(more),
+                    )
+                    .content(move |_, _, cx| {
+                        v_flex().children(overflow.iter().copied().map(|tool| {
+                            let viewer = viewer.clone();
+                            tool.button(locale, reference, busy, true).on_click(cx.listener(
+                                move |menu, _, window, cx| {
+                                    menu.dismiss(window, cx);
+                                    let _ = viewer.update(cx, |this, cx| tool.run(this, window, cx));
+                                },
+                            ))
+                        }))
+                    }),
+            );
+        }
+
+        if editable && self.edit.is_none() {
+            let dirty = self.source_is_dirty(cx);
+            let label = locale.text(if saving {
+                "fuzukue-client-document-saving"
+            } else if !dirty && self.saved() {
+                "editor-saved"
+            } else {
+                "fuzukue-client-document-save"
+            });
+            let hint = if dirty && !saving {
+                format!("{} · {label}", locale.text("editor-unsaved"))
+            } else {
+                label.to_owned()
+            };
+            row = row.child(
+                touch_button("save-document-source")
+                    .w(px(88.))
+                    .flex_none()
+                    .disabled(!dirty || busy)
+                    .map(|button| {
+                        if dirty && !saving {
+                            button.primary()
+                        } else {
+                            button.ghost()
+                        }
+                    })
+                    .tooltip(hint.clone())
+                    .accessibility_label(hint)
+                    .when(dirty && !saving, |button| {
+                        button.child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(cx.theme().primary_foreground),
+                        )
+                    })
+                    .child(caption(label).when(!dirty || saving, |text| {
+                        text.text_color(cx.theme().muted_foreground)
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.save_source(window, cx))),
+            );
+        }
+        row
     }
 
     pub(super) fn source_is_dirty(&self, cx: &App) -> bool {
@@ -618,35 +809,47 @@ impl Viewer {
         self.workspace.as_ref()?.settings_error.as_deref()
     }
 
-    pub(super) fn source_editor(&self, cx: &App) -> Option<gpui_kit::Stateful<Div>> {
+    pub(super) fn source_editor(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Stateful<Div>> {
         let workspace = self.workspace.as_ref()?;
         let input = workspace.source_input()?;
+        let manuscript = workspace.format != Format::Source;
+        let compact = manuscript && width < px(540.);
+        input.update(cx, |state, cx| state.set_line_number(!compact, window, cx));
         let font = crate::fonts::editing(cx);
+        let size = font.size().unwrap_or(px(if manuscript { 16. } else { 14. }));
         Some(
             div()
                 .id("document-source-editor")
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .p_4()
+                .flex()
+                .justify_center()
+                .py(px(6.))
+                .px(if compact { px(4.) } else { px(12.) })
                 .child(
-                    font.styled(Editor::new(input)
-                        .aria_label(workspace.locale.text("fuzukue-client-document-source"))
-                        .h(relative(1.))
-                        .bordered(false)
-                        .rounded_none()
-                        .font(gpui_kit::font("monospace"))
-                        .text_size(px(14.))
-                        .line_height(font.size().map_or(px(22.), |size| size * (22. / 14.)))),
+                    font.styled(
+                        Editor::new(input)
+                            .aria_label(workspace.locale.text("fuzukue-client-document-source"))
+                            .w_full()
+                            .when(manuscript, |editor| editor.max_w(size * 55.))
+                            .h(relative(1.))
+                            .bordered(false)
+                            .rounded_none()
+                            .font(gpui_kit::font("monospace"))
+                            .text_size(size)
+                            .line_height(size * if manuscript { 1.75 } else { 22. / 14. }),
+                    ),
                 ),
         )
     }
 
-    pub(super) fn reference_pane(
-        &self,
-        width: Pixels,
-        cx: &Context<Self>,
-    ) -> Option<gpui_kit::Stateful<Div>> {
+    pub(super) fn reference_pane(&self, width: Pixels, cx: &Context<Self>) -> Option<gpui_kit::Stateful<Div>> {
         let workspace = self.workspace.as_ref()?;
         if !workspace.settings.reference_open {
             return None;
@@ -687,10 +890,14 @@ impl Viewer {
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(width)
-                .h_full()
                 .min_h_0()
-                .border_l_1()
+                .map(|pane| {
+                    if width == px(0.) {
+                        pane.w_full().h(relative(0.34)).border_t_1()
+                    } else {
+                        pane.w(width).h_full().border_l_1()
+                    }
+                })
                 .border_color(theme.border)
                 .bg(theme.muted)
                 .child(
@@ -706,12 +913,16 @@ impl Viewer {
                         .child(div().min_w_0().truncate().font_semibold().child(name))
                         .child(
                             touch_button("pick-document-reference")
-                                .label(workspace.locale.text("fuzukue-client-pick-reference"))
+                                .label(workspace.locale.text(if width < px(340.) {
+                                    "editor-choose-reference"
+                                } else {
+                                    "fuzukue-client-pick-reference"
+                                }))
+                                .accessibility_label(workspace.locale.text("fuzukue-client-pick-reference"))
+                                .tooltip(workspace.locale.text("fuzukue-client-pick-reference"))
                                 .ghost()
                                 .flex_none()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pick_reference(window, cx)
-                                })),
+                                .on_click(cx.listener(|this, _, window, cx| this.pick_reference(window, cx))),
                         ),
                 )
                 .child(
@@ -728,6 +939,21 @@ impl Viewer {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Viewer {
+    pub(crate) fn shot_source_position(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Range<usize>, bool, Point<Pixels>)> {
+        let input = self.workspace.as_ref()?.source_input()?.read(cx);
+        input.focus_handle(cx).is_focused(window).then(|| {
+            (
+                input.selected_range(),
+                input.is_selection_reversed(),
+                input.scroll_offset(),
+            )
+        })
+    }
+
     pub(crate) fn shot_pdf_ready(&self, pane: Bounds<Pixels>, cx: &App) -> bool {
         let Some(pdf) = self
             .workspace

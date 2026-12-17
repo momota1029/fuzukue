@@ -1661,6 +1661,10 @@ impl Render for Client {
         self.sidebar.update_viewport(window);
         let sidebar_visible = self.sidebar.visible();
         let sidebar_width = self.sidebar.width(window);
+        let right_area = self.right_area_content(sidebar_width, window, cx);
+        let frame = gpui_kit::component::window_paddings(window);
+        let document_inset = sidebar_width + frame.left + frame.right
+            + right_area.as_ref().map_or(px(0.), |(width, _)| *width);
         let foreground = cx.theme().foreground;
         let (content, protect_sidebar_edge) = if let Some(search) = self.search_panel(cx) {
             (search, true)
@@ -1673,9 +1677,9 @@ impl Render for Client {
         } else {
             match self.active_document() {
                 Some(Ok(viewer)) => {
-                    if viewer.read(cx).horizontal_inset != sidebar_width {
+                    if viewer.read(cx).horizontal_inset != document_inset {
                         viewer.update(cx, |viewer, cx| {
-                            viewer.horizontal_inset = sidebar_width;
+                            viewer.horizontal_inset = document_inset;
                             cx.notify();
                         });
                     }
@@ -1700,7 +1704,6 @@ impl Render for Client {
             .then(|| self.sidebar_divider(sidebar_width, protect_sidebar_edge, cx))
             .unzip();
         let minor_notice = self.minor_notice(window, cx);
-        let right_area = self.right_area_content(sidebar_width, window, cx);
         v_flex()
             .relative()
             .track_focus(&self.tab_focus)
@@ -1732,7 +1735,7 @@ impl Render for Client {
                                 .child(content),
                         ),
                     )
-                    .children(right_area)
+                    .children(right_area.map(|(_, panel)| panel))
                     .children(sidebar_line),
             )
             .children(self.tab_notice(cx))

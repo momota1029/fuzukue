@@ -450,7 +450,7 @@ impl Client {
         sidebar_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(Pixels, AnyElement)> {
         let area = self.right_area?;
         let available = window.viewport_size().width - sidebar_width;
         let maximum = (available - px(240.)).max(available * 0.45).min(px(MAX_WIDTH));
@@ -463,7 +463,8 @@ impl Client {
             RightArea::References => self.references_panel(cx).into_any_element(),
             RightArea::Files => self.files_panes.right()?.clone().into_any_element(),
         };
-        Some(
+        Some((
+            width,
             v_flex()
                 .id("right-area-content")
                 .relative()
@@ -480,7 +481,7 @@ impl Client {
                 .child(div().flex_1().min_h_0().child(panel))
                 .child(self.right_pane_divider(width, maximum, cx))
                 .into_any_element(),
-        )
+        ))
     }
 
     pub(super) fn close_right_area_button(&self, id: &'static str, cx: &Context<Self>) -> gpui_kit::component::button::Button {

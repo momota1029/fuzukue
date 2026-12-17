@@ -570,6 +570,11 @@ impl Viewer {
         })
     }
 
+    pub(super) fn located_source_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        let (_, input) = self.remote.as_ref()?.navigation.source.as_ref()?;
+        Some(input.read(cx).focus_handle(cx))
+    }
+
     pub(super) fn located_source(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
         let (label, input) = self.remote.as_ref()?.navigation.source.as_ref()?;
         Some(

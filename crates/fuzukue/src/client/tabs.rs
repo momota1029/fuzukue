@@ -140,7 +140,7 @@ impl Client {
                         && !this.files_panes.main_active
                     {
                         if let Some(Ok(viewer)) = this.active_document() {
-                            if viewer.update(cx, |viewer, cx| viewer.save_focused_tex_source(window, cx)) {
+                            if viewer.update(cx, |viewer, cx| viewer.save_focused_manuscript(window, cx)) {
                                 this.record_active_tab_use(cx);
                                 window.prevent_default();
                                 return true;

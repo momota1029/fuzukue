@@ -222,6 +222,9 @@ impl Viewer {
     }
 
     pub(super) fn tab_focus(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        if let Some(focus) = self.located_source_focus(cx) {
+            return Some(focus);
+        }
         if self.reading_only() {
             self.reader_focus.clone()
         } else {
@@ -1009,6 +1012,10 @@ impl Render for Viewer {
             }
         }
         self.enable_citations(cx);
+        let available = window.viewport_size().width - self.horizontal_inset;
+        let reference_width = self.reference_width(available);
+        let editor_width = available - reference_width;
+        let source_editor = self.source_editor(editor_width, window, cx);
         let wide = self.wide(window);
         self.geometry = Measurements::default();
         let theme = cx.theme();
@@ -1138,7 +1145,7 @@ impl Render for Viewer {
             .bg(theme.background)
             .text_color(theme.foreground)
             .when(self.workspace.is_some(), |root| {
-                root.child(self.workspace_toolbar(cx))
+                root.child(self.workspace_toolbar(editor_width, cx))
             })
             .when(
                 (reader.is_some() && self.origin.is_none())
@@ -1160,7 +1167,7 @@ impl Render for Viewer {
             );
         for notice in [self.workspace_notice(), self.notice.as_deref()]
             .into_iter()
-            .chain(self.remote_notices())
+            .chain(self.remote_notices(self.workspace.is_none() || !self.is_editable_text()))
             .flatten()
         {
             root = root.child(
@@ -1175,7 +1182,6 @@ impl Render for Viewer {
         if let Some(actions) = self.conflict_actions(cx) {
             root = root.child(actions);
         }
-        let source_editor = self.source_editor(cx);
         if source_editor.is_none() && !self.is_tex() && !self.is_source_format() && !self.issues.is_empty() {
             root = root.child(
                 div()
@@ -1194,12 +1200,23 @@ impl Render for Viewer {
         } else if let Some(editor) = source_editor {
             root = root.child(editor);
         } else if let Some(edit) = &self.edit {
+            let mut args = fuzukue_i18n::FluentArgs::new();
+            args.set("id", edit.id.as_str());
+            let locale = self.locale();
             root = root.child(
                 column()
                     .flex_1()
                     .min_h_0()
-                    .p_4()
-                    .child(div().font_semibold().child(format!("Edit #{}", edit.id)))
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(div().flex().gap_2()
+                        .child(div().min_w_0().truncate().font_semibold()
+                            .child(locale.format("editor-block-title", &args)))
+                        .when(edit.is_dirty(cx), |line| line.child(
+                            div().flex_none().text_sm().text_color(theme.muted_foreground)
+                                .child(locale.text("editor-unsaved"))
+                        )))
                     .when_some(edit.conflict.as_deref(), |panel, diff| {
                         panel.child(
                             div()
@@ -1214,7 +1231,10 @@ impl Render for Viewer {
                             .flex_1()
                             .min_h_0()
                             .child(super::fonts::prose_editor(
-                                Textarea::new(&edit.input).h_full(), 0.875, cx,
+                                Textarea::new(&edit.input)
+                                    .aria_label(locale.text("editor-edit-block"))
+                                    .h_full()
+                                    .line_height(gpui_kit::relative(1.75)), 1., cx,
                             )),
                     )
                     .child(
@@ -1300,12 +1320,12 @@ impl Render for Viewer {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.finish_drag(window, cx)),
             );
-        let available = window.viewport_size().width - self.horizontal_inset;
         div()
             .flex()
             .size_full()
-            .child(div().flex_1().min_w_0().h_full().child(document))
-            .children(self.reference_pane(self.reference_width(available), cx))
+            .when(reference_width == px(0.), |row| row.flex_col())
+            .child(div().flex_1().min_w_0().min_h_0().size_full().child(document))
+            .children(self.reference_pane(reference_width, cx))
     }
 }
 

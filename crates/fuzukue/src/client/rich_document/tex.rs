@@ -7,7 +7,7 @@ use sudare_gpui::{Affinity, EditAction, SourceEdit, SourceRange, SudaRe, SudaReO
 use super::*;
 use crate::document_content::DocumentFile;
 
-const MANUSCRIPT_WIDTH: Pixels = px(740.);
+const MANUSCRIPT_WIDTH: Pixels = px(840.);
 const MAX_INCLUDE_DEPTH: usize = 64;
 const MAX_INCLUDE_VISITS: usize = 512;
 const MAX_EXPANDED_BYTES: usize = 2 * 1024 * 1024;
@@ -559,6 +559,10 @@ impl Viewer {
             .with_beamer(beamer)
         });
         if editable {
+            // Only the complete projection has stable offsets for included files.
+            if let Some(previous) = self.workspace.as_mut().and_then(|w| w.previous_manuscript.take()) {
+                view.update(cx, |view, cx| view.resume_from(&previous, cx));
+            }
             cx.subscribe_in(&view, window, |this, view, _: &SourceEdit, window, cx| {
                 if !this.tex_preview.as_ref().is_some_and(|p| &p.view == view) {
                     return;
@@ -722,7 +726,7 @@ impl Viewer {
                         .id("document-tex-manuscript")
                         .w_full()
                         .h_full()
-                        .max_w(MANUSCRIPT_WIDTH)
+                        .max_w(if view.read(cx).beamer().is_some() { px(740.) } else { MANUSCRIPT_WIDTH })
                         .min_h(crate::sizes::TOUCH_TARGET)
                         .child(view),
                 ),

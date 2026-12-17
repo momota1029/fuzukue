@@ -115,22 +115,23 @@ impl Client {
             .or(draft.accepted.as_ref());
         let input = draft.input.clone();
         let label = self.locale.text("fuzukue-client-document-command");
+        let has_request = !input.read(cx).value().trim().is_empty();
         let enabled = !draft.sending
             && !self.tab_busy
             && self.close_request.is_none()
             && viewer.read(cx).is_editable_text()
-            && !input.read(cx).value().trim().is_empty();
+            && has_request;
         Some(
             v_flex()
                 .w_full()
                 .flex_shrink_0()
-                .gap_2()
-                .px_4()
-                .py_3()
+                .gap_1()
+                .px_2()
+                .py_1()
                 .bg(background)
                 .border_t_1()
                 .border_color(border)
-                .child(
+                .when(thread.is_some() || has_request, |panel| panel.child(
                     h_flex()
                         .gap_3()
                         .text_sm()
@@ -153,7 +154,7 @@ impl Client {
                                     this.open_conversation(thread.clone(), window, cx);
                                 }))
                         })),
-                )
+                ))
                 .children(
                     draft
                         .error
@@ -163,12 +164,12 @@ impl Client {
                 .child(
                     h_flex()
                         .items_end()
-                        .gap_3()
+                        .gap_1()
                         .rounded_lg()
                         .border_1()
                         .border_color(border)
-                        .p_2()
-                        .pl_3()
+                        .p_1()
+                        .pl_2()
                         .child(
                             div()
                                 .flex_1()

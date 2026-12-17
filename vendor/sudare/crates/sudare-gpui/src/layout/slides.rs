@@ -37,7 +37,7 @@ impl DocumentLayout {
         slides: Option<&(Rc<Deck>, Beamer)>,
     ) -> Self {
         let Some((deck, config)) = slides else {
-            return Self::new(parts, width, wrap, theme, window);
+            return Self::new(parts, width, wrap, theme, window, true);
         };
         // Reserve the right margin for whole-frame dragging. Each column has
         // its own flow cursor. Absolute objects never advance either cursor.
@@ -91,7 +91,7 @@ impl DocumentLayout {
             for span in u.visible() {
                 let start = parts.partition_point(|p| p.span.end <= span.start);
                 let end = parts.partition_point(|p| p.span.start < span.end);
-                let mut sub = Self::new(&parts[start..end], w, true, theme, window);
+                let mut sub = Self::new(&parts[start..end], w, true, theme, window, false);
                 for r in &mut sub.rows {
                     content_width = content_width.max(r.x + r.width + px(8.));
                     r.top += y + h;

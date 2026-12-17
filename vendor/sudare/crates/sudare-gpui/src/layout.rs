@@ -373,7 +373,7 @@ impl Fragment {
 }
 
 impl DocumentLayout {
-    pub(crate) fn new(parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window) -> Self {
+    pub(crate) fn new(parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window, prose: bool) -> Self {
         let first = parts.first().map_or(0, |part| part.span.start);
         let mut flow = Flow {
             rows: vec![Row::new(first)],
@@ -451,6 +451,11 @@ impl DocumentLayout {
         let mut height = px(0.);
         let mut content_width = width;
         for row in &mut flow.rows {
+            // Leave room between wrapped lines of full-height glyphs. Keep
+            // explicit blank lines and slide layout at their original height.
+            if prose && !row.fragments.is_empty() {
+                row.descent = row.descent.max(px(31. - ROW_GAP) - row.ascent);
+            }
             row.top = height;
             height += row.height();
             content_width = content_width.max(row.x + row.width + px(2.));

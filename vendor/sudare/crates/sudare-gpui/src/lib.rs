@@ -87,6 +87,7 @@ pub struct SudaRe {
     selection: Selection,
     composition: Option<Composition>,
     focus: FocusHandle,
+    scroll: gpui_kit::ScrollHandle,
     blur: Option<Subscription>,
     geometry: Option<Geometry>,
     visible_range: Option<SourceRange>,
@@ -121,6 +122,7 @@ impl SudaRe {
             selection: collapsed(SourcePoint::new(0, Affinity::Before)),
             composition: None,
             focus: cx.focus_handle(),
+            scroll: gpui_kit::ScrollHandle::new(),
             blur: None,
             geometry: None,
             visible_range: None,
@@ -268,6 +270,30 @@ impl SudaRe {
     /// Returns the source selection, including its direction and boundary affinities.
     pub fn selection(&self) -> Selection {
         self.selection
+    }
+
+    /// Restore a manuscript position after the host rebuilt the projection.
+    /// Reuse only a selection in an unchanged prefix or suffix, without
+    /// carrying over composition, pending gestures or edits from the old map.
+    pub fn resume_from(&mut self, previous: &gpui_kit::Entity<Self>, cx: &mut Context<Self>) {
+        let previous = previous.read(cx);
+        if self.beamer.is_some() || previous.beamer.is_some() {
+            return;
+        }
+        let mut selection = previous.selection;
+        let range = selection.range();
+        let old = previous.source();
+        let new = self.source();
+        if !new.starts_with(&old[..range.end]) {
+            if !new.ends_with(&old[range.start..]) {
+                return;
+            }
+            for point in [&mut selection.head, &mut selection.anchor] {
+                point.byte = new.len() - (old.len() - point.byte);
+            }
+        }
+        self.scroll.set_offset(previous.scroll.offset());
+        self.set_selection(selection, cx);
     }
 
     /// Changes the presentation while retaining the current source selection.
@@ -906,6 +932,7 @@ impl SudaRe {
             self.options.wrap,
             self.theme,
             window,
+            true,
         )
     }
 
@@ -1052,7 +1079,12 @@ impl Render for SudaRe {
             .min_h_0()
             .w_full()
             .overflow_scroll()
-            .p_6()
+            .track_scroll(&self.scroll)
+            .map(|page| if self.visible_range.is_some() && self.beamer.is_none() {
+                page.px(gpui_kit::relative(0.042)).py(px(14.))
+            } else {
+                page.p_6()
+            })
             .bg(self.theme.background)
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)

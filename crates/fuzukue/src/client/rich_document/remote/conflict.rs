@@ -73,9 +73,7 @@ impl Viewer {
         } else {
             let mut changed = Conflict::new(file, current.cloned(), remote.locale);
             if let Some(SaveNotice::Status(message)) = &remote.save_notice {
-                if message != remote.locale.text("fuzukue-client-document-saved") {
-                    changed.message = format!("{message}\n{}", changed.message);
-                }
+                changed.message = format!("{message}\n{}", changed.message);
             }
             remote.save_notice = Some(SaveNotice::Conflict(Box::new(changed)));
         }

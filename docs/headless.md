@@ -83,6 +83,10 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 文書のソース切り替えと右資料ペインは `bash scripts/shot.sh --fuzukue-client-editor <出力先>` で確認できます。Toryo 上の架空の文書、PDF、画像を使い、上部ツールバー、ソース表示、資料ペインの文書別設定、タブを閉じて開き直したときの復元を検証します。クライアント側にコピーのないパスを `--document` で開き、保存時の競合、復旧通知、資料の再読み込みも確認します。
 
+原稿の編集では `FUZUKUE_HARNESS_LANG=ja` を付け、日本語の Markdown のプレビュー、ソース、ブロックを `markdown-review.png`、`markdown-source.png`、`markdown-block.png` で確認します。`markdown-resumed.png` は長い下書きで逆方向に選択し、プレビューから戻った直後の画面です。選択範囲・向き・スクロール位置・フォーカスを照合し、別タブから戻った後の置換と取り消しも検査します。
+
+幅 420 px のソースと資料の上下表示は `markdown-source-narrow.png`、`markdown-reference-narrow.png`、`paper-manuscript-narrow.png`、`paper-reference-narrow.png`、`paper-source-narrow.png` で確認します。TeX は子ファイルを編集中にタブを切り替え、選択位置とフォーカス、保存前後のツールバーと本文の位置を照合します。`paper-japanese.png` では主原稿のソースに日本語の段落を加え、読み込み先の同じ語にカーソルが戻ることを検査します。引用シナリオでは `citation-tools-narrow.png` のメニューから引用検索を開きます。Windows 実機では日本語 IME の候補位置、変換中のモード切り替えと保存の抑止を確認します。
+
 `scripts/shot.sh tests/shots/save-conflict.json` は、原稿に外部の変更を加え、保存時の競合、差分、下書きのコピーと TeX の子ファイルの競合を検査します。
 
 原稿に外部の変更を加えた後、保存時の競合を `document-save-conflict.png`、差分を `document-save-compare.png`、下書きのコピーの保存先を `document-save-copy.png` に撮影します。コピーが手元の編集内容と一致し、再読み込みで外部の変更が反映されることも検査します。TeX の子ファイルの競合と差分は `paper-editor-child-conflict.png` に保存します。
