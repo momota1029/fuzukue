@@ -21,10 +21,12 @@ fn prepare_citations(dir: &Path, introduction: &Path) -> Result<()> {
     )?;
     fs::write(
         dir.join("src/retest.md"),
-        "---\nid: retest\nkind: source\nbibkey: retest2025\nrelease: '1'\n---\n",
+        "---\nid: retest\nkind: source\nbibkey: roediger2006\nrelease: '1'\n---\n",
     )?;
     fs::write(dir.join("pool/records/reading.yaml"),
-        "- {id: interval, src: spacing-review, src_release: '1', loc: Table 2}\n- {id: shorter, src: retest, src_release: '1', loc: Figure 4}\n")?;
+        "- {id: interval, src: spacing-review, src_release: '1', loc: Table 2}\n- {id: shorter, src: retest, src_release: '1', loc: Figure 4}\n- {id: background, src: retest}\n")?;
+    fs::write(dir.join("pool/claims/timing.md"),
+        "---\nid: timing\nkind: claim\nrequires: [method:compare]\ncontext: [background]\n---\n## Statement\nTest timing may affect recall.\n")?;
     let statement = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
         "復習に適した間隔は、テストまでの期間によって変わる。"
     } else {
@@ -113,7 +115,8 @@ impl Runner {
         self.click(cx, "insert-citation")?;
         self.wait_document_button(cx, "citation-query").await?;
         self.key(cx, "escape")?;
-        self.resize_scenario(cx, normal.width.into(), normal.height.into()).await?;
+        self.resize_scenario(cx, normal.width.into(), normal.height.into())
+            .await?;
         self.key(cx, "ctrl-end")?;
         self.key(cx, "left")?;
         self.key(cx, "ctrl-shift-k")?;
@@ -251,10 +254,13 @@ impl Runner {
         self.click(cx, "citation-toggle-review")?;
         self.wait_document_button(cx, "citation-claim-0").await?;
         self.capture(cx, "citation-review.png")?;
-        self.scroll_area_to(cx, "citation-review", &["citation-check-7"])?;
+        self.scroll_area_to(cx, "citation-review", &["citation-check-6"])?;
+        smol::Timer::after(Duration::from_millis(150)).await;
+        self.capture(cx, "citation-review-claim.png")?;
+        self.scroll_area_to(cx, "citation-review", &["citation-check-9"])?;
         smol::Timer::after(Duration::from_millis(150)).await;
         self.capture(cx, "citation-review-teaching.png")?;
-        self.scroll_area_to(cx, "citation-review", &["citation-review-site-1"])?;
+        self.scroll_area_to(cx, "citation-review", &["citation-dependent-10"])?;
         smol::Timer::after(Duration::from_millis(150)).await;
         self.capture(cx, "citation-review-run.png")?;
         self.scroll_area_to(cx, "citation-review", &["citation-dependent-4"])?;
@@ -278,6 +284,26 @@ impl Runner {
         })
         .await?;
         self.capture(cx, "citation-review-jump.png")?;
+        self.click(cx, "synctex-back")?;
+        self.wait_document_button(cx, "insert-citation").await?;
+        self.click(cx, "insert-citation")?;
+        self.wait_document_button(cx, "citation-count-0").await?;
+        self.click(cx, "citation-count-0")?;
+        self.wait_document_button(cx, "citation-open-literature")
+            .await?;
+        self.click(cx, "citation-open-literature")?;
+        self.wait_document_button(cx, "citation-toggle-review")
+            .await?;
+        self.click(cx, "citation-toggle-review")?;
+        self.wait_document_button(cx, "citation-claim-0").await?;
+        self.scroll_area_to(cx, "citation-review", &["citation-dependent-10"])?;
+        self.click(cx, "citation-dependent-10")?;
+        self.wait_editor(cx, "selected citation of counterevidence", |v, cx| {
+            v.shot_location_matches("chapter.tex · 8:", "roediger2006", cx)
+                && !v.has_unsaved_changes(cx)
+        })
+        .await?;
+        self.capture(cx, "citation-review-related.png")?;
         self.click(cx, "synctex-back")?;
         self.wait_document_button(cx, "insert-citation").await?;
         self.click(cx, "insert-citation")?;

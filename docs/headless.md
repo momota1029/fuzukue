@@ -119,6 +119,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 `FUZUKUE_SHOT_CITATIONS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-editor <出力先>` は引用検索と挿入、診断、引用箇所への移動を検証します。複数キーのうちカーソル位置のキーから主原稿へ移動した後、検索結果の件数（`citation-counts.png`）をクリックしてファイル別の一覧（`citation-locations.png`）を開きます。「文献の主張と対応群」を開き、架空の文献と校合ストアから読み込んだ主張、版の候補、査読者不明の来歴と対応群を `citation-literature.png` に保存します。引用箇所へ戻り、読み込み先の章で該当キーを選択した画面を `citation-jump.png` に保存します。
 
+同じシナリオの「要確認」では、版の表記の一致・不一致（`citation-review.png`）、依存する主張と版の情報不足（`citation-review-claim.png`）、反証に使った文献の引用先（`citation-review-related.png`）を確認します。反証の出典だけを別の版に変更すると、古い一覧から手法のカードへ移動できないことも検査します。
+
 Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。同じ条件で `--fuzukue-client` のフィクスチャは `/build/target/client-shots.XXXXXXXX/` に保存します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
 「フォルダーを開く…」と「新しいファイル…」は、`FUZUKUE_HARNESS_LANG=ja scripts/shot.sh tests/shots/folder-actions.json` で確認できます。画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「このフォルダーを開く」を選び（`open`）、［＋］メニュー（`add`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。

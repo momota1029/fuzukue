@@ -2,6 +2,38 @@ use fuzukue_server_protocol::{negotiation::*, FileChunk, PdfRevision, Request, R
 use serde_json::json;
 
 #[test]
+fn review_comparison_uses_the_existing_evidence_frame() {
+    use fuzukue_server_protocol::citations::{ReleaseComparison::*, ReviewRow};
+    let mut frame = json!({
+        "kind":"evidence", "role":"against", "record":"r", "source":"s",
+        "target":{"file":"src/s.md","line":3,"column":1,"preview":"s",
+            "listed":false,"range":{"start":10,"end":15},"revision":"source"},
+        "location":null, "state":null, "revision":"legacy"
+    });
+    for (record, source, matched, cited, expected) in [
+        (None, None, None, None, Unknown),
+        (None, Some("2"), Some("doi"), Some("2"), Unknown),
+        (Some("2"), None, Some("bibkey"), Some("2"), Unknown),
+        (Some("2"), Some("2"), Some("bibkey"), None, Unknown),
+        (Some(" "), Some("2"), None, None, Unknown),
+        (Some("1"), Some("2"), Some("doi"), None, Changed),
+        (Some("1"), Some("1"), Some("bibkey"), Some("2"), Changed),
+        (Some("2"), Some("1"), None, None, Changed),
+        (Some("2"), Some("2"), None, None, Match),
+        (Some("2"), Some("2"), Some("bibkey"), Some("2"), Match),
+    ] {
+        frame["record_release"] = json!(record);
+        frame["source_release"] = json!(source);
+        frame["matched_by"] = json!(matched);
+        frame["cited_release"] = json!(cited);
+        let row: ReviewRow = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(row.release_comparison(), expected);
+        assert_eq!(row.release_discrepancy(), expected == Changed);
+        assert_eq!(serde_json::to_value(row).unwrap(), frame);
+    }
+}
+
+#[test]
 fn both_artifacts_determine_the_pdf_revision() {
     let build = PdfRevision::from_build(b"pdf", b"sync");
     assert_ne!(build, PdfRevision::from_build(b"pdf", b"new sync"));
@@ -116,7 +148,12 @@ fn writing_requires_v3_and_negotiates_each_feature_independently() {
         CITATION_LITERATURE,
         FILE_STREAM,
     ]);
-    for capability in [SYNCTEX_NAVIGATION, CITATIONS, CITATION_LOCATIONS, CITATION_LITERATURE] {
+    for capability in [
+        SYNCTEX_NAVIGATION,
+        CITATIONS,
+        CITATION_LOCATIONS,
+        CITATION_LITERATURE,
+    ] {
         let peer = Hello::local(&[capability]);
         let ack = both.negotiate(&peer).unwrap();
         assert!(peer.accepts(&ack));

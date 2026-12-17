@@ -19,8 +19,26 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub(super) fn read(input: &mut Input, manuscript: &Manuscript) -> Result<Self> {
+    pub(super) fn read(
+        input: &mut Input,
+        manuscript: &Manuscript,
+        claims: &[Claim],
+        ambiguous: &BTreeSet<String>,
+    ) -> Result<Self> {
         let mut graph = Self::default();
+        for claim in claims {
+            if !claim.links.is_empty() {
+                graph.cards.insert(
+                    format!("lit:{}", claim.id),
+                    Card {
+                        target: claim.target.clone(),
+                        links: claim.links.clone(),
+                        run: None,
+                        excerpt: None,
+                    },
+                );
+            }
+        }
         let mut duplicates = BTreeSet::new();
         for (namespace, dir) in [
             ("method", "method/pool"),
@@ -61,6 +79,15 @@ impl Graph {
         }
         for (id, card) in &graph.cards {
             for link in card.links.keys() {
+                // The legacy lit: prefix is shared by claims, records,
+                // sources and searches. Never choose between homonyms.
+                if link
+                    .strip_prefix("lit:")
+                    .is_some_and(|name| ambiguous.contains(name))
+                {
+                    graph.errors.insert(card.target.file.clone());
+                    continue;
+                }
                 graph
                     .incoming
                     .entry(link.clone())
@@ -75,6 +102,7 @@ impl Graph {
         &self,
         roots: BTreeSet<String>,
         rows: &mut Projection<ReviewRow>,
+        mut on_claim: impl FnMut(&str, &mut Projection<ReviewRow>) -> Result<()>,
     ) -> Result<()> {
         let mut queue = roots.iter().cloned().collect::<VecDeque<_>>();
         let mut seen = roots;
@@ -86,6 +114,9 @@ impl Graph {
                 }
                 let card = &self.cards[id];
                 rows.push(card.row(id, &via, card.links[&via].clone()))?;
+                if let Some(claim) = id.strip_prefix("lit:") {
+                    on_claim(claim, rows)?;
+                }
                 queue.push_back(id.clone());
                 // A run used as evidence is a prerequisite. Preview it without
                 // marking unrelated users of the run as downstream dependents.
@@ -143,17 +174,11 @@ fn references<'a>(path: &str, value: &'a Value) -> Result<Vec<&'a str>> {
         .collect()
 }
 
-fn read_card(
-    input: &mut Input,
-    manuscript: &Manuscript,
+pub(super) fn links(
     ns: &str,
     path: &str,
-) -> Result<(String, Card)> {
-    let original = input.raw(path)?;
-    let normalized = original.replace("\r\n", "\n");
-    let (front, body) = card(path, &normalized)?;
-    let id = required(&front, "id", path)?;
-    let kind = required(&front, "kind", path)?;
+    front: &Value,
+) -> Result<BTreeMap<String, Option<String>>> {
     let mut links = BTreeMap::new();
     for field in [
         "requires",
@@ -184,6 +209,21 @@ fn read_card(
             );
         }
     }
+    Ok(links)
+}
+
+fn read_card(
+    input: &mut Input,
+    manuscript: &Manuscript,
+    ns: &str,
+    path: &str,
+) -> Result<(String, Card)> {
+    let original = input.raw(path)?;
+    let normalized = original.replace("\r\n", "\n");
+    let (front, body) = card(path, &normalized)?;
+    let id = required(&front, "id", path)?;
+    let kind = required(&front, "kind", path)?;
+    let links = links(ns, path, &front)?;
     // Locate the first saved body line. Skip notes and never project a command.
     let header = normalized[..normalized.len() - body.len()].lines().count();
     let index = body

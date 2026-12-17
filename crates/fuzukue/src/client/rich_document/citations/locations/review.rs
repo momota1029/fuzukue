@@ -1,5 +1,7 @@
 use super::*;
-use fuzukue_server_protocol::citations::{EvidenceClass, EvidenceRole, ReviewRow, SavedRun};
+use fuzukue_server_protocol::citations::{
+    EvidenceClass, EvidenceRole, ReleaseComparison, ReviewRow, SavedRun,
+};
 use gpui_kit::AnyElement;
 
 impl Locations {
@@ -130,9 +132,15 @@ impl Locations {
                             cited_release.as_deref().unwrap_or("—")
                         ));
                     }
-                    if item.release_discrepancy() {
-                        labels.push(locale.text("citations-release-differs").to_owned());
-                    }
+                    labels.push(
+                        locale
+                            .text(match item.release_comparison() {
+                                ReleaseComparison::Match => "citations-release-matches",
+                                ReleaseComparison::Changed => "citations-release-differs",
+                                ReleaseComparison::Unknown => "citations-release-unknown",
+                            })
+                            .to_owned(),
+                    );
                     let site = target.clone();
                     let hover = cx.theme().muted;
                     row = row
@@ -191,6 +199,8 @@ impl Locations {
                     excerpt,
                 } => {
                     let label = match id.split_once(':').map(|(ns, _)| ns) {
+                        Some("lit") => locale.text("citations-dependent-claim"),
+                        Some("cite") => locale.text("citations-related-site"),
                         Some("method") => locale.text("citations-method"),
                         Some("writing") => locale.text("citations-manuscript"),
                         _ => locale.text("citations-teaching"),

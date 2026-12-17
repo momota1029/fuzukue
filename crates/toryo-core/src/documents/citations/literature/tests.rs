@@ -1,6 +1,6 @@
 use super::*;
 use fuzukue_server_protocol::citations::{
-    EvidenceClass, EvidenceRole, LiteratureMatch, ReviewRow, SavedRun,
+    EvidenceClass, EvidenceRole, LiteratureMatch, ReleaseComparison, ReviewRow, SavedRun,
 };
 use std::fs;
 
@@ -26,6 +26,275 @@ fn review_fixture() -> tempfile::TempDir {
     fs::write(root.join("pool/reviews.yaml"), "recall: {result: pass}").unwrap();
     install_review_cards(root, 1).unwrap();
     dir
+}
+
+fn evidence_revision(row: &ReviewRow) -> &str {
+    let ReviewRow::Evidence { revision, .. } = row else {
+        panic!("expected evidence")
+    };
+    revision
+}
+
+#[test]
+fn edition_and_state_pin_the_record_even_when_its_yaml_is_unchanged() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(root.join("refs.bib"), "@article{cepeda2006, version={1}}").unwrap();
+    let source = root.join("src/first.md");
+    let write = |fields: &str| {
+        fs::write(
+            &source,
+            format!("---\nid: first\nkind: source\nbibkey: cepeda2006\n{fields}\n---\n"),
+        )
+        .unwrap();
+        lookup(root)
+    };
+    let matched = write("release: 1");
+    assert_eq!(
+        matched.review_needed[1].release_comparison(),
+        ReleaseComparison::Match
+    );
+    let changed = write("release: 2");
+    assert_eq!(
+        changed.review_needed[1].release_comparison(),
+        ReleaseComparison::Changed
+    );
+    let missing = write("state: current");
+    assert_eq!(
+        missing.review_needed[1].release_comparison(),
+        ReleaseComparison::Unknown
+    );
+    let corrected = write("release: 1\nstate: corrected");
+    let next = write("release: 1\nstate: corrected\nedition: new");
+    for (a, b) in [
+        (&matched, &changed),
+        (&matched, &missing),
+        (&matched, &corrected),
+        (&corrected, &next),
+    ] {
+        assert_ne!(a.revision, b.revision);
+        assert_ne!(
+            evidence_revision(&a.review_needed[1]),
+            evidence_revision(&b.review_needed[1])
+        );
+        assert_eq!(a.review_needed[2], b.review_needed[2]);
+    }
+    let notes = write("release: 1\nnotes: private");
+    assert_eq!(
+        evidence_revision(&matched.review_needed[1]),
+        evidence_revision(&notes.review_needed[1])
+    );
+    fs::write(root.join("refs.bib"), "@article{cepeda2006, version={2}}").unwrap();
+    let recited = write("release: 1");
+    assert_ne!(
+        evidence_revision(&matched.review_needed[1]),
+        evidence_revision(&recited.review_needed[1])
+    );
+}
+
+#[test]
+fn unversioned_preprints_and_old_passes_cannot_fill_missing_labels() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(
+        root.join("refs.bib"),
+        "@article{cepeda2006, archivePrefix={arXiv}, eprint={2401.00234}}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/first.md"),
+        "---\nid: first\nkind: source\narxiv: '2401.00234'\n---\n",
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert!(matches!(
+        &page.review_needed[1],
+        ReviewRow::Evidence {
+            matched_by: Some(LiteratureMatch::Arxiv),
+            source_release: None,
+            cited_release: None,
+            ..
+        }
+    ));
+    for row in &page.review_needed[1..=2] {
+        assert_eq!(row.release_comparison(), ReleaseComparison::Unknown);
+    }
+}
+
+#[test]
+fn explicit_claim_chains_preserve_counterevidence_and_only_unique_citing_sites() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(root.join("pool/claims/compare.md"),
+        "---\nid: compare\nkind: claim\nrequires: [recall, next]\nagainst: [other-edition]\n---\n## Statement\nCompare.\n## Notes\nHidden.").unwrap();
+    fs::write(
+        root.join("pool/claims/next.md"),
+        "---\nid: next\nkind: claim\nreferences: [lit:compare]\n---\n## Statement\nNext.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("writing/cards/expl/compare.md"),
+        "---\nid: compare\nkind: explanation\nevidence: [lit:next]\n---\nSee next.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/second.md"),
+        "---\nid: second\nkind: source\nbibkey: other\nrelease: 2\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pool/records/b.yaml"),
+        "- {id: other-edition, src: second, src_release: 1}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("book.tex"),
+        r"\input{chapter}\bibliography{refs}\nocite{other}\cite{other}",
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert!(page.issues.is_empty(), "{page:?}");
+    assert_eq!(page.items.len(), 1);
+    let links: Vec<_> = page
+        .review_needed
+        .iter()
+        .filter_map(|r| match r {
+            ReviewRow::Dependent { id, via, .. } => Some((id.as_str(), via.as_str())),
+            _ => None,
+        })
+        .collect();
+    for edge in [
+        ("lit:compare", "lit:recall"),
+        ("lit:next", "lit:compare"),
+        ("method:compare", "lit:recall"),
+        ("writing:compare", "lit:next"),
+        ("cite:other", "lit:second"),
+    ] {
+        assert_eq!(links.iter().filter(|&&v| v == edge).count(), 1, "{links:?}");
+    }
+    assert!(!serde_json::to_string(&page).unwrap().contains("Hidden."));
+    let row = page.review_needed.iter().find(|row| matches!(row,
+        ReviewRow::Evidence { role: EvidenceRole::Against, record, matched_by: None, .. } if record == "other-edition"
+    )).unwrap();
+    assert_eq!(row.release_comparison(), ReleaseComparison::Changed);
+    let ReviewRow::Dependent { target, .. } = page
+        .review_needed
+        .iter()
+        .find(|row| matches!(row, ReviewRow::Dependent { id, .. } if id == "cite:other"))
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let text = fs::read_to_string(root.join(&target.file)).unwrap();
+    assert_eq!(&text[target.range.start..target.range.end], "other");
+    assert_eq!(target.range.start, text.rfind("other").unwrap());
+    fs::write(
+        root.join("src/second.md"),
+        "---\nid: second\nkind: source\nbibkey: other\nrelease: 3\n---\n",
+    )
+    .unwrap();
+    assert_ne!(page.revision, lookup(root).revision);
+    fs::write(root.join("more.bib"), "@article{other}").unwrap();
+    fs::write(root.join("book.tex"), text.replace("{refs}", "{refs,more}")).unwrap();
+    assert!(!lookup(root)
+        .review_needed
+        .iter()
+        .any(|row| matches!(row, ReviewRow::Dependent { id, .. } if id == "cite:other")));
+}
+
+#[test]
+fn duplicate_pool_ids_do_not_choose_a_library_or_hide_other_evidence() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(
+        root.join("pool/records/other.yaml"),
+        "- {id: ignore, src: first, src_release: 1}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("writing/cards/expl/unsafe.md"),
+        "---\nid: unsafe\nkind: explanation\nevidence: [lit:ignore]\n---\nDo not link.",
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert_eq!(page.items.len(), 1);
+    assert!(matches!(
+        page.review_needed[0],
+        ReviewRow::Claim {
+            classification: EvidenceClass::Conflict,
+            ..
+        }
+    ));
+    assert!(matches!(&page.review_needed[1], ReviewRow::Evidence { record, .. } if record == "a"));
+    assert!(
+        matches!(&page.review_needed[2], ReviewRow::Unavailable { path } if path == "pool/claims/recall.md")
+    );
+    assert!(!page.review_needed.iter().any(|r| matches!(r,
+        ReviewRow::Dependent { id, .. } if id == "writing:unsafe"
+    )));
+}
+
+#[test]
+fn a_shared_counter_source_reaches_other_claims_without_following_their_prerequisites() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(
+        root.join("pool/claims/result.md"),
+        "---\nid: result\nkind: claim\nsupports: [sample, b]\n---\n## Statement\nShared data.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pool/records/sample.yaml"),
+        "- {id: sample, src: unrelated, src_release: 2}",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/unrelated.md"),
+        "---\nid: unrelated\nkind: source\nrelease: 3\nstate: retracted\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/second.md"),
+        "---\nid: second\nkind: source\nbibkey: another\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("pool/claims/independent.md"),
+        "---\nid: independent\nkind: claim\nsupports: [b]\n---\n## Statement\nSeparate.",
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert_eq!(page.items.len(), 1);
+    assert!(page.review_needed.iter().any(|r| matches!(r,
+        ReviewRow::Dependent { id, via, .. } if id == "lit:result" && via == "lit:unrelated"
+    )));
+    assert!(!page.review_needed.iter().any(|r| matches!(r,
+        ReviewRow::Dependent { id, .. } if id == "lit:independent"
+    )));
+    assert!(page.review_needed.iter().any(|r| matches!(r,
+        ReviewRow::Evidence { record, .. } if record == "sample" && r.release_comparison() == ReleaseComparison::Changed
+    )));
+}
+
+#[test]
+fn ambiguous_literature_links_are_not_resolved_by_kind_or_visit_order() {
+    let dir = review_fixture();
+    let root = dir.path();
+    fs::write(
+        root.join("pool/claims/a.md"),
+        "---\nid: a\nkind: claim\n---\n## Statement\nAlso named a.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("writing/cards/expl/read.md"),
+        "---\nid: read\nkind: explanation\nevidence: [lit:a]\n---\nAmbiguous.",
+    )
+    .unwrap();
+    let page = lookup(root);
+    assert!(page.review_needed.iter().any(|row| matches!(row,
+        ReviewRow::Unavailable { path } if path == "writing/cards/expl/read.md")));
+    assert!(!page.review_needed.iter().any(|row| matches!(row,
+        ReviewRow::Dependent { id, .. } if id == "writing:read")));
 }
 
 #[test]
