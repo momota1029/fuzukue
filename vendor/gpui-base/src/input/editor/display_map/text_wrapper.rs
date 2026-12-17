@@ -1,6 +1,7 @@
 // Modified by the fuzukue contributors. See VENDORED.md for details.
 use super::inline_line::InputLine;
 mod measurements;
+mod spacing;
 mod wrap_width;
 use gpui::Half;
 use measurements::WidthMeasurements;
@@ -358,6 +359,8 @@ pub(crate) struct TextWrapper {
     /// The lines by split \n
     pub(crate) lines: SumTree<LineItem>,
 
+    // Nonempty ranges replace source bytes. Empty ranges are advances
+    // between visible neighbors and must disappear at a soft wrap.
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
     font_decorations: Rc<Vec<(Range<usize>, Font)>>,
     font_decoration_scale: f32,
@@ -601,33 +604,28 @@ impl TextWrapper {
             new_text,
             reuse_widths,
             &mut |line_str, wrap_width, line_start| {
-                let mut fragments = Vec::new();
-                let mut offset = 0;
                 let first = metrics.partition_point(|(r, _)| r.end <= line_start);
-                for (range, width) in &metrics[first..] {
-                    if range.start >= line_start + line_str.len() {
-                        break;
-                    }
-                    if range.start < line_start || range.end > line_start + line_str.len() {
-                        continue;
-                    }
-                    let range = range.start - line_start..range.end - line_start;
-                    if !line_str.is_char_boundary(range.start)
-                        || !line_str.is_char_boundary(range.end)
-                    {
-                        continue;
-                    }
-                    if offset < range.start {
-                        fragments.push(LineFragment::text(&line_str[offset..range.start]));
-                    }
-                    fragments.push(LineFragment::element(*width, range.len()));
-                    offset = range.end;
-                }
-                if fragments.is_empty() {
-                    return measured_wrap(line_str, wrap_width, wrapping_indent, |range| {
+                let mut inline = metrics[first..]
+                    .iter()
+                    .take_while(|(r, _)| r.start < line_start + line_str.len())
+                    .filter_map(|(range, width)| {
+                        if range.start < line_start || range.end > line_start + line_str.len() {
+                            return None;
+                        }
+                        let range = range.start - line_start..range.end - line_start;
+                        (line_str.is_char_boundary(range.start)
+                            && line_str.is_char_boundary(range.end))
+                        .then_some((range, *width))
+                    })
+                    .peekable();
+                let plain = inline.peek().is_none();
+                if plain || inline.clone().any(|(range, _)| range.is_empty()) {
+                    let measure = |range: Range<usize>, gaps: &[(Range<usize>, Pixels)]| {
+                        let origin = range.start;
                         let start = line_start + range.start;
                         let end = line_start + range.end;
                         let text = &line_str[range];
+                        let spaced_tabs = !gaps.is_empty() && text.contains('\t');
                         let first =
                             font_decorations.partition_point(|(range, _)| range.end <= start);
                         let fonts = &font_decorations[first..];
@@ -647,26 +645,59 @@ impl TextWrapper {
                                 decorated = font_decorated_run(run, start, fonts);
                                 decorated.as_slice()
                             };
-                            if fonts.is_empty() || font_decoration_scale == 1.0 {
+                            if !spaced_tabs && (fonts.is_empty() || font_decoration_scale == 1.0) {
                                 let layout = text_system.layout_line(text, font_size, runs, None);
                                 expanded_width(&layout, text, tab_stop)
                             } else {
                                 let shaped =
                                     text_system.shape_line(text.into(), font_size, runs, None);
-                                let scaled =
-                                    scale_decorated_line(shaped, start, fonts, font_decoration_scale);
+                                let mut scaled = scale_decorated_line(
+                                    shaped,
+                                    start,
+                                    fonts,
+                                    font_decoration_scale,
+                                );
+                                if spaced_tabs {
+                                    crate::input::source_presentation::apply_inline_gaps(
+                                        &mut scaled,
+                                        origin,
+                                        gaps,
+                                    );
+                                }
                                 expanded_width(&scaled, text, tab_stop)
                             }
                         };
-                        if !text.is_empty()
-                            && fonts.first().is_some_and(|(range, _)| range.start < end)
+                        let width = if spaced_tabs
+                            || (!text.is_empty()
+                                && fonts.first().is_some_and(|(range, _)| range.start < end))
                         {
                             // The shared cache is keyed by plain text, independent of position.
                             measure(fonts)
                         } else {
                             measurements.borrow_mut().measure(text, || measure(&[]))
+                        };
+                        if spaced_tabs {
+                            width
+                        } else {
+                            gaps.iter().fold(width, |w, (_, advance)| w + *advance)
                         }
-                    });
+                    };
+                    if plain {
+                        return measured_wrap(line_str, wrap_width, wrapping_indent, |r| {
+                            measure(r, &[])
+                        });
+                    }
+                    let inline = inline.collect::<SmallVec<[_; 4]>>();
+                    return spacing::wrap(line_str, wrap_width, wrapping_indent, &inline, measure);
+                }
+                let mut fragments = Vec::new();
+                let mut offset = 0;
+                for (range, width) in inline {
+                    if offset < range.start {
+                        fragments.push(LineFragment::text(&line_str[offset..range.start]));
+                    }
+                    fragments.push(LineFragment::element(width, range.len()));
+                    offset = range.end;
                 }
                 if offset < line_str.len() {
                     fragments.push(LineFragment::text(&line_str[offset..]));

@@ -6,6 +6,7 @@ use serde_json::json;
 
 impl Runner {
     pub(super) async fn verify_followups(&self, cx: &mut AsyncApp) -> Result<()> {
+        const FOLLOWUP: &str = "索引は**第2版**のCSVを使って、APIの項目を3件確認して。";
         self.wait(cx, "initial tabs", |v| !v.fetching && !v.tab_busy).await?;
         self.update(cx, |view, window, cx| {
             view.load_threads(Some("文献の確認".into()), window, cx);
@@ -35,7 +36,7 @@ impl Runner {
             }));
             let draft = &view.drafts[view.selected.as_ref().unwrap()];
             ensure!(view.can_send(draft));
-            draft.input.update(cx, |i, cx| i.set_value("索引は**第2版**を使って。", window, cx));
+            draft.input.update(cx, |i, cx| i.set_value(FOLLOWUP, window, cx));
             cx.notify();
             Ok::<_, anyhow::Error>(())
         })??;
@@ -50,13 +51,13 @@ impl Runner {
             let mut work = view.open_work.clone();
             work["desk"]["activity"] = json!({"kind":"tool","name":"workspace_search"});
             work["desk"]["followups"] = json!([
-                {"id":"one","revision":1,"text":"索引は**第2版**を使って。"},
+                {"id":"one","revision":1,"text":FOLLOWUP},
                 {"id":"two","revision":1,"text":"付録も対象に入れて。"}
             ]);
             let id = view.selected.clone().unwrap();
             view.drafts.get_mut(&id).unwrap().post = Some(crate::Post {
                 id: "one".into(),
-                text: "索引は**第2版**を使って。".into(),
+                text: FOLLOWUP.into(),
                 attachment_ids: vec![],
                 sending: true,
                 started: std::time::Instant::now(),
@@ -76,10 +77,12 @@ impl Runner {
         self.click(cx, "followup-edit-0")?;
         self.wait_visible(cx, "followup-save").await?;
         self.capture(cx, "desk-followup-edit.png")?;
+        self.resize_scenario(cx, 420., 860.).await?;
+        self.capture(cx, "desk-followup-edit-narrow.png")?;
         self.update(cx, |view, window, cx| {
             let edit = view.drafts[view.selected.as_ref().unwrap()].followup_edit.as_ref().unwrap();
             let input = edit.input.read(cx);
-            ensure!(input.value().as_ref() == "索引は**第2版**を使って。");
+            ensure!(input.value().as_ref() == FOLLOWUP);
             ensure!(input.concealed_source_markers(window).len() == 2);
             Ok::<_, anyhow::Error>(())
         })??;

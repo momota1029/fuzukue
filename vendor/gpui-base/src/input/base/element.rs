@@ -3041,19 +3041,26 @@ impl<M: InputModeKind> TextElement<M> {
                 let sub_line: SharedString = line_text[range.clone()].to_string().into();
                 let line_runs =
                     align_runs_to_char_boundaries(&sub_line, &line_runs).unwrap_or(line_runs);
+                let end = start + sub_line.len();
+                let first = source_metrics.partition_point(|(range, _)| range.end <= start);
+                let rest = &source_metrics[first..];
+                let metrics = &rest[..rest.partition_point(|(range, _)| range.start < end)];
                 let shape = |part: Range<usize>, window: &mut Window| {
                     let text = sub_line[part.clone()].to_owned().into();
                     let runs = runs_for_range(&line_runs, 0, &part);
                     let shaped = window.text_system().shape_line(text, font_size, &runs, None);
                     let mut shaped = scale_decorated_line(shaped, start + part.start, fonts, font_scale);
+                    if !metrics.is_empty() {
+                        crate::input::source_presentation::apply_inline_gaps(
+                            &mut shaped, start + part.start, metrics,
+                        );
+                    }
                     expand_tabs(&mut shaped, tab_stop);
                     shaped
                 };
-                let end = start + sub_line.len();
-                let first = source_metrics.partition_point(|(range, _)| range.end <= start);
-                let replacements = source_metrics[first..].iter()
-                    .take_while(|(range, _)| range.start < end)
-                    .filter(|(range, _)| start <= range.start && range.end <= end);
+                let replacements = metrics.iter().filter(|(range, _)| {
+                    !range.is_empty() && start <= range.start && range.end <= end
+                });
                 let mut fragments = Vec::new();
                 let mut offset = 0;
                 let mut x = px(0.);
@@ -3688,14 +3695,9 @@ impl<M: InputModeKind> Element for TextElement<M> {
         let source_metrics = if state.tokens_visible() || state.masked {
             Vec::new()
         } else {
-            state.closed_source_spans(state.focus_handle.is_focused(window)).into_iter()
-                .filter(|span| span.inline)
-                .map(|span| {
-                    let scale = (line_height / span.size.height).min(1.);
-                    let width = span.size.width * scale;
-                    (span.range.clone(), width.min(wrap_width.unwrap_or(width).max(px(1.))))
-                })
-                .collect::<Vec<_>>()
+            state.source_inline_metrics(
+                state.focus_handle.is_focused(window), line_height, text_size, wrap_width,
+            )
         };
         if state.has_source_presentation() && !state.tokens_visible() {
             self.state.update(cx, |state, cx| {

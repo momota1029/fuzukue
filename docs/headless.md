@@ -35,7 +35,7 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_SHOT_DIRECTORY_REVIEW=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、Mac の作業先の承認カードを `mac-directory-review.png` に保存します。架空のパスと作業先 ID を使い、承認・却下の両方が表示されるまで待ちます。実際の実行許可は変更しません。
 
-`FUZUKUE_SHOT_FOLLOWUPS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話で進行中の作業と承認待ちの作業を `desk-activity.png` に、ツール実行中の送信待ち一覧を `desk-followups.png` に保存します。先頭のメッセージを開いた編集欄は `desk-followup-edit.png`、狭い画面での受付の承認待ちは `desk-approval.png` で確認できます。未対応の接続先での送信抑止、編集をやめた後の表示、応答終了時の表示の消去も検査します。プロバイダーには接続しません。
+`FUZUKUE_SHOT_FOLLOWUPS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話で進行中の作業と承認待ちの作業を `desk-activity.png` に、ツール実行中の送信待ち一覧を `desk-followups.png` に保存します。先頭のメッセージを開いた編集欄は通常幅の `desk-followup-edit.png` と幅 420 px の `desk-followup-edit-narrow.png`、狭い画面での受付の承認待ちは `desk-approval.png` で確認できます。未対応の接続先での送信抑止、編集をやめた後の表示、応答終了時の表示の消去も検査します。プロバイダーには接続しません。
 
 `FUZUKUE_SHOT_CONTEXT=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、架空の会話の使用率をタップし、手動圧縮のメニュー、処理中、失敗、圧縮後の使用率待ちを `context-menu.png`、`context-running.png`、`context-failed.png`、`context-awaiting.png` に保存します。選択前の送信抑止、履歴・TODO・下書きの保持、圧縮中と完了後の Dev の再起動保留理由も確認します。プロバイダーには接続しません。
 
@@ -46,6 +46,8 @@ scripts/shot.sh --all /tmp/lab-shots
 `FUZUKUE_SHOT_CHAT_MARKDOWN=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言から返信の太字の途中までドラッグした画面を `chat-markdown-selection.png` に保存します。Ctrl+C の結果に空行と強調記号が含まれること、利用者の発言を全選択すると入力どおりにコピーできることも検査します。
 
 同じシナリオで、Markdown の貼り付け、取り消し、やり直しの後に入力原文を照合します。太字の表示は `chat-input-bold.png`、太字の内側にカーソルを置いた編集状態は `chat-input-bold-edit.png`、コードブロックは `chat-input-code.png`、日本語の見出し、箇条書き、リンクは `chat-input-japanese.png` に保存します。送信待ちの編集欄は `FUZUKUE_SHOT_FOLLOWUPS=1` の `desk-followup-edit.png` で確認できます。Windows 実機では日本語 IME の候補ウィンドウが強調記号を表示した後もカーソルに追従することを確認します。
+
+和欧間の空きは、同じ下書きを幅 1280 px の `chat-input-spacing.png` と幅 420 px の `chat-input-spacing-narrow.png` で比較します。日本語と英数字、インライン数式の境界を確認し、コード内や入力済みの空白、折り返しの行頭に余分な空きがないことを確かめます。折り返しに応じた入力欄の高さと、全選択してコピーした原文も検査します。`scripts/shot.sh tests/shots/chat.json` では、送信された Markdown と承認を断った後の下書きを入力原文と照合します。
 
 `FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言と分割受信した返信を幅 1280 px で、復元した会話を幅 480 px で表示します。`chat-links.png` と `chat-links-narrow.png` で、Markdown リンク、URL の折り返し、日本語の句読点の前で下線が終わることを確認できます。利用者の発言は Markdown の記号と空白を残します。
 

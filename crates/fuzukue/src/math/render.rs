@@ -6,6 +6,7 @@ pub(crate) mod glyphs;
 mod parse;
 #[path = "spacing.rs"]
 mod spacing;
+pub(crate) use spacing::between as inline_spacing;
 #[path = "sudare.rs"]
 mod sudare;
 
@@ -188,7 +189,7 @@ fn macro_error(names: &[String], cx: &App) -> Option<AnyElement> {
     })
 }
 
-const INLINE_MATH: &str = "fuzukue-inline-math";
+pub(crate) const INLINE_MATH: &str = "fuzukue-inline-math";
 
 struct InlineMath {
     macros: Macros,
@@ -384,7 +385,7 @@ fn configured_extensions(macros: &[MathMacro], show_unknown: bool, selection: Ma
     let macros: Macros = Arc::from(macros);
     MarkdownExtensions::default()
         .escape_selection_dollars()
-        .inline_spacing(spacing::between)
+        .inline_spacing(inline_spacing)
         .plugin(InlineMath { macros: macros.clone(), show_unknown, selection })
         .plugin(BlockMath { macros, show_unknown, selection })
 }
