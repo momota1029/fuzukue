@@ -1,7 +1,9 @@
 //! A visual projection over source byte ranges. Editing stays in the input buffer.
-use std::{ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 
-use gpui::{App, Bounds, Context, Font, HighlightStyle, Pixels, Point, SharedString, Size, Window};
+use gpui::{
+    App, Bounds, Context, Font, HighlightStyle, Pixels, Point, SharedString, Size, Window, px,
+};
 
 use crate::input::{InputBaseState, InputModeKind, Rope, RopeExt as _};
 
@@ -20,11 +22,47 @@ pub type SourceLinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 #[derive(Default)]
 pub struct SourceProjection {
     pub spans: Vec<SourceSpan>,
+    /// Extra advance in ems between two source edges. A nonempty interval
+    /// contributes only when entirely covered by zero-width replacements.
+    pub inline_gaps: Vec<(Range<usize>, f32)>,
     pub styles: Vec<(Range<usize>, HighlightStyle)>,
     pub links: Vec<(Range<usize>, SharedString)>,
     pub fonts: Vec<(Range<usize>, Font)>,
     pub indexed: bool,
     pub font_scale: f32,
+}
+
+/// Shift glyphs within a shaped run, preserving the shaper's byte indices
+/// for caret movement, hit testing, selection and composition. Apply before
+/// tab expansion so the following tab still lands on its normal stop.
+pub(super) fn apply_inline_gaps(
+    line: &mut Arc<gpui::LineLayout>,
+    start: usize,
+    metrics: &[(Range<usize>, Pixels)],
+) {
+    let first = metrics.partition_point(|(r, _)| r.start < start);
+    let mut shifts = smallvec::SmallVec::<[(usize, Pixels); 8]>::new();
+    let mut advance = px(0.);
+    for (range, width) in &metrics[first..] {
+        if range.start >= start + line.len {
+            break;
+        }
+        if range.is_empty() {
+            advance += *width;
+            shifts.push((range.start - start, advance));
+        }
+    }
+    if shifts.is_empty() {
+        return;
+    }
+    let layout = Arc::make_mut(line);
+    for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+        let count = shifts.partition_point(|&(at, _)| at <= glyph.index);
+        if count > 0 {
+            glyph.position.x += shifts[count - 1].1;
+        }
+    }
+    layout.width += advance;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,6 +350,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             end = span.range.end;
             true
         });
+        projection.inline_gaps.retain(|(range, em)| {
+            range.start <= range.end
+                && range.end < self.text.len()
+                && em.is_finite()
+                && *em > 0.
+                && self.text.clip_offset(range.end, sum_tree::Bias::Left) == range.end
+        });
+        projection.inline_gaps.sort_by_key(|(range, _)| range.end);
         if let Some(presentation) = &mut self.source_presentation {
             if !projection.fonts.is_empty() || presentation.manages_fonts {
                 self.display_map.set_font_decorations(
@@ -403,6 +449,51 @@ impl<M: InputModeKind> InputBaseState<M> {
             .iter()
             .filter(|span| !focused || !self.source_span_is_open(presentation, span))
             .collect()
+    }
+
+    pub(super) fn source_inline_metrics(
+        &self,
+        focused: bool,
+        line_height: Pixels,
+        text_size: Pixels,
+        wrap_width: Option<Pixels>,
+    ) -> Vec<(Range<usize>, Pixels)> {
+        let mut spans = self
+            .closed_source_spans(focused)
+            .into_iter()
+            .filter(|span| span.inline)
+            .map(|span| {
+                let scale = (line_height / span.size.height).min(1.);
+                let width = span.size.width * scale;
+                (
+                    span.range.clone(),
+                    width.min(wrap_width.unwrap_or(width).max(px(1.))),
+                )
+            })
+            .peekable();
+        let gaps = self.source_projection().map_or(&[][..], |p| &p.inline_gaps);
+        if gaps.is_empty() {
+            return spans.collect();
+        }
+        // Merge the two ordered lists once. A revealed delimiter, visible
+        // replacement, or any other intervening text breaks the adjacency.
+        let mut metrics = Vec::with_capacity(gaps.len() + spans.size_hint().1.unwrap_or(0));
+        for (gap, em) in gaps {
+            let mut covered = gap.start;
+            while let Some((range, width)) = spans.next_if(|(r, _)| r.end <= gap.end) {
+                if range.start == covered && width == px(0.) {
+                    covered = range.end;
+                }
+                metrics.push((range, width));
+            }
+            if covered == gap.end && spans.peek().is_none_or(|(r, _)| r.start >= gap.end) {
+                // Empty metrics consume no bytes, create no cursor stop and
+                // never participate in marker reveal or hitboxes.
+                metrics.push((gap.end..gap.end, text_size * *em));
+            }
+        }
+        metrics.extend(spans);
+        metrics
     }
 
     fn active_source_span(&self) -> Option<&SourceSpan> {

@@ -28,8 +28,16 @@ pub(crate) struct Symbol {
     pub reveal: Option<Range<usize>>,
 }
 
+/// Only these leaves can contribute edges to prose spacing. Code, link
+/// destinations and block math keep their literal source geometry.
+pub(crate) enum Inline {
+    Text(Range<usize>),
+    Math(Range<usize>),
+}
+
 #[derive(Default)]
 pub(crate) struct Markdown {
+    pub inlines: Vec<Inline>,
     pub symbols: Vec<Symbol>,
     pub styles: Vec<(Range<usize>, Style)>,
     pub links: Vec<(Range<usize>, String)>,
@@ -123,6 +131,8 @@ impl Markdown {
         };
         let first_symbol = self.symbols.len();
         match node {
+            Node::Text(_) => self.inlines.push(Inline::Text(range)),
+            Node::InlineMath(_) => self.inlines.push(Inline::Math(range)),
             Node::Strong(_) => self.delimited(range, 2, 2, Style::Strong),
             Node::Emphasis(_) => self.delimited(range, 1, 1, Style::Emphasis),
             Node::Delete(_) => {

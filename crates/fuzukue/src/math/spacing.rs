@@ -9,7 +9,7 @@ use super::INLINE_MATH;
 const INTER_SCRIPT_EM: f32 = 0.25;
 const INLINE_MATH_EM: f32 = 0.2;
 
-pub(super) fn between(left: InlineSpacingEdge<'_>, right: InlineSpacingEdge<'_>) -> f32 {
+pub(crate) fn between(left: InlineSpacingEdge<'_>, right: InlineSpacingEdge<'_>) -> f32 {
     match (left, right) {
         (Custom(INLINE_MATH), Custom(INLINE_MATH)) => INLINE_MATH_EM,
         (Custom(INLINE_MATH), Text(text)) | (Text(text), Custom(INLINE_MATH))

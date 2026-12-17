@@ -51,8 +51,8 @@ impl Runner {
     }
 
     async fn verify_chat(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
-        const REQUEST: &str = "Compare **the theorem** with its proof. [approval] Save the notes?";
-        const DRAFT: &str = "**Next step**\nCheck the definitions.";
+        const REQUEST: &str = "定理**A**と第2章の証明を比較。 [approval] Save the notes?";
+        const DRAFT: &str = "**Next step**\n記号$x$とコード`値A1件`を確認。";
         self.resize_scenario(cx, 1360., 860.).await?;
         self.click(cx, "title-add")?;
         self.click(cx, "new-thread")?;

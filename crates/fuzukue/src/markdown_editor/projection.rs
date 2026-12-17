@@ -104,6 +104,7 @@ pub(crate) fn markdown_projection(
         .collect();
     SourceProjection {
         spans,
+        inline_gaps: Vec::new(),
         styles,
         links,
         fonts,

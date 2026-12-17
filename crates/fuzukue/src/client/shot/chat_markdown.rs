@@ -68,23 +68,57 @@ impl Runner {
         self.key(cx, "ctrl-a")?;
         ensure!(copy(cx)? == QUESTION, "User selection was not literal");
         self.focus_editor_window(cx).await?;
-        self.verify_markdown_draft(cx)
+        self.verify_markdown_draft(cx).await
     }
 
-    fn verify_markdown_draft(&self, cx: &mut AsyncApp) -> Result<()> {
+    async fn verify_markdown_draft(&self, cx: &mut AsyncApp) -> Result<()> {
         const BOLD: &str = "Compare **baseline readings** with yesterday.";
+        const MIXED: &str = "日本語とEnglishの第2版を確認。**API**の値は3件、[CSV](https://example.org)で比較する。\n数式$x^2$とコード`値A1件`、明示した ABC の空白も残す。";
         let input = self.update(cx, |view, window, cx| {
             let input = view.drafts[view.selected.as_ref().unwrap()].input.clone();
             gpui_kit::base::TextSelection::clear(window, cx);
             input.read(cx).focus_handle(cx).focus(window, cx);
-            cx.write_to_clipboard(ClipboardItem::new_string(BOLD.into()));
+            cx.write_to_clipboard(ClipboardItem::new_string(MIXED.into()));
             input
         })?;
-        for (key, expected) in [("ctrl-v", BOLD), ("ctrl-z", ""), ("ctrl-y", BOLD)] {
+        for (key, expected) in [("ctrl-v", MIXED), ("ctrl-z", ""), ("ctrl-y", MIXED)] {
             self.key(cx, key)?;
             let raw = self.update(cx, |_, _, cx| input.read(cx).value().to_string())?;
             ensure!(raw == expected, "Draft changed after {key}: {raw:?}");
         }
+        let mut heights = Vec::new();
+        for (width, file) in [
+            (1280., "chat-input-spacing.png"),
+            (420., "chat-input-spacing-narrow.png"),
+        ] {
+            self.resize_scenario(cx, width, 860.).await?;
+            // A wrap change can request a second frame for auto-grow.
+            cx.update_window(self.handle, |_, window, cx| window.draw(cx).clear(cx))?;
+            self.capture(cx, file)?;
+            heights.push(self.update(cx, |_, _, cx| {
+                let state = input.read(cx);
+                ensure!(state.value().as_ref() == MIXED && state.cursor() == MIXED.len());
+                Ok::<_, anyhow::Error>(state.text_bounds().context("draft bounds")?.size.height)
+            })??);
+        }
+        ensure!(
+            heights[1] > heights[0],
+            "Draft did not grow on wrap: {heights:?}"
+        );
+        // Discard the paste payload so a missed copy cannot pass this check.
+        self.update(cx, |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("before copy".into()));
+        })?;
+        self.key(cx, "ctrl-a")?;
+        self.key(cx, "ctrl-c")?;
+        let copied = self.update(cx, |_, _, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })?;
+        ensure!(
+            copied.as_deref() == Some(MIXED),
+            "Draft copy changed the Markdown"
+        );
+        self.resize_scenario(cx, 1280., 860.).await?;
         let capture =
             |cx: &mut AsyncApp, source: &'static str, caret, file, hidden: &[&str]| -> Result<()> {
                 self.update(cx, |_, window, cx| {
