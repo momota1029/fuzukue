@@ -466,7 +466,7 @@ fn finish(hash: Sha256) -> String {
 // ---------------------------------------------------------------------------------------
 // Book sections
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct BookSection {
     pub key: String,
     pub title: String,
@@ -499,6 +499,10 @@ pub fn book_sections(book: &Path) -> Result<Vec<BookSection>> {
 pub fn book_sections_from(path: &Path) -> Result<Vec<BookSection>> {
     let text = fs::read_to_string(path).with_context(|| format!("{} を読めない", path.display()))?;
     let value: serde_yaml::Value = serde_yaml::from_str(&text)?;
+    sections_in(&value)
+}
+
+pub(crate) fn sections_in(value: &serde_yaml::Value) -> Result<Vec<BookSection>> {
     let sections = value["sections"].as_sequence().context("structure.yaml に sections がない")?;
     let mut out: Vec<BookSection> = Vec::new();
     for (index, section) in sections.iter().enumerate() {

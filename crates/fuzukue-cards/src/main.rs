@@ -14,12 +14,20 @@ use fuzukue_cards::{Graph, Severity};
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut root = PathBuf::from(".");
+    let mut root_selected = false;
     let mut dirs = Vec::new();
     let mut rules = Vec::new();
     let mut only = None;
     while let Some(flag) = args.first().cloned() {
         match flag.as_str() {
-            "--root" => { args.remove(0); root = PathBuf::from(args.remove(0)); }
+            "--root" => {
+                args.remove(0);
+                if args.first().is_none_or(|arg| arg.is_empty() || arg.starts_with('-')) {
+                    bail!("--root requires a directory");
+                }
+                root = PathBuf::from(args.remove(0));
+                root_selected = true;
+            }
             "--cards" => { args.remove(0); dirs.push(PathBuf::from(args.remove(0))); }
             "--rules" => {
                 args.remove(0);
@@ -43,6 +51,26 @@ fn main() -> Result<()> {
         }
     }
     match args.first().map(String::as_str) {
+        Some("slide") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() { bail!("slide accepts only --root before the subcommand"); }
+            if !fuzukue_cards::slide_harness::run(&root, &args[1..])? { std::process::exit(1); }
+            return Ok(());
+        }
+        Some("book") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
+                bail!("book accepts only --root before the subcommand");
+            }
+            if !fuzukue_cards::book_harness::run(&root, &args[1..])? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Some("literature") => {
+            if !dirs.is_empty() || !rules.is_empty() || only.is_some() {
+                bail!("literature accepts only --root before the subcommand");
+            }
+            return literature(&root, root_selected, &args[1..]);
+        }
         Some("prh") => {
             let dictionary = match args.as_slice() {
                 [_, source] | [_, source, _] => fuzukue_cards::prh::Dictionary::read(&root.join(source))?,
@@ -143,4 +171,93 @@ fn code_prefix(args: &mut Vec<String>) -> Result<String> {
         bail!("--only requires a diagnostic code prefix");
     }
     Ok(args.remove(0))
+}
+
+fn literature(root: &std::path::Path, root_selected: bool, args: &[String]) -> Result<()> {
+    if let [export, options @ ..] = args {
+        if export == "export" {
+            return literature_export(root, root_selected, options);
+        }
+    }
+    let json = match args {
+        [status] if status == "status" => false,
+        [compare, flag] if compare == "compare" && flag == "--json" => true,
+        _ => bail!("usage: fuzukue-cards [--root DIR] literature (status | compare --json | export [--watch])"),
+    };
+    let harness = fuzukue_cards::literature::Harness::load(root)?;
+    if json {
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &harness.comparison())?;
+        use std::io::Write;
+        writeln!(stdout)?;
+    } else {
+        let summary = harness.summary();
+        println!(
+            "{} sources, {} records, {} claims, {} searches, {} diagnostics",
+            summary.sources, summary.records, summary.claims, summary.searches, summary.diagnostics
+        );
+        for (class, count) in summary.classifications {
+            println!("{class:?} {count}");
+        }
+        for (review, count) in summary.reviews {
+            println!("review {review} {count}");
+        }
+        for diagnostic in &harness.diagnostics {
+            eprintln!(
+                "{}: {} dependency {:?} in {} for {:?}",
+                diagnostic.path.display(), diagnostic.code, diagnostic.target,
+                diagnostic.field, diagnostic.owner
+            );
+        }
+    }
+    if !harness.diagnostics.is_empty() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn literature_export(root: &std::path::Path, root_selected: bool, args: &[String]) -> Result<()> {
+    use fuzukue_cards::literature::index::{CorpusKind, Exporter, Options, Refresh};
+    use std::io::{self, Write};
+
+    let mut options = Options::default();
+    let mut watch = false;
+    let mut flags = args.iter();
+    while let Some(flag) = flags.next() {
+        if flag == "--watch" {
+            watch = true;
+            continue;
+        }
+        let value = flags.next().filter(|arg| !arg.starts_with("--"))
+            .ok_or_else(|| anyhow::anyhow!("{flag} requires a value"))?;
+        if flag == "--literature-namespace" {
+            options.namespace.clone_from(value);
+            continue;
+        }
+        let (namespace, path) = value.split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("{flag} requires NAMESPACE=RELATIVE_PATH"))?;
+        let (namespace, path) = (namespace.into(), path.into());
+        match flag.as_str() {
+            "--method" => options.corpora.push((CorpusKind::Method, namespace, path)),
+            "--writing" => options.corpora.push((CorpusKind::Writing, namespace, path)),
+            "--fingerprints" => options.fingerprints.push((namespace, path)),
+            _ => bail!("unknown literature export option {flag}"),
+        }
+    }
+    if watch && !root_selected {
+        bail!("literature export --watch requires an explicit --root");
+    }
+    let mut exporter = Exporter::new(root, options)?;
+    let report = |result: &Refresh| -> Result<()> {
+        let mut stdout = io::stdout().lock();
+        serde_json::to_writer(&mut stdout, result)?;
+        writeln!(stdout)?;
+        stdout.flush()?;
+        Ok(())
+    };
+    if watch {
+        exporter.watch(report)
+    } else {
+        report(&exporter.refresh()?)
+    }
 }

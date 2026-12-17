@@ -121,24 +121,11 @@ pub fn check(workspace: &Path, deck: &Path) -> Result<Report> {
         card_diagnostics: graph.diagnostics,
         ..Report::default()
     };
-    let main = cfg
-        .meta
-        .manuscript_main
-        .as_deref()
-        .map(|path| workspace_paths::resolve(&workspace, &deck, path))
-        .transpose()?;
+    let main = manuscript_main(&workspace, &deck, &cfg)?;
     let source_root = main.as_deref().and_then(Path::parent).unwrap_or(&deck);
     let mut files = BTreeMap::new();
     for (id, card) in &graph.cards {
-        let locations: BTreeSet<_> = card
-            .source
-            .iter()
-            .filter(|source| SourceRange::parse(source).is_some())
-            .chain(&card.additional_sources)
-            .chain(&card.proof_sources)
-            .chain(card.source_sha256.keys())
-            .collect();
-        for source in locations {
+        for source in range_locations(card) {
             let Some(expected) = card.source_sha256.get(source) else {
                 report
                     .untracked_cards
@@ -213,7 +200,22 @@ pub fn verified_tex_sources(
         }).collect()
 }
 
-fn compare_range(
+pub(crate) fn manuscript_main(workspace: &Path, deck: &Path, cfg: &DeckConfig) -> Result<Option<PathBuf>> {
+    cfg.meta.manuscript_main.as_deref()
+        .map(|path| workspace_paths::resolve(workspace, deck, path))
+        .transpose()
+}
+
+pub(crate) fn range_locations(card: &crate::Card) -> BTreeSet<&String> {
+    card.source.iter()
+        .filter(|source| SourceRange::parse(source).is_some())
+        .chain(&card.additional_sources)
+        .chain(&card.proof_sources)
+        .chain(card.source_sha256.keys())
+        .collect()
+}
+
+pub(crate) fn compare_range(
     workspace: &Path,
     root: &Path,
     source: &str,

@@ -18,7 +18,10 @@ use serde::{Deserialize, Serialize};
 
 mod markdown;
 mod translation;
+pub mod book_harness;
+pub mod slide_harness;
 pub mod latex_book;
+pub mod literature;
 pub mod course;
 pub mod reading_sync;
 pub use markdown::{card_sections, section_range};
@@ -168,6 +171,8 @@ pub struct Card {
     /// リポジトリ根からの相対パス。
     pub path: PathBuf,
     pub body: String,
+    #[serde(skip)]
+    body_line: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub statement: Option<CardPart>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -914,6 +919,7 @@ fn parse_card_with_tex(root: &Path, path: &Path, text: &str, tex_dir: Option<&Pa
         tex: Vec::new(),
         path: path.strip_prefix(root).unwrap_or(path).to_path_buf(),
         body: body.to_string(),
+        body_line: text[..text.len() - body.len()].bytes().filter(|&b| b == b'\n').count() as u64 + 1,
         statement: markdown::section(text, body, "Statement"),
         proof: markdown::section(text, body, "Proof"),
         prose: explanation.then(|| markdown::prose(text, body)),

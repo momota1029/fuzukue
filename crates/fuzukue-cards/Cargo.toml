@@ -21,3 +21,10 @@ globset = "0.4"
 sha2 = "0.10"
 unsafe-libyaml = "0.2"
 num-bigint = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[[test]]
+name = "slide_harness"
+path = "../../tests/slide_harness.rs"
