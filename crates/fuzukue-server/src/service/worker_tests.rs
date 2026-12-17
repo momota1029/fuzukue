@@ -147,7 +147,7 @@ case "$request" in
         echo '{"type":"accepted"}' ;;
     *'"op":"events"'*) echo '{"type":"end"}' ;;
     *'"op":"status"'*) echo '{"type":"agent_status","value":{}}' ;;
-    *'"op":"result"'*) echo '{"type":"agent_result","value":{"job":{"end":"Cancelled"}}}' ;;
+    *'"op":"result"'*) echo '{"type":"agent_result","value":{"job":{"job":"agent-existing","end":"Cancelled"}}}' ;;
 esac"#)?;
     let job = checkpoint(&server, true, json!({}))?;
     jobs::run_worker(&server, &job, watch::channel(false).1).await?;
@@ -243,9 +243,204 @@ esac"#;
 }
 
 #[tokio::test]
+async fn terminal_poll_recovers_a_running_checkpoint_without_stream_end() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let original = fixture(home.path())?;
+    let job = checkpoint(&original, false, json!({"started":true,"output":"Saved answer"}))?;
+    let thread = &job.thread_id;
+    let todo = original.store.todo_list(thread, true)?[0].id;
+    original.store.todo_edit(thread, todo, "Reviewed manually")?;
+    original.store.todo_state(thread, todo, "done", Some("My evidence"))?;
+    assert!(original.store.reserve_input(&job.id, "correction", "instruction", None)?);
+    drop(original);
+
+    let server = fake_server(home.path(), r#"
+case "$request" in
+    *'"op":"events"'*) read -r unused ;;
+    *'"op":"status"'*)
+        echo '{"type":"agent_status","value":{"job":{"id":"agent-existing","state":"Succeeded"},"questions":[],"cursor":4}}' ;;
+    *'"op":"result"'*)
+        echo result >> "$2"
+        echo '{"type":"agent_result","value":{"outcome":"no_change","job":{"job":"agent-existing","end":{"Exit":0},"changed":false,"worker_reports":{"outcome":{"outcome":"no_change","summary":"Verified the correction","evidence":[{"kind":"test","id":"check"}]}}},"input_receipts":{"8":{"request":"correction","delivery":{"state":"delivered"},"outcome":"no_change"}}}}' ;;
+    *) echo unexpected >> "$2"; exit 2 ;;
+esac"#)?;
+    let store = &server.store;
+    let resumed = store.dispatchable_workers(&HashSet::new(), 1)?.pop().unwrap();
+    assert_eq!(resumed.id, job.id);
+    let status = || jobs::tools::call(&server, thread, "job_status", json!({"job_id":job.id}), None);
+    assert_eq!(status()?["status"], "running");
+    assert_eq!(status()?["prompts"], json!([]));
+    tokio::time::timeout(Duration::from_secs(5), jobs::run_worker(&server, &resumed, watch::channel(false).1)).await??;
+    let finished = status()?;
+    assert_eq!(finished["status"], "completed");
+    assert_eq!(finished["implementation"], "no_change");
+    assert_eq!(finished["inputs"][0]["state"], "applied");
+    assert_eq!(finished["inputs"][0]["input_id"], 8);
+    let todos = store.todo_list(thread, true)?;
+    assert_eq!(todos[0].text, "Reviewed manually");
+    assert_eq!(todos[0].state, "done");
+    assert_eq!(todos[0].evidence.as_deref(), Some("My evidence"));
+    assert_eq!(fs::read_to_string(home.path().join("calls"))?, "events\nresult\n");
+    assert!(store.admit_external_events()?);
+    let notice = store.active_turn(thread)?.unwrap();
+    let event: Value = serde_json::from_str(&notice.text)?;
+    assert_eq!(event["worker_outcome"], "no_change");
+    assert_eq!(event["inputs"], finished["inputs"]);
+    assert!(event["completed_todo_ids"].is_null());
+    assert!(notice.text.contains("Saved answer"));
+    assert!(notice.text.contains("Verified the correction"));
+    store.checkpoint(&notice, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])?;
+    drop(server);
+
+    let reopened = fixture(home.path())?;
+    assert!(reopened.store.active_workers()?.is_empty());
+    assert!(!reopened.store.admit_external_events()?);
+    let history = reopened.store.get(thread)?.unwrap();
+    assert_eq!(history.events.iter().filter(|e| matches!(&e.body, EventBody::ResultLinked {
+        job_id, result_id, .. } if job_id == "agent-existing" && result_id == &job.id)).count(), 1);
+    assert_eq!(history.events.iter().filter(|e| matches!(&e.body, EventBody::Progress {
+        worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome { outcome, evidence, .. }), ..
+    } if outcome == "no_change" && evidence[0].id == "check")).count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_progress_without_end_uses_the_worker_report() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = fake_server(home.path(), r#"
+case "$request" in
+    *'"op":"events"'*)
+        echo '{"type":"agent_progress","value":{"cursor":2,"event":{"type":"state","state":"Succeeded"}}}'
+        read -r unused ;;
+    *'"op":"status"'*) echo '{"type":"error","value":"Unavailable"}' ;;
+    *'"op":"result"'*)
+        echo '{"type":"agent_result","value":{"job":{"job":"agent-existing","end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"failed","reason":"Review failed"}}}}}' ;;
+esac"#)?;
+    let job = checkpoint(&server, false, json!({"started":true}))?;
+    tokio::time::timeout(Duration::from_secs(5), jobs::run_worker(&server, &job, watch::channel(false).1)).await??;
+    let status = jobs::tools::call(&server, &job.thread_id, "job_status", json!({"job_id":job.id}), None)?;
+    assert_eq!(status["status"], "failed");
+    assert_eq!(status["implementation"], "failed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn disconnected_stream_probes_status_and_retries_only_the_pending_result() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let reply = r#"
+case "$request" in
+    *'"op":"events"'*) exit 0 ;;
+    *'"op":"status"'*)
+        echo '{"type":"agent_status","value":{"job":{"id":"agent-existing","state":"Succeeded"},"cursor":1,"questions":[],"worker_reports":{"outcome":{"outcome":"succeeded"}}}}' ;;
+    *'"op":"result"'*)
+        echo result >> "$2"
+        if [ ! -f "$2.once" ]; then
+            touch "$2.once"
+            echo '{"type":"error","value":"Pending"}'
+        else
+            echo '{"type":"agent_result","value":{"outcome":"no_change","job":{"job":"agent-existing","end":{"Exit":0},"changed":false,"worker_reports":{"outcome":{"outcome":"no_change","summary":"Already correct"}}}}}'
+        fi ;;
+    *) echo unexpected >> "$2"; exit 2 ;;
+esac"#;
+    let server = fake_server(home.path(), reply)?;
+    let job = checkpoint(&server, false, json!({"started":true}))?;
+    let error = jobs::run_worker(&server, &job, watch::channel(false).1).await.unwrap_err();
+    assert_eq!(error.downcast_ref::<crate::bridge::RemoteError>().unwrap().kind(), "Pending");
+    assert_eq!(server.store.todo_list(&job.thread_id, true)?[0].state, "doing");
+    assert!(!server.store.admit_external_events()?);
+    drop(server);
+
+    let server = fake_server(home.path(), reply)?;
+    let resumed = server.store.active_workers()?.pop().unwrap();
+    jobs::run_worker(&server, &resumed, watch::channel(false).1).await?;
+    assert_eq!(fs::read_to_string(home.path().join("calls"))?, "events\nresult\nresult\n");
+    let todos = server.store.todo_list(&job.thread_id, true)?;
+    assert_eq!(todos[0].state, "done");
+    assert!(todos[0].evidence.as_deref().unwrap().contains("Already correct"));
+    assert!(server.store.admit_external_events()?);
+    let notice = server.store.active_turn(&job.thread_id)?.unwrap();
+    let event: Value = serde_json::from_str(&notice.text)?;
+    assert_eq!(event["worker_outcome"], "no_change");
+    assert_eq!(event["completed_todo_ids"], json!([todos[0].id]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_after_outcome_keeps_one_report_and_unconfirmed_input() -> Result<()> {
+    use fuzukue_server_protocol::WorkerReport;
+
+    let home = tempfile::tempdir()?;
+    let original = fixture(home.path())?;
+    let job = checkpoint(&original, false, json!({"started":true}))?;
+    let thread = &job.thread_id;
+    assert!(original.store.reserve_input(&job.id, "lost", "instruction", None)?);
+    // An older server committed the report, but not the final transaction.
+    let mut saved: Value = serde_json::from_str(job.remote.as_deref().unwrap())?;
+    saved["reported_outcome"] = json!("no_change");
+    original.store.checkpoint_worker(&job, Some(&saved.to_string()), &[EventBody::Progress {
+        text: "Worker outcome: no_change".into(),
+        worker_report: Some(WorkerReport::Outcome {
+            job_id: job.id.clone(), outcome: "no_change".into(), summary: "Reviewed".into(),
+            evidence: vec![], reason: None,
+        }),
+    }])?;
+    drop(original);
+
+    let server = fake_server(home.path(), r#"
+case "$request" in
+    *'"op":"result"'*)
+        echo result >> "$2"
+        echo '{"type":"agent_result","value":{"outcome":"no_change","job":{"job":"agent-existing","end":{"Exit":0},"changed":false,"worker_reports":{"outcome":{"outcome":"no_change","summary":"Reviewed"}}}}}' ;;
+    *) echo unexpected >> "$2"; exit 2 ;;
+esac"#)?;
+    let store = &server.store;
+    let resumed = store.active_workers()?.pop().unwrap();
+    jobs::run_worker(&server, &resumed, watch::channel(false).1).await?;
+    assert_eq!(fs::read_to_string(home.path().join("calls"))?, "result\n");
+    let history = store.get(thread)?.unwrap();
+    assert_eq!(history.events.iter().filter(|event| matches!(&event.body, EventBody::Progress {
+        worker_report: Some(WorkerReport::Outcome { .. }), ..
+    })).count(), 1);
+    assert_eq!(store.todo_list(thread, true)?[0].state, "todo");
+    assert!(store.admit_external_events()?);
+    let notice: Value = serde_json::from_str(&store.active_turn(thread)?.unwrap().text)?;
+    assert_eq!(notice["status"], "stale");
+    assert_eq!(notice["worker_outcome"], "no_change");
+    assert_eq!(notice["inputs"][0]["state"], "unconfirmed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn disconnect_and_empty_activity_are_insufficient_to_fetch_a_result() -> Result<()> {
+    for status in [
+        json!({"job":{"id":"agent-existing","state":"Running"},"questions":[]}),
+        json!({"job":{"id":"another","state":"Succeeded"},"questions":[]}),
+        json!({"job":{"state":"Succeeded"},"questions":[]}),
+        json!({"job":{"id":"agent-existing","state":"Succeeded"},"cursor":1}),
+    ] {
+        let home = tempfile::tempdir()?;
+        let server = fake_server(home.path(), &format!(r#"
+case "$request" in
+    *'"op":"events"'*) exit 0 ;;
+    *'"op":"status"'*) echo '{{"type":"agent_status","value":{status}}}' ;;
+    *) echo unexpected >> "$2"; exit 2 ;;
+esac"#))?;
+        let job = checkpoint(&server, false, json!({"started":true,"after":2}))?;
+        let error = jobs::run_worker(&server, &job, watch::channel(false).1).await.unwrap_err();
+        assert!(error.to_string().contains("bridge closed"), "{error:#}");
+        assert_eq!(fs::read_to_string(home.path().join("calls"))?, "events\n");
+        assert_eq!(server.store.worker_status(&job.thread_id, None)?[0].status, "running");
+        assert_eq!(server.store.todo_list(&job.thread_id, true)?[0].state, "doing");
+        assert!(!server.store.admit_external_events()?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn expired_or_misdirected_result_never_completes_a_job() -> Result<()> {
     for reply in [
         r#"echo '{"type":"error","value":"ResultExpired"}'"#,
+        r#"echo '{"type":"agent_result","value":{"job":{"end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"succeeded"}}}}}'"#,
         r#"echo '{"type":"agent_result","value":{"job":{"job":"other","end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"succeeded"}}}}}'"#,
     ] {
         let home = tempfile::tempdir()?;
