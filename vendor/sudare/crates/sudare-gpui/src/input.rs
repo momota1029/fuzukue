@@ -795,9 +795,12 @@ mod manuscript_tests {
         cx: &mut TestAppContext,
     ) {
         let source = r"\newcommand{\distx}{d_{\mathrm{x}}}
+\newcommand{\powerof}[1]{\mathsf T^{\otimes #1}}
+\DeclareMathOperator{\spread}{spread}
+\DeclareMathOperator{\broken}{\notARealCommand}
 \section*{First\\
 Second $\mathrm{R}$}
-Here $\mathcal A_j$ and $\notARealCommand{q}$.
+Here $\mathcal A_j$, $\spread(\powerof{n+1})$, $\broken$ and $\notARealCommand{q}$.
 \[
  x\longmapsto\sqrt n,\quad
  \mathcal B_k\preceq\operatorname{rank}(T)
@@ -809,7 +812,7 @@ Here $\mathcal A_j$ and $\notARealCommand{q}$.
             SourceRange::new(start, start + s.len())
         };
         let visible = SourceRange::new(span(r"\section").start, source.len());
-        let inline = span(r"$\mathcal A_j$");
+        let inline = span(r"$\spread(\powerof{n+1})$");
         let display = SourceRange::new(span(r"\[").start, span(r"\]").end);
         cx.open_window(size(px(640.), px(480.)), |_, cx| {
             SudaRe::manuscript(
@@ -830,6 +833,7 @@ Here $\mathcal A_j$ and $\notARealCommand{q}$.
             assert!(view.active_formula().is_none());
             for formula in [
                 span(r"$\mathrm{R}$"),
+                span(r"$\mathcal A_j$"),
                 inline,
                 display,
                 span(r"$\Box,\distx$"),
@@ -840,6 +844,9 @@ Here $\mathcal A_j$ and $\notARealCommand{q}$.
                 let center = view.source_bounds(formula).unwrap().center();
                 assert_eq!(view.source_at(center).unwrap().1, formula);
             }
+            let broken = span(r"$\broken$");
+            assert!(!layout.has_formula(broken));
+            assert!(view.atomic_span(broken.start).is_none());
             let unknown = span(r"$\notARealCommand{q}$");
             assert!(!layout.has_formula(unknown));
             assert!(view.atomic_span(unknown.start).is_none());
@@ -872,8 +879,8 @@ Here $\mathcal A_j$ and $\notARealCommand{q}$.
             let opened = view.measure(bounds.size.width, window);
             assert!(!opened.has_formula(inline));
             assert!(opened.has_formula(display));
-            view.replace_range(span("A_j"), "C_k".into(), cx).unwrap();
-            assert_eq!(view.source(), source.replace("A_j", "C_k"));
+            view.replace_range(span("n+1"), "m".into(), cx).unwrap();
+            assert_eq!(view.source(), source.replace("n+1", "m"));
             view.history(false, cx);
             view.set_head(
                 SourcePoint::new(span("Here").start, Affinity::After),

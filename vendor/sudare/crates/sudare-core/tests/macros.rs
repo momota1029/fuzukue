@@ -354,3 +354,34 @@ fn declare_math_operator_is_a_recorded_definition() {
         assert_eq!(math_count(&snapshot), 1);
     }
 }
+
+#[test]
+fn operator_declarations_respect_definition_order_scope_and_collisions() {
+    let source = r"$\probe$
+{\DeclareMathOperator{\probe}{inside}$\probe$}
+$\probe$
+\DeclareMathOperator{\probe}{outside}
+\DeclareMathOperator{\probe}{duplicate}
+$\probe$";
+    let snapshot = Snapshot::parse(source.into());
+    let formulas: Vec<_> = snapshot
+        .nodes()
+        .iter()
+        .filter(|n| n.math_spans().is_some())
+        .collect();
+    assert_eq!(formulas.len(), 3);
+    assert!(!formulas[0].math_has_supported_syntax());
+    assert!(!formulas[1].math_has_supported_syntax());
+    assert_eq!(snapshot.expansions().len(), 2);
+    assert_eq!(
+        snapshot
+            .formula_input(formulas[2].span.start)
+            .unwrap()
+            .latex(),
+        r"\operatorname{outside}"
+    );
+    assert_eq!(
+        snapshot.diagnostics()[0].kind,
+        DiagnosticKind::InvalidMacroDefinition
+    );
+}

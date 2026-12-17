@@ -21,7 +21,7 @@ required-features = ["dev-relay"]
 [features]
 default = ["fuzukue-client"]
 dev-relay = ["fuzukue-client", "fuzukue-server/dev-relay"]
-headless-shot = ["dep:gpui-shot"]
+headless-shot = ["dep:gpui-shot", "sudare-gpui?/math-audit"]
 fuzukue-client = ["dep:sudare-gpui", "dep:filer-core", "dep:tokio-util", "dep:smol", "dep:fuzukue-server-protocol", "dep:fuzukue-rich-document", "dep:mime_guess", "dep:open", "dep:toryo-core", "dep:fuzukue-server"]
 
 [target.'cfg(not(windows))'.dependencies]

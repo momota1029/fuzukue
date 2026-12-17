@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 description = "A source-backed LaTeX editor view for GPUI"
 
+[features]
+math-audit = []
+
 [dependencies]
 gpui-kit.workspace = true
 ratex-katex-fonts = "=0.1.16"

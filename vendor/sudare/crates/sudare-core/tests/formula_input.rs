@@ -93,3 +93,114 @@ fn expanded_renderer_input_has_a_byte_limit() {
     let formula = snapshot.formula_input(snapshot.source().find('$').unwrap()).unwrap();
     assert_eq!(formula.latex().len(), 875_000);
 }
+
+#[test]
+fn declared_operators_keep_limits_and_invocation_origins_after_edits() {
+    use ratex_parser::ParseNode;
+
+    let source = concat!(
+        r"\DeclareMathOperator{\spread}{spread}",
+        r"\DeclareMathOperator* \best {arg\,best}",
+        r"\newcommand{\measure}[1]{\spread(#1)}",
+        r"$\spread+\best+\measure{力}$",
+    );
+    let mut snapshot = Snapshot::parse(source.into());
+    let start = source.find('$').unwrap();
+    let input = snapshot.formula_input(start).unwrap();
+    let parsed = ratex_parser::parse(input.latex()).unwrap();
+    let limits: Vec<_> = parsed
+        .iter()
+        .filter_map(|node| match node {
+            ParseNode::OperatorName {
+                always_handle_sup_sub,
+                ..
+            } => Some(*always_handle_sup_sub),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(limits, [false, true, false]);
+    let hit = |name| {
+        input
+            .source_range(span(input.latex(), name))
+            .unwrap()
+            .slice(source)
+    };
+    assert_eq!(hit(r"\operatorname"), Some(r"\spread"));
+    assert_eq!(hit("arg"), Some(r"\best"));
+    assert_eq!(hit("力"), Some("力"));
+    let prefix = input.latex().rfind(r"\operatorname").unwrap();
+    let nested = input
+        .source_range(SourceRange::new(prefix, prefix + 1))
+        .unwrap();
+    assert_eq!(nested.slice(source), Some(r"\measure{力}"));
+
+    snapshot
+        .apply_edit(&SourceEdit {
+            range: span(source, "*"),
+            replacement: String::new(),
+        })
+        .unwrap();
+    let input = snapshot.formula_input(start - 1).unwrap();
+    assert!(!input.latex().contains('*'));
+    assert_eq!(
+        input.source_range(span(input.latex(), "力")),
+        Some(span(snapshot.source(), "力"))
+    );
+}
+
+#[test]
+fn expansion_accepts_math_atoms_and_keeps_unsupported_calls_as_source() {
+    let source = concat!(
+        r"\newcommand{\family}{\mathcal F_i}",
+        r"\newcommand{\pairing}[2]{\langle #1,#2\rangle}",
+        r"\newcommand{\thing}{\mathsf T+\mathbb{Q}+\varepsilon}",
+        r"$\pairing{\family}{\thing}$",
+    );
+    let snapshot = Snapshot::parse(source.into());
+    let input = snapshot.formula_input(source.find('$').unwrap()).unwrap();
+    assert_eq!(
+        input.latex().split_whitespace().collect::<String>(),
+        r"\langle\mathcalF_i,\mathsfT+\mathbb{Q}+\varepsilon\rangle"
+    );
+    assert!(ratex_parser::parse(input.latex()).is_ok());
+    for definition in [
+        r"\newcommand{\probe}{\mathcal}",
+        r"\newcommand{\probe}{\mathsf\missingSymbol}",
+        r"\newcommand{\probe}{\operatorname*}",
+        r"\newcommand{\probe}{\def\oops{x}}",
+        r"\DeclareMathOperator{\probe}{\unknownOp}",
+        r"\DeclareMathOperator{\probe}{#1}",
+        r"\DeclareMathOperator{\probe}{\probe}",
+    ] {
+        let source = format!(r"{definition}$\probe$ $x$");
+        let snapshot = Snapshot::parse(source.clone());
+        assert!(
+            snapshot.formula_input(source.find('$').unwrap()).is_none(),
+            "{definition}"
+        );
+        assert_eq!(
+            snapshot
+                .formula_input(source.find("$x$").unwrap())
+                .unwrap()
+                .latex(),
+            "x"
+        );
+    }
+}
+
+#[test]
+fn math_class_accent_and_delimiters_work_inside_macro_arguments() {
+    let source = r"\newcommand{\sizeOf}[1]{\lvert #1\rvert}
+\newcommand{\setname}{\mathcal U}
+$\sizeOf{\mathord\cdot}+\sizeOf{\left(\widetilde P+\widetilde\setname\right)}$";
+    let snapshot = Snapshot::parse(source.into());
+    let input = snapshot.formula_input(source.find('$').unwrap()).unwrap();
+    assert!(
+        ratex_parser::parse(input.latex()).is_ok(),
+        "{}",
+        input.latex()
+    );
+    for name in [r"\mathord", r"\left", r"\widetilde", r"\mathcal", r"\right"] {
+        assert!(input.latex().contains(name));
+    }
+}

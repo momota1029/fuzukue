@@ -850,6 +850,18 @@ impl Viewer {
     }
 
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) fn shot_tex_segments(&self) -> Option<Vec<(usize, usize, usize, Option<&str>)>> {
+        let preview = self.tex_preview.as_ref().filter(|p| !p.loading)?;
+        preview.map.segments.iter().map(|s| {
+            let path = match &s.origin {
+                Some(id) => Some(self.tex_files.get(id)?.file.locator.relative_path.as_str()),
+                None => None,
+            };
+            Some((s.expanded.start, s.expanded.end, s.source_start, path))
+        }).collect()
+    }
+
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn shot_tex_state<'a>(&'a self, cx: &'a App) -> Option<(Option<&'a str>, &'a str)> {
         let view = self.tex_preview.as_ref()?.view.read(cx);
         Some((

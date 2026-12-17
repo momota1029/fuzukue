@@ -12,7 +12,7 @@ use crate::{
 };
 
 use crate::lexer::Lexed;
-use crate::macros::{self, Definition, MacroExpansion, Scopes};
+use crate::macros::{self, Definition, MacroExpansion, Operator, Scopes};
 
 const MAX_NESTING: usize = 64;
 const MACRO_ARGUMENTS: [Argument; 9] = [Argument::Required; 9];
@@ -54,6 +54,17 @@ pub(crate) struct DefinitionSite {
     pub(crate) name: SourceRange,
     pub(crate) body: Range<usize>,
     arity: usize,
+    operator: Option<Operator>,
+}
+
+impl DefinitionSite {
+    fn definition<'a>(&self, tokens: &'a [Token]) -> Definition<'a> {
+        Definition {
+            arity: self.arity,
+            group: &tokens[self.body.start - 1..=self.body.end],
+            operator: self.operator,
+        }
+    }
 }
 
 pub(crate) struct Parsed {
@@ -276,10 +287,7 @@ impl<'a> Parser<'a> {
             site.name
                 .slice(self.source)
                 .expect("definition in snapshot"),
-            Definition {
-                arity: site.arity,
-                body: &tokens[site.body.clone()],
-            },
+            site.definition(tokens),
         );
     }
 
@@ -355,10 +363,11 @@ impl<'a> Parser<'a> {
     fn command(&mut self, index: usize, limit: usize, context: Context) -> (Node, usize) {
         let name = self.text(index);
         match name {
-            "\\newcommand" | "\\renewcommand" | "\\def" | "\\gdef" | "\\edef" | "\\xdef" => {
+            "\\newcommand" | "\\renewcommand" | "\\DeclareMathOperator"
+            | "\\def" | "\\gdef" | "\\edef" | "\\xdef" => {
                 return self.macro_definition(index, limit);
             }
-            "\\DeclareMathOperator" | "\\DeclarePairedDelimiter" | "\\DeclarePairedDelimiterX" => {
+            "\\DeclarePairedDelimiter" | "\\DeclarePairedDelimiterX" => {
                 return match self.declaration_end(index, limit) {
                     Some(end) => self.node(index, end, NodeKind::MacroDefinition, Vec::new()),
                     None => self.problem(
@@ -438,7 +447,7 @@ impl<'a> Parser<'a> {
                 DiagnosticKind::InvalidMacroDefinition,
             );
         };
-        self.bind(name, arity, body);
+        self.bind(index, name, arity, body);
         self.node(index, end, NodeKind::MacroDefinition, Vec::new())
     }
 
@@ -446,6 +455,9 @@ impl<'a> Parser<'a> {
     /// meaning of a user macro that is already visible. Then the rest of the scope
     /// stays visible as source, because later calls could consume other arguments.
     fn rejected_definition_end(&self, index: usize, limit: usize) -> usize {
+        if self.text(index) == "\\DeclareMathOperator" {
+            return self.declaration_end(index, limit).unwrap_or(limit);
+        }
         let local = self.definition_extent(index, limit);
         // A rejected `\newcommand` never changes an existing macro.
         let changes_meaning = self.text(index) != "\\newcommand";
@@ -579,6 +591,14 @@ impl<'a> Parser<'a> {
             }
             let def = self.def_signature(index, limit).filter(|def| def.plain)?;
             (def.name, def.arity, def.body, def.end)
+        } else if command == "\\DeclareMathOperator" {
+            let (name, after) = self.definition_head(index, limit)?;
+            let (groups, end) = self.scan_arguments(after, limit, &[Argument::Required]).ok()?;
+            let body = groups[0] + 1..end - 1;
+            if self.skip_trivia(body.start, body.end) == body.end {
+                return None;
+            }
+            (name, 0, body, end)
         } else if matches!(command, "\\newcommand" | "\\renewcommand") {
             let (name_index, after) = self.definition_head(index, limit)?;
             let (groups, end) = self
@@ -612,6 +632,7 @@ impl<'a> Parser<'a> {
             name,
             "\\newcommand"
                 | "\\renewcommand"
+                | "\\DeclareMathOperator"
                 | "\\begin"
                 | "\\end"
                 | "\\def"
@@ -626,8 +647,17 @@ impl<'a> Parser<'a> {
         );
         // Plain `\newcommand` must not shadow a name another reader already gives
         // a meaning to. A renewal or `\def` may, as the user macro wins everywhere.
-        let accepted = if matches!(command, "\\newcommand") {
-            !defined && !known()
+        let accepted = if command == "\\DeclareMathOperator" {
+            // Package aliases such as \argmax can also be RaTeX shortcuts.
+            // Bind the author's spelling, but never replace a syntax primitive.
+            !defined
+                && !structural
+                && command_spec(name, true).is_none()
+                && command_spec(name, false).is_none()
+                && !ratex_parser::functions::FUNCTIONS.contains_key(name)
+                && ratex_font::symbols::get_math_symbol(name).is_none()
+        } else if command == "\\newcommand" {
+            !defined && !structural && !known()
         } else {
             !structural
         };
@@ -643,19 +673,27 @@ impl<'a> Parser<'a> {
         Some((name_index, arity, body, end))
     }
 
-    fn bind(&mut self, name: usize, arity: usize, body: Range<usize>) {
+    fn bind(&mut self, index: usize, name: usize, arity: usize, body: Range<usize>) {
+        let operator = (self.text(index) == "\\DeclareMathOperator").then(|| {
+            if self.tokens[self.skip_trivia(index + 1, name)].kind == TokenKind::Star {
+                Operator::Limits
+            } else {
+                Operator::Normal
+            }
+        });
+        let mut site = DefinitionSite {
+            name: self.tokens[name].span,
+            arity,
+            body,
+            operator,
+        };
+        let definition = site.definition(self.tokens);
         if self.scopes.len() == 1 {
-            self.definitions.push(DefinitionSite {
-                name: self.tokens[name].span,
-                arity,
-                body: body.start + self.token_base..body.end + self.token_base,
-            });
+            site.body.start += self.token_base;
+            site.body.end += self.token_base;
+            self.definitions.push(site);
         }
         let name = self.text(name);
-        let definition = Definition {
-            arity,
-            body: &self.tokens[body],
-        };
         self.scopes
             .last_mut()
             .expect("macro scope")
@@ -753,12 +791,19 @@ impl<'a> Parser<'a> {
                 }
             })
             .collect::<Vec<_>>();
+        let previous = self.tokens[..index]
+            .iter()
+            .rev()
+            .find(|t| !t.kind.is_trivia())
+            .filter(|t| t.kind == TokenKind::ControlWord)
+            .and_then(|t| t.span.slice(self.source));
         let tokens = macros::expand(
             self.source,
             &self.scopes,
             name,
             &arguments,
             math,
+            previous,
             &mut self.macro_budget,
         ).map_err(|kind| (end, kind))?;
         Ok((MacroExpansion { invocation: self.span(index, end), tokens }, end))
@@ -930,18 +975,18 @@ impl<'a> Parser<'a> {
                             if let Some((name, arity, body, end)) =
                                 self.scan_definition(index, limit)
                             {
-                                self.bind(name, arity, body);
+                                self.bind(index, name, arity, body);
                                 boundary_signatures.remove(self.text(name));
                                 end
                             } else {
                                 self.def_signature(index, limit)?.end
                             }
                         }
-                        (_, "\\newcommand" | "\\renewcommand") => {
+                        (_, "\\newcommand" | "\\renewcommand" | "\\DeclareMathOperator") => {
                             if let Some((name, arity, body, end)) =
                                 self.scan_definition(index, limit)
                             {
-                                self.bind(name, arity, body);
+                                self.bind(index, name, arity, body);
                                 boundary_signatures.remove(self.text(name));
                                 end
                             } else if name == "\\renewcommand" {
@@ -1118,6 +1163,7 @@ pub(crate) fn command_spec(name: &str, math: bool) -> Option<CommandSpec> {
         }
         "\\frac" | "\\dfrac" | "\\tfrac" if math => (Command(Fraction), &[Required, Required]),
         "\\sqrt" if math => (Command(Root), &[Optional, Required]),
+        "\\operatorname" if math => (Command(MathFormatting), &[Star, Required]),
         "\\mathbf" | "\\mathrm" | "\\mathit" | "\\mathcal" | "\\text" if math => {
             (Command(MathFormatting), &[Required])
         }

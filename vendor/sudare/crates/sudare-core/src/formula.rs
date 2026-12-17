@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use crate::macros::Operator;
 use crate::{ExpandedToken, MacroExpansion, Node, NodeKind, Snapshot, SourceRange, TokenKind};
 
 /// Upper bound for one expanded renderer input, including host-built rows.
@@ -126,11 +127,19 @@ impl Snapshot {
 
             if let Some(expansion) = expansion {
                 for (&token, hit) in expansion.tokens.iter().zip(expansion.hit_spans()) {
-                    builder.append(token.origin.slice(source)?, Some(FormulaOrigin::Expansion {
+                    let origin = Some(FormulaOrigin::Expansion {
                         invocation: expansion.invocation,
                         token,
                         hit,
-                    }))?;
+                    });
+                    if let Some(operator) = token.operator {
+                        let prefix = match operator {
+                            Operator::Normal => r"\operatorname",
+                            Operator::Limits => r"\operatorname*",
+                        };
+                        builder.append(prefix, origin)?;
+                    }
+                    builder.append(token.origin.slice(source)?, origin)?;
                     if token.kind == TokenKind::ControlWord {
                         builder.append(" ", None)?;
                     }

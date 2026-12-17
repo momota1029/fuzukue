@@ -277,7 +277,11 @@ elif [[ $mode == fuzukue-client ]]; then
         copy_fixture "$root/examples/rich-document" "$run/document"
         fixture_documents=$run/document
     elif [[ $editor_fixture == true ]]; then
-        mkdir -p "$run/document"
+        if [[ -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
+            copy_fixture "$FUZUKUE_SHOT_MATH_AUDIT" "$run/document"
+        else
+            mkdir -p "$run/document"
+        fi
         fixture_documents=$run/document
     elif [[ -z $attachment_address ]]; then
         mkdir -p "$run/document/notes/chapter2" "$run/document/notes/chapter10"
@@ -448,7 +452,9 @@ PY
         "${capture[@]}"
     fi
 )
-if [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
+if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
+    [[ -s $out/math.json && -s $out/math.png ]] || { echo "Missing math audit" >&2; exit 1; }
+elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
     for editor in markdown manuscript tex; do
         for width in 420 1280; do
             [[ -s $out/$editor-wrap-$width.png ]] || { echo "Missing $editor wrap capture at $width" >&2; exit 1; }

@@ -15,6 +15,7 @@ use crate::rich_document::Viewer;
 
 use super::Runner;
 
+mod math_audit;
 mod wrapped;
 
 const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
@@ -28,6 +29,10 @@ const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みな�
 
 pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
     let introduction = dir.join("introduction.md");
+    if std::env::var_os("FUZUKUE_SHOT_MATH_AUDIT").is_some() {
+        fs::write(&introduction, INTRODUCTION)?;
+        return Ok(introduction);
+    }
     if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
         fs::write(&introduction, format!("# 観測記録\n\n{}\n", wrapped::PARAGRAPH))?;
         fs::write(
@@ -151,6 +156,9 @@ impl Runner {
             viewer.shot_content_ready()
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_MATH_AUDIT").is_some() {
+            return self.audit_math(&dir, cx).await;
+        }
         if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
             return self.verify_wrapped_editors(&dir, cx).await;
         }
@@ -954,6 +962,7 @@ The sensors record angles at regular intervals. We start with a single path.
         let before = format!("\\begin{{equation}}\n{PAPER_FORMULA}\n\\label{{eq:lengths}}\\end{{equation}}");
         self.wait_tex_fragment(cx, &before).await?;
         self.wait_tex_fragment(cx, r"\(\len{u+v}\)").await?;
+        self.wait_tex_fragment(cx, r"\(\spread(\Family)=\Tensor{n}\)").await?;
         self.wait_tex_fragment(cx, r"\eqref{eq:lengths}").await?;
         self.wait_tex_fragment(cx, r"\ref{sec:example}").await?;
         self.capture(cx, "paper-editor-numbering.png")?;

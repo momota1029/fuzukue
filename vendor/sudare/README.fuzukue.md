@@ -26,6 +26,13 @@ macro expander for equation rows and nested environments, handles literal
 equation tags, and projects math and explicit line breaks in headings.
 Keep the source fallback editable between layout passes.
 
+Math macro validation uses RaTeX's math symbols and single-atom formatting
+commands. Preserve the definition group for a zero-argument macro under an
+accent and for the display name of a declared operator. Both forms of
+`\DeclareMathOperator` use the same scopes, expansion budgets and source
+mapping as ordinary macros. The optional `math-audit` feature is used only by
+the Linux headless editor checks in [docs/headless.md](../../docs/headless.md).
+
 The local manuscript layout also retains prose styling at masked document
 boundaries, keeps common Japanese punctuation with adjacent text, and uses
 the nearest edge of the final grapheme when locating a caret.

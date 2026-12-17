@@ -289,3 +289,75 @@ fn literal_tag_replaces_automatic_number_and_resolves_references() {
     assert_eq!(equations(&parts), [("a=b", Some("AB")), ("b=c", Some("1"))]);
     assert_eq!(generated(&parts), ["(AB)"]);
 }
+
+#[test]
+fn custom_atoms_and_operators_reach_ratex_in_headings_proofs_and_rows() {
+    let source = r"\newcommand{\Pyr}{\mathcal P}
+\newcommand{\Hamm}{\mathsf H}
+\newcommand{\GammaTensor}[1]{\Gamma^{\otimes_2 #1}_{1/3}}
+\DeclareMathOperator{\spread}{spread}
+\DeclareMathOperator*{\choosebest}{arg\,max}
+\newcommand{\score}[1]{\operatorname{score}(#1)}
+\section{Test $\Pyr$}
+\begin{proof}\(\spread(\Hamm)\)
+\begin{align}\GammaTensor{n+1}&=\Pyr\label{a}\\
+\choosebest_{k}&=\score{\Hamm}\end{align}
+\end{proof}
+\renewcommand{\spread}{\mathbb E}
+\begin{equation}\spread X=\eqref{a}\end{equation}";
+    let parts = preview(source, false);
+    let rows = equations(&parts);
+    assert_eq!(rows.len(), 5);
+    for (body, _) in &rows {
+        assert!(ratex_parser::parse(body).is_ok(), "{body}");
+    }
+    let compact: Vec<_> = rows
+        .iter()
+        .map(|(body, _)| body.split_whitespace().collect::<String>())
+        .collect();
+    assert_eq!(
+        compact,
+        [
+            r"\mathcalP",
+            r"\operatorname{spread}(\mathsfH)",
+            r"\Gamma^{\otimes_2n+1}_{1/3}{}=\mathcalP",
+            r"\operatorname*{arg\,max}_{k}{}=\operatorname{score}(\mathsfH)",
+            r"\mathbbEX=\text{(1)}",
+        ]
+    );
+    let first = parts
+        .iter()
+        .find(|p| p.text.starts_with(r"\begin{align}"))
+        .unwrap();
+    let PartKind::Math {
+        body,
+        align: Some(at),
+        ..
+    } = &first.kind
+    else {
+        panic!()
+    };
+    assert!(body[*at..].starts_with("{}="));
+    assert!(first.text.contains(r"\GammaTensor{n+1}"));
+}
+
+#[test]
+fn an_accent_takes_the_whole_macro_in_both_projection_paths() {
+    let parts = preview(
+        r"\newcommand{\family}{\mathcal U}
+$\widetilde\family_i$
+\begin{equation}\widehat \family_j\end{equation}",
+        false,
+    );
+    let rows = equations(&parts);
+    assert_eq!(rows.len(), 2);
+    for (body, _) in rows {
+        assert!(
+            body.split_whitespace()
+                .collect::<String>()
+                .contains(r"{\mathcalU}_"),
+            "{body}"
+        );
+        assert!(ratex_parser::parse(body).is_ok(), "{body}");
+    }
+}

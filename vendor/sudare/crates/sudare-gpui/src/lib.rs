@@ -190,6 +190,28 @@ impl SudaRe {
         self.open_formula
     }
 
+    /// Headless inspection of a closed, editable manuscript after layout.
+    /// A projected math candidate can still have fallen back during rendering.
+    #[cfg(feature = "math-audit")]
+    pub fn audit_manuscript(&self) -> Option<impl Iterator<Item = (SourceRange, &'static str, &str)>> {
+        let layout = self.painted_layout()?;
+        self.accept_edit.as_ref()?;
+        if self.mode != ViewMode::Mixed || self.is_composing() || self.active_formula().is_some() {
+            return None;
+        }
+        Some(self.manuscript_parts().iter().map(|part| {
+            let (kind, text) = match &part.kind {
+                projection::PartKind::Math { body, .. } => {
+                    let kind = if layout.has_formula(part.span) { "math" } else { "failed" };
+                    (kind, body.as_str())
+                }
+                projection::PartKind::Text(_) => ("text", ""),
+                projection::PartKind::Generated(_) => ("generated", part.text.as_str()),
+            };
+            (part.span, kind, text)
+        }))
+    }
+
     /// Use book/report counters when the host has masked the document class.
     pub fn with_chapter_numbering(mut self, enabled: bool) -> Self {
         self.chapters = enabled;

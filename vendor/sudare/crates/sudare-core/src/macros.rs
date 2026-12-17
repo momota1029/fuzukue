@@ -16,6 +16,9 @@ pub struct ExpandedToken {
     pub argument: Option<SourceRange>,
     /// A template token or parameter slot in a macro definition.
     pub definition: Option<SourceRange>,
+    /// A declared operator retains its literal body group. Only the renderer
+    /// adds the operator command before this opening brace.
+    pub(crate) operator: Option<Operator>,
 }
 
 /// The derived tokens of one source invocation, in expansion order.
@@ -56,9 +59,18 @@ impl MacroExpansion {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operator {
+    Normal,
+    Limits,
+}
+
 pub(crate) struct Definition<'a> {
     pub(crate) arity: usize,
-    pub(crate) body: &'a [Token],
+    /// Includes the source braces, so an operator or a single-atom argument
+    /// can retain its grouping without inventing source coordinates.
+    pub(crate) group: &'a [Token],
+    pub(crate) operator: Option<Operator>,
 }
 
 pub(crate) type Scopes<'a> = Vec<HashMap<&'a str, Definition<'a>>>;
@@ -112,6 +124,7 @@ pub(crate) fn expand<'a>(
     name: &'a str,
     arguments: &[CallArgument<'a>],
     math: bool,
+    previous: Option<&str>,
     document_budget: &mut usize,
 ) -> Result<Vec<ExpandedToken>, DiagnosticKind> {
     let mut expander = Expander {
@@ -133,6 +146,7 @@ pub(crate) fn expand<'a>(
                         origin: token.span,
                         argument: Some(argument.span),
                         definition: None,
+                        operator: None,
                     },
                     trail: None,
                     depth: 0,
@@ -141,7 +155,8 @@ pub(crate) fn expand<'a>(
         );
     }
     let mut pending = Vec::new();
-    expander.push_replacement(name, &pieces, None, 0, &mut pending)?;
+    let previous = previous.filter(|_| math);
+    expander.push_replacement(name, &pieces, None, 0, previous, &mut pending)?;
     let tokens = expander.expand_pending(&mut pending)?;
     validate(source, &tokens, math)?;
     Ok(tokens)
@@ -172,6 +187,7 @@ impl<'a> Expander<'a, '_> {
         arguments: &[Vec<Piece<'a>>],
         parent: Option<Rc<Trail<'a>>>,
         depth: usize,
+        previous: Option<&str>,
         pending: &mut Vec<Piece<'a>>,
     ) -> Result<(), DiagnosticKind> {
         if parent.as_deref().is_some_and(|trail| trail.contains(name)) {
@@ -180,12 +196,22 @@ impl<'a> Expander<'a, '_> {
         if depth == MAX_DEPTH {
             return Err(DiagnosticKind::MacroDepthLimit);
         }
-        let template = lookup(self.scopes, name).expect("registered macro").body;
-        self.spend(1 + template.len())?;
+        let definition = lookup(self.scopes, name).expect("registered macro");
+        let operator = definition.operator;
+        // In \widetilde\family the accent takes the macro token as its
+        // argument. Flattening it to \widetilde\mathcal F loses that boundary.
+        let group = definition.group;
+        let template =
+            if operator.is_some() || (definition.arity == 0 && previous.is_some_and(groups_atom)) {
+                group
+            } else {
+                &group[1..group.len() - 1]
+            };
+        self.spend(1 + template.len() + usize::from(operator.is_some()))?;
         let trail = Some(Rc::new(Trail { name, parent }));
         // The last stack item is the next token. An expansion can take
         // arguments from tokens already waiting behind its replacement.
-        for token in template.iter().rev() {
+        for (index, token) in template.iter().enumerate().rev() {
             if token.kind == TokenKind::Parameter {
                 let index = parameter(self.source, token.span).expect("validated parameter");
                 let argument = &arguments[index];
@@ -202,6 +228,7 @@ impl<'a> Expander<'a, '_> {
                         origin: token.span,
                         argument: None,
                         definition: Some(token.span),
+                        operator: if index == 0 { operator } else { None },
                     },
                     trail: trail.clone(),
                     depth: depth + 1,
@@ -216,6 +243,7 @@ impl<'a> Expander<'a, '_> {
         pending: &mut Vec<Piece<'a>>,
     ) -> Result<Vec<ExpandedToken>, DiagnosticKind> {
         let mut output = Vec::new();
+        let mut previous = None;
         while let Some(piece) = pending.pop() {
             if piece.token.kind == TokenKind::ControlWord {
                 let name = piece.token.origin.slice(self.source).expect("token origin");
@@ -223,9 +251,19 @@ impl<'a> Expander<'a, '_> {
                     let arguments = (0..definition.arity)
                         .map(|_| Self::take_group(pending))
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.push_replacement(name, &arguments, piece.trail, piece.depth, pending)?;
+                    self.push_replacement(
+                        name,
+                        &arguments,
+                        piece.trail,
+                        piece.depth,
+                        previous,
+                        pending,
+                    )?;
                     continue;
                 }
+                previous = Some(name);
+            } else if !piece.token.kind.is_trivia() {
+                previous = None;
             }
             output.push(piece.token);
         }
@@ -267,12 +305,33 @@ fn validate(source: &str, tokens: &[ExpandedToken], math: bool) -> Result<(), Di
     let pairs = group_pairs(tokens.iter().map(|token| token.kind));
     let mut brace_depth = 0;
     for (index, token) in tokens.iter().enumerate() {
+        if token.operator.is_some() && !math {
+            return Err(error);
+        }
         match token.kind {
             OpenBrace if pairs[index].is_some() => brace_depth += 1,
             CloseBrace if brace_depth > 0 => brace_depth -= 1,
             ControlWord | ControlSymbol => {
                 let name = token.origin.slice(source).expect("token origin");
-                let spec = command_spec(name, math).ok_or(error)?;
+                if math && (groups_atom(name) || matches!(name, "\\left" | "\\right" | "\\middle"))
+                {
+                    // RaTeX consumes just one atom in \mathcal P_i. Keep the
+                    // original tokens, including the rest of the text run.
+                    // Every nested command and group is still checked below.
+                    let atom = tokens[index + 1..].iter().find(|t| !t.kind.is_trivia());
+                    if atom.is_none_or(|t| t.kind == CloseBrace) {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                // Use RaTeX's symbol table for atoms, without admitting arbitrary
+                // renderer macros, definitions or commands with side effects.
+                let Some(spec) = command_spec(name, math) else {
+                    if math && ratex_font::symbols::get_math_symbol(name).is_some() {
+                        continue;
+                    }
+                    return Err(error);
+                };
                 let mut next = index + 1;
                 for argument in spec.arguments {
                     while tokens.get(next).is_some_and(|token| token.kind.is_trivia()) {
@@ -298,4 +357,17 @@ fn validate(source: &str, tokens: &[ExpandedToken], math: bool) -> Result<(), Di
         }
     }
     Ok(())
+}
+
+// Keep this renderer-specific subset separate from the structural editor's
+// group-only argument scanner. In particular, \overset takes two arguments.
+fn groups_atom(name: &str) -> bool {
+    ratex_parser::functions::FUNCTIONS
+        .get(name)
+        .is_some_and(|f| {
+            f.allowed_in_math
+                && f.num_args == 1
+                && f.num_optional_args == 0
+                && matches!(f.node_type, "font" | "accent" | "mclass")
+        })
 }
