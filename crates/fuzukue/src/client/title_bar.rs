@@ -538,7 +538,7 @@ impl Client {
                                     use super::alerts::Playback;
                                     let feedback = div().id("notification-sound-feedback").text_sm();
                                     match status {
-                                        #[cfg(target_os = "linux")]
+                                        #[cfg(any(target_os = "linux", target_os = "windows"))]
                                         Playback::Playing => feedback.child(locale.text("fuzukue-client-sound-playing")),
                                         Playback::Requested => feedback.child(locale.text("fuzukue-client-sound-requested")),
                                         Playback::Failed(error) => feedback.text_color(cx.theme().danger).child(format!(

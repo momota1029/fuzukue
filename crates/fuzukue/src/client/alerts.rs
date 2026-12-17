@@ -6,6 +6,9 @@ use gpui_kit::{Context, Task, Window};
 
 use super::{wire::Connection, Client};
 
+#[cfg(any(target_os = "windows", test))]
+mod chime;
+
 #[derive(Clone, Copy)]
 pub(super) enum WatchStatus {
     Connecting,
@@ -16,7 +19,7 @@ pub(super) enum WatchStatus {
 
 #[derive(Clone)]
 pub(super) enum Playback {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     Playing,
     Requested,
     Failed(String),
@@ -29,7 +32,7 @@ pub(super) struct SoundSetting {
     pub(super) watch_status: WatchStatus,
     pub(super) event_count: u64,
     pub(super) playback: Option<Playback>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     playback_task: Option<Task<()>>,
 }
 
@@ -42,7 +45,7 @@ impl SoundSetting {
             watch_status: WatchStatus::Connecting,
             event_count: 0,
             playback: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             playback_task: None,
         }
     }
@@ -57,6 +60,21 @@ impl SoundSetting {
         }
     }
 
+    // Count even muted events. An explicit test bypasses this preference.
+    fn record_alert(&mut self) -> bool {
+        self.event_count += 1;
+        self.enabled
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn begin_playback(&mut self, coalesce: bool) -> bool {
+        if coalesce && matches!(self.playback, Some(Playback::Playing)) {
+            return false;
+        }
+        self.playback = Some(Playback::Playing);
+        true
+    }
+
     pub(super) fn play(&mut self, window: &Window, cx: &mut Context<Self>) {
         if cfg!(feature = "headless-shot") && std::env::var_os("FUZUKUE_SHOT_XVFB").is_some() {
             self.playback = Some(Playback::Failed("Headless capture: audio disabled".into()));
@@ -64,23 +82,19 @@ impl SoundSetting {
             return;
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let _ = window;
-            self.playback = Some(Playback::Playing);
+            // Let a burst share the current chime. Replacing the task would
+            // cancel its result while WinMM was still playing the sound.
+            if !self.begin_playback(cfg!(target_os = "windows")) {
+                return;
+            }
             self.playback_task = Some(cx.spawn(async move |setting, cx| {
-                let result = smol::process::Command::new("canberra-gtk-play")
-                    .args(["--id", "message-new-instant"])
-                    .output()
-                    .await;
-                let playback = match result {
-                    Ok(output) if output.status.success() => Playback::Requested,
-                    Ok(output) => {
-                        let detail = String::from_utf8_lossy(&output.stderr);
-                        Playback::Failed(format!("canberra-gtk-play ({}): {}", output.status, detail.trim()))
-                    }
-                    Err(error) => Playback::Failed(format!("canberra-gtk-play: {error}")),
-                };
+                #[cfg(target_os = "linux")]
+                let playback = play_linux_sound().await;
+                #[cfg(target_os = "windows")]
+                let playback = smol::unblock(chime::play).await;
                 if let Playback::Failed(error) = &playback {
                     eprintln!("Notification sound playback failed: {error}");
                 }
@@ -89,20 +103,6 @@ impl SoundSetting {
                     cx.notify();
                 });
             }));
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use windows::Win32::{
-                System::Diagnostics::Debug::MessageBeep, UI::WindowsAndMessaging::MB_OK,
-            };
-            let _ = window;
-            self.playback = Some(match unsafe { MessageBeep(MB_OK) } {
-                Ok(()) => Playback::Requested,
-                Err(error) => Playback::Failed(format!("MessageBeep: {error}")),
-            });
-            if let Some(Playback::Failed(error)) = &self.playback {
-                eprintln!("Notification sound playback failed: {error}");
-            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -135,6 +135,22 @@ impl SoundSetting {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn play_linux_sound() -> Playback {
+    let result = smol::process::Command::new("canberra-gtk-play")
+        .args(["--id", "message-new-instant"])
+        .output()
+        .await;
+    match result {
+        Ok(output) if output.status.success() => Playback::Requested,
+        Ok(output) => {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            Playback::Failed(format!("canberra-gtk-play ({}): {}", output.status, detail.trim()))
+        }
+        Err(error) => Playback::Failed(format!("canberra-gtk-play: {error}")),
+    }
+}
+
 pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<Client>) -> Task<()> {
     cx.spawn_in(window, async move |view, cx| {
         loop {
@@ -157,8 +173,7 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
                     match stream.receive().await? {
                         Response::ConversationAlert => view.update_in(cx, |client, window, cx| {
                             client.sound_setting.update(cx, |setting, cx| {
-                                setting.event_count += 1;
-                                if should_play_alert(setting.enabled) {
+                                if setting.record_alert() {
                                     setting.play(window, cx);
                                 }
                                 cx.notify();
@@ -191,15 +206,33 @@ pub(super) fn watch(address: SocketAddr, window: &mut Window, cx: &mut Context<C
     })
 }
 
-fn should_play_alert(enabled: bool) -> bool {
-    enabled
-}
-
 #[cfg(test)]
 #[test]
-fn conversation_alert_respects_sound_setting() {
-    assert!(should_play_alert(true));
-    assert!(!should_play_alert(false));
+fn conversation_alerts_are_counted_even_when_muted() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut setting = SoundSetting::load(dir.path().join("sounds-muted"));
+    assert!(setting.record_alert());
+    setting.toggle();
+    assert!(!setting.record_alert());
+    setting.toggle();
+    assert!(setting.record_alert());
+    assert_eq!(setting.event_count, 3);
+    Ok(())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+#[test]
+fn overlapping_chimes_share_one_request_and_can_retry_after_failure() {
+    let mut setting = SoundSetting::load(PathBuf::new());
+    assert!(setting.begin_playback(true));
+    assert!(!setting.begin_playback(true));
+    assert!(matches!(setting.playback, Some(Playback::Playing)));
+    setting.playback = Some(Playback::Failed("no device".into()));
+    assert!(setting.begin_playback(true));
+    setting.playback = Some(Playback::Requested);
+    assert!(setting.begin_playback(true));
+    // Linux keeps its existing behavior of starting a new request.
+    assert!(setting.begin_playback(false));
 }
 
 #[cfg(test)]

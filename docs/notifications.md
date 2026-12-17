@@ -6,10 +6,17 @@
 
 | 環境 | バナー・クリック・音 |
 | --- | --- |
-| Windows | パッケージ化していない exe でも通知領域のバルーンを試行します。表示中のバルーンからスレッドを開けます。Windows がバルーンを受け付けない場合は、タスクバーの点滅と、設定で有効にしたシステム音を使います。[通知領域の API](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area) |
+| Windows | パッケージ化していない exe でも通知領域のバルーンを試行します。表示中のバルーンからスレッドを開けます。Windows がバルーンを受け付けない場合は、タスクバーの点滅を使います。通知音はアプリの音量で再生します。[通知領域の API](https://learn.microsoft.com/en-us/windows/win32/shell/notification-area) |
 | macOS | 通知を許可したアプリバンドルは通知からスレッドを開けます。単体バイナリでは `osascript` の通知を試行し、音と Dock のバウンスでも知らせます。[NSApplication](https://developer.apple.com/documentation/appkit/nsapplication?language=objc) |
 | Linux | セッション D-Bus の通知サービスを使います。`default` アクションに対応するデスクトップではバナーからスレッドを開けます。Wayland でウィンドウを前面に出せるかはコンポジターに依存します。音は `canberra-gtk-play` が利用可能ならサウンドテーマを、ほかの場合はデスクトップのベルを使います。WSLg では既定で通知がオフです。[Desktop Notifications Specification](https://specifications.freedesktop.org/notification/latest-single/) |
 
+## Windows 版 fuzukue-client の通知音
+
+「全体設定」の「テスト再生」と会話の通知には、アプリ内で生成した同じ短いチャイムを使います。Windows のイベント音の割り当てには依存しません。再生中の約 0.4 秒に届いた通知は、受信数にはそれぞれ加算し、音はまとめて鳴らします。「通知音」をオフにしても「テスト再生」は使えます。
+
+実機では、テスト再生と通知音をオンにしたときの会話通知で同じ音が聞こえることを確認します。オフにすると会話通知の受信数だけが増えます。再生要求が通っても、実際に音が聞こえたかはアプリから判定できません。無音のときは出力先と音量ミキサーのアプリの音量を確認します。
+
+`scripts/shot.sh tests/shots/notifications.json` は通知音の切り替えとテスト再生の失敗表示を撮影します。撮影時には音声出力を意図的に無効にしています。
 
 ## 実機確認
 
