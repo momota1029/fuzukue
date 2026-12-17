@@ -1,15 +1,14 @@
-use std::{collections::HashMap, net::SocketAddr, ops::Range};
+use std::{net::SocketAddr, ops::Range};
 
 use fuzukue_server_protocol::{
     is_environment_path, DocumentLocator, DocumentRoot, Request, Response,
     ENVIRONMENT_DOCUMENT_ROOT,
 };
 use gpui_kit::{
-    base::text::{parse_markdown_ast, Link},
+    base::text::Link,
     component::{notification::Notification, WindowExt as _},
     Context, PromptButton, PromptLevel, Window,
 };
-use markdown::mdast::Node;
 use url::Url;
 
 use crate::{
@@ -161,62 +160,6 @@ pub(super) fn bare_links(text: &str) -> Vec<(Range<usize>, Link)> {
         let url = rest[..end].trim_end_matches(['.', ',', ':', ';', '!', '?', '\'']);
         if target(url).is_some() {
             links.push((start..start + url.len(), Link::new(url.to_owned())));
-        }
-    }
-    links
-}
-
-// A literal user bubble uses the original byte ranges, including the link
-// delimiters. A link label never supplies a second, competing destination.
-pub(super) fn literal_links(source: &str) -> Vec<(Range<usize>, Link)> {
-    if !source.contains("://") && !source.contains('[') {
-        return Vec::new();
-    }
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.gfm_autolink_literal = false;
-    let Ok(root) = parse_markdown_ast(source, &options) else {
-        return Vec::new();
-    };
-    let mut definitions = HashMap::new();
-    let mut nodes = vec![&root];
-    let mut runs = Vec::new();
-    while let Some(node) = nodes.pop() {
-        match node {
-            Node::Definition(d) => {
-                definitions.entry(&d.identifier).or_insert(&d.url);
-            }
-            Node::Text(_)
-            | Node::Link(_)
-            | Node::Image(_)
-            | Node::LinkReference(_)
-            | Node::ImageReference(_) => runs.push(node),
-            _ => {
-                if let Some(children) = node.children() {
-                    nodes.extend(children.iter().rev());
-                }
-            }
-        }
-    }
-    let mut links = Vec::new();
-    for node in runs {
-        let Some(pos) = node.position() else { continue };
-        let start = pos.start.offset;
-        let range = start..pos.end.offset;
-        let url = match node {
-            Node::Link(link) => Some(&link.url),
-            Node::Image(image) => Some(&image.url),
-            Node::LinkReference(link) => definitions.get(&link.identifier).copied(),
-            Node::ImageReference(image) => definitions.get(&image.identifier).copied(),
-            Node::Text(_) => {
-                for (r, link) in bare_links(&source[range.clone()]) {
-                    links.push((start + r.start..start + r.end, link));
-                }
-                None
-            }
-            _ => unreachable!(),
-        };
-        if let Some(url) = url {
-            links.push((range, Link::new(url.clone())));
         }
     }
     links
@@ -400,34 +343,6 @@ mod tests {
             ]
         );
         assert!(bare_links("nothttp://x https:///x file://other/doc file:///a/../b").is_empty());
-    }
-
-    #[test]
-    fn literal_user_links_skip_code_and_keep_the_outer_destination() {
-        let text = concat!(
-            "先頭 [https://other.invalid](./notes.md) と [![図](thumb.png)](/path/image.png)\n",
-            "`https://code.invalid` [参照][doc]\n\n",
-            "```\n[例](file:///tmp/example.png)\nhttps://code.invalid\n```\n\n",
-            "[doc]: /tmp/document.md\n",
-        );
-        let links = literal_links(text)
-            .into_iter()
-            .map(|(range, link)| (&text[range], link.url.to_string()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            links,
-            [
-                (
-                    "[https://other.invalid](./notes.md)",
-                    "./notes.md".to_string()
-                ),
-                (
-                    "[![図](thumb.png)](/path/image.png)",
-                    "/path/image.png".to_string()
-                ),
-                ("[参照][doc]", "/tmp/document.md".to_string()),
-            ]
-        );
     }
 
     #[test]

@@ -43,15 +43,17 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_SHOT_DEV_UPDATE=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、ZnO 専用の更新通知、下書きがある状態での保留、切り戻しの表示を `dev-update-available.png`、`dev-update-deferred.png`、`dev-update-rollback.png` に保存します。通知を閉じた後の再接続で再表示しないことも確かめます。同じシナリオで、ZnO の HEAD 更新要求、ビルド、両端末の保留理由、メニューを閉じた通知、HNO3 切替後の ZnO の保留、失敗、HNO3 の表示を `dev-head-{request,build,wait,banner,promoted,error,host}.png` に保存します。ZnO の接続待ちと、HNO3 での中継再起動待ち、再起動上限、端末確認の再試行中にローカル版へ切り替えられる状態は `dev-head-relay-{offline,wait,error,local}.png` に保存します。テスト用メタデータを使用し、ダウンロード・交換は行いません。
 
-`FUZUKUE_SHOT_CHAT_MARKDOWN=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言から返信の太字の途中までドラッグした画面を `chat-markdown-selection.png` に保存します。Ctrl+C の結果に空行と強調記号が含まれること、利用者の発言を全選択すると入力どおりにコピーできることも検査します。
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh tests/shots/user-markdown.json` は、送信直後の発言を幅 1280 px で `user-markdown.png` に、履歴から復元した発言を幅 480 px で `user-markdown-narrow.png` に保存します。吹き出し内の見出し、和欧間の空き、強調、改行、リスト、リンク、引用、数式とコードを確認します。どちらの幅でも、全選択で Markdown 原文を、コードのコピーボタンで字下げや空白を含むコードだけを取り出せることを検査します。
+
+`FUZUKUE_SHOT_CHAT_MARKDOWN=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、上記の画像に加え、利用者の発言から返信の太字の途中までドラッグした画面を `chat-markdown-selection.png` に保存します。Ctrl+C の結果に空行と強調記号が含まれることも検査します。
 
 同じシナリオで、Markdown の貼り付け、取り消し、やり直しの後に入力原文を照合します。太字の表示は `chat-input-bold.png`、太字の内側にカーソルを置いた編集状態は `chat-input-bold-edit.png`、コードブロックは `chat-input-code.png`、日本語の見出し、箇条書き、リンクは `chat-input-japanese.png` に保存します。送信待ちの編集欄は `FUZUKUE_SHOT_FOLLOWUPS=1` の `desk-followup-edit.png` で確認できます。Windows 実機では日本語 IME の候補ウィンドウが強調記号を表示した後もカーソルに追従することを確認します。
 
 和欧間の空きは、同じ下書きを幅 1280 px の `chat-input-spacing.png` と幅 420 px の `chat-input-spacing-narrow.png` で比較します。日本語と英数字、インライン数式の境界を確認し、コード内や入力済みの空白、折り返しの行頭に余分な空きがないことを確かめます。折り返しに応じた入力欄の高さと、全選択してコピーした原文も検査します。`scripts/shot.sh tests/shots/chat.json` では、送信された Markdown と承認を断った後の下書きを入力原文と照合します。
 
-`FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言と分割受信した返信を幅 1280 px で、復元した会話を幅 480 px で表示します。`chat-links.png` と `chat-links-narrow.png` で、Markdown リンク、URL の折り返し、日本語の句読点の前で下線が終わることを確認できます。利用者の発言は Markdown の記号と空白を残します。
+`FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言と分割受信した返信を幅 1280 px で、復元した会話を幅 480 px で表示します。`chat-links.png` と `chat-links-narrow.png` で、Markdown リンクのラベル、URL の折り返し、日本語の句読点の前で下線が終わることを確認できます。
 
-返信中の画像は代替テキストをリンクとして表示します。画像を囲むリンクがあるときはその宛先を開きます。架空の作業結果 `file:///…/target/job-sample/ja/comment-review.png`、絶対パスの `DELIVERY.md`、日本語と空白を含む PNG の `file:` URL、相対パスをクリックまたはタップし、右ペインを `chat-link-review.png`、`chat-link-delivery.png`、`chat-link-image.png`、`chat-link-relative.png` に保存します。存在しない画像と文書の案内は `chat-link-missing-image.png` と `chat-link-unavailable.png` で確認できます。
+発言と返信の Markdown 画像は自動で読み込まず、代替テキストをリンクとして表示します。画像を囲むリンクがあるときはその宛先を開きます。架空の作業結果 `file:///…/target/job-sample/ja/comment-review.png`、絶対パスの `DELIVERY.md`、日本語と空白を含む PNG の `file:` URL、相対パスをクリックまたはタップし、右ペインを `chat-link-review.png`、`chat-link-delivery.png`、`chat-link-image.png`、`chat-link-relative.png` に保存します。存在しない画像と文書の案内は `chat-link-missing-image.png` と `chat-link-unavailable.png` で確認できます。
 
 HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査します。実際のブラウザーは起動しません。コード内の URL、右クリック、ボタンを離すだけの操作、ドラッグ選択、タッチスクロールで開かないことを検査します。選択中の画面を `chat-link-selection.png` に撮影し、コピーした Markdown の宛先と選択後のタップも検査します。未対応のリンクとブラウザー起動失敗の案内は `chat-link-unsupported.png` と `chat-link-browser-error.png` で確認できます。Windows 実機では既定ブラウザーの起動、タッチの長押し、複数環境の選択、別端末からの認証接続で同じホストのファイルが表示されることを確認します。
 

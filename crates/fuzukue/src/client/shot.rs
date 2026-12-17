@@ -1664,16 +1664,23 @@ impl Runner {
                     .any(|line| line.role == Role::Reply && line.text == MARKDOWN)
             })
         }).await?;
-        let reply_index = self.update(cx, |view, _, _| {
-            view.transcript.as_ref().unwrap().lines.iter()
-                .position(|line| line.role == Role::Reply && line.text == MARKDOWN).unwrap()
-        })?;
-        self.click(cx, &format!("copy-reply-{reply_index}"))?;
+        let (user_index, reply_index) = self.update(cx, |view, _, _| {
+            let lines = &view.transcript.as_ref().unwrap().lines;
+            let index = |role| lines.iter().position(|line| line.role == role && line.text == MARKDOWN);
+            Ok::<_, anyhow::Error>((
+                index(Role::User).context("Missing original user Markdown")?,
+                index(Role::Reply).context("Missing echoed Markdown")?,
+            ))
+        })??;
         let clipboard = |cx: &mut AsyncApp| {
             self.update(cx, |_, _, cx| cx.read_from_clipboard().and_then(|item| item.text()))
         };
+        let fence = MARKDOWN.find("```").unwrap();
+        self.click(cx, &format!("copy-code-user-{user_index}-{fence}"))?;
+        ensure!(clipboard(cx)?.as_deref() == Some(CODE), "User code copy included the fence");
+        self.click(cx, &format!("copy-reply-{reply_index}"))?;
         ensure!(clipboard(cx)?.as_deref() == Some(MARKDOWN), "Reply copy changed the Markdown");
-        self.click(cx, "copy-code")?;
+        self.click(cx, &format!("copy-code-reply-{reply_index}-{fence}"))?;
         ensure!(clipboard(cx)?.as_deref().map(str::trim_end) == Some(CODE), "Code copy included the fence");
         self.capture(cx, "chat-copy.png")?;
 

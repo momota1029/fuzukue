@@ -299,20 +299,20 @@ impl MarkdownPlugin for BlockMath {
         let color = cx.theme().foreground;
         let native = (self.selection != MathSelection::Atomic)
             .then(|| sudare::native(math, &self.macros, size, color, true, window, cx)).flatten();
-        let (height, element, error) = if let Some(formula) = native {
-            let height = formula.paint.size.height;
+        let (dimensions, element, error) = if let Some(formula) = native {
+            let dimensions = formula.paint.size;
             let element = match self.selection {
                 MathSelection::Manuscript => formula.manuscript_element(math, cx).into_any_element(),
                 _ => formula.element(math, window, cx).into_any_element(),
             };
-            (height, element, None)
+            (dimensions, element, None)
         } else {
             let result = rendered(&math.latex, &self.macros, size, color, true, window, cx);
             let error = if self.show_unknown { macro_error(&result.unknown_macros, cx) } else { None };
             let Some(formula) = result.formula else {
                 return div().w_full().min_w_0().py_1().child(math.fallback(cx)).children(error);
             };
-            (formula.size.height, math.element(formula).into_any_element(), error)
+            (formula.size, math.element(formula).into_any_element(), error)
         };
         let scroll = window
             .use_keyed_state(("display-math-scroll", math.offset), cx, |_, _| {
@@ -320,14 +320,17 @@ impl MarkdownPlugin for BlockMath {
             })
             .read(cx)
             .clone();
-        // Only the formula height participates in the surrounding text's intrinsic
-        // size. The scrolling content gets the width of the already laid-out column.
+        // A chat bubble containing only display math needs an intrinsic width.
+        // Cap it at the column so wide equations can still scroll.
         div().w_full().min_w_0().pt_1().child(
             div()
                 .relative()
                 .w_full()
                 .min_w_0()
-                .h(height + px(8.))
+                .when(self.selection == MathSelection::Chat, |frame| {
+                    frame.w(dimensions.width).max_w_full().mx_auto()
+                })
+                .h(dimensions.height + px(8.))
                 .child(
                     div()
                         .id(("display-math", math.offset))

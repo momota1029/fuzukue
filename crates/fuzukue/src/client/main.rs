@@ -1240,7 +1240,7 @@ impl Client {
                 )
                 .when(!text.is_empty(), |bubble| bubble.child(
                     div().id(format!("conversation-user-{index}")).min_w_0()
-                        .child(chat_reply::user(index, text, cx))
+                        .child(chat_reply::user(index, text, self.locale.text("chat-copy-code"), cx))
                 ))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))

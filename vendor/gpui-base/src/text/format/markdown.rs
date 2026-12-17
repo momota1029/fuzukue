@@ -384,7 +384,7 @@ fn trim_leading_white_space(node: &mut InlineNode, count: usize) {
 
 /// Folds each run of spaces and tabs in drawn text to a single space, the
 /// way `white-space: normal` renders it (#3710). Line endings have already
-/// become spaces here; white space inside inline code never reaches this
+/// been normalized here; white space inside inline code never reaches this
 /// path, and runs at a line break are dropped by
 /// `normalize_inline_boundaries`.
 fn collapse_white_space(text: &str) -> String {
@@ -929,24 +929,19 @@ fn parse_paragraph(
             text.push_str(&parse_inline_children(source, paragraph, &val.children, cx));
         }
         Node::Text(val) => {
-            // A CommonMark *soft* break lives inside this value as a plain
-            // line ending. The renderer treats a newline in a text run as a
-            // line break, so a paragraph hard-wrapped in the source would
-            // render one visual line per source line instead of reflowing to
-            // the available width. Collapse soft breaks to spaces; *hard*
-            // breaks never reach here, they arrive as their own Node::Break.
-            //
-            // mdast hands the line ending over exactly as the source wrote it,
-            // so a CRLF document still carries its carriage return here. Take
-            // the CR with the newline: dropping only the newline would strand
-            // the CR in the middle of the reflowed line.
-            //
-            // Runs of spaces and tabs then fold to one space, the way
-            // `white-space: normal` draws them (#3710); the source mapping
-            // re-aligns over the folded bytes on its own. Leading runs at a
-            // line break — after `<br>` or a hard break — are dropped by
-            // `normalize_inline_boundaries`, which sees the nodes whole.
-            text = collapse_white_space(&val.value.replace("\r\n", " ").replace(['\n', '\r'], " "));
+            // mdast keeps soft breaks in text, including the CR of a CRLF.
+            // Prose normally reflows. Chat can keep the author's line breaks
+            // without rewriting source offsets or changing Node::Break.
+            let line_end = if cx.markdown_extensions.preserve_soft_breaks {
+                "\n"
+            } else {
+                " "
+            };
+            text = collapse_white_space(
+                &val.value
+                    .replace("\r\n", line_end)
+                    .replace(['\n', '\r'], line_end),
+            );
             let start = span.map_or(cx.offset, |span| span.start);
             paragraph.push(mapped_inline(source, text.clone(), node, cx).with_text_links(cx, start))
         }
@@ -1114,11 +1109,15 @@ fn parse_paragraph(
             )]));
         }
         Node::LinkReference(link) => {
+            // Partial Markdown selections use the parsed mark directly,
+            // before the renderer resolves references for hit testing.
             let link_mark = LinkMark {
-                url: "".into(),
-                title: link.label.clone().map(Into::into),
                 identifier: Some(link.identifier.clone().into()),
-                source_start: link.position.as_ref().map(|position| cx.offset + position.start.offset),
+                source_start: span.map(|span| span.start),
+                ..cx.link_refs
+                    .get(link.identifier.as_str())
+                    .cloned()
+                    .unwrap_or_default()
             };
 
             text = merge_children_with_mark(

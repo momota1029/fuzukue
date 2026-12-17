@@ -3056,16 +3056,21 @@ impl CodeBlock {
         }
         let id = block_element_id("codeblock", self.span, options.ix);
         let has_actions = node_cx.code_block_actions.is_some();
+        let scrolls = matches!(style.code_block().overflow.y, Some(Overflow::Scroll));
+        let fit_header = has_actions && !scrolls;
         // Keep the language and actions above the selectable code.
-        let lang_label = self
+        let mut lang_label = self
             .lang()
             .filter(|lang| !lang.is_empty())
             .map(|lang| {
                 div()
-                    .absolute()
-                    .top(px(12.))
-                    .left(px(14.))
-                    .right(if has_actions { px(48.) } else { px(14.) })
+                    .when(!fit_header, |label| {
+                        label
+                            .absolute()
+                            .top(px(12.))
+                            .left(px(14.))
+                            .right(if has_actions { px(48.) } else { px(14.) })
+                    })
                     .truncate()
                     .font_family(cx.theme().tokens.typography.sans)
                     .text_size(cx.theme().tokens.typography.xs.size)
@@ -3073,12 +3078,23 @@ impl CodeBlock {
                     .text_color(style.muted_foreground())
                     .child(lang)
             });
+        let mut actions = node_cx.code_block_actions.as_ref().map(|actions| {
+            div()
+                .id("actions")
+                .when(scrolls, |bar| bar.absolute().top(px(8.)).right(px(10.)))
+                .when(!scrolls, |bar| bar.flex_none().ml_auto())
+                .child(window.with_element_namespace(id.clone(), |window| {
+                    actions(self, window, cx)
+                }))
+        });
 
         let block = div()
             .w_full()
             .min_w_0()
             .px(px(14.))
-            .pt(if has_actions {
+            .pt(if fit_header {
+                px(0.)
+            } else if has_actions {
                 px(36.)
             } else if lang_label.is_some() {
                 px(34.)
@@ -3100,6 +3116,19 @@ impl CodeBlock {
                     .text_size(body_font_size(node_cx, window) * scale)
                     .line_height(relative(1.5))
             })
+            // Include the controls in intrinsic size. A fitted chat bubble
+            // may contain only one character of code, or even an empty fence.
+            .when(fit_header, |block| {
+                block.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .children(lang_label.take())
+                        .children(actions.take()),
+                )
+            })
             .child(
                 Inline::new(
                     self.state.clone(),
@@ -3116,19 +3145,9 @@ impl CodeBlock {
                 .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
                 .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
             );
-        let actions = node_cx.code_block_actions.as_ref().map(|actions| {
-            div()
-                .id("actions")
-                .absolute()
-                .top(px(8.))
-                .right(px(10.))
-                .child(window.with_element_namespace(id.clone(), |window| {
-                    actions(self, window, cx)
-                }))
-        });
         // The id scopes the caller's action ids per code block, so plain ids
         // like `"copy"` don't collide across blocks.
-        let block = if matches!(style.code_block().overflow.y, Some(Overflow::Scroll)) {
+        let block = if scrolls {
             let scroll_handle = window
                 .use_keyed_state(
                     block_element_id("codeblock-scroll", self.span, options.ix),

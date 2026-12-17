@@ -280,6 +280,7 @@ pub struct MarkdownExtensions {
     pub(super) source_blocks: Option<MarkdownSourceBlocks>,
     pub(super) text_links: Option<TextLinks>,
     pub(super) images_as_links: bool,
+    pub(super) preserve_soft_breaks: bool,
     pub(super) inline_spacing: Option<InlineSpacing>,
     pub(super) escape_selection_dollars: bool,
     enable_mdx: bool,
@@ -324,6 +325,14 @@ impl MarkdownExtensions {
     /// Show Markdown images as clickable alt text without fetching them.
     pub fn images_as_links(mut self) -> Self {
         self.images_as_links = true;
+        self.bump_revision();
+        self
+    }
+
+    /// Render single line endings in prose as line breaks. The Markdown
+    /// source, block structure and literal code remain unchanged.
+    pub fn preserve_soft_breaks(mut self) -> Self {
+        self.preserve_soft_breaks = true;
         self.bump_revision();
         self
     }
@@ -516,6 +525,7 @@ impl MarkdownExtensions {
     pub(crate) fn has_same_parser_configuration(&self, other: &Self) -> bool {
         self.parser_revision == other.parser_revision
             && self.images_as_links == other.images_as_links
+            && self.preserve_soft_breaks == other.preserve_soft_breaks
             && match (self.text_links, other.text_links) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),

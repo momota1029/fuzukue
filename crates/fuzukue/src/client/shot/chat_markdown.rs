@@ -1,10 +1,10 @@
 use anyhow::{ensure, Context as _, Result};
 use gpui_kit::{
-    point, px, AppContext as _, AsyncApp, ClipboardItem, Focusable as _, ListAlignment, ListState,
+    base::TextSelection, point, px, AppContext as _, AsyncApp, ClipboardItem, Focusable as _,
 };
 
-use super::{sidebar_resize::mouse_drag, Runner};
-use crate::transcript::{Line, Role, Transcript};
+use super::{click_at, rows_match, sidebar_resize::mouse_drag, Runner};
+use crate::transcript::Role;
 
 impl Runner {
     pub(super) async fn verify_chat_markdown(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -15,23 +15,10 @@ impl Runner {
         })?;
         self.wait(cx, "new chat", |v| v.transcript.is_some() && !v.tab_busy)
             .await?;
+        self.verify_sent_markdown(cx).await?;
         const QUESTION: &str = "Compare **today** with last week.";
         const ANSWER: &str = "**The north ridge** was warmer. See the `summary` for details.";
-        self.update(cx, |view, _, cx| {
-            let mut chat = Transcript::default();
-            for (role, text) in [(Role::User, QUESTION), (Role::Reply, ANSWER)] {
-                chat.lines.push(Line {
-                    cursor: chat.lines.len() as u64 + 1,
-                    role,
-                    text: text.into(),
-                    result_id: None,
-                    attachments: vec![],
-                });
-            }
-            view.transcript = Some(chat);
-            view.scroll = ListState::new(2, ListAlignment::Top, px(160.));
-            cx.notify();
-        })?;
+        self.chat_exchange(cx, QUESTION, ANSWER, true)?;
         cx.update_window(self.handle, |_, window, cx| {
             window.draw(cx).clear(cx);
             let user = window
@@ -66,9 +53,107 @@ impl Runner {
         );
         self.click(cx, "conversation-user-0")?;
         self.key(cx, "ctrl-a")?;
-        ensure!(copy(cx)? == QUESTION, "User selection was not literal");
+        ensure!(
+            copy(cx)? == QUESTION,
+            "User selection lost the original Markdown"
+        );
         self.focus_editor_window(cx).await?;
         self.verify_markdown_draft(cx).await
+    }
+
+    async fn verify_sent_markdown(&self, cx: &mut AsyncApp) -> Result<()> {
+        let initial = self.update(cx, |_, window, _| window.viewport_size())?;
+        const ANSWER: &str =
+            "東京のAPIと**観測記録**を照合するね。\n\n同じ時間帯の値を比較するよ。";
+        const CODE: &str = "  東京API  **raw** $x$";
+        for (width, restored, day, file) in [
+            (1280., false, "火曜", "user-markdown.png"),
+            (480., true, "水曜", "user-markdown-narrow.png"),
+        ] {
+            self.resize_scenario(cx, width, 900.).await?;
+            let question = format!(
+                "## {day}の観測メモ\n\n東京の**気温データ**を**API**から取得して、午前と午後の平均を出してね。\n前日との差も見たい。\n\n\
+                 - 地点は `station_01`\n- [観測記録](https://example.invalid/notes) と ![図1](image.png)\n\n\
+                 > 平均値$x$は *baseline* と比較。\n\n\
+                 $$\nx = \\frac{{a+b}}{{2}}\n$$\n\n```text\n{CODE}\n```"
+            );
+            self.chat_exchange(cx, &question, ANSWER, restored)?;
+            let fence = question.find("```").unwrap();
+            let action = format!("copy-code-user-0-{fence}");
+            self.wait_visible(cx, &action).await?;
+            self.wait_multiline_reply(cx).await?;
+            self.capture(cx, file)?;
+            self.click(cx, &action)?;
+            let clipboard = |cx: &mut AsyncApp| {
+                self.update(cx, |_, _, cx| {
+                    cx.read_from_clipboard().and_then(|item| item.text())
+                })
+            };
+            ensure!(
+                clipboard(cx)?.as_deref() == Some(CODE),
+                "User code copy changed the literal"
+            );
+            cx.update_window(self.handle, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let user = window
+                    .shot_element_bounds("conversation-user-0")
+                    .context("user bubble")?;
+                let reply = window
+                    .shot_element_bounds("conversation-reply-1")
+                    .context("reply")?;
+                ensure!(
+                    user.left() > reply.left() && user.right() < reply.right(),
+                    "User message did not fit the chat column: {user:?}, {reply:?}"
+                );
+                click_at(
+                    window,
+                    cx,
+                    point(user.left() + px(8.), user.top() + px(14.)),
+                );
+                Ok::<_, anyhow::Error>(())
+            })??;
+            self.key(cx, "ctrl-a")?;
+            self.key(cx, "ctrl-c")?;
+            ensure!(
+                clipboard(cx)?.as_deref() == Some(question.as_str()),
+                "User Markdown changed in {file}"
+            );
+            self.update(cx, |view, window, cx| {
+                TextSelection::clear(window, cx);
+                ensure!(
+                    rows_match(
+                        view,
+                        view.selected.as_ref().unwrap(),
+                        &[(Role::User, &question), (Role::Reply, ANSWER)]
+                    ),
+                    "Transcript changed in {file}"
+                );
+                Ok::<_, anyhow::Error>(())
+            })??;
+        }
+        // A short message has no surrounding prose to give these blocks width.
+        for (source, target) in [
+            ("```rs\nx\n```", "copy-code-user-0-0"),
+            ("$$\nx=1\n$$", "display-math-0"),
+        ] {
+            self.chat_exchange(cx, source, "OK", true)?;
+            self.wait_visible(cx, target).await?;
+            self.update(cx, |_, window, _| {
+                let user = window
+                    .shot_element_bounds("conversation-user-0")
+                    .context("user bubble")?;
+                let block = window.shot_element_bounds(target).context("user block")?;
+                ensure!(
+                    block.left() >= user.left()
+                        && block.right() <= user.right()
+                        && block.size.width > px(32.),
+                    "{target} did not fit a standalone message: {block:?}, {user:?}"
+                );
+                Ok::<_, anyhow::Error>(())
+            })??;
+        }
+        self.resize_scenario(cx, initial.width.into(), initial.height.into())
+            .await
     }
 
     async fn verify_markdown_draft(&self, cx: &mut AsyncApp) -> Result<()> {

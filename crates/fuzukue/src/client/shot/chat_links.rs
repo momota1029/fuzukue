@@ -19,6 +19,7 @@ const LONG: &str = "https://example.invalid/reports/observations/weekly-summary/
 impl Runner {
     pub(super) async fn verify_chat_links(&self, cx: &mut AsyncApp) -> Result<()> {
         let log = std::env::var("FUZUKUE_SHOT_BROWSER_LOG").context("Missing isolated browser")?;
+        fs::write(&log, "")?;
         let root = std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?;
         let path = fuzukue_view::encode_file_path(&root);
         self.wait(cx, "initial tabs", |view| !view.tab_busy && !view.fetching)
@@ -30,12 +31,28 @@ impl Runner {
             .await?;
 
         self.resize_scenario(cx, 1280., 860.).await?;
-        let question = format!("[観測記録]({HTTP}) を確認したい");
+        let question = format!("[観測API記録][notes] を確認したい\n\n[notes]: {HTTP}");
         let answer = format!("{LONG}。こちらが今週の記録だよ。");
-        self.link_thread(cx, &question, &answer, false)?;
+        self.chat_exchange(cx, &question, &answer, false)?;
         // Wait until the second delta has reflowed the first, partial URL.
-        self.wait_wrapped_reply(cx).await?;
+        self.wait_multiline_reply(cx).await?;
         self.capture(cx, "chat-links.png")?;
+        // Selecting across the Japanese/Latin gap keeps the hidden target.
+        self.link_gesture(cx, 0, Gesture::Select)?;
+        self.key(cx, "ctrl-c")?;
+        let selected = self.update(cx, |_, _, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })?;
+        ensure!(
+            selected
+                .as_deref()
+                .is_some_and(|s| s.contains("測A") && s.contains(HTTP)),
+            "Missing user link or added spacing in selection: {selected:?}"
+        );
+        ensure!(
+            fs::read_to_string(&log)?.is_empty(),
+            "Drag opened a user link"
+        );
         self.link_gesture(cx, 0, Gesture::Tap)?;
         self.wait(cx, "live user link", |_| {
             fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTP}\n"))
@@ -50,7 +67,7 @@ impl Runner {
         self.resize_scenario(cx, 480., 860.).await?;
         // Reuse the row indices but change both targets on history restore.
         let restored = LONG.replace("weekly-summary", "monthly-report");
-        self.link_thread(
+        self.chat_exchange(
             cx,
             &format!("{HTTPS}、ここも見てね"),
             &format!("{restored}。こちらが今月の記録だよ。"),
@@ -66,6 +83,12 @@ impl Runner {
         self.wait(cx, "restored user URL", |_| {
             fs::read_to_string(&log)
                 .is_ok_and(|s| s == format!("{HTTP}\n{LONG}\n{restored}\n{HTTPS}\n"))
+        })
+        .await?;
+        fs::write(&log, "")?;
+        self.link_gesture(cx, 0, Gesture::WrappedTap)?;
+        self.wait(cx, "restored user wrapped URL", |_| {
+            fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTPS}\n"))
         })
         .await?;
         fs::write(&log, "")?;
@@ -117,7 +140,7 @@ impl Runner {
         self.capture(cx, "chat-link-unsupported.png")?;
 
         let review = format!("file://{path}/target/job-sample/ja/comment-review.png");
-        self.link_thread(
+        self.chat_exchange(
             cx,
             &format!("[見つからない画像]({review}.missing.png)"),
             &format!("[![コメントの確認](thumbnail.png)]({review})"),
@@ -170,7 +193,7 @@ impl Runner {
         self.link_rows(cx, &[format!("{review}。")])?;
         self.link_gesture(cx, 0, Gesture::Tap)?;
         self.wait_visible(cx, "files-right-preview-image").await?;
-        self.link_thread(cx, &format!("`{HTTP}`"), &format!("`{HTTPS}`"), true)?;
+        self.chat_exchange(cx, &format!("`{HTTP}`"), &format!("`{HTTPS}`"), true)?;
         self.link_gesture(cx, 0, Gesture::Mouse(MouseButton::Left))?;
         self.link_gesture(cx, 1, Gesture::Tap)?;
         self.link_rows(cx, &vec![format!("[Scroll here]({HTTP})"); 18])?;
@@ -189,7 +212,7 @@ impl Runner {
         Ok(())
     }
 
-    fn link_thread(
+    pub(super) fn chat_exchange(
         &self,
         cx: &mut AsyncApp,
         question: &str,
@@ -253,7 +276,7 @@ impl Runner {
         })
     }
 
-    async fn wait_wrapped_reply(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn wait_multiline_reply(&self, cx: &mut AsyncApp) -> Result<()> {
         for _ in 0..100 {
             self.update_window_for_link_frame(cx)?;
             if self.update(cx, |_, window, _| {
@@ -265,7 +288,7 @@ impl Runner {
             }
             smol::Timer::after(Duration::from_millis(20)).await;
         }
-        anyhow::bail!("Streaming URL did not wrap")
+        anyhow::bail!("Reply did not reach its second line")
     }
 
     fn link_rows(&self, cx: &mut AsyncApp, rows: &[String]) -> Result<()> {
