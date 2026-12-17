@@ -561,7 +561,80 @@ impl Runner {
             viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
         }).await?;
         self.verify_long_paper(&dir, cx).await?;
+        self.verify_lists_and_tables(&dir, cx).await?;
         self.verify_large_root(&dir, cx).await
+    }
+
+    async fn verify_lists_and_tables(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        let name = "samples.tex";
+        let source = r"\documentclass{article}
+\usepackage{enumitem,booktabs}
+\begin{document}
+\section{Sample means}
+\begin{enumerate}[label=\textup{(\roman*)}]
+\item Measure $x_i$ at each station.
+\begin{itemize}
+\item Record the time $t_i$.
+\item Repeat for $n$ samples.
+\end{itemize}
+\item Compute the mean $\bar{x}$.
+\end{enumerate}
+\begin{table}[ht]
+\centering
+\begin{tabular}{lcr}
+\toprule
+Station & Samples & Mean \\
+\midrule
+North & $n_1$ & $a_1$ \\
+South & $n_2$ & $a_2$ \\
+\bottomrule
+\end{tabular}
+\caption{Station means for $n_1+n_2$ observations.}
+\end{table}
+\end{document}
+";
+        fs::write(dir.join(name), source)?;
+        self.open_editor_file(cx, name).await?;
+        self.resize_scenario(cx, 1140., 940.).await?;
+        self.wait_tex_fragment(cx, "$n_1+n_2$").await?;
+        self.capture(cx, "paper-structures.png")?;
+        self.capture_narrow_editor(cx, "paper-structures-narrow.png")
+            .await?;
+        let mut draft = source.to_owned();
+        for (formula, updated, shot) in [
+            ("$t_i$", "$2t_i$", "paper-item-edit.png"),
+            ("$a_2$", "$2a_2$", "paper-cell-edit.png"),
+        ] {
+            let bounds = self.wait_tex_fragment(cx, formula).await?;
+            let left = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
+            cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, left))?;
+            self.wait_editor(cx, "open only the selected formula", |v, cx| {
+                v.shot_tex_state(cx) == Some((Some(formula), ""))
+            })
+            .await?;
+            self.wait_tex_fragment(cx, "$n_1$").await?;
+            self.capture(cx, shot)?;
+            self.paste_editor(cx, "2")?;
+            let next = draft.replace(formula, updated);
+            self.wait_editor(cx, "edit within structure", |v, cx| {
+                v.shot_working_source(cx) == next
+            })
+            .await?;
+            self.key(cx, "ctrl-z")?;
+            self.wait_editor(cx, "restore original formula bytes", |v, cx| {
+                v.shot_working_source(cx) == draft
+            })
+            .await?;
+            self.key(cx, "ctrl-y")?;
+            self.key(cx, "ctrl-home")?;
+            self.wait_tex_fragment(cx, updated).await?;
+            draft = next;
+        }
+        self.save_and_reopen(dir, name, source, &draft, cx).await?;
+        for formula in ["$2t_i$", "$2a_2$", "$n_1+n_2$"] {
+            self.wait_tex_fragment(cx, formula).await?;
+        }
+        self.capture(cx, "paper-structures-reopened.png")
     }
 
     async fn verify_large_root(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {

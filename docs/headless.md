@@ -127,6 +127,8 @@ Toryo の Linux テストで出力先を省略した場合、エディタのシ�
 
 ## 編集中の TeX 数式を同じ原稿で比較する
 
+`bash scripts/shot.sh --fuzukue-client-editor` では、架空の原稿の入れ子のリスト、左・中央・右揃えの表、キャプションの数式を `paper-structures.png` と幅 420 px の `paper-structures-narrow.png` に撮影します。項目とセルの式をクリックし、その式だけが TeX になる様子を `paper-item-edit.png` と `paper-cell-edit.png` で確認できます。それぞれの編集と取り消し、やり直しの後に Ctrl+S で保存し、ディスク上と再オープン後の原稿が期待するバイト列と一致することを検査します。両方の変更が組版に反映された画面は `paper-structures-reopened.png` です。
+
 通常の `bash scripts/shot.sh --fuzukue-client-editor` は架空の原稿だけを使います。単一の日本語 TeX 原稿では 256 KiB を 1 バイト超える下書きの保存拒否（`oversized-draft.png`）、取り消し、上限ちょうどでの保存と再オープン（`reopened.png`）を検証します。`paper-editor-numbering.png` で、親ファイルの演算子宣言と書体・テンソルのマクロが子ファイルでも組版されることを確認できます。集計と範囲の対応だけを架空のデータで検査するには `python3 -I -B scripts/test-audit-editable-math.py` を実行します。
 
 手元の原稿を使う比較は明示的に実行します。`scripts/audit-editable-math.py` は #223 形式の独立した数式一覧を再利用します。原稿、一覧、ログ、PNG は非公開のまま、リポジトリの外に置いてください。通常のテストや `--all` では実行しません。

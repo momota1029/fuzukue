@@ -1,4 +1,5 @@
 mod slides;
+mod table;
 pub(crate) use slides::Drag;
 type Slides = (Rc<crate::slides::Deck>, crate::Beamer);
 use std::{cell::RefCell, rc::Rc};
@@ -248,11 +249,14 @@ pub(crate) struct Geometry {
 pub(crate) struct DocumentLayout {
     board: Option<slides::Board>,
     rows: Vec<Row>,
+    // Wrapping two cells side by side can put lines out of source order.
+    source_order: Vec<usize>,
     size: Size<Pixels>,
     theme: Theme,
 }
 
 struct Row {
+    cell: Option<table::Position>,
     tag: Option<(Pixels, ShapedLine)>,
     alignment: Option<Pixels>,
     start: usize,
@@ -292,6 +296,7 @@ impl Content {
 impl Row {
     fn new(at: usize) -> Self {
         Self {
+            cell: None,
             tag: None,
             alignment: None,
             start: at,
@@ -407,6 +412,7 @@ impl DocumentLayout {
         let first = parts.first().map_or(0, |part| part.span.start);
         let mut flow = Flow {
             rows: vec![Row::new(first)],
+            indent: px(0.),
             width,
             wrap,
             prose,
@@ -414,7 +420,33 @@ impl DocumentLayout {
             theme,
         };
         let mut fonts = GlyphFonts::default();
-        for part in parts {
+        let mut lists = Vec::new();
+        let mut skip = 0;
+        for (i, part) in parts.iter().enumerate() {
+            if i < skip {
+                continue;
+            }
+            match part.block {
+                Block::ListStart => {
+                    let gutter = list_gutter(&parts[i + 1..], theme, window);
+                    lists.push((flow.indent, gutter));
+                }
+                Block::Item => {
+                    flow.indent = lists.last().map_or(px(0.), |v| v.0);
+                    flow.break_block(part.span.start);
+                }
+                Block::ListEnd => {
+                    flow.indent = lists.pop().map_or(px(0.), |v| v.0);
+                    flow.block_end = true;
+                }
+                Block::Cell { first: true, .. } => {
+                    if let Some(len) = flow.table(&parts[i..], window) {
+                        skip = i + len;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
             if matches!(part.kind, PartKind::Generated(_)) && part.text.is_empty() {
                 match part.block {
                     Block::End => flow.block_end = true,
@@ -435,6 +467,12 @@ impl DocumentLayout {
                         *generated = true;
                     }
                     flow.push(part.span, content);
+                    if part.block == Block::Item {
+                        let row = flow.row();
+                        let gutter = lists.last().map_or(px(0.), |v| v.1);
+                        row.x += (gutter - row.width).max(px(0.));
+                        flow.indent = row.x + row.width;
+                    }
                 }
                 PartKind::Math { spans, body, number, align } => {
                     let display = part.block == Block::Both;
@@ -480,6 +518,7 @@ impl DocumentLayout {
             }
         }
         let mut height = px(0.);
+        let mut line_top = px(0.);
         let mut content_width = width;
         for row in &mut flow.rows {
             // Leave room between wrapped lines of full-height glyphs. Keep
@@ -487,17 +526,26 @@ impl DocumentLayout {
             if prose && !row.fragments.is_empty() {
                 row.descent = row.descent.max(px(31. - ROW_GAP) - row.ascent);
             }
-            row.top = height;
-            height += row.height();
+            if !row.cell.as_ref().is_some_and(|c| c.continuation) {
+                line_top = height;
+                height += row.height();
+            }
+            row.top = line_top;
             content_width = content_width.max(row.x + row.width + px(2.));
             if let Some((x, tag)) = &mut row.tag {
                 *x = (*x).max(row.x + row.width + px(12.));
                 content_width = content_width.max(*x + tag.width);
             }
         }
+        let mut source_order = Vec::new();
+        if !flow.rows.is_sorted_by_key(|row| row.start) {
+            source_order.extend(0..flow.rows.len());
+            source_order.sort_by_key(|&i| flow.rows[i].start);
+        }
         Self {
             board: None,
             rows: flow.rows,
+            source_order,
             size: size(content_width, height),
             theme,
         }
@@ -521,14 +569,27 @@ impl DocumentLayout {
                 })
                 .map_or(0, |(i, _)| i);
         }
-        self.rows.partition_point(|row| row.top <= y).saturating_sub(1)
+        let mut index = self.rows.partition_point(|row| row.top <= y).saturating_sub(1);
+        while index > 0 && self.rows[index].cell.as_ref().is_some_and(|cell| cell.continuation) {
+            let left = &self.rows[index - 1];
+            if p.x >= (left.x + left.width + self.rows[index].x) / 2. {
+                break;
+            }
+            index -= 1;
+        }
+        index
     }
 
     fn row_for_point(&self, at: SourcePoint) -> usize {
-        let index = self.rows.partition_point(|row| {
+        let precedes = |row: &Row| {
             row.start < at.byte || row.start == at.byte && at.affinity == Affinity::After
-        });
-        index.saturating_sub(1)
+        };
+        if self.source_order.is_empty() {
+            self.rows.partition_point(precedes).saturating_sub(1)
+        } else {
+            let index = self.source_order.partition_point(|&i| precedes(&self.rows[i]));
+            self.source_order[index.saturating_sub(1)]
+        }
     }
 
     pub(crate) fn point_at(&self, position: Point<Pixels>, extend: bool) -> SourcePoint {
@@ -570,12 +631,20 @@ impl DocumentLayout {
         extend: bool,
     ) -> Option<(SourcePoint, Pixels)> {
         let current = self.row_for_point(from);
+        let x = desired_x.unwrap_or_else(|| self.rows[current].x_for(from.byte));
+        if self.board.is_none() {
+            let row = &self.rows[current];
+            let y = if down { row.top + row.height() } else { row.top - px(1.) };
+            if y < px(0.) || y >= self.size.height {
+                return None;
+            }
+            return Some((self.point_at(point(x, y), extend), x));
+        }
         let next = if down {
             current.checked_add(1)?
         } else {
             current.checked_sub(1)?
         };
-        let x = desired_x.unwrap_or_else(|| self.rows[current].x_for(from.byte));
         Some((self.rows.get(next)?.point_at(x, extend), x))
     }
 
@@ -614,6 +683,9 @@ impl DocumentLayout {
                 continue;
             }
             let baseline = y + row.ascent;
+            if let Some(cell) = &row.cell {
+                cell.paint(origin.x, y, row.height(), self.theme, window);
+            }
             if let Some((x, tag)) = &row.tag {
                 let _ = tag.paint(
                     point(origin.x + *x, baseline - tag.ascent),
@@ -678,8 +750,29 @@ impl DocumentLayout {
     }
 }
 
+fn list_gutter(parts: &[Part], theme: Theme, window: &Window) -> Pixels {
+    // Align the body of every item to the widest sibling
+    // marker. Each nested list has its own hanging indent.
+    let mut depth = 0;
+    let mut gutter = px(32.);
+    for marker in parts {
+        match marker.block {
+            Block::ListStart => depth += 1,
+            Block::ListEnd if depth == 0 => break,
+            Block::ListEnd => depth -= 1,
+            Block::Item if depth == 0 => {
+                let label = shape(&marker.text, TextStyle::Prose, theme, window);
+                gutter = gutter.max(label.metrics().0);
+            }
+            _ => {}
+        }
+    }
+    gutter
+}
+
 struct Flow {
     rows: Vec<Row>,
+    indent: Pixels,
     width: Pixels,
     wrap: bool,
     prose: bool,
@@ -688,16 +781,23 @@ struct Flow {
 }
 
 impl Flow {
+    fn new_line(&mut self, at: usize) {
+        let mut next = Row::new(at);
+        next.x = self.indent;
+        self.rows.push(next);
+    }
+
     fn row(&mut self) -> &mut Row {
         self.rows.last_mut().unwrap()
     }
 
     fn break_block(&mut self, at: usize) {
-        if self.row().fragments.is_empty() {
+        if self.row().fragments.is_empty() && self.row().cell.is_none() {
             self.row().start = at;
             self.row().end = at;
+            self.row().x = self.indent;
         } else {
-            self.rows.push(Row::new(at));
+            self.new_line(at);
         }
         self.block_end = false;
     }
@@ -718,13 +818,13 @@ impl Flow {
                 at += piece.len();
                 if pieces.peek().is_some() {
                     at += 1;
-                    self.rows.push(Row::new(at));
+                    self.new_line(at);
                     self.block_end = false;
                 }
             }
             if newline > 0 {
                 at += newline;
-                self.rows.push(Row::new(at));
+                self.new_line(at);
                 self.block_end = false;
             }
         }
@@ -734,6 +834,15 @@ impl Flow {
     }
 
     fn line(&mut self, mut at: usize, text: &str, style: TextStyle, window: &Window) {
+        // The list already supplies its own indentation. Source alignment
+        // spaces before a display must not create a blank line of glyphs.
+        let text = if self.indent > px(0.) && self.row().fragments.is_empty() && style == TextStyle::Prose {
+            let body = text.trim_start_matches([' ', '\t']);
+            at += text.len() - body.len();
+            body
+        } else {
+            text
+        };
         if text.is_empty() {
             return;
         }
@@ -758,7 +867,7 @@ impl Flow {
             let word = &text[start..end];
             start = end;
             let shaped = shape(word, style, self.theme, window);
-            if shaped.metrics().0 <= self.width || word.graphemes(true).count() == 1 {
+            if shaped.metrics().0 <= self.width - self.indent || word.graphemes(true).count() == 1 {
                 self.push(SourceRange::new(at, at + word.len()), shaped);
                 at += word.len();
             } else {
@@ -776,9 +885,9 @@ impl Flow {
 
     fn push(&mut self, span: SourceRange, content: Content) {
         let (width, ascent, descent) = content.metrics();
-        let max_width = self.width;
+        let max_width = self.width - self.row().x;
         if self.wrap && !self.row().fragments.is_empty() && self.row().width + width > max_width {
-            self.rows.push(Row::new(span.start));
+            self.new_line(span.start);
         }
         let row = self.row();
         let x = row.width;

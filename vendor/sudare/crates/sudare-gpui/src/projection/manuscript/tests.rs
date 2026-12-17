@@ -35,6 +35,126 @@ fn equations(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
+fn assert_partition(source: &str, parts: &[Part]) {
+    let mut at = 0;
+    for part in parts {
+        assert_eq!(part.span.start, at, "gap before {:?}", part.text);
+        assert!(part.span.end > at);
+        at = part.span.end;
+        if let PartKind::Math { spans, .. } = &part.kind {
+            assert_eq!(spans.whole, part.span);
+            assert!(part.span.start < spans.body.start && spans.body.end < part.span.end);
+        }
+    }
+    assert_eq!(at, source.len());
+}
+
+#[test]
+fn nested_items_keep_labels_equation_counters_and_parent_macros() {
+    let source = r"\newcommand{\score}[1]{s_{#1}}
+\eqref{middle} \ref{first}
+\begin{proof}
+\begin{enumerate}[start=4,label=\textup{(\roman*)}]
+\item \label{first}測定 $\score{j}$.
+  \begin{enumerate}
+  \item \(x\) \verb|\item| % \item $ignored$
+  \item[Hint] \[y\]
+  \item \begin{equation}\label{middle}z=\score{k}\end{equation}
+  \end{enumerate}
+\item \begin{itemize}\item $t$\end{itemize}
+\end{enumerate}
+\end{proof}
+\begin{equation}u=1\end{equation}
+\begin{enumerate}\item Done.\end{enumerate}";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    assert_eq!(
+        generated(&parts),
+        [
+            "(1)", "iv", "Proof.", "(iv)", "(a)", "Hint", "(b)", "(v)", "•", "1."
+        ]
+    );
+    assert_eq!(
+        equations(&parts),
+        [
+            ("s_{j}", None),
+            ("x", None),
+            ("y", None),
+            ("z= s_{k}", Some("1")),
+            ("t", None),
+            ("u=1", Some("2"))
+        ]
+    );
+    assert!(parts.iter().any(|p| p.text == r"$\score{j}$"));
+}
+
+#[test]
+fn decorated_columns_rules_nested_separators_and_caption_keep_each_span() {
+    let source = r"\newcommand{\val}{\mathcal V}
+\autoref{results}
+\begin{table}[ht]
+\centering
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{|l >{\centering\arraybackslash}p{.32\linewidth} r|}
+\toprule
+A \& B & Center & Last \\
+\midrule
+$\val$ & $\begin{matrix}a&b\\c&d\end{matrix}$ & $r$ \\[2pt]
+\verb|&| & & \(u\) \\
+\bottomrule
+\end{tabular}
+\caption[Short]{Results for $\val_i$ and $\frac{1}{2}$.}\label{results}
+\end{table}";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    let cells: Vec<_> = parts
+        .iter()
+        .filter_map(|p| match p.block {
+            Block::Cell {
+                column,
+                first,
+                rule,
+            } => Some((column, first, rule)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cells.len(), 9);
+    for row in cells.chunks_exact(3) {
+        assert!(row[0].1 && !row[1].1 && !row[2].1);
+        assert!(row[0].0.alignment == Alignment::Left);
+        assert!(row[1].0.alignment == Alignment::Center && row[1].0.width == 320);
+        assert!(row[2].0.alignment == Alignment::Right);
+    }
+    assert!(cells[0].2 && cells[3].2 && !cells[6].2);
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.block == Block::TableEnd { rule: true })
+    );
+    assert_eq!(generated(&parts), ["Table 1", "Table 1."]);
+    let rows = equations(&parts);
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[1].0, r"\begin{matrix}a&b\\c&d\end{matrix}");
+    assert!(rows[0].0.contains(r"\mathcal") && rows[4].0.contains(r"\mathcal"));
+    assert!(!parts.iter().any(|p| p.text.contains("arraystretch")));
+}
+
+#[test]
+fn incomplete_structures_and_unsupported_columns_stay_editable_source() {
+    for source in [
+        r"\begin{enumerate}\item $x$",
+        r"\begin{enumerate}no marker $x$\end{enumerate}",
+        r"\begin{tabular}{lr}a & b & $c$\end{tabular}",
+        r"\begin{tabular}{Z}$x$\end{tabular}",
+        r"\begin{table}\begin{tabular}{c}$x$\end{table}",
+    ] {
+        let parts = preview(source, false);
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(parts[0].kind, PartKind::Text(TextStyle::Source)));
+        assert_eq!(parts[0].text, source);
+    }
+}
+
 #[test]
 fn abstract_has_a_generated_heading_and_source_backed_prose_and_math() {
     let source = r"\begin{abstract}[概要] A path $x$.

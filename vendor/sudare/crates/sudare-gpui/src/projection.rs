@@ -17,11 +17,30 @@ pub(crate) enum TextStyle {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Alignment {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Column {
+    pub alignment: Alignment,
+    // Thousandths of the available line width, zero for a natural-width column.
+    pub width: u16,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Block {
     Inline,
     Start,
     End,
     Both,
+    ListStart,
+    Item,
+    ListEnd,
+    Cell { column: Column, first: bool, rule: bool },
+    TableEnd { rule: bool },
 }
 
 #[derive(Clone)]

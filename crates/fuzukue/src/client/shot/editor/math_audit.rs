@@ -119,13 +119,12 @@ impl Runner {
         source: &str,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        let path = dir.join(name);
-        let (index, count, paper) = self
+        let paper = self
             .update(cx, |v, window, cx| -> Option<_> {
                 let index = v.active_tab?;
                 let paper = v.tabs[index].viewer.clone()?;
                 paper.read(cx).edit_focus(cx)?.focus(window, cx);
-                Some((index, v.tabs.len(), paper))
+                Some(paper)
             })?
             .context("Missing manuscript editor")?;
         self.key(cx, "ctrl-home")?;
@@ -167,6 +166,21 @@ impl Runner {
             })
             .await?;
         }
+        self.save_and_reopen(dir, name, source, &draft, cx).await?;
+        self.capture(cx, "reopened.png")
+    }
+
+    pub(super) async fn save_and_reopen(
+        &self,
+        dir: &Path,
+        name: &str,
+        source: &str,
+        draft: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let path = dir.join(name);
+        let (index, count) = self.update(cx, |v, _, _| (v.active_tab, v.tabs.len()))?;
+        let index = index.context("Missing manuscript tab")?;
         ensure!(
             fs::read_to_string(&path)? == source,
             "Draft changed disk before save"
@@ -195,7 +209,6 @@ impl Runner {
                 && v.shot_manuscript()
                     .is_some_and(|m| m.read(cx).audit_manuscript().is_some())
         })
-        .await?;
-        self.capture(cx, "reopened.png")
+        .await
     }
 }

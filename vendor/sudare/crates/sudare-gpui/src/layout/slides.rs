@@ -159,6 +159,7 @@ impl DocumentLayout {
         };
         Self {
             rows,
+            source_order: Vec::new(),
             size: size(paper + px(44.), bottom),
             theme,
             board: Some(board),

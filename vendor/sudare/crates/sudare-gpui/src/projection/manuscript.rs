@@ -1,6 +1,8 @@
 //! Number a host manuscript once per revision. Only the projection changes.
 //! All hits, selections, clipboard ranges and edits use the original TeX.
 mod equations;
+mod lists;
+mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -204,6 +206,37 @@ impl<'a> Args<'a> {
     fn optional(&mut self) -> Option<&'a str> {
         self.literal(TokenKind::OpenBracket, TokenKind::CloseBracket)
     }
+
+    // Unlike a label key, an option or column specification can contain
+    // commands and nested groups. Brackets inside braces are literal here.
+    fn group(&mut self, optional: bool) -> Option<SourceRange> {
+        use TokenKind::*;
+        let mut args = *self;
+        if !args.take(if optional { OpenBracket } else { OpenBrace }) {
+            return None;
+        }
+        let start = args.end();
+        let mut braces = 0usize;
+        let mut brackets = 0usize;
+        for t in &args.tokens[args.at..] {
+            args.at += 1;
+            if braces == 0
+                && ((!optional && t.kind == CloseBrace)
+                    || (optional && brackets == 0 && t.kind == CloseBracket))
+            {
+                *self = args;
+                return Some(SourceRange::new(start, t.span.start));
+            }
+            match t.kind {
+                OpenBrace => braces += 1,
+                CloseBrace => braces = braces.checked_sub(1)?,
+                OpenBracket if optional && braces == 0 => brackets += 1,
+                CloseBracket if optional && braces == 0 => brackets -= 1,
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -215,6 +248,10 @@ struct Builder {
     // Only these parts depend on labels further down the document.
     references: Vec<usize>,
     formulas: Vec<(usize, bool)>,
+    enumerations: usize,
+    bullets: usize,
+    tables: usize,
+    in_cell: bool,
 }
 
 pub(crate) fn manuscript(doc: &Snapshot, chapters: bool, math_preview: bool) -> Vec<Part> {
@@ -421,6 +458,13 @@ impl Builder {
             return None;
         }
         let name = args.required()?;
+        // A mismatched nested end can leave a malformed node whose last
+        // command happens to close the outer environment.
+        if span.end == source.len() && doc.diagnostics().iter().any(|d| {
+            d.span == span && d.kind == sudare_core::DiagnosticKind::UnclosedEnvironment
+        }) {
+            return None;
+        }
         let close = tokens(doc, span)
             .iter()
             .rev()
@@ -430,6 +474,12 @@ impl Builder {
             return None;
         }
         let body = SourceRange::new(args.end(), close.span.start);
+        match name {
+            "enumerate" | "itemize" => return self.list(doc, span, body, name, depth),
+            "table" | "table*" => return self.table(doc, span, body, depth),
+            "tabular" if !self.in_cell => return self.tabular(doc, span, body, depth),
+            _ => {}
+        }
         if matches!(name, "equation" | "equation*" | "align" | "align*") {
             self.equations(doc, span, body, name);
             return Some(());
@@ -549,6 +599,12 @@ impl Part {
             spans.body = offset(spans.body);
         }
     }
+}
+
+fn trimmed(source: &str, start: usize, end: usize) -> SourceRange {
+    let text = source[start..end].trim_start();
+    let start = end - text.len();
+    SourceRange::new(start, start + text.trim_end().len())
 }
 
 fn tokens(doc: &Snapshot, span: SourceRange) -> &[Token] {

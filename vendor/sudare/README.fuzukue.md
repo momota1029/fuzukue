@@ -26,6 +26,12 @@ macro expander for equation rows and nested environments, handles literal
 equation tags, and projects math and explicit line breaks in headings.
 Keep the source fallback editable between layout passes.
 
+The same projection visits nested `enumerate` and `itemize` items, ordinary
+`tabular` cells and `table` captions. The layout measures sibling labels and
+column widths together. Wrapped cells share visual baselines while caret
+lookup follows source order. Unsupported column specifications and unclosed
+environments retain their TeX.
+
 Math macro validation uses RaTeX's math symbols and single-atom formatting
 commands. Preserve the definition group for a zero-argument macro under an
 accent and for the display name of a declared operator. Both forms of

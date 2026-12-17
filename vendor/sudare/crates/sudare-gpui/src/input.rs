@@ -899,6 +899,94 @@ Here $\mathcal A_j$, $\spread(\powerof{n+1})$, $\broken$ and $\notARealCommand{q
     }
 
     #[gpui::test]
+    fn wrapped_cells_and_nested_items_keep_their_hits_and_edit_history(cx: &mut TestAppContext) {
+        let source = r"Intro
+\begin{enumerate}
+\item $u$ followed by a sentence that wraps in a narrow window.
+  \begin{itemize}\item $v$\end{itemize}
+\item $w$
+\end{enumerate}
+\begin{tabular}{p{.4\linewidth}cr}
+One long label that wraps $a$ & $x$ & $b^2$ \\
+Two & $x+1$ & $c$
+\end{tabular}
+End";
+        let span = |s: &str| {
+            let at = source.find(s).unwrap();
+            SourceRange::new(at, at + s.len())
+        };
+        cx.open_window(size(px(360.), px(800.)), |_, cx| {
+            SudaRe::manuscript(
+                source.into(),
+                SourceRange::new(0, source.len()),
+                SudaReOptions::default(),
+                |_, _, _, _| true,
+                cx,
+            )
+        })
+        .update(cx, |view, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(800.)));
+            let layout = Rc::new(view.measure(bounds.size.width, window));
+            view.geometry = Some(Geometry {
+                bounds,
+                layout: Some(layout.clone()),
+            });
+            let rect = |s| view.source_bounds(span(s)).unwrap();
+            assert_eq!(rect("$u$").left(), rect("$w$").left());
+            assert!(rect("$v$").left() > rect("$u$").left());
+            assert_eq!(rect("End").left(), rect("Intro").left());
+            assert!(rect("$a$").top() > rect("$x$").top());
+            assert!(rect("$a$").bottom() <= rect("$x+1$").top());
+            assert_eq!(rect("$x$").center().x, rect("$x+1$").center().x);
+            assert_eq!(rect("$b^2$").right(), rect("$c$").right());
+            for literal in ["$u$", "$v$", "$w$", "$a$", "$x$", "$b^2$", "$x+1$", "$c$"] {
+                assert!(layout.has_formula(span(literal)));
+                assert_eq!(view.source_at(rect(literal).center()).unwrap().1, span(literal));
+            }
+            let cell = span("$b^2$");
+            let position = rect("$b^2$").center();
+            view.set_head(SourcePoint::new(cell.start, Affinity::After), false, cx);
+            view.move_horizontally(true, true, window, cx);
+            assert_eq!(view.selection().range(), cell);
+            assert_eq!(view.active_formula(), None);
+            view.mouse_down(
+                &MouseDownEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert_eq!(view.active_formula(), None);
+            view.mouse_up(
+                &MouseUpEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert_eq!(view.active_formula(), Some(cell));
+            let opened = view.measure(bounds.size.width, window);
+            assert!(!opened.has_formula(cell));
+            assert!(opened.has_formula(span("$x$")));
+            view.replace_range(span("b^2"), "b^{12}".into(), cx).unwrap();
+            assert_eq!(view.source(), source.replace("b^2", "b^{12}"));
+            assert_eq!(
+                view.active_formula().unwrap().slice(view.source()),
+                Some("$b^{12}$")
+            );
+            view.history(false, cx);
+            view.set_head(SourcePoint::new(0, Affinity::After), false, cx);
+            assert_eq!(view.source(), source);
+            assert!(view.measure(bounds.size.width, window).has_formula(cell));
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn projected_references_and_align_rows_retain_their_source(cx: &mut TestAppContext) {
         let source = concat!(
             "\\section{節}\nSee \\eqref{long:名前}.\n",
