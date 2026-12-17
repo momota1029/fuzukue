@@ -2,7 +2,8 @@ use std::borrow::Cow;
 
 use crate::{ExpandedToken, MacroExpansion, Node, NodeKind, Snapshot, SourceRange, TokenKind};
 
-const MAX_INPUT_BYTES: usize = 1024 * 1024;
+/// Upper bound for one expanded renderer input, including host-built rows.
+pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 
 /// The origin of one contiguous part of the renderer input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +79,6 @@ impl Snapshot {
             return None;
         }
         let body = node.math_spans()?.body;
-        let source = self.source();
         let mut replacements = Vec::new();
         collect_definitions(node, &mut replacements);
         let expansions = self.expansions();
@@ -86,6 +86,15 @@ impl Snapshot {
         replacements.extend(expansions[first..].iter()
             .take_while(|expansion| expansion.invocation.end <= body.end)
             .map(|expansion| (expansion.invocation, Some(expansion))));
+        self.serialize_formula(body, replacements)
+    }
+
+    pub(crate) fn serialize_formula(
+        &self,
+        body: SourceRange,
+        mut replacements: Vec<(SourceRange, Option<&MacroExpansion>)>,
+    ) -> Option<FormulaInput<'_>> {
+        let source = self.source();
         if replacements.is_empty() {
             let latex = body.slice(source)?;
             return (latex.len() <= MAX_INPUT_BYTES).then(|| FormulaInput {

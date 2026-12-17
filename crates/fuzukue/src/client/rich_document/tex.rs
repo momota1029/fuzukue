@@ -1006,6 +1006,36 @@ mod tests {
     }
 
     #[test]
+    fn title_break_and_included_math_round_trip_to_their_own_files() {
+        let original = r"\documentclass{article}
+\newcommand{\measurex}{d_{\mathrm{x}}}
+\title[Short]{First\\
+Second}
+\begin{document}
+\maketitle
+\input{part}
+\end{document}";
+        let mut root = original.to_owned();
+        let mut child = String::from(r"\begin{proof}$\measurex\preceq\mathcal B_j$\end{proof}");
+        let (mut display, mut map) = assemble(&root, &[("part", &child)]);
+        assert!(display.contains(r"\newcommand{\measurex}{d_{\mathrm{x}}}"));
+        let visible = |s: &str| s.find(r"\section*").unwrap();
+        assert!(display[visible(&display)..].starts_with("\\section*{First\\\\\nSecond}"));
+        for (needle, value, owner) in [("Second", "次", None), ("B_j", "Y_{12}", Some("part"))] {
+            let edit = replacement(&display, needle, value);
+            let index = map.owner(edit.range, TYPE).unwrap();
+            assert_eq!(map.segments[index].origin.as_deref(), owner);
+            let file = if owner.is_some() { &mut child } else { &mut root };
+            map.replace(&display, &edit, TYPE, index, file).unwrap();
+            edit.apply_to(&mut display).unwrap();
+        }
+        assert_eq!(root, original.replace("Second", "次"));
+        assert_eq!(child, r"\begin{proof}$\measurex\preceq\mathcal Y_{12}$\end{proof}");
+        let (reloaded, _) = assemble(&root, &[("part", &child)]);
+        assert_eq!(&display[visible(&display)..], &reloaded[visible(&reloaded)..]);
+    }
+
+    #[test]
     fn only_expand_literal_opening_title_commands() {
         for body in [
             r"% \maketitle",

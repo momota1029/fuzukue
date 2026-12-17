@@ -75,29 +75,10 @@ pub(crate) fn parse(
     cut: Option<usize>,
 ) -> Option<Parsed> {
     let tokens = &lexed.tokens;
-    let mut scope = std::collections::HashMap::with_capacity(definitions.len());
+    let mut parser = Parser::new(source, tokens, start);
     for site in definitions {
-        scope.insert(
-            site.name.slice(source).expect("definition before restart"),
-            Definition {
-                arity: site.arity,
-                body: &prefix_tokens[site.body.clone()],
-            },
-        );
+        parser.inherit(site, prefix_tokens);
     }
-    let mut parser = Parser {
-        source,
-        tokens,
-        pairs: group_pairs(tokens.iter().map(|token| token.kind)),
-        scopes: vec![scope],
-        renderer_names: OnceCell::new(),
-        expansions: Vec::new(),
-        definitions: Vec::new(),
-        token_base: start.tokens,
-        macro_budget: start.macro_budget,
-        diagnostics: Vec::new(),
-        observed: Cell::new(0),
-    };
     let mut nodes = Vec::new();
     let mut checkpoints = Vec::new();
     let mut index = 0;
@@ -205,7 +186,103 @@ struct Parser<'a> {
     observed: Cell<usize>,
 }
 
+/// Expand calls in host-discovered math (e.g. rows inside opaque environments).
+/// Walk the original snapshot in source order so only preceding top-level
+/// definitions are visible and all rows share one expansion budget.
+pub struct MathExpander<'a> {
+    doc: &'a crate::Snapshot,
+    remaining: &'a [DefinitionSite],
+    parser: Option<Parser<'a>>,
+}
+
+impl crate::Snapshot {
+    pub fn math_expander(&self) -> MathExpander<'_> {
+        MathExpander {
+            doc: self,
+            remaining: &self.definitions,
+            parser: None,
+        }
+    }
+}
+
+impl MathExpander<'_> {
+    /// Return the invocation span and its renderer text, or None for a
+    /// non-macro. Never take arguments beyond the enclosing formula.
+    pub fn expand_at(
+        &mut self,
+        command: SourceRange,
+        end: usize,
+    ) -> Result<Option<(SourceRange, String)>, DiagnosticKind> {
+        let doc = self.doc;
+        let tokens = doc.tokens();
+        if self.parser.is_none()
+            && self
+                .remaining
+                .first()
+                .is_none_or(|d| d.name.start >= command.start)
+        {
+            return Ok(None);
+        }
+        let parser = self
+            .parser
+            .get_or_insert_with(|| Parser::new(doc.source(), tokens, Checkpoint::START));
+        while let Some((site, rest)) = self.remaining.split_first() {
+            if tokens[site.body.end].span.end > command.start {
+                break;
+            }
+            parser.inherit(site, tokens);
+            self.remaining = rest;
+        }
+        let Some(name) = command.slice(doc.source()) else {
+            return Ok(None);
+        };
+        let Some(arity) = macros::lookup(&parser.scopes, name).map(|d| d.arity) else {
+            return Ok(None);
+        };
+        let index = tokens.partition_point(|t| t.span.start < command.start);
+        let limit = tokens.partition_point(|t| t.span.end <= end);
+        if index >= limit || tokens[index].span != command {
+            return Ok(None);
+        }
+        let (call, _) = parser
+            .expand_call(index, limit, true, name, arity)
+            .map_err(|(_, e)| e)?;
+        let text = doc
+            .serialize_formula(call.invocation, vec![(call.invocation, Some(&call))])
+            .ok_or(DiagnosticKind::MacroTokenLimit)?;
+        Ok(Some((call.invocation, text.into_latex().into_owned())))
+    }
+}
+
 impl<'a> Parser<'a> {
+    fn new(source: &'a str, tokens: &'a [Token], start: Checkpoint) -> Self {
+        Self {
+            source,
+            tokens,
+            pairs: group_pairs(tokens.iter().map(|token| token.kind)),
+            scopes: vec![HashMap::new()],
+            renderer_names: OnceCell::new(),
+            expansions: Vec::new(),
+            definitions: Vec::new(),
+            token_base: start.tokens,
+            macro_budget: start.macro_budget,
+            diagnostics: Vec::new(),
+            observed: Cell::new(0),
+        }
+    }
+
+    fn inherit(&mut self, site: &DefinitionSite, tokens: &'a [Token]) {
+        self.scopes[0].insert(
+            site.name
+                .slice(self.source)
+                .expect("definition in snapshot"),
+            Definition {
+                arity: site.arity,
+                body: &tokens[site.body.clone()],
+            },
+        );
+    }
+
     fn nodes(&mut self, mut index: usize, limit: usize, context: Context) -> Vec<Node> {
         let mut nodes = Vec::new();
         while index < limit {
@@ -645,12 +722,24 @@ impl<'a> Parser<'a> {
         name: &'a str,
         arity: usize,
     ) -> (Node, usize) {
-        let (groups, end) = match self.scan_arguments(index + 1, limit, &MACRO_ARGUMENTS[..arity]) {
-            Ok(result) => result,
-            Err((end, diagnostic)) => {
-                return self.problem(index, end, OpaqueReason::MacroExpansion, diagnostic);
+        match self.expand_call(index, limit, context.math, name, arity) {
+            Ok((call, end)) => {
+                self.expansions.push(call);
+                self.node(index, end, NodeKind::MacroCall, Vec::new())
             }
-        };
+            Err((end, kind)) => self.problem(index, end, OpaqueReason::MacroExpansion, kind),
+        }
+    }
+
+    fn expand_call(
+        &mut self,
+        index: usize,
+        limit: usize,
+        math: bool,
+        name: &'a str,
+        arity: usize,
+    ) -> Result<(MacroExpansion, usize), (usize, DiagnosticKind)> {
+        let (groups, end) = self.scan_arguments(index + 1, limit, &MACRO_ARGUMENTS[..arity])?;
         let arguments = groups
             .into_iter()
             .map(|open| {
@@ -664,23 +753,15 @@ impl<'a> Parser<'a> {
                 }
             })
             .collect::<Vec<_>>();
-        match macros::expand(
+        let tokens = macros::expand(
             self.source,
             &self.scopes,
             name,
             &arguments,
-            context.math,
+            math,
             &mut self.macro_budget,
-        ) {
-            Ok(tokens) => {
-                self.expansions.push(MacroExpansion {
-                    invocation: self.span(index, end),
-                    tokens,
-                });
-                self.node(index, end, NodeKind::MacroCall, Vec::new())
-            }
-            Err(kind) => self.problem(index, end, OpaqueReason::MacroExpansion, kind),
-        }
+        ).map_err(|kind| (end, kind))?;
+        Ok((MacroExpansion { invocation: self.span(index, end), tokens }, end))
     }
 
     fn scan_arguments(

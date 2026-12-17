@@ -240,12 +240,27 @@ pub(crate) fn manuscript(doc: &Snapshot, chapters: bool, math_preview: bool) -> 
             part.text = "??".into();
         }
     }
+    let mut macros = doc.math_expander();
     for (index, aligned) in b.formulas {
         if let PartKind::Math {
-            body, spans, align, ..
+            body,
+            spans,
+            align,
+            number,
         } = &mut b.parts[index].kind
         {
-            (*body, *align) = equations::formula_body(doc, spans.body, &b.labels, aligned);
+            if let Some(input) = equations::formula_body(
+                doc,
+                spans.body,
+                &b.labels,
+                aligned,
+                number.as_deref(),
+                &mut macros,
+            ) {
+                (*body, *align) = input;
+            } else {
+                b.parts[index].kind = PartKind::Text(TextStyle::Source);
+            }
         }
     }
     b.parts
@@ -342,6 +357,19 @@ impl Builder {
                         Block::Start,
                     );
                     for child in &node.children.last().unwrap().children {
+                        if child.span.slice(source) == Some(r"\\") {
+                            // The title is a source-backed starred heading. End
+                            // the line once, even when a source newline follows.
+                            self.generated(child.span, String::new(), style, Block::End);
+                            continue;
+                        }
+                        if self.math_preview
+                            && let Some(spans) = child.math_spans()
+                            && renderer_candidate(child)
+                        {
+                            self.math(source, spans, false, None, false);
+                            continue;
+                        }
                         if child.kind == NodeKind::Opaque(OpaqueReason::UnknownCommand)
                             && self.command(doc, child, current.as_ref(), style).is_some()
                         {
@@ -368,18 +396,17 @@ impl Builder {
                         continue;
                     }
                 }
-                NodeKind::Math(kind) if self.math_preview && !node.math_has_supported_syntax() => {
-                    let spans = node.math_spans().unwrap();
-                    if tokens(doc, spans.body).iter().any(|t| {
-                        matches!(
-                            t.span.slice(source),
-                            Some(r"\ref" | r"\eqref" | r"\autoref")
-                        )
-                    }) {
-                        let display = matches!(kind, MathKind::Brackets | MathKind::DisplayDollar);
-                        self.math(source, spans, display, None, false);
-                        continue;
-                    }
+                NodeKind::Math(kind)
+                    if self.math_preview
+                        && !node.math_has_supported_syntax()
+                        && renderer_candidate(node) =>
+                {
+                    // The structural editor recognizes fewer commands and
+                    // argument forms than RaTeX. Use the equation renderer for
+                    // closed math too, retaining the original span for reveal.
+                    let display = matches!(kind, MathKind::Brackets | MathKind::DisplayDollar);
+                    self.math(source, node.math_spans().unwrap(), display, None, false);
+                    continue;
                 }
                 _ => {}
             }
@@ -495,6 +522,21 @@ impl Builder {
             },
             block: if display { Block::Both } else { Block::Inline },
         });
+    }
+}
+
+// Let RaTeX decide command coverage and single-token arguments. Keep
+// definitions, failed expansions and parser resource limits under core control.
+fn renderer_candidate(node: &Node) -> bool {
+    match node.kind {
+        NodeKind::MacroDefinition => false,
+        NodeKind::Opaque(reason) => matches!(
+            reason,
+            OpaqueReason::UnknownCommand
+                | OpaqueReason::UnknownEnvironment
+                | OpaqueReason::Malformed
+        ),
+        _ => node.children.iter().all(renderer_candidate),
     }
 }
 

@@ -226,3 +226,66 @@ fn forward_references_in_a_proof_and_in_math() {
         ]
     );
 }
+
+#[test]
+fn inherited_calls_expand_before_alignment_and_obey_definition_order() {
+    let source = r"\newcommand{\metric}[1]{d_{\mathrm{#1}}}
+\newtheorem{claim}{Claim}
+\begin{claim}See $\Box,\metric{a}$.
+\begin{proof}\[\metric{b}\preceq y\]\end{proof}
+\end{claim}
+\begin{align}\metric{c}&=x\label{a}\\y&=\metric{d}\end{align}
+\renewcommand{\metric}[1]{r_{#1}}
+\begin{equation}\metric{z}=\eqref{a}\end{equation}";
+    let parts = preview(source, false);
+    let rows = equations(&parts);
+    assert_eq!(rows.len(), 5);
+    for ((body, _), arg) in rows.iter().zip(["a", "b", "c", "d"]) {
+        assert!(
+            body.contains(&format!(r"d_{{\mathrm {{{arg}}}}}")),
+            "{body}"
+        );
+        assert!(ratex_parser::parse(body).is_ok(), "{body}");
+    }
+    assert_eq!(rows[4], (r"r_{z}=\text{(1)}", Some("3")));
+    let row = parts
+        .iter()
+        .find(|p| p.text.starts_with(r"\begin{align}"))
+        .unwrap();
+    let PartKind::Math {
+        body,
+        align: Some(at),
+        ..
+    } = &row.kind
+    else {
+        panic!()
+    };
+    assert_eq!(&body[*at..], "{}=x ");
+    assert_eq!(row.text, r"\begin{align}\metric{c}&=x\label{a}\\");
+}
+
+#[test]
+fn recursive_and_incomplete_macros_fall_back_without_crossing_rows() {
+    let source = r"\newcommand{\bad}{\bad}\newcommand{\pair}[2]{#1+#2}
+\begin{align}\bad&=x\\y&=\pair{a}\\z&=\pair{b}{c}\end{align}";
+    let parts = preview(source, false);
+    assert_eq!(equations(&parts), [("z{}= b+c", Some("3"))]);
+    for raw in [r"\begin{align}\bad&=x\\", r"y&=\pair{a}\\"] {
+        assert!(
+            parts
+                .iter()
+                .any(|p| p.text == raw && matches!(p.kind, PartKind::Text(TextStyle::Source)))
+        );
+    }
+}
+
+#[test]
+fn literal_tag_replaces_automatic_number_and_resolves_references() {
+    let parts = preview(
+        r"\eqref{key} \begin{equation}\label{key}a=b\tag{AB}\end{equation}
+\begin{equation}b=c\end{equation}",
+        false,
+    );
+    assert_eq!(equations(&parts), [("a=b", Some("AB")), ("b=c", Some("1"))]);
+    assert_eq!(generated(&parts), ["(AB)"]);
+}

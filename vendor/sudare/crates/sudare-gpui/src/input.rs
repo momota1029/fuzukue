@@ -791,6 +791,107 @@ mod manuscript_tests {
     }
 
     #[gpui::test]
+    fn closed_manuscript_math_uses_the_renderer_and_reveals_only_the_clicked_source(
+        cx: &mut TestAppContext,
+    ) {
+        let source = r"\newcommand{\distx}{d_{\mathrm{x}}}
+\section*{First\\
+Second $\mathrm{R}$}
+Here $\mathcal A_j$ and $\notARealCommand{q}$.
+\[
+ x\longmapsto\sqrt n,\quad
+ \mathcal B_k\preceq\operatorname{rank}(T)
+\]
+\begin{proof}$\Box,\distx$\end{proof}
+\begin{align}\distx&=a\\b&=\mathbb R\end{align}";
+        let span = |s: &str| {
+            let start = source.find(s).unwrap();
+            SourceRange::new(start, start + s.len())
+        };
+        let visible = SourceRange::new(span(r"\section").start, source.len());
+        let inline = span(r"$\mathcal A_j$");
+        let display = SourceRange::new(span(r"\[").start, span(r"\]").end);
+        cx.open_window(size(px(640.), px(480.)), |_, cx| {
+            SudaRe::manuscript(
+                source.into(),
+                visible,
+                SudaReOptions::default(),
+                |_, _, _, _| true,
+                cx,
+            )
+        })
+        .update(cx, |view, window, cx| {
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+            let layout = Rc::new(view.measure(bounds.size.width, window));
+            view.geometry = Some(Geometry {
+                bounds,
+                layout: Some(layout.clone()),
+            });
+            assert!(view.active_formula().is_none());
+            for formula in [
+                span(r"$\mathrm{R}$"),
+                inline,
+                display,
+                span(r"$\Box,\distx$"),
+                span(r"\begin{align}\distx&=a\\"),
+                span(r"b&=\mathbb R\end{align}"),
+            ] {
+                assert!(layout.has_formula(formula), "{:?}", formula.slice(source));
+                let center = view.source_bounds(formula).unwrap().center();
+                assert_eq!(view.source_at(center).unwrap().1, formula);
+            }
+            let unknown = span(r"$\notARealCommand{q}$");
+            assert!(!layout.has_formula(unknown));
+            assert!(view.atomic_span(unknown.start).is_none());
+            let first = view.source_bounds(span("First")).unwrap();
+            let second = view.source_bounds(span("Second")).unwrap();
+            assert_eq!(first.bottom(), second.top());
+            assert_eq!(view.atomic_span(span(r"\\").start), Some(span(r"\\")));
+
+            let position = view.source_bounds(inline).unwrap().center();
+            view.mouse_down(
+                &MouseDownEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert!(view.active_formula().is_none());
+            view.mouse_up(
+                &MouseUpEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert_eq!(view.active_formula(), Some(inline));
+            let opened = view.measure(bounds.size.width, window);
+            assert!(!opened.has_formula(inline));
+            assert!(opened.has_formula(display));
+            view.replace_range(span("A_j"), "C_k".into(), cx).unwrap();
+            assert_eq!(view.source(), source.replace("A_j", "C_k"));
+            view.history(false, cx);
+            view.set_head(
+                SourcePoint::new(span("Here").start, Affinity::After),
+                false,
+                cx,
+            );
+            assert_eq!(view.source(), source);
+            assert!(view.measure(bounds.size.width, window).has_formula(inline));
+            let arg = span("{q}").start + 1;
+            view.replace_range(SourceRange::new(arg, arg + 1), "ab".into(), cx)
+                .unwrap();
+            assert_eq!(view.selection().head.byte, arg + 2);
+            assert!(view.active_formula().is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn projected_references_and_align_rows_retain_their_source(cx: &mut TestAppContext) {
         let source = concat!(
             "\\section{節}\nSee \\eqref{long:名前}.\n",

@@ -222,10 +222,17 @@ impl SudaRe {
         if part.span.start > at || self.open_formula == Some(part.span) {
             return None;
         }
-        match part.kind {
+        match &part.kind {
             projection::PartKind::Generated(_) => Some(part.span),
-            projection::PartKind::Math { .. }
-                if self.painted_layout().is_none_or(|l| l.has_formula(part.span)) => Some(part.span),
+            // A candidate rejected by RaTeX remains editable source. Between
+            // an edit and the next paint, keep its caret inside the formula.
+            projection::PartKind::Math { body, .. } => self
+                .painted_layout()
+                .map_or_else(
+                    || ratex_parser::parse(body).is_ok(),
+                    |layout| layout.has_formula(part.span),
+                )
+                .then_some(part.span),
             _ => None,
         }
     }

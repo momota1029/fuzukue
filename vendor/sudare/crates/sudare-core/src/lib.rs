@@ -15,11 +15,12 @@ mod syntax;
 
 pub use cursor::{Affinity, MathSpans, Selection, Side, SourcePoint, TextProjection};
 pub use edit::{EditBuffer, EditError, SourceEdit};
-pub use formula::{FormulaInput, FormulaOrigin, FormulaSegment};
+pub use formula::{FormulaInput, FormulaOrigin, FormulaSegment, MAX_INPUT_BYTES as MAX_FORMULA_BYTES};
 #[cfg(feature = "fs")]
 pub use fs_provider::FsProvider;
 pub use macros::{ExpandedToken, MacroExpansion};
 pub use math_edit::{MathEditor, MathMotion, MathRole, MathSyntax};
+pub use parser::MathExpander;
 pub use preamble::{
     FileProvider, Limits, Preamble, PreambleDiagnostic, PreambleProblem, preamble_directives,
     resolve_preamble,

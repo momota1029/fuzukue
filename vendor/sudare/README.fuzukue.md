@@ -19,6 +19,13 @@ It keeps generated text separate from the editable source. The host supplies
 `with_chapter_numbering` before displaying a book or report because it masks
 the document class. Include this projection, layout and editing support and
 the chapter heading in `sudare-core` when syncing with upstream.
+
+Closed math outside the structural editor's command subset also goes through
+RaTeX in manuscript mode. The projection uses the original snapshot's scoped
+macro expander for equation rows and nested environments, handles literal
+equation tags, and projects math and explicit line breaks in headings.
+Keep the source fallback editable between layout passes.
+
 The local manuscript layout also retains prose styling at masked document
 boundaries, keeps common Japanese punctuation with adjacent text, and uses
 the nearest edge of the final grapheme when locating a caret.
