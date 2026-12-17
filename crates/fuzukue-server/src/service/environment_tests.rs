@@ -735,7 +735,7 @@ elif call['op'] == 'input':
     (root / str(value['question'])).write_text(call['request'])
     reply('agent_input', {})
 elif call['op'] == 'result':
-    reply('agent_result', dict(job=dict(end=dict(Exit=0),changed=False)))
+    reply('agent_result', dict(job=dict(job='agent',end=dict(Exit=0),changed=False)))
 else:
     raise AssertionError(call['op'])
 "#)?;

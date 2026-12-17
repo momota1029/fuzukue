@@ -869,10 +869,13 @@ IFS= read -r request
 case "$request" in
     *'"op":"events"'*)
         while [ ! -e "$2.live" ]; do sleep 0.05; done
+        # The terminal status and milestone reached Desk before this final message.
+        printf '%s\n' '{"type":"agent_progress","value":{"cursor":1,"event":{"type":"native","method":"item/completed","details":{"item":{"type":"agentMessage","text":"Draft prepared"}}}}}'
+        printf '%s\n' '{"type":"agent_progress","value":{"cursor":2,"event":{"type":"state","state":"Succeeded"}}}'
         printf '%s\n' '{"type":"end"}'
         ;;
-    *'"op":"status"'*) printf '%s\n' '{"type":"agent_status","value":{"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}]}}}' ;;
-    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"outcome":"changed","job":{"end":{"Exit":0},"changed":true,"output":{"Snapshot":{"version":{"id":"snapshot-fixture"}}},"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}],"outcome":{"outcome":"succeeded","summary":"Draft checked","evidence":[{"kind":"artifact","id":"generated.md"}]}}}}}' ;;
+    *'"op":"status"'*) printf '%s\n' '{"type":"agent_status","value":{"job":{"id":"agent-fixture","state":"Succeeded"},"cursor":2,"questions":[],"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}]}}}' ;;
+    *'"op":"result"'*) printf '%s\n' '{"type":"agent_result","value":{"outcome":"changed","job":{"job":"agent-fixture","end":{"Exit":0},"changed":true,"output":{"Snapshot":{"version":{"id":"snapshot-fixture"}}},"worker_reports":{"milestones":[{"request_id":"draft","message":"Checking draft","step":2,"total":3}],"outcome":{"outcome":"succeeded","summary":"Draft checked","evidence":[{"kind":"artifact","id":"generated.md"}]}}}}}' ;;
     *'"op":"publish_documents"'*'"job":"agent-fixture"'*|*'"job":"agent-fixture"'*'"op":"publish_documents"'*)
         if [ ! -e "$2" ]; then
             touch "$2"
@@ -901,7 +904,7 @@ esac
     let job = server.store.active_workers()?.pop().context("Missing queued worker")?;
     server.store.checkpoint_worker(&job, Some(&json!({
         "host":"fixture-pc","request":job.id,"input":{"workspace":"fixture-root"},
-        "job":"agent-fixture","after":null,"output":"Draft prepared",
+        "job":"agent-fixture","after":null,"output":"Earlier reply",
     }).to_string()), &[])?;
     let job = server.store.active_workers()?.pop().context("Missing remote worker")?;
     // An application update can detach from this persisted Toryo job before
@@ -1020,7 +1023,7 @@ case "$request" in
         ;;
     *'"op":"result"'*)
         if [ "$job" = cancel ]; then end='"Cancelled"'; else end='{"Exit":0}'; fi
-        printf '{"type":"agent_result","value":{"job":{"end":%s,"changed":false}}}\n' "$end"
+        printf '{"type":"agent_result","value":{"job":{"job":"agent-%s","end":%s,"changed":false}}}\n' "$job" "$end"
         ;;
     *) exit 2 ;;
 esac

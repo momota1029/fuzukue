@@ -494,9 +494,10 @@ async fn run_worker_job(server: &Server, job: &WorkerJob, pause: watch::Receiver
                 return Ok(());
             }
         };
-        if result["job"]["job"].as_str().is_some_and(|id| id != remote_id) {
+        if result["job"]["job"] != remote_id {
             return complete(server, job, "stale", "Toryo result refers to a different job.", None, None, None);
         }
+        ensure!(!result["job"]["end"].is_null(), "Missing Toryo job end");
         server.store.reconcile_inputs(&job.id, &result)?;
         let outcome = worker_outcome(&result);
         let had_saved_worker_output = remote.has_saved_worker_output;
@@ -1146,6 +1147,36 @@ async fn send_input(
     }
 }
 
+fn terminal_state(state: &Value) -> bool {
+    serde_json::from_value::<toryo_core::JobState>(state.clone()).is_ok_and(toryo_core::JobState::is_terminal)
+}
+
+// Status can overtake replay. Reconcile the journal, but never acknowledge
+// progress or emit the final outcome from a poll. Only agent_result seals it.
+fn observe_status(server: &Server, job: &WorkerJob, remote: &mut Remote, status: &Value) -> Result<bool> {
+    if status["job"]["id"].as_str() != remote.job.as_deref() {
+        return Ok(false);
+    }
+    let terminal = terminal_state(&status["job"]["state"]);
+    if terminal && status["cursor"].as_u64()
+        .is_some_and(|cursor| cursor < remote.after.unwrap_or(0).max(remote.questions_through))
+    {
+        return Ok(false);
+    }
+    server.store.reconcile_inputs(&job.id, status)?;
+    let previous_overview = remote.overview.clone();
+    remote.overview.observe_state(&status["job"]["state"]);
+    let mut events = report_events(remote, &job.id, &status["worker_reports"], false)?;
+    let reconciled = reconcile_prompts(remote, &job.id, status, &mut events)?;
+    if reconciled || !events.is_empty() || remote.overview != previous_overview {
+        save(server, job, remote, &events)?;
+        if events.is_empty() {
+            server.announce_changes();
+        }
+    }
+    Ok(terminal)
+}
+
 async fn follow(
     server: &Server,
     turn: &Turn,
@@ -1153,18 +1184,58 @@ async fn follow(
     remote: &mut Remote,
     route: &Toryo,
     remote_id: &str,
-    mut pause: watch::Receiver<bool>,
+    pause: watch::Receiver<bool>,
 ) -> Result<bool> {
     if *pause.borrow() {
         return Ok(false);
     }
+    // A previous attempt may have committed the last state or the outcome
+    // before losing the result reply or finishing the local transaction.
+    if remote.terminal || remote.reported_outcome.is_some() {
+        return Ok(true);
+    }
     // A resumed stream can close before the first tick. Send the idempotent
     // cancellation first, including for checkpoints from older servers.
-    let mut cancellation_sent = server.store.worker_cancelled(&job.id)?;
+    let cancellation_sent = server.store.worker_cancelled(&job.id)?;
     if cancellation_sent {
         send_cancel(route, &remote.request, remote_id).await?;
     }
-    let mut inputs_closed = remote.reported_outcome.is_some();
+    let stream = follow_stream(server, turn, job, remote, route, remote_id, pause.clone(), cancellation_sent);
+    let finished = match stream.await {
+        Ok(finished) => finished,
+        Err(error) if bridge_unavailable(&error) && !*pause.borrow() => {
+            // Repeated EOFs (even before the first poll) must not starve
+            // reconciliation. A failed probe leaves the original retry intact.
+            let Ok(status) = route.agent(json!({"op":"status","job":remote_id}), "agent_status").await else {
+                return Err(error);
+            };
+            if !observe_status(server, job, remote, &status)? {
+                return Err(error);
+            }
+            true
+        }
+        Err(error) => return Err(error),
+    };
+    if finished && !remote.terminal {
+        remote.terminal = true;
+        save(server, job, remote, &[])?;
+    }
+    Ok(finished)
+}
+
+async fn follow_stream(
+    server: &Server,
+    turn: &Turn,
+    job: &WorkerJob,
+    remote: &mut Remote,
+    route: &Toryo,
+    remote_id: &str,
+    mut pause: watch::Receiver<bool>,
+    mut cancellation_sent: bool,
+) -> Result<bool> {
+    const POLL_INTERVAL: Duration = Duration::from_secs(2);
+    let mut inputs_closed = false;
+    let mut terminal_cursor = None;
     let mut stream = route.events(remote_id, remote.after).await?;
     let pause = async move {
         if pause.wait_for(|&paused| paused).await.is_err() {
@@ -1189,23 +1260,20 @@ async fn follow(
                     // Only detach at this read boundary. Worker input and its receipt
                     // are processed in the same tick before we can detach.
                     _ = &mut pause => return Ok(false),
-                    reply = &mut read => break reply?,
-                    status = &mut status_read => {
+                    reply = &mut read => match reply {
+                        Err(_) if terminal_cursor.is_some() => return Ok(true),
+                        reply => break reply?,
+                    },
+                    // A final native reply can still be in flight. Drain up to
+                    // the observed cursor, but a silent stream cannot block it.
+                    _ = tokio::time::sleep(POLL_INTERVAL), if terminal_cursor.is_some() => return Ok(true),
+                    status = &mut status_read, if terminal_cursor.is_none() => {
                         // The final result includes the full journal if a live status read fails.
                         if let Ok(status) = status {
-                            if status["job"]["id"].as_str().is_some_and(|id| id != remote_id) {
-                                status_read.set(poll_reports(Duration::from_secs(2)));
-                                continue;
-                            }
-                            server.store.reconcile_inputs(&job.id, &status)?;
-                            let previous_overview = remote.overview.clone();
-                            remote.overview.observe_state(&status["job"]["state"]);
-                            let mut events = report_events(remote, &job.id, &status["worker_reports"], false)?;
-                            let reconciled = reconcile_prompts(remote, &job.id, &status, &mut events)?;
-                            if reconciled || !events.is_empty() || remote.overview != previous_overview {
-                                save(server, job, remote, &events)?;
-                                if events.is_empty() {
-                                    server.announce_changes();
+                            if observe_status(server, job, remote, &status)? {
+                                terminal_cursor = status["cursor"].as_u64();
+                                if terminal_cursor.is_none_or(|cursor| cursor <= remote.after.unwrap_or(0)) {
+                                    return Ok(true);
                                 }
                             }
                         } else if let Err(error) = status {
@@ -1213,9 +1281,9 @@ async fn follow(
                                 return Err(error);
                             }
                         }
-                        status_read.set(poll_reports(Duration::from_secs(2)));
+                        status_read.set(poll_reports(POLL_INTERVAL));
                     }
-                    _ = tick.tick(), if !cancellation_sent => {
+                    _ = tick.tick(), if !cancellation_sent && terminal_cursor.is_none() => {
                         if server.store.worker_cancelled(&job.id)? {
                             send_cancel(route, &remote.request, remote_id).await?;
                             cancellation_sent = true;
@@ -1328,7 +1396,12 @@ async fn follow(
             }
         }
         // The cursor and all projected events are committed before acknowledging.
-        stream.acknowledge(remote.after.unwrap_or(0)).await?;
+        let ack = stream.acknowledge(remote.after.unwrap_or(0)).await;
+        // A lost acknowledgement cannot undo a committed terminal event.
+        if remote.terminal || terminal_cursor.is_some_and(|cursor| remote.after >= Some(cursor)) {
+            return Ok(true);
+        }
+        ack?;
     }
 }
 
@@ -1363,6 +1436,7 @@ fn project_progress(remote: &mut Remote, job: &str, cursor: u64, event: &Value) 
     ensure!(cursor - 1 == after, "Toryo progress cursor is not contiguous");
     if event["type"] == "state" {
         remote.overview.observe_state(&event["state"]);
+        remote.terminal = terminal_state(&event["state"]);
     }
     // A concurrent status poll can be ahead of this stream. Replaying
     // its questions would re-open cards already answered and closed.
@@ -1446,6 +1520,9 @@ struct Remote {
     after: Option<u64>,
     #[serde(default)]
     started: bool,
+    // A durable instruction to resume at agent_result, never a verdict.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    terminal: bool,
     #[serde(default)]
     overview: overview::Overview,
     output: String,
@@ -1697,6 +1774,7 @@ async fn prepare(
         job: None,
         after: None,
         started: false,
+        terminal: false,
         overview: overview::Overview::default(),
         output: String::new(),
         draft: String::new(),
