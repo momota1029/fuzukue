@@ -1354,6 +1354,7 @@ fn set_leaf_key(state: &mut Arc<Mutex<InlineState>>, key: u64) {
         text,
         editor_key: Some(key),
         selection_rows: None,
+        pressed_link: None,
         keyboard_links: Default::default(),
         cleanup_senders: Vec::new(),
         ..Default::default()
@@ -1876,6 +1877,23 @@ impl InlineNode {
     /// The text of the run (the fallback text of a custom node, empty for an image).
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) fn with_text_links(mut self, cx: &NodeContext, offset: usize) -> Self {
+        if let Some(parse) = cx.markdown_extensions.text_links {
+            for (range, link) in parse(&self.text) {
+                if !range.is_empty() && self.text.get(range.clone()).is_some() {
+                    let mark = LinkMark {
+                        url: link.url,
+                        title: link.title,
+                        source_start: Some(offset + range.start),
+                        ..Default::default()
+                    };
+                    self.marks.push((range, TextMark::default().link(mark)));
+                }
+            }
+        }
+        self
     }
 
     /// The image, when this run is an image.

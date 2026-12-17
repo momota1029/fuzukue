@@ -1388,7 +1388,7 @@ fn attr<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
     element.attributes.get(name).map(String::as_str)
 }
 
-fn accent(cx: &App) -> Hsla {
+pub(super) fn accent(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {
         0x8cc5ff
     } else {

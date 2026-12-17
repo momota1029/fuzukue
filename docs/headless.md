@@ -47,9 +47,11 @@ scripts/shot.sh --all /tmp/lab-shots
 
 同じシナリオで、Markdown の貼り付け、取り消し、やり直しの後に入力原文を照合します。太字の表示は `chat-input-bold.png`、太字の内側にカーソルを置いた編集状態は `chat-input-bold-edit.png`、コードブロックは `chat-input-code.png`、日本語の見出し、箇条書き、リンクは `chat-input-japanese.png` に保存します。送信待ちの編集欄は `FUZUKUE_SHOT_FOLLOWUPS=1` の `desk-followup-edit.png` で確認できます。Windows 実機では日本語 IME の候補ウィンドウが強調記号を表示した後もカーソルに追従することを確認します。
 
-`FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、通常のチャット返信に Markdown リンクを表示します。絶対パスの `DELIVERY.md`、日本語と空白を含む PNG の `file:` URL、ワークスペース相対パスをクリックまたはタップし、右ペインのプレビューを `chat-link-delivery.png`、`chat-link-image.png`、`chat-link-relative.png` に保存します。存在しないファイルの案内は `chat-link-unavailable.png` で確認できます。
+`FUZUKUE_SHOT_CHAT_LINKS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client <出力先>` は、利用者の発言と分割受信した返信を幅 1280 px で、復元した会話を幅 480 px で表示します。`chat-links.png` と `chat-links-narrow.png` で、Markdown リンク、URL の折り返し、日本語の句読点の前で下線が終わることを確認できます。利用者の発言は Markdown の記号と空白を残します。
 
-HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査します。実際のブラウザーは起動しません。右クリックとドラッグ選択で開かないことを検査し、選択中の画面を `chat-link-selection.png` に撮影します。未対応のリンクとブラウザー起動失敗の案内は `chat-link-unsupported.png` と `chat-link-browser-error.png` で確認できます。Windows 実機では既定ブラウザーの起動、タッチの長押し、複数環境の選択、別端末からの認証接続で同じホストのファイルが表示されることを確認します。
+返信中の画像は代替テキストをリンクとして表示します。画像を囲むリンクがあるときはその宛先を開きます。架空の作業結果 `file:///…/target/job-sample/ja/comment-review.png`、絶対パスの `DELIVERY.md`、日本語と空白を含む PNG の `file:` URL、相対パスをクリックまたはタップし、右ペインを `chat-link-review.png`、`chat-link-delivery.png`、`chat-link-image.png`、`chat-link-relative.png` に保存します。存在しない画像と文書の案内は `chat-link-missing-image.png` と `chat-link-unavailable.png` で確認できます。
+
+HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査します。実際のブラウザーは起動しません。コード内の URL、右クリック、ボタンを離すだけの操作、ドラッグ選択、タッチスクロールで開かないことを検査します。選択中の画面を `chat-link-selection.png` に撮影し、コピーした Markdown の宛先と選択後のタップも検査します。未対応のリンクとブラウザー起動失敗の案内は `chat-link-unsupported.png` と `chat-link-browser-error.png` で確認できます。Windows 実機では既定ブラウザーの起動、タッチの長押し、複数環境の選択、別端末からの認証接続で同じホストのファイルが表示されることを確認します。
 
 `FUZUKUE_SHOT_FILES=1 bash scripts/shot.sh --fuzukue-client <出力先>` は、
 「ファイル」メニューから右ペインだけを開いてサイドバーにタブが増えないことを確認します。

@@ -6,9 +6,9 @@ use crate::{rich_document, sizes::touch_button};
 use fuzukue_rich_document::chat::{reply_parts, Diagram, ReplyPart};
 use gpui_kit::{
     base::text::{MarkdownExtensions, MarkdownNode, SelectionFormat, TextView},
-    component::button::ButtonVariants as _,
+    component::{button::ButtonVariants as _, tooltip::Tooltip},
     prelude::*,
-    ClipboardItem, Context,
+    px, ClipboardItem, Context,
 };
 
 const BLOCK: &str = "desk-reply";
@@ -38,14 +38,37 @@ fn blocks(source: &str, _: &markdown::ParseOptions) -> Vec<(Range<usize>, Markdo
     blocks
 }
 
+fn interactive(view: TextView, cx: &Context<crate::Client>) -> TextView {
+    let client = cx.weak_entity();
+    view.min_w_0()
+        .link_color(rich_document::accent(cx))
+        .link_tooltip(|url, window, cx| Tooltip::new(url.clone()).max_w(px(360.)).build(window, cx))
+        .on_link_click(move |url, event, window, cx| {
+            if event.standard_click() || event.is_middle_click() {
+                let _ = client.update(cx, |client, cx| {
+                    client.open_chat_link(url, window, cx);
+                });
+            }
+        })
+}
+
+pub(super) fn user(index: usize, text: String, cx: &Context<crate::Client>) -> TextView {
+    // Keep the user's whitespace and Markdown syntax visible and selectable.
+    let view = TextView::plain(format!("user-{index}"), text)
+        .markdown_extensions(MarkdownExtensions::default().text_links(link::literal_links));
+    interactive(view, cx)
+}
+
 pub(super) fn render(
     index: usize,
     text: &str,
     copy_code: &'static str,
     cx: &mut Context<crate::Client>,
 ) -> TextView {
-    let client = cx.weak_entity();
     let extensions = MarkdownExtensions::default()
+        .raw_html(false)
+        .images_as_links()
+        .text_links(link::bare_links)
         .source_blocks(blocks)
         .block_renderer(BLOCK, move |node, window, cx| {
             // Incremental reparsing receives only the tail. Use the global byte
@@ -62,20 +85,10 @@ pub(super) fn render(
                     .into_any_element(),
             }
         });
-    TextView::markdown(format!("reply-{index}"), text.to_owned())
+    let view = TextView::markdown(format!("reply-{index}"), text.to_owned())
         .markdown_extensions(extensions)
         .selection_format(SelectionFormat::Markdown)
         .w_full()
-        .min_w_0()
-        .on_link_click(move |url, event, window, cx| {
-            // Match TextView's default activation rules. It handles selection
-            // and gesture recognition before dispatching a link click.
-            if event.standard_click() || event.is_middle_click() {
-                let _ = client.update(cx, |client, cx| {
-                    client.open_chat_link(url, window, cx);
-                });
-            }
-        })
         .code_block_actions(move |block, _, _| {
             let code = block.code();
             touch_button("copy-code")
@@ -86,12 +99,50 @@ pub(super) fn render(
                         fuzukue_view::markdown_code::normalize_code_text(&code).into_owned(),
                     ));
                 })
-        })
+        });
+    interactive(view, cx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_prose_uses_native_marks_without_loading_images_or_linking_code() {
+        use gpui_kit::base::text::editor_host::{parse_markdown, BlockNode};
+        let source = concat!(
+            "参照：https://a.invalid/one。 `https://code.invalid` ",
+            "![画像](file:///home/u/target/job-1/ja/comment-review.png) ",
+            "[![画像](thumb.png)](notes/a.md) ",
+            "[別の https://label.invalid](./other.md)",
+        );
+        let extensions = MarkdownExtensions::default()
+            .raw_html(false)
+            .images_as_links()
+            .text_links(link::bare_links);
+        let blocks = parse_markdown(source, extensions.into()).unwrap();
+        let BlockNode::Paragraph(p) = &blocks[0] else {
+            panic!("expected paragraph")
+        };
+        let mut urls = Vec::new();
+        for run in p.children() {
+            assert!(run.as_image().is_none());
+            for (_, mark) in run.mark_runs() {
+                if let Some(link) = &mark.link {
+                    urls.push(link.url.as_ref());
+                }
+            }
+        }
+        assert_eq!(
+            urls,
+            [
+                "https://a.invalid/one",
+                "file:///home/u/target/job-1/ja/comment-review.png",
+                "notes/a.md",
+                "./other.md",
+            ]
+        );
+    }
 
     #[test]
     fn diagram_selection_uses_its_original_tags() {

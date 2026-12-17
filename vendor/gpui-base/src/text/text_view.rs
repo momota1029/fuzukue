@@ -241,6 +241,7 @@ pub struct TextView {
     inline_code_style: Option<StyleRefinement>,
     list_style: Option<StyleRefinement>,
     blockquote_style: Option<StyleRefinement>,
+    link_color: Option<gpui::Hsla>,
     style: StyleRefinement,
     selectable: bool,
     selection_format: SelectionFormat,
@@ -295,6 +296,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            link_color: None,
             style: StyleRefinement::default(),
             selectable: true,
             selection_format: SelectionFormat::default(),
@@ -333,6 +335,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            link_color: None,
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
@@ -364,6 +367,7 @@ impl TextView {
             inline_code_style: None,
             list_style: None,
             blockquote_style: None,
+            link_color: None,
             style: StyleRefinement::default(),
             state: None,
             selectable: true,
@@ -419,6 +423,12 @@ impl TextView {
     /// Unspecified properties are inherited.
     pub fn blockquote_style(mut self, style: StyleRefinement) -> Self {
         self.blockquote_style = Some(style);
+        self
+    }
+
+    /// Override just the link color while inheriting the rest of the theme.
+    pub fn link_color(mut self, color: gpui::Hsla) -> Self {
+        self.link_color = Some(color);
         self
     }
 
@@ -839,12 +849,13 @@ impl Element for TextView {
         } else {
             let default_format = self.format.unwrap_or(TextViewFormat::Markdown);
             let default_text = self.text.clone().unwrap_or_default();
+            let extensions = self.markdown_extensions.clone();
 
             let state = window.use_keyed_state(
                 SharedString::from(format!("{}/state", self.id)),
                 cx,
                 move |_, cx| {
-                    TextViewState::new(default_format, &default_text, Arc::default(), false, cx)
+                    TextViewState::new(default_format, &default_text, extensions, false, cx)
                 },
             );
             self.state = Some(state.clone());
@@ -893,8 +904,11 @@ impl Element for TextView {
             text_view_style = &inline_style;
         }
         let block_style;
-        if self.list_style.is_some() || self.blockquote_style.is_some() {
+        if self.list_style.is_some() || self.blockquote_style.is_some() || self.link_color.is_some() {
             let mut style = text_view_style.clone();
+            if let Some(color) = self.link_color {
+                style = style.with_link(color);
+            }
             if let Some(refinement) = &self.list_style {
                 let mut marker = style.list_style().clone();
                 marker.refine(refinement);

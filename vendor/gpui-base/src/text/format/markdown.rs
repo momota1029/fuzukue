@@ -535,7 +535,12 @@ fn merge_children_with_mark(
                 segment
             }));
 
-            for (range, child_mark) in node.marks {
+            for (range, mut child_mark) in node.marks {
+                // An explicit destination owns its whole label, even when
+                // the label contains a URL or a linked thumbnail.
+                if mark.link.is_some() {
+                    child_mark.link = None;
+                }
                 merged_marks.push((
                     range.start + merged_offset..range.end + merged_offset,
                     child_mark,
@@ -942,7 +947,8 @@ fn parse_paragraph(
             // line break — after `<br>` or a hard break — are dropped by
             // `normalize_inline_boundaries`, which sees the nodes whole.
             text = collapse_white_space(&val.value.replace("\r\n", " ").replace(['\n', '\r'], " "));
-            paragraph.push(mapped_inline(source, text.clone(), node, cx))
+            let start = span.map_or(cx.offset, |span| span.start);
+            paragraph.push(mapped_inline(source, text.clone(), node, cx).with_text_links(cx, start))
         }
         Node::Emphasis(val) => {
             text = merge_children_with_mark(
@@ -1001,6 +1007,26 @@ fn parse_paragraph(
                 },
                 cx,
             );
+        }
+        Node::Image(_) | Node::ImageReference(_) if cx.markdown_extensions.images_as_links => {
+            let (alt, mut link) = match node {
+                Node::Image(raw) => (&raw.alt, LinkMark {
+                    url: raw.url.clone().into(),
+                    title: raw.title.clone().map(Into::into),
+                    ..Default::default()
+                }),
+                Node::ImageReference(raw) => {
+                    let Some(link) = cx.link_refs.get(raw.identifier.as_str()) else {
+                        return text;
+                    };
+                    (&raw.alt, link.clone())
+                }
+                _ => unreachable!(),
+            };
+            link.source_start = span.map(|span| span.start);
+            text = if alt.trim().is_empty() { link.url.to_string() } else { alt.clone() };
+            paragraph.push(mapped_inline(source, text.clone(), node, cx)
+                .marks(vec![(0..text.len(), TextMark::default().link(link))]));
         }
         Node::Image(raw) => {
             paragraph.push_image(ImageNode {

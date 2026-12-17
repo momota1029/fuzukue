@@ -278,6 +278,8 @@ impl PartialEq for MarkdownNode {
 #[derive(Clone, Default)]
 pub struct MarkdownExtensions {
     pub(super) source_blocks: Option<MarkdownSourceBlocks>,
+    pub(super) text_links: Option<TextLinks>,
+    pub(super) images_as_links: bool,
     pub(super) inline_spacing: Option<InlineSpacing>,
     pub(super) escape_selection_dollars: bool,
     enable_mdx: bool,
@@ -307,7 +309,25 @@ pub type InlineSpacing = fn(InlineSpacingEdge<'_>, InlineSpacingEdge<'_>) -> f32
 /// Recognize custom blocks before CommonMark interprets their syntax.
 pub type MarkdownSourceBlocks = fn(&str, &ParseOptions) -> Vec<(Range<usize>, MarkdownNode)>;
 
+/// Disjoint byte ranges in a literal view or a rendered Markdown text run.
+pub type TextLinks = fn(&str) -> Vec<(Range<usize>, super::Link)>;
+
 impl MarkdownExtensions {
+    /// Supply link marks without rewriting the text. Replaces GFM literal
+    /// autolinks in Markdown, leaving explicit links and code to CommonMark.
+    pub fn text_links(mut self, parse: TextLinks) -> Self {
+        self.text_links = Some(parse);
+        self.bump_revision();
+        self
+    }
+
+    /// Show Markdown images as clickable alt text without fetching them.
+    pub fn images_as_links(mut self) -> Self {
+        self.images_as_links = true;
+        self.bump_revision();
+        self
+    }
+
     /// Register a parser for sorted, disjoint whole-line ranges in the original source.
     pub fn source_blocks(mut self, parse: MarkdownSourceBlocks) -> Self {
         self.source_blocks = Some(parse);
@@ -495,6 +515,12 @@ impl MarkdownExtensions {
     /// stable; render handles may be refreshed without reparsing the document.
     pub(crate) fn has_same_parser_configuration(&self, other: &Self) -> bool {
         self.parser_revision == other.parser_revision
+            && self.images_as_links == other.images_as_links
+            && match (self.text_links, other.text_links) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                _ => false,
+            }
             && match (self.source_blocks, other.source_blocks) {
                 (None, None) => true,
                 (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
@@ -547,6 +573,7 @@ impl MarkdownExtensions {
 
     pub(crate) fn parse_options(&self) -> ParseOptions {
         let mut options = ParseOptions::gfm();
+        options.constructs.gfm_autolink_literal = self.text_links.is_none();
         options.constructs.frontmatter = self.enable_frontmatter;
         options.constructs.math_text = true;
         // Both fences or neither: with only `math_text` on, the inline

@@ -1,6 +1,8 @@
 {
   "comment": "リンク先がない場合と未対応のリンクの通知",
   "steps": [
+    {"action": "screenshot", "suite": "links", "name": "chat-link-missing-image"},
+    {"action": "screenshot", "suite": "links", "name": "chat-link-browser-error"},
     {"action": "screenshot", "suite": "links", "name": "chat-link-unavailable"},
     {"action": "screenshot", "suite": "links", "name": "chat-link-unsupported"}
   ]

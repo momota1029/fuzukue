@@ -42,6 +42,8 @@ use crate::{
     text_selection::text_rows_extent,
 };
 
+const LINK_DRAG_THRESHOLD: f64 = 4.;
+
 /// The style applied to one range of inline text.
 ///
 /// A [`HighlightStyle`] carries no font family, so the family an inline code
@@ -406,6 +408,7 @@ pub(crate) struct InlineState {
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
     pub(super) selection_rows: Option<Box<selection_paint::Rows>>,
+    pub(super) pressed_link: Option<Box<(MouseDownEvent, LinkMark)>>,
     pub(super) keyboard_links: HashMap<usize, (FocusHandle, bool)>,
     /// Set only through the editor host API (`Paragraph::with_leaf_key`):
     /// the leaf reports its geometry to the collector installed by
@@ -965,6 +968,7 @@ impl Inline {
         // Hit testing is unavailable during prepaint, as with native GPUI tooltips.
         let position = window.mouse_position();
         if !self.link_tooltip
+            || GlobalState::is_touch_press(cx)
             || window.last_input_was_keyboard()
             || !hitbox.bounds.contains(&position)
             || !hitbox.content_mask.bounds.contains(&position)
@@ -1693,18 +1697,50 @@ impl Element for Inline {
             });
         }
 
-        // Mouse move: repaint only when the pointer enters, leaves or moves
-        // between links, so the link cursor follows it. Hovering plain text
-        // changes nothing painted.
         if !self.links.is_empty() {
+            // Keep the press across redraws. A selection from the previous
+            // frame can be cleared by this press, so test selection on release.
+            window.on_mouse_event({
+                let hitbox = hitbox.clone();
+                let layout = text_layout.clone();
+                let links = self.links.clone();
+                let state = self.state.clone();
+                move |event: &MouseDownEvent, phase, window, _| {
+                    if phase.capture() {
+                        state.lock().unwrap().pressed_link = None;
+                    } else if hitbox.is_hovered(window)
+                        && event.click_count == 1
+                        && let Some(link) = Self::link_for_position(&layout, &links, event.position)
+                    {
+                        state.lock().unwrap().pressed_link = Some(Box::new((event.clone(), link)));
+                    }
+                }
+            });
+            window.on_mouse_event({
+                let state = self.state.clone();
+                move |_: &gpui::ScrollEvent, phase, _, _| {
+                    if phase.capture() {
+                        state.lock().unwrap().pressed_link = None;
+                    }
+                }
+            });
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();
                 let links = self.links.clone();
                 let link_tooltip = self.link_tooltip;
                 let mut hovered_link = hovered_link;
+                let state = self.state.clone();
                 move |event: &MouseMoveEvent, phase, window, cx| {
                     if !phase.bubble() {
+                        if event.pressed_button.is_some() {
+                            let mut state = state.lock().unwrap();
+                            if state.pressed_link.as_deref().is_some_and(|(down, _)| {
+                                (event.position - down.position).magnitude() > LINK_DRAG_THRESHOLD
+                            }) {
+                                state.pressed_link = None;
+                            }
+                        }
                         return;
                     }
                     if !hitbox.is_hovered(window) {
@@ -1722,9 +1758,6 @@ impl Element for Inline {
                     }
                 }
             });
-        }
-
-        if !is_selection {
             // click to open link
             window.on_mouse_event({
                 let links = self.links.clone();
@@ -1732,9 +1765,20 @@ impl Element for Inline {
                 let hitbox = hitbox.clone();
                 let text_view_state = GlobalState::global(cx).text_view_state();
                 let link_click_handler = self.link_click_handler.clone();
+                let state = self.state.clone();
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if !phase.bubble() || !hitbox.is_hovered(window) {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let Some(press) = state.lock().unwrap().pressed_link.take() else {
+                        return;
+                    };
+                    let (down, pressed) = *press;
+                    if !hitbox.is_hovered(window)
+                        || down.button != event.button
+                        || (event.position - down.position).magnitude() > LINK_DRAG_THRESHOLD
+                    {
                         return;
                     }
                     if text_view_state
@@ -1746,17 +1790,12 @@ impl Element for Inline {
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
+                        && link == pressed
                     {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();
                         let click = ClickEvent::Mouse(MouseClickEvent {
-                            down: MouseDownEvent {
-                                button: event.button,
-                                position: event.position,
-                                modifiers: event.modifiers,
-                                click_count: event.click_count,
-                                first_mouse: false,
-                            },
+                            down,
                             up: event.clone(),
                         });
                         handle_link_click(&link_click_handler, link.url, click, window, cx);

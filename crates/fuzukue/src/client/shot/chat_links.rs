@@ -3,6 +3,7 @@
 use std::{fs, time::Duration};
 
 use anyhow::{ensure, Context as _, Result};
+use fuzukue_server_protocol::{Event, EventBody, Thread};
 use gpui_kit::{
     base::TextSelection, point, px, AppContext as _, AsyncApp, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, TouchEvent, TouchId, TouchPhase,
@@ -13,6 +14,7 @@ use crate::transcript::{Line, Role, Transcript};
 
 const HTTP: &str = "http://example.invalid/notes";
 const HTTPS: &str = "https://example.invalid/a%20b?x=1&y=2#section";
+const LONG: &str = "https://example.invalid/reports/observations/weekly-summary/review-2026/charts/temperatures?day=1&unit=celsius";
 
 impl Runner {
     pub(super) async fn verify_chat_links(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -27,6 +29,48 @@ impl Runner {
         self.wait(cx, "new chat", |v| v.transcript.is_some() && !v.tab_busy)
             .await?;
 
+        self.resize_scenario(cx, 1280., 860.).await?;
+        let question = format!("[観測記録]({HTTP}) を確認したい");
+        let answer = format!("{LONG}。こちらが今週の記録だよ。");
+        self.link_thread(cx, &question, &answer, false)?;
+        // Wait until the second delta has reflowed the first, partial URL.
+        self.wait_wrapped_reply(cx).await?;
+        self.capture(cx, "chat-links.png")?;
+        self.link_gesture(cx, 0, Gesture::Tap)?;
+        self.wait(cx, "live user link", |_| {
+            fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTP}\n"))
+        })
+        .await?;
+        self.link_gesture(cx, 1, Gesture::Mouse(MouseButton::Left))?;
+        self.wait(cx, "live reply URL without Japanese punctuation", |_| {
+            fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTP}\n{LONG}\n"))
+        })
+        .await?;
+
+        self.resize_scenario(cx, 480., 860.).await?;
+        // Reuse the row indices but change both targets on history restore.
+        let restored = LONG.replace("weekly-summary", "monthly-report");
+        self.link_thread(
+            cx,
+            &format!("{HTTPS}、ここも見てね"),
+            &format!("{restored}。こちらが今月の記録だよ。"),
+            true,
+        )?;
+        self.capture(cx, "chat-links-narrow.png")?;
+        self.link_gesture(cx, 1, Gesture::WrappedTap)?;
+        self.wait(cx, "restored reply wrapped URL", |_| {
+            fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTP}\n{LONG}\n{restored}\n"))
+        })
+        .await?;
+        self.link_gesture(cx, 0, Gesture::Mouse(MouseButton::Left))?;
+        self.wait(cx, "restored user URL", |_| {
+            fs::read_to_string(&log)
+                .is_ok_and(|s| s == format!("{HTTP}\n{LONG}\n{restored}\n{HTTPS}\n"))
+        })
+        .await?;
+        fs::write(&log, "")?;
+        self.resize_scenario(cx, 1280., 860.).await?;
+
         self.link_rows(
             cx,
             &[
@@ -36,9 +80,25 @@ impl Runner {
                 "[Unsupported link](shell:AppsFolder)".into(),
             ],
         )?;
+        self.link_gesture(cx, 0, Gesture::ReleaseOnly)?;
         self.link_gesture(cx, 0, Gesture::Mouse(MouseButton::Right))?;
         self.link_gesture(cx, 1, Gesture::Select)?;
         self.capture(cx, "chat-link-selection.png")?;
+        self.key(cx, "ctrl-c")?;
+        let copied = self.update(cx, |_, _, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        })?;
+        ensure!(
+            copied.as_deref().is_some_and(|s| s.contains(HTTPS)),
+            "Missing Markdown target: {copied:?}"
+        );
+        // A tap on a previously selected link must work without a second tap.
+        self.link_gesture(cx, 1, Gesture::Tap)?;
+        self.wait(cx, "tap after selection", |_| {
+            fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTPS}\n"))
+        })
+        .await?;
+        fs::write(&log, "")?;
         self.link_gesture(cx, 0, Gesture::Mouse(MouseButton::Left))?;
         self.wait(cx, "HTTP handoff", |_| {
             fs::read_to_string(&log).is_ok_and(|s| s == format!("{HTTP}\n"))
@@ -56,11 +116,26 @@ impl Runner {
         self.wait_link_warning(cx).await?;
         self.capture(cx, "chat-link-unsupported.png")?;
 
+        let review = format!("file://{path}/target/job-sample/ja/comment-review.png");
+        self.link_thread(
+            cx,
+            &format!("[見つからない画像]({review}.missing.png)"),
+            &format!("[![コメントの確認](thumbnail.png)]({review})"),
+            true,
+        )?;
+        self.link_gesture(cx, 1, Gesture::Mouse(MouseButton::Left))?;
+        self.wait_visible(cx, "files-right-preview-image").await?;
+        self.capture(cx, "chat-link-review.png")?;
+        self.link_gesture(cx, 0, Gesture::Tap)?;
+        self.wait_link_warning(cx).await?;
+        self.assert_visible(cx, "files-right-preview-image", true)?;
+        self.capture(cx, "chat-link-missing-image.png")?;
+
         self.link_rows(
             cx,
             &[
                 format!("[DELIVERY.md]({path}/DELIVERY.md)"),
-                format!("[図 1.png](file://{path}/%E5%9B%B3%201.png)"),
+                format!("![図 1.png](file://{path}/%E5%9B%B3%201.png)"),
                 "[Field notes](./notes/chapter2/field-notes.md)".into(),
                 format!("[Missing file]({path}/unavailable.md)"),
             ],
@@ -91,12 +166,106 @@ impl Runner {
         self.wait_link_warning(cx).await?;
         self.assert_visible(cx, "files-right-preview-text", true)?;
         self.capture(cx, "chat-link-unavailable.png")?;
+        // Desk reports also include the complete file URL with no Markdown.
+        self.link_rows(cx, &[format!("{review}。")])?;
+        self.link_gesture(cx, 0, Gesture::Tap)?;
+        self.wait_visible(cx, "files-right-preview-image").await?;
+        self.link_thread(cx, &format!("`{HTTP}`"), &format!("`{HTTPS}`"), true)?;
+        self.link_gesture(cx, 0, Gesture::Mouse(MouseButton::Left))?;
+        self.link_gesture(cx, 1, Gesture::Tap)?;
+        self.link_rows(cx, &vec![format!("[Scroll here]({HTTP})"); 18])?;
+        self.wait_visible(cx, "conversation-reply-1").await?;
+        self.link_gesture(cx, 1, Gesture::Select)?;
+        self.link_gesture(cx, 2, Gesture::Pan)?;
+        self.wait(cx, "history scroll over a link", |view| {
+            view.scroll.scroll_px_offset_for_scrollbar().y < px(-1.)
+        })
+        .await?;
         ensure!(
             fs::read_to_string(log)?
                 == format!("{HTTP}\n{HTTPS}\nhttps://example.invalid/failure\n"),
             "Unexpected browser dispatch from chat"
         );
         Ok(())
+    }
+
+    fn link_thread(
+        &self,
+        cx: &mut AsyncApp,
+        question: &str,
+        answer: &str,
+        restored: bool,
+    ) -> Result<()> {
+        let split = answer.floor_char_boundary(8);
+        let events = [
+            EventBody::UserMessage {
+                text: question.into(),
+                client_request_id: "chat-links".into(),
+                regenerates: None,
+                attachments: vec![],
+            },
+            EventBody::ReplyDelta {
+                text: answer[..split].into(),
+                document_edit: None,
+            },
+            EventBody::ReplyDelta {
+                text: answer[split..].into(),
+                document_edit: None,
+            },
+            EventBody::TurnFinished {
+                outcome: "completed".into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, body)| Event {
+            cursor: i as u64 + 1,
+            body,
+        })
+        .collect::<Vec<_>>();
+        if restored {
+            return self.update(cx, |view, window, cx| {
+                let thread = Thread {
+                    id: view.selected.clone().unwrap(),
+                    title: "Chat links".into(),
+                    active: false,
+                    permission_mode: Default::default(),
+                    pending: None,
+                    events,
+                };
+                let opening = view.selected_opening.clone().unwrap();
+                view.install_replay_snapshot(&opening, &thread, window, cx);
+            });
+        }
+        for event in events {
+            self.update(cx, |view, _, cx| {
+                view.apply_transcript_event(event);
+                cx.notify();
+            })?;
+            self.update_window_for_link_frame(cx)?;
+        }
+        Ok(())
+    }
+
+    fn update_window_for_link_frame(&self, cx: &mut AsyncApp) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+    }
+
+    async fn wait_wrapped_reply(&self, cx: &mut AsyncApp) -> Result<()> {
+        for _ in 0..100 {
+            self.update_window_for_link_frame(cx)?;
+            if self.update(cx, |_, window, _| {
+                window
+                    .shot_element_bounds("conversation-reply-1")
+                    .is_some_and(|bounds| bounds.size.height > px(36.))
+            })? {
+                return Ok(());
+            }
+            smol::Timer::after(Duration::from_millis(20)).await;
+        }
+        anyhow::bail!("Streaming URL did not wrap")
     }
 
     fn link_rows(&self, cx: &mut AsyncApp, rows: &[String]) -> Result<()> {
@@ -129,10 +298,19 @@ impl Runner {
             window.draw(cx).clear(cx);
             let bounds = window
                 .shot_element_bounds(&format!("conversation-reply-{row}"))
-                .context("Missing Markdown row")?;
-            let position = point(bounds.left() + px(6.), bounds.center().y);
+                .or_else(|| window.shot_element_bounds(&format!("conversation-user-{row}")))
+                .context("Missing chat row")?;
+            let mut position = point(bounds.left() + px(6.), bounds.top() + px(10.));
             match gesture {
                 Gesture::Select => {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                            position,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    window.draw(cx).clear(cx);
                     mouse_drag(
                         window,
                         cx,
@@ -145,8 +323,25 @@ impl Runner {
                         "Cannot select link text"
                     );
                 }
-                Gesture::Tap => {
-                    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                Gesture::Tap | Gesture::WrappedTap | Gesture::Pan => {
+                    if matches!(gesture, Gesture::WrappedTap) {
+                        ensure!(bounds.size.height > px(36.), "URL did not wrap: {bounds:?}");
+                        position.y += px(25.);
+                    }
+                    let phases: &[_] = if matches!(gesture, Gesture::Pan) {
+                        &[
+                            TouchPhase::Started,
+                            TouchPhase::Moved,
+                            TouchPhase::Moved,
+                            TouchPhase::Cancelled,
+                        ]
+                    } else {
+                        &[TouchPhase::Started, TouchPhase::Ended]
+                    };
+                    for &phase in phases {
+                        if phase == TouchPhase::Moved {
+                            position.y -= px(40.);
+                        }
                         window.dispatch_event(
                             PlatformInput::Touch(TouchEvent {
                                 id: TouchId(1),
@@ -159,6 +354,17 @@ impl Runner {
                         );
                     }
                 }
+                Gesture::ReleaseOnly => {
+                    window.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            position,
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                }
                 Gesture::Mouse(button) => {
                     window.dispatch_event(
                         PlatformInput::MouseDown(MouseDownEvent {
@@ -169,6 +375,7 @@ impl Runner {
                         }),
                         cx,
                     );
+                    window.draw(cx).clear(cx);
                     window.dispatch_event(
                         PlatformInput::MouseUp(MouseUpEvent {
                             position,
@@ -188,5 +395,8 @@ impl Runner {
 enum Gesture {
     Mouse(MouseButton),
     Tap,
+    WrappedTap,
+    Pan,
+    ReleaseOnly,
     Select,
 }

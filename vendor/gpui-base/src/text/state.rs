@@ -446,7 +446,7 @@ impl TextViewState {
             .markdown_extensions
             .has_same_parser_configuration(&markdown_extensions);
         self.markdown_extensions = markdown_extensions;
-        if parser_configuration_changed && self.format == TextViewFormat::Markdown {
+        if parser_configuration_changed && self.format != TextViewFormat::Html {
             let text = self.text.clone();
             self.increment_update(&text, false, cx);
         }
@@ -1435,9 +1435,13 @@ impl Render for TextViewState {
                     state.update_bounds(bounds, cx);
                     state.compatible_layout_update = false;
                 });
+                // A drag can start before the selection change has reached
+                // this view's subscription (e.g. a reused history row).
+                // Never clear that new gesture on a measurement prepaint.
                 if !is_selecting
                     && ((size_changed && selection_involves_view && !compatible_layout_update)
                         || (revision_changed && has_selection_snapshot))
+                    && !TextSelection::snapshot(window, cx).is_some_and(|s| s.is_selecting())
                 {
                     TextSelection::clear(window, cx);
                 }
@@ -1608,10 +1612,14 @@ fn parse_content(
 
     let new_document = match format {
         TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
-        TextViewFormat::Plain => Ok(ParsedDocument {
-            source: source.clone().into(),
-            blocks: Arc::new(vec![node::BlockNode::Paragraph(node::Paragraph::new(source))]),
-        }),
+        TextViewFormat::Plain => {
+            let mut paragraph = node::Paragraph::default();
+            paragraph.push(node::InlineNode::new(&source).with_text_links(&node_cx, node_cx.offset));
+            Ok(ParsedDocument {
+                source: source.into(),
+                blocks: Arc::new(vec![node::BlockNode::Paragraph(paragraph)]),
+            })
+        }
         TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
     }?;
 

@@ -3217,7 +3217,12 @@ impl TextSelection {
     /// Ends the current drag while leaving its selection visible.
     pub fn end(window: &mut Window, cx: &mut App) {
         if let Some(state) = live_text_selection_state(window, cx) {
-            state.update(cx, |state, cx| state.end(cx));
+            // A link ends the gesture here and stops the mouse-up bubbling
+            // before the window listener can prepare for the next press.
+            state.update(cx, |state, cx| {
+                state.mouse_down_prepared = false;
+                state.end(cx);
+            });
         }
     }
 
