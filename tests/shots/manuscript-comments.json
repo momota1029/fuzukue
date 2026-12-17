@@ -1,0 +1,11 @@
+{
+  "comment": "本文・数式の選択からコメントを保存し、再表示、位置の確認と付け直し、会話の選択、送信失敗と再送を検査",
+  "steps": [
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-selection"},
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-draft"},
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-review"},
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-narrow"},
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-stale"},
+    {"action":"screenshot","suite":"manuscript-comments","name":"comment-missing"}
+  ]
+}

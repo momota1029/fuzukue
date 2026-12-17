@@ -90,6 +90,9 @@ impl Client {
         if !viewer.read(cx).supports_document_command() {
             return None;
         }
+        if let Some(panel) = self.comment_panel(document, viewer, cx) {
+            return Some(panel);
+        }
         let theme = cx.theme();
         let (border, muted, background) = (theme.border, theme.muted_foreground, theme.background);
         let destination = if let Some(parent) = &document.parent {
@@ -170,6 +173,7 @@ impl Client {
                         .border_color(border)
                         .p_1()
                         .pl_2()
+                        .children(self.comments_button(document, viewer, cx))
                         .child(
                             div()
                                 .flex_1()

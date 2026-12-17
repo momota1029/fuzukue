@@ -35,17 +35,7 @@ pub fn passage_comment_anchor(
         Some(range) => tex[range.clone()].to_owned(),
         None => head(tex).to_owned(),
     };
-    let context = selection.as_ref().filter(|range| range.len() <= EXCERPT_BYTES).map(|range| {
-        let mut start = range.start.saturating_sub(EXCERPT_BYTES / 2);
-        while !tex.is_char_boundary(start) {
-            start += 1;
-        }
-        let mut end = range.end.saturating_add(EXCERPT_BYTES / 2).min(tex.len());
-        while !tex.is_char_boundary(end) {
-            end -= 1;
-        }
-        tex[start..end].to_owned()
-    });
+    let context = selection.as_ref().and_then(|range| selection_context(tex, range));
     let (path, range) = match text {
         DocProseText::Tex(_) => (String::new(), selection.unwrap_or(0..tex.len())),
         DocProseText::Source(spans) => {
@@ -75,6 +65,23 @@ pub fn passage_comment_anchor(
         format!("{MANUSCRIPT_COMMENT_PREFIX}{path}"),
         CommentSource { range, text: excerpt, context },
     )
+}
+
+/// UTF-8 context for a validated byte range. Bound the extra storage for
+/// short, frequently repeated quotes and avoid duplicating long selections.
+pub fn selection_context(tex: &str, range: &Range<usize>) -> Option<String> {
+    tex.get(range.clone())?;
+    (range.len() <= EXCERPT_BYTES).then(|| {
+        let mut start = range.start.saturating_sub(EXCERPT_BYTES / 2);
+        while !tex.is_char_boundary(start) {
+            start += 1;
+        }
+        let mut end = range.end.saturating_add(EXCERPT_BYTES / 2).min(tex.len());
+        while !tex.is_char_boundary(end) {
+            end -= 1;
+        }
+        tex[start..end].to_owned()
+    })
 }
 
 fn head(tex: &str) -> &str {

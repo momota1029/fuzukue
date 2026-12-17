@@ -69,6 +69,7 @@ enum TabAction {
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
+    OpenChatDocument { source: EditorTab, document_id: String },
     OpenPaper { source: EditorTab, document_id: String },
     Close(EditorTab),
     SetPinned(EditorTab, bool),
@@ -302,6 +303,12 @@ impl Client {
         self.change_tabs(TabAction::SetPinned(opening, pinned), window, cx);
     }
 
+    pub(super) fn open_chat_document(&mut self, document_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(source) = self.selected_opening.clone() {
+            self.change_tabs(TabAction::OpenChatDocument { source, document_id }, window, cx);
+        }
+    }
+
     pub(super) fn open_document_id(
         &mut self,
         document_id: String,
@@ -368,6 +375,7 @@ impl Client {
             };
             let client_request_id = format!("{:032x}", rand::random::<u128>());
             let mut focus_source = None;
+            let mut origins = Vec::new();
             let changed = async {
                 let request = match &action {
                     TabAction::Startup(None) | TabAction::Refresh => return Ok(None),
@@ -384,7 +392,8 @@ impl Client {
                             client_request_id,
                         }
                     }
-                    TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
+                    TabAction::OpenChatDocument { document_id, .. }
+                    | TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
                     },
@@ -401,9 +410,14 @@ impl Client {
                                 cursor: *cursor,
                             };
                             match session.command(&request).await {
-                                Response::CreatedDocumentTab { tab: Some(tab), focus: true } => {
-                                    focus_source = Some(source.clone());
-                                    focused = Some(tab);
+                                Response::CreatedDocumentTab { tab: Some(tab), focus } => {
+                                    if let EditorTabTarget::Document { document_id } = &tab.target {
+                                        origins.push((document_id.clone(), source.target.clone()));
+                                    }
+                                    if focus {
+                                        focus_source = Some(source.clone());
+                                        focused = Some(tab);
+                                    }
                                 }
                                 Response::CreatedDocumentTab { .. } => {}
                                 response => return Err(unexpected(response)),
@@ -539,6 +553,15 @@ impl Client {
                     ),
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
+                if this.document_error.is_none() {
+                    if let TabAction::OpenPaper { source, document_id }
+                        | TabAction::OpenChatDocument { source, document_id } = &action {
+                        origins.push((document_id.clone(), source.target.clone()));
+                    }
+                    for (document_id, source) in origins {
+                        this.comment_origin(&document_id, &source);
+                    }
+                }
                 if matches!(action, TabAction::Startup(_)) {
                     this.load_threads(None, window, cx);
                 }
@@ -624,6 +647,7 @@ impl Client {
                                 cx.notify();
                             }).detach();
                             self.init_document_command(&document.id, window, cx);
+                            self.init_comments(&document, &viewer, window, cx);
                             tab.viewer = Some(viewer);
                             tab.error = None;
                         }
@@ -753,11 +777,11 @@ impl Client {
         if self.tabs[index].memo.as_ref().is_some_and(|memo| memo.saving) {
             return;
         }
-        if self.tabs[index].is_saving(cx) {
+        if self.tabs[index].is_saving(cx) || self.comments_sending(&self.tabs[index]) {
             self.activate_tab(index, window, cx);
             return;
         }
-        if self.tabs[index].has_unsaved_changes(cx) {
+        if self.tabs[index].has_unsaved_changes(cx) || self.comments_editing(&self.tabs[index]) {
             self.close_request = Some(CloseRequest::Document(opening.clone()));
             self.focus_tab(index, window, cx);
         } else {
@@ -772,6 +796,9 @@ impl Client {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         let index = self.tabs.iter().position(|tab| &tab.opening == opening)?;
+        if let EditorTabTarget::Document { document_id } = &opening.target {
+            self.manuscript_comments.remove(document_id);
+        }
         if let Some(viewer) = self.tabs.remove(index).viewer {
             viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
         }
@@ -795,11 +822,19 @@ impl Client {
         true
     }
 
+    fn comments_editing(&self, tab: &Tab) -> bool {
+        tab.document.as_ref().and_then(|d| self.manuscript_comments.get(&d.id)).is_some_and(|s| s.editing())
+    }
+
+    fn comments_sending(&self, tab: &Tab) -> bool {
+        tab.document.as_ref().and_then(|d| self.manuscript_comments.get(&d.id)).is_some_and(|s| s.sending)
+    }
+
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.tabs.iter().any(|tab| tab.is_saving(cx)) {
+        if self.tabs.iter().any(|tab| tab.is_saving(cx) || self.comments_sending(tab)) {
             return false;
         }
-        if self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx)) {
+        if self.tabs.iter().any(|tab| tab.has_unsaved_changes(cx) || self.comments_editing(tab)) {
             self.close_request = Some(CloseRequest::Window);
             cx.notify();
             return false;

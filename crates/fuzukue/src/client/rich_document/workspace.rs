@@ -358,7 +358,7 @@ impl Viewer {
         format(&self.path) == Format::Source
     }
 
-    pub(super) fn is_tex(&self) -> bool {
+    pub(crate) fn is_tex(&self) -> bool {
         self.workspace.as_ref().map_or_else(
             || self.read_only && format(&self.path) == Format::Tex,
             |workspace| workspace.format == Format::Tex,
