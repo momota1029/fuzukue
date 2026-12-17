@@ -547,29 +547,38 @@ impl Store {
 
     pub(crate) fn draft_spec(&self, thread: &str, id: &str) -> Result<(String, String)> {
         self.read(|conn| {
-            conn.query_row(
-                "SELECT job.workspace, job.spec
-                 FROM worker_jobs job JOIN worker_job_drafts draft ON draft.job_id = job.id
-                 WHERE job.thread_id = ?1 AND job.id = ?2 AND job.outcome IS NULL
-                   AND job.cancelled = 0 AND draft.start_origin IS NULL",
-                params![thread, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .context("No active draft with that ID in this thread")
+            let (workspace, spec, _) = active_draft(conn, thread, id)?;
+            Ok((workspace, spec))
         })
     }
 
     pub(crate) fn start_draft(&self, thread: &str, id: &str, origin: i64) -> Result<()> {
         self.write(|tx| {
             ensure!(live_origin(tx, thread)? == origin, "The desk turn changed before the draft could start");
-            let (workspace, spec): (String, String) = tx.query_row(
-                "SELECT workspace, spec FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
-                params![thread, id], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).context("No active draft with that ID in this thread")?;
-            ensure!(tx.execute("UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL", params![origin, id])? == 1, "Job is not a draft");
-            let spec: Value = serde_json::from_str(&spec)?;
+            let (workspace, encoded, stale) = active_draft(tx, thread, id)?;
+            if let Some(todo) = stale {
+                anyhow::bail!("TODO {todo} changed after this draft was saved. Cancel it and delegate updated work.");
+            }
+            todos::validate_draft(tx, thread, &encoded)?;
+            let spec: Value = serde_json::from_str(&encoded)?;
             orchestration::validate(tx, thread, &spec)?;
             orchestration::enqueue(tx, thread, id, &spec)?;
+            // Reuse the scheduler's complete dependency verdict. A blocked
+            // explicit start rolls back links and notices and stays a draft.
+            let blockers: Option<String> = tx.query_row(
+                "SELECT json_extract(remote, '$.blocked_by') FROM worker_jobs WHERE id = ?1",
+                [id], |row| row.get(0),
+            )?;
+            if let Some(blockers) = blockers {
+                anyhow::bail!("Draft is blocked by dependencies {blockers}. Check job_status before starting it.");
+            }
+            ensure!(
+                tx.execute(
+                    "UPDATE worker_job_drafts SET start_origin = ?1 WHERE job_id = ?2 AND start_origin IS NULL",
+                    params![origin, id],
+                )? == 1,
+                "Job is not a draft"
+            );
             append(tx, thread, &EventBody::WorkerStatus {
                 job_id: id.to_owned(), workspace, status: "queued".into(),
                 title: spec["instruction"].as_str().and_then(worker_title),
@@ -1077,6 +1086,17 @@ pub(super) fn decide(
     Ok(Action::Accepted(append(tx, thread, event)? as u64))
 }
 
+fn active_draft(conn: &Connection, thread: &str, id: &str) -> Result<(String, String, Option<i64>)> {
+    conn.query_row(
+        "SELECT job.workspace, job.spec, json_extract(job.remote, '$.stale_todo')
+         FROM worker_jobs job JOIN worker_job_drafts draft ON draft.job_id = job.id
+         WHERE job.thread_id = ?1 AND job.id = ?2 AND job.outcome IS NULL
+           AND NOT job.cancelled AND draft.start_origin IS NULL",
+        params![thread, id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).context("No active draft with that ID in this thread")
+}
+
 fn live_origin(conn: &Connection, thread: &str) -> Result<i64> {
     let (cursor, _, cancelled) = active(conn, thread)?.context("No active desk turn")?;
     ensure!(cancelled.is_none(), "The desk turn is cancelling");
@@ -1560,6 +1580,83 @@ mod tests {
         assert_eq!(db.todo_list(&thread, true)?[0].state, "todo");
         assert!(db.todo_list(&thread, true)?[0].evidence.is_none());
         assert_eq!(completion_notification(&db, &thread, &first)?, notification);
+        Ok(())
+    }
+
+    #[test]
+    fn revised_spec_excludes_late_partial_results_but_retains_the_worker_history() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Revisions")?.id;
+        db.admit(&thread, "go", "Check both items")?;
+        let revised = db.todo_add(&thread, "Revised")?;
+        let unchanged = db.todo_add(&thread, "Unchanged")?;
+        let waiting = db.todo_add(&thread, "Needs a decision")?;
+        let manual = db.todo_add(&thread, "Manual")?;
+        for id in [revised, unchanged, waiting, manual] {
+            db.todo_spec(&thread, id, "First version", false)?;
+        }
+        let spec = json!({"instruction":"First pass", "closes":[revised, unchanged, waiting, manual]});
+        let (old, _) = db.delegate(&thread, "project", &spec, 2)?;
+        let worker = db.active_workers()?.pop().unwrap();
+        db.todo_spec(&thread, revised, "Second version", false)?;
+        db.todo_edit(&thread, unchanged, "New title")?;
+        db.todo_spec(&thread, unchanged, "  First version\n", false)?;
+        db.todo_spec(&thread, waiting, "First version", true)?;
+        db.todo_state(&thread, manual, "done", Some("Reviewed independently"))?;
+        db.todo_spec(&thread, manual, "Second version", false)?;
+        drop(db);
+
+        let db = Store::open(&path)?;
+        let output = WorkerOutcome { kind: AgentOutcome::Changed, snapshot: Some("partial-output".into()) };
+        db.finish_worker(&worker, "failed", "Partial result", None, None, Some(&output))?;
+        assert_eq!(completion_notification(&db, &thread, &old)?["completed_todo_ids"], json!([unchanged]));
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].state, "todo");
+        assert!(todos[0].evidence.is_none());
+        assert_eq!(todos[1].state, "done");
+        assert!(todos[1].evidence.as_deref().unwrap().contains("partial-output"));
+        assert_eq!(todos[2].state, "todo");
+        assert!(todos[2].waiting);
+        assert!(todos[2].evidence.as_deref().unwrap().contains("Partial result"));
+        assert_eq!(todos[3].state, "done");
+        assert_eq!(todos[3].evidence.as_deref(), Some("Reviewed independently"));
+        let (eligible, history): (bool, String) = db.read(|conn| Ok(conn.query_row(
+            "SELECT eligible, evidence FROM todo_worker_jobs WHERE job_id = ?1 AND todo_id = ?2",
+            params![old, revised], |row| Ok((row.get(0)?, row.get(1)?)),
+        )?))?;
+        assert!(!eligible);
+        assert!(history.contains("Partial result"));
+        assert!(db.open_todos_with_reports(&thread)?[0].reports.is_empty());
+
+        let (new, _) = db.delegate(&thread, "project", &json!({"instruction":"Second pass","closes":[revised]}), 2)?;
+        let worker = db.active_workers()?.pop().unwrap();
+        db.finish_worker(&worker, "completed", "Current result", None, None, None)?;
+        assert!(db.rollback_completed_todo(&thread, revised, "todo", &old).is_err());
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].state, "done");
+        let evidence = todos[0].evidence.as_deref().unwrap();
+        assert!(evidence.contains(&new) && !evidence.contains(&old));
+        db.rollback_completed_todo(&thread, revised, "todo", &new)?;
+        Ok(())
+    }
+
+    #[test]
+    fn editing_after_completion_freezes_evidence_and_disables_stale_rollback() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Revision")?.id;
+        db.admit(&thread, "go", "Check")?;
+        let id = db.todo_add(&thread, "Item")?;
+        let (job, _) = db.delegate(&thread, "project", &json!({"closes":[id]}), 1)?;
+        let worker = db.active_workers()?.pop().unwrap();
+        db.finish_worker(&worker, "completed", "Original report", None, None, None)?;
+        db.todo_spec(&thread, id, "Revised specification", false)?;
+        assert!(db.rollback_completed_todo(&thread, id, "todo", &job).is_err());
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].state, "done");
+        assert!(todos[0].evidence.as_deref().unwrap().contains("Original report"));
         Ok(())
     }
 

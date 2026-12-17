@@ -423,6 +423,195 @@ mod tests {
     }
 
     #[test]
+    fn draft_rechecks_all_todos_and_only_overrides_duplicates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Draft")?.id;
+        db.admit(&thread, "go", "Start")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        let a = db.todo_add(&thread, "A")?;
+        let b = db.todo_add(&thread, "B")?;
+        db.todo_spec(&thread, a, "Original", false)?;
+        let spec = json!({"instruction":"Both", "closes":[a], "refs":[b], "allow_duplicate":true});
+        let (draft, _) = db.delegate_with_start(&thread, "p", &spec, 4, false, None)?;
+        let (obsolete, _) = db.delegate_with_start(&thread, "p", &json!({
+            "instruction":"Original", "closes":[a], "allow_duplicate":true
+        }), 4, false, None)?;
+        db.todo_spec(&thread, b, "", true)?;
+        let err = db.start_draft(&thread, &draft, origin).unwrap_err();
+        assert!(err.to_string().contains("waiting"));
+        assert_eq!(status(&db, &thread, &draft)?["status"], "draft");
+        assert!(db.todo_list(&thread, false)?.iter().all(|todo| todo.evidence.is_none()));
+        db.todo_spec(&thread, b, "", false)?;
+        db.todo_state(&thread, a, "done", Some("Checked"))?;
+        assert!(db.start_draft(&thread, &draft, origin).unwrap_err().to_string().contains("done"));
+        assert_eq!(db.todo_list(&thread, true)?[0].evidence.as_deref(), Some("Checked"));
+        db.todo_state(&thread, a, "todo", None)?;
+        db.todo_spec(&thread, a, " Original ", false)?;
+        db.delegate(&thread, "p", &json!({"instruction":"Parallel", "refs":[b]}), 4)?;
+        db.start_draft(&thread, &draft, origin)?;
+        assert_eq!(db.active_workers()?.len(), 2);
+
+        db.todo_spec(&thread, a, "Revised", false)?;
+        drop(db);
+        let db = Store::open(&path)?;
+        assert!(db.start_draft(&thread, &obsolete, origin).unwrap_err().to_string().contains("changed"));
+        assert!(db.draft_spec(&thread, &obsolete).is_ok());
+        assert_eq!(db.active_workers()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn draft_start_racing_a_revision_cannot_complete_the_new_spec() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Revision")?.id;
+        db.admit(&thread, "go", "Start")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        let todo = db.todo_add(&thread, "Item")?;
+        let spec = json!({"instruction":"Original", "closes":[todo]});
+        let (draft, _) = db.delegate_with_start(&thread, "p", &spec, 1, false, None)?;
+        let editor = Store::open(&path)?;
+        let barrier = std::sync::Barrier::new(2);
+        let (started, edited) = std::thread::scope(|scope| {
+            let edit = scope.spawn(|| {
+                barrier.wait();
+                editor.todo_spec(&thread, todo, "Revised", false)
+            });
+            barrier.wait();
+            (db.start_draft(&thread, &draft, origin), edit.join().unwrap())
+        });
+        edited?;
+        match started {
+            Ok(()) => {
+                let job = db.active_workers()?.pop().unwrap();
+                db.finish_worker(&job, "completed", "Original report", None, None, None)?;
+            }
+            Err(err) => {
+                assert!(err.to_string().contains("changed"));
+                assert!(db.draft_spec(&thread, &draft).is_ok());
+            }
+        }
+        let todos = db.todo_list(&thread, true)?;
+        assert_eq!(todos[0].spec, "Revised");
+        assert_eq!(todos[0].state, "todo");
+        assert!(todos[0].evidence.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn draft_cannot_follow_a_reused_todo_id() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Reused ID")?.id;
+        db.admit(&thread, "go", "Start")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        let id = db.todo_add(&thread, "Original")?;
+        let spec = json!({"instruction":"Review original", "refs":[id]});
+        let (draft, _) = db.delegate_with_start(&thread, "p", &spec, 1, false, None)?;
+        db.todo_remove(&thread, id)?;
+        assert_eq!(db.todo_add(&thread, "Unrelated")?, id);
+        assert!(db.start_draft(&thread, &draft, origin).is_err());
+        assert!(db.draft_spec(&thread, &draft).is_ok());
+        assert!(db.active_workers()?.is_empty());
+        assert!(db.todo_list(&thread, true)?[0].evidence.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn competing_drafts_claim_one_todo_without_blocking_independent_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let db = Store::open(&path)?;
+        let thread = db.create("Drafts")?.id;
+        db.admit(&thread, "go", "Start")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        let a = db.todo_add(&thread, "A")?;
+        let b = db.todo_add(&thread, "B")?;
+        let save = |spec: Value| db.delegate_with_start(&thread, "p", &spec, 3, false, None);
+        let (first, _) = save(json!({"instruction":"First", "closes":[a]}))?;
+        let (second, _) = save(json!({"instruction":"Second", "refs":[a]}))?;
+        let (independent, _) = save(json!({"instruction":"Independent", "closes":[b]}))?;
+        let peer = Store::open(&path)?;
+        let barrier = std::sync::Barrier::new(2);
+        let (one, two) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                barrier.wait();
+                peer.start_draft(&thread, &second, origin)
+            });
+            barrier.wait();
+            (db.start_draft(&thread, &first, origin), other.join().unwrap())
+        });
+        let (winner, loser, err) = match (one, two) {
+            (Ok(()), Err(err)) => (first, second, err),
+            (Err(err), Ok(())) => (second, first, err),
+            _ => anyhow::bail!("Expected exactly one draft to start"),
+        };
+        assert!(err.to_string().contains(&winner));
+        assert!(db.draft_spec(&thread, &loser).is_ok());
+        db.start_draft(&thread, &independent, origin)?;
+        assert_eq!(db.active_workers()?.len(), 2);
+        assert_eq!(db.open_work(&thread)?["todo_counts"]["doing"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_draft_stays_unlinked_until_all_parents_are_ready() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Store::open(&dir.path().join("db"))?;
+        let thread = db.create("Dependencies")?.id;
+        db.admit(&thread, "go", "Start")?;
+        let origin = db.active_turn(&thread)?.unwrap().cursor;
+        let parent_todo = db.todo_add(&thread, "Parent")?;
+        let child_todo = db.todo_add(&thread, "Child")?;
+        let (parent, _) = db.delegate(&thread, "p", &json!({"instruction":"Parent","closes":[parent_todo]}), 3)?;
+        let (other, _) = db.delegate(&thread, "p", &json!({"instruction":"Other"}), 3)?;
+        let spec = json!({"instruction":"Child", "after":[other,parent], "closes":[child_todo], "allow_duplicate":true});
+        let (draft, _) = db.delegate_with_start(&thread, "p", &spec, 3, false, None)?;
+        let assert_blocked = || -> Result<()> {
+            let before = db.get(&thread)?.unwrap().events.len();
+            assert!(db.start_draft(&thread, &draft, origin).unwrap_err().to_string().contains(&parent));
+            assert_eq!(db.get(&thread)?.unwrap().events.len(), before);
+            assert_eq!(status(&db, &thread, &draft)?["status"], "draft");
+            assert!(db.todo_list(&thread, true)?[1].evidence.is_none());
+            db.read(|conn| {
+                assert!(!conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM todo_worker_jobs WHERE job_id = ?1)
+                         OR EXISTS(SELECT 1 FROM external_events WHERE json_extract(text, '$.job_id') = ?1)",
+                    [&draft], |row| row.get::<_, bool>(0),
+                )?);
+                Ok(())
+            })
+        };
+        let workers = db.active_workers()?;
+        db.checkpoint_worker(&workers[1], Some(r#"{"reported_outcome":"no_change"}"#), &[])?;
+        db.finish_worker(&workers[1], "completed", "", None, None, None)?;
+        assert_blocked()?;
+        let stopped = json!({"reported_outcome":"succeeded","integration":{"status":"stopped","after":3}});
+        db.checkpoint_worker(&workers[0], Some(&stopped.to_string()), &[])?;
+        db.finish_worker(&workers[0], "failed", "Integration stopped", None, None, None)?;
+        let state = status(&db, &thread, &parent)?;
+        assert_eq!(state["status"], "failed");
+        assert_eq!(state["implementation"], "implemented");
+        assert_eq!(state["integration"]["status"], "stopped");
+        assert_eq!(db.todo_list(&thread, true)?[0].state, "done");
+        assert_blocked()?;
+        assert!(matches!(db.queue_integration_retry(&thread, &parent, Some(3))?, Action::Accepted(_)));
+        assert_blocked()?;
+        let retry = db.active_workers()?.pop().unwrap();
+        let mut receipt: Value = serde_json::from_str(retry.remote.as_ref().unwrap())?;
+        receipt["integration_retry"] = false.into();
+        receipt["integration"] = json!({"status":"integrated","after":4,"reason":"Promoted"});
+        db.finish_integration_retry(&retry, &receipt, None, false)?;
+        db.start_draft(&thread, &draft, origin)?;
+        assert_eq!(db.active_workers()?[0].id, draft);
+        assert_eq!(db.todo_list(&thread, true)?[1].state, "doing");
+        Ok(())
+    }
+
+    #[test]
     fn duplicate_guard_covers_both_link_types_and_draft_start() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = Store::open(&dir.path().join("db"))?;
