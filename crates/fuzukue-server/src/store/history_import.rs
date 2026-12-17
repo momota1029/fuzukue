@@ -82,6 +82,12 @@ fn source_schema(
     if !actual.iter().any(|(table, _)| table == "desk_compactions") {
         expected.retain(|(table, _)| table != "desk_compactions");
     }
+    // A transcript import excludes live turns, private questions and their
+    // links. Accept the complete additive schema or a pre-desk snapshot.
+    let research = ["research_questions", "research_handoffs", "research_events"];
+    if !actual.iter().any(|(table, _)| research.contains(&table.as_str())) {
+        expected.retain(|(table, _)| !research.contains(&table.as_str()));
+    }
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {
             rows.iter().map(|(name, _)| name.as_str()).collect()
@@ -478,6 +484,9 @@ fn verify(store: &Store) -> Result<()> {
         )?);
         for table in [
             "turns",
+            "research_questions",
+            "research_handoffs",
+            "research_events",
             "worker_jobs",
             "worker_prompts",
             "worker_messages",

@@ -15,6 +15,7 @@ pub use document_creation::{DocumentCreation, DocumentGeneration, PublishedDocum
 mod document_merge;
 pub mod citations;
 pub mod source_reference;
+pub mod research_desk;
 pub mod synctex_navigation;
 pub use citations::{
     CitationDiagnostics, CitationLiterature, CitationLocation, CitationLocations, CitationMatch, CitationUsage,
@@ -380,6 +381,8 @@ pub enum FollowupChange {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// Only after negotiating research_desk_v1 on this connection.
+    ResearchDesk { thread_id: String, action: research_desk::ResearchAction },
     GetRateLimits,
     /// Reopen the desk transport without submitting or regenerating a message.
     ReconnectBackend { thread_id: String, backend: ConversationBackend },
@@ -1121,6 +1124,18 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ResearchQuestions {
+        thread_id: String,
+        questions: Vec<research_desk::ResearchQuestion>,
+        has_more: bool,
+    },
+    ResearchQuestion {
+        thread_id: String,
+        question: research_desk::ResearchQuestion,
+        events: Vec<research_desk::ResearchEvent>,
+        has_more: bool,
+    },
+    ResearchQuestionSaved { thread_id: String, question_id: String, revision: u64 },
     RateLimits { providers: Vec<rate_limits::RateLimits> },
     GitHubStatus { account: Option<GitHubAccount>, report_repo: String },
     GitHubReportCreated { issue: GitHubIssueLink },

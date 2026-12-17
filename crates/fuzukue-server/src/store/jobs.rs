@@ -116,6 +116,14 @@ pub(crate) struct WorkerJob {
     pub resolves_job: Option<String>,
 }
 
+fn append_worker(
+    tx: &Transaction<'_>, thread: &str, job: &str, event: &EventBody,
+) -> Result<i64> {
+    let cursor = append(tx, thread, event)?;
+    super::research::link_worker(tx, thread, job, cursor, false)?;
+    Ok(cursor)
+}
+
 impl WorkerJob {
     pub fn title(&self, instruction: &str) -> Option<String> {
         worker_title(instruction).map(|title| {
@@ -289,7 +297,7 @@ impl Store {
             } else {
                 tx.execute("INSERT INTO worker_job_drafts(job_id) VALUES (?1)", [&id])?;
             }
-            append(tx, thread, &EventBody::WorkerStatus {
+            append_worker(tx, thread, &id, &EventBody::WorkerStatus {
                 job_id: id.clone(), workspace: workspace.to_owned(), status: if start { "queued" } else { "draft" }.into(),
                 title: spec["instruction"].as_str().and_then(worker_title),
                 model,
@@ -388,7 +396,7 @@ impl Store {
                 return Ok(false);
             }
             orchestration::refresh(tx, thread)?;
-            append(tx, thread, &EventBody::Progress {
+            append_worker(tx, thread, job, &EventBody::Progress {
                 text: event.summary.clone(),
                 worker_report: Some(fuzukue_server_protocol::WorkerReport::Integration {
                     job_id: job.into(), event: event.clone(),
@@ -452,7 +460,7 @@ impl Store {
             }
             integration["status"] = "pending".into();
             integration["reason"] = Value::Null;
-            let cursor = append(tx, thread, &EventBody::Progress {
+            let cursor = append_worker(tx, thread, job, &EventBody::Progress {
                 text: "Toryo integration retry queued.".into(), worker_report: None,
             })?;
             remote["integration_retry"] = true.into();
@@ -493,7 +501,7 @@ impl Store {
             let worker_report = event.map(|event| fuzukue_server_protocol::WorkerReport::Integration {
                 job_id: job.id.clone(), event: event.clone(),
             });
-            append(tx, &job.thread_id, &EventBody::Progress { text: reason.into(), worker_report })?;
+            append_worker(tx, &job.thread_id, &job.id, &EventBody::Progress { text: reason.into(), worker_report })?;
             if resolve_conflict && queue_conflict_resolution(tx, job, &[])? {
                 return Ok(());
             }
@@ -579,7 +587,7 @@ impl Store {
                 )? == 1,
                 "Job is not a draft"
             );
-            append(tx, thread, &EventBody::WorkerStatus {
+            append_worker(tx, thread, id, &EventBody::WorkerStatus {
                 job_id: id.to_owned(), workspace, status: "queued".into(),
                 title: spec["instruction"].as_str().and_then(worker_title),
                 model: None,
@@ -595,7 +603,7 @@ impl Store {
             if draft != 0 {
                 orchestration::refresh(tx, thread)?;
                 let workspace: String = tx.query_row("SELECT workspace FROM worker_jobs WHERE id = ?1", [id], |row| row.get(0))?;
-                append(tx, thread, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into(), title: None, model: None })?;
+                append_worker(tx, thread, id, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into(), title: None, model: None })?;
                 return Ok(());
             }
             let changed = tx.execute(
@@ -675,7 +683,7 @@ impl Store {
                         if let Some(remote) = remote {
                             orchestration::warn_overlap(tx, job, &serde_json::from_str(remote)?)?;
                         }
-                        append(tx, &job.thread_id, event)?;
+                        append_worker(tx, &job.thread_id, &job.id, event)?;
                     }
                     EventBody::WorkerPrompt { prompt_id, kind, text, .. } => {
                         let status = match kind {
@@ -687,7 +695,7 @@ impl Store {
                             "INSERT INTO worker_prompts(id, job_id, kind, text, opened_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
                             params![prompt_id, job.id, kind_text, text, crate::jobs::overview::now_ms()],
                         )?;
-                        append(tx, &job.thread_id, event)?;
+                        append_worker(tx, &job.thread_id, &job.id, event)?;
 
                         if job.resolves_job.is_none() {
                             notify(tx, job, prompt_id, status, text, Some(prompt_id.clone()), &[], None)?;
@@ -699,10 +707,10 @@ impl Store {
                             params![job.id, prompt_id],
                         )?;
                         if changed == 1 {
-                            append(tx, &job.thread_id, event)?;
+                            append_worker(tx, &job.thread_id, &job.id, event)?;
                         }
                     }
-                    _ => { append(tx, &job.thread_id, event)?; }
+                    _ => { append_worker(tx, &job.thread_id, &job.id, event)?; }
                 }
             }
             Ok(true)
@@ -849,10 +857,10 @@ impl Store {
                 "UPDATE worker_prompts SET closed = 1 WHERE job_id = ?1 AND closed = 0 RETURNING id",
             )?.query_map([&job.id], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for prompt_id in open {
-                append(tx, &job.thread_id, &EventBody::PromptClosed { prompt_id })?;
+                append_worker(tx, &job.thread_id, &job.id, &EventBody::PromptClosed { prompt_id })?;
             }
             if reported_outcome.is_none() {
-                append(tx, &job.thread_id, &EventBody::Progress {
+                append_worker(tx, &job.thread_id, &job.id, &EventBody::Progress {
                     text: "Worker outcome: unreported".into(),
                     worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
                         job_id: job.id.clone(), outcome: "unreported".into(),
@@ -861,7 +869,7 @@ impl Store {
                 })?;
             }
             if let Some((host, remote_id)) = result {
-                append(tx, &job.thread_id, &EventBody::ResultLinked {
+                append_worker(tx, &job.thread_id, &job.id, &EventBody::ResultLinked {
                     toryo_host: host.into(), job_id: remote_id.into(), result_id: job.id.clone(),
                 })?;
             }
@@ -869,7 +877,7 @@ impl Store {
                 record_document_creation(tx, job, publication)?;
             }
             let spec: Value = serde_json::from_str(&job.spec)?;
-            append(tx, &job.thread_id, &EventBody::WorkerStatus {
+            append_worker(tx, &job.thread_id, &job.id, &EventBody::WorkerStatus {
                 job_id: job.id.clone(), workspace: job.workspace.clone(), status: status.to_owned(),
                 title: spec["instruction"].as_str().and_then(|instruction| job.title(instruction)),
                 model: remote.as_ref().and_then(|checkpoint| checkpoint["input"]["model"].as_str()).map(str::to_owned),
@@ -968,8 +976,8 @@ fn queue_conflict_resolution(
             params![job.id, serde_json::to_string(completed_todos)?],
         )?;
     }
-    append(tx, &job.thread_id, &EventBody::WorkerStatus {
-        job_id: id, workspace: job.workspace.clone(), status: "queued".into(), title, model: None,
+    append_worker(tx, &job.thread_id, &id, &EventBody::WorkerStatus {
+        job_id: id.clone(), workspace: job.workspace.clone(), status: "queued".into(), title, model: None,
     })?;
     Ok(true)
 }
@@ -1004,7 +1012,7 @@ fn record_document_creation(
     if documents.len() == 1 {
         main_document_id = Some(documents[0].id.clone());
     }
-    append(tx, &job.thread_id, &EventBody::DocumentCreated {
+    append_worker(tx, &job.thread_id, &job.id, &EventBody::DocumentCreated {
         creation: DocumentCreation {
             event_id: format!("document-created-{}", job.id),
             operation_id: job.id.clone(),
@@ -1075,15 +1083,17 @@ pub(super) fn decide(
             return Ok(Action::Conflict);
         }
     }
-    let changed = tx.execute(
+    let job = tx.query_row(
         "UPDATE worker_prompts SET closed = 1 WHERE id = ?1 AND kind = ?2 AND closed = 0
-         AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)",
+         AND job_id IN (SELECT id FROM worker_jobs WHERE thread_id = ?3 AND outcome IS NULL AND cancelled = 0)
+         RETURNING job_id",
         params![prompt, prompt_kind_text(kind), thread],
-    )?;
-    if changed == 0 {
+        |row| row.get::<_, String>(0),
+    ).optional()?;
+    let Some(job) = job else {
         return Ok(Action::Conflict);
-    }
-    Ok(Action::Accepted(append(tx, thread, event)? as u64))
+    };
+    Ok(Action::Accepted(append_worker(tx, thread, &job, event)? as u64))
 }
 
 fn active_draft(conn: &Connection, thread: &str, id: &str) -> Result<(String, String, Option<i64>)> {

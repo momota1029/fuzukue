@@ -38,6 +38,7 @@ pub const THREAD_HISTORY_PAGES: &str = "thread_history_pages";
 /// Optional live fields on OpenWork.desk, independent of replayed history.
 pub const DESK_ACTIVITY: &str = "desk_activity";
 pub const CHAT_FOLLOWUPS: &str = "chat_followups";
+pub const RESEARCH_DESK: &str = "research_desk_v1";
 pub const DESK_REPLY_PREVIEW: &str = "desk_reply_preview";
 /// SubscribeEditorTabWithDocumentEvents also carries OpenWork snapshots.
 /// Snapshots have no event cursor and are never replayed as history.

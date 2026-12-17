@@ -2,6 +2,8 @@ use super::{document_tests::fixture, *};
 use serde_json::json;
 use tokio::{net::TcpStream, time::timeout};
 
+mod research;
+
 #[tokio::test]
 async fn chat_defaults_survive_regenerated_config_and_apply_to_new_chats() -> Result<()> {
     use fuzukue_server_protocol::{ChatDefaults, PermissionMode};

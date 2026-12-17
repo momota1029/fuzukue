@@ -12,6 +12,7 @@ use fuzukue_server_protocol::{
 mod attachments;
 pub(crate) use attachments::AttachmentRemoval;
 mod followups;
+mod research;
 pub(crate) mod compaction;
 use compaction::desk_busy;
 mod history_pages;
@@ -379,6 +380,7 @@ impl Store {
         )?;
         jobs::inputs::init(&tx)?;
         compaction::init(&tx)?;
+        research::init(&tx)?;
         tx.commit()?;
         Ok(Self(Mutex::new(conn)))
     }
@@ -838,7 +840,14 @@ impl Store {
     pub fn admit_message(
         &self, id: &str, request: &str, text: &str, attachment_ids: &[String],
     ) -> Result<Admission> {
-        self.write(|tx| admit_message(tx, id, request, text, attachment_ids))
+        self.admit_post(id, request, text, attachment_ids, None)
+    }
+
+    pub(crate) fn admit_post(
+        &self, id: &str, request: &str, text: &str, attachment_ids: &[String],
+        question: Option<(&str, u64)>,
+    ) -> Result<Admission> {
+        self.write(|tx| admit_message(tx, id, request, text, attachment_ids, question))
     }
 
     pub(crate) fn regenerate_reply(&self, id: &str, expected_cursor: u64) -> Result<Action> {
@@ -886,6 +895,7 @@ impl Store {
                 regenerates: Some(regenerates.unwrap_or(previous as u64)),
             })?;
             record_turn(tx, id, cursor, &request_id, text)?;
+            research::link_turn(tx, id, previous, cursor, cursor)?;
             // The previous model session includes the answer being replaced.
             tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [id])?;
             Ok(Action::Accepted(cursor as u64))
@@ -960,6 +970,9 @@ impl Store {
                     let body: EventBody = serde_json::from_str(&text)?;
                     let cursor = append(tx, &thread, &body)?;
                     record_turn(tx, &thread, cursor, &format!("worker:{id}"), &text)?;
+                    if let EventBody::WorkerEvent { job_id, .. } = &body {
+                        research::link_worker(tx, &thread, job_id, cursor, true)?;
+                    }
                 } else {
                     let request = if crate::github::reserved_key(&key) {
                         tx.execute("UPDATE desk_conversations SET resumable = 0 WHERE thread_id = ?1", [&thread])?;
@@ -1081,7 +1094,10 @@ impl Store {
                 bail!("Turn is no longer active");
             }
             for event in events {
-                append(tx, &turn.thread_id, event)?;
+                let cursor = append(tx, &turn.thread_id, event)?;
+                if !matches!(event, EventBody::ReplyPreview { .. }) {
+                    research::link_turn(tx, &turn.thread_id, turn.cursor, turn.cursor, cursor)?;
+                }
             }
             if !batch.is_empty() {
                 followups::deliver(tx, turn, batch)?;
@@ -1130,6 +1146,7 @@ impl Store {
                 return Ok(Action::Conflict);
             }
             let cursor = append(tx, id, &event)?;
+            research::link_turn(tx, id, turn, turn, cursor)?;
             tx.execute(
                 "UPDATE turns SET pending = NULL WHERE thread_id = ?1 AND cursor = ?2",
                 params![id, turn],
@@ -1188,6 +1205,7 @@ impl Store {
                     worker_report: None,
                 },
             )?;
+            research::link_turn(tx, id, turn, turn, cursor)?;
             tx.execute(
                 "UPDATE turns SET cancel_cursor = ?3 WHERE thread_id = ?1 AND cursor = ?2",
                 params![id, turn, cursor],
@@ -1260,7 +1278,7 @@ fn active(conn: &Connection, id: &str) -> Result<Option<Active>> {
 }
 
 fn admit(tx: &Transaction<'_>, id: &str, request: &str, text: &str) -> Result<Admission> {
-    admit_message(tx, id, request, text, &[])
+    admit_message(tx, id, request, text, &[], None)
 }
 
 fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &str) -> Result<ExternalEventAdmission> {
@@ -1278,6 +1296,7 @@ fn enqueue_external_event(tx: &Transaction<'_>, thread: &str, key: &str, text: &
 
 fn admit_message(
     tx: &Transaction<'_>, id: &str, request: &str, text: &str, attachment_ids: &[String],
+    question: Option<(&str, u64)>,
 ) -> Result<Admission> {
     if title(tx, id)?.is_none() {
         return Ok(Admission::Missing);
@@ -1294,11 +1313,22 @@ fn admit_message(
     if let Some((cursor, previous, attachments)) = previous {
         let attachments: Vec<Attachment> = serde_json::from_str(&attachments)?;
         let same_attachments = attachments.iter().map(|file| &file.id).eq(attachment_ids);
+        // The original binding is immutable, even if the question has since
+        // been edited or archived. A plain chat retry cannot steal a handoff.
+        let binding = research::previous(tx, id, cursor)?;
+        if binding.as_ref().map(|(key, rev)| (key.as_str(), *rev)) != question {
+            return Ok(Admission::Conflict);
+        }
         return Ok(if previous == text && same_attachments {
             Admission::Replay(cursor as u64)
         } else {
             Admission::Conflict
         });
+    }
+    if let Some((key, revision)) = question {
+        if let Some(rejected) = research::check_post(tx, id, key, revision)? {
+            return Ok(rejected);
+        }
     }
     if desk_busy(tx, id)? {
         return Ok(Admission::Busy);
@@ -1314,6 +1344,9 @@ fn admit_message(
         tx.execute("UPDATE attachments SET sent = 1 WHERE id = ?1", [&attachment.id])?;
     }
     let cursor = create_turn(tx, id, request, request, text, attachments)?;
+    if let Some((key, revision)) = question {
+        research::admit(tx, id, cursor, key, revision)?;
+    }
     Ok(Admission::New(cursor as u64))
 }
 
@@ -2080,5 +2113,5 @@ mod dogfood_model_tests {
     }
 }
 
-#[cfg(all(target_os = "linux", feature = "dev-history-import"))]
+#[cfg(all(target_os = "linux", any(test, feature = "dev-history-import")))]
 pub(crate) mod history_import;

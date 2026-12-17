@@ -16,6 +16,7 @@ use fuzukue_server_protocol::{
     EventBody, FastMode, ModelRole, PermissionMode, Request, Response,
 };
 use fuzukue_server_protocol::negotiation::{self, Hello};
+use fuzukue_server_protocol::research_desk::{ResearchAction, MAX_SAVE_BYTES};
 use serde_json::Value;
 use std::{
     collections::HashSet,
@@ -37,6 +38,7 @@ mod compaction;
 pub(crate) mod client_updates;
 mod document_edits;
 mod operator;
+mod research;
 pub(crate) mod paper;
 #[cfg(windows)]
 mod native;
@@ -762,6 +764,7 @@ impl Server {
         let mut negotiated_documents = None;
         let mut writing = negotiation::WritingCapabilities::default();
         let mut thread_history_pages = false;
+        let mut research_desk = false;
         let mut file_stream = false;
         let mut create_file = false;
         let mut tab_work_events = false;
@@ -810,6 +813,13 @@ impl Server {
                 permit.take();
             }
             match request {
+                Ok(Request::ResearchDesk { .. }) if !research_desk => {
+                    send(&mut output, error("unsupported_capability", "Negotiate research_desk_v1 first")).await?;
+                }
+                Ok(Request::ResearchDesk { action: ResearchAction::Save { .. }, .. })
+                    if frame.len() > MAX_SAVE_BYTES => {
+                    send(&mut output, error("invalid_request", "Question save exceeds 16 KiB")).await?;
+                }
                 Ok(ref request) if !writing.large_documents
                     && request.writing_capability() == Some(negotiation::LARGE_DOCUMENTS) =>
                 {
@@ -850,6 +860,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
+                        negotiation::RESEARCH_DESK,
                         negotiation::FILE_STREAM,
                         negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
@@ -873,6 +884,7 @@ impl Server {
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     writing = ack.writing();
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
+                    research_desk = ack.supports(negotiation::RESEARCH_DESK);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     desk_papers = ack.supports(negotiation::DESK_PAPERS);
@@ -899,7 +911,7 @@ impl Server {
                     if !self.store.editor_tab_has_thread(&source, thread_id)? {
                         return send(&mut output, error("tab_closed", "The conversation tab has closed")).await;
                     }
-                    let (response, new) = self.admit_post(thread_id.clone(), &client_request_id, &text, &attachment_ids)?;
+                    let (response, new) = self.admit_post(thread_id.clone(), &client_request_id, &text, &attachment_ids, None)?;
                     let pending = match &response {
                         Response::Accepted { cursor, .. } if new => {
                             let pending = self.desk.papers.listen(thread_id, *cursor, source.generation);
@@ -1232,6 +1244,12 @@ impl Server {
                         Ok(Response::DocumentEditProposal { ref edit, ref proposal, .. })
                             if edit.base.text.len().max(proposal.text.len()) > writing.document_limit() =>
                             document_edits::file_too_large(),
+                        Ok(Response::ResearchQuestion { thread_id, question, mut events, has_more }) => {
+                            for link in &mut events {
+                                compatible_event(&mut link.event, negotiated_documents == Some(true), false);
+                            }
+                            Response::ResearchQuestion { thread_id, question, events, has_more }
+                        }
                         Ok(Response::Thread { mut thread }) => {
                             for event in &mut thread.events {
                                 compatible_event(event, true, desk_reply_preview);
@@ -1259,6 +1277,7 @@ impl Server {
 
     fn admit_post(
         &self, thread_id: String, request: &str, text: &str, attachments: &[String],
+        question: Option<(&str, u64)>,
     ) -> Result<(Response, bool)> {
         if !valid_request_id(request) {
             return Ok((error("invalid_request", "A client-generated request ID is required"), false));
@@ -1268,11 +1287,13 @@ impl Server {
         {
             return Ok((error("invalid_request", "Specify at most eight distinct attachments"), false));
         }
-        let admission = self.store.admit_message(&thread_id, request, text, attachments)?;
+        let admission = self.store.admit_post(&thread_id, request, text, attachments, question)?;
         let new = matches!(admission, Admission::New(_));
         let response = match admission {
             Admission::New(cursor) | Admission::Replay(cursor) => Response::Accepted { thread_id, cursor },
             Admission::Busy => error("busy", "The thread already has an active turn"),
+            Admission::Conflict if question.is_some() => error("conflict", "The question changed, is archived, or the request ID is in use"),
+            Admission::Missing if question.is_some() => error("not_found", "Unknown research question or thread"),
             Admission::Conflict => error("conflict", "The request ID was already used for a different message"),
             Admission::Missing => missing(),
             Admission::AttachmentMissing => error("not_found", "Unknown inbox attachment"),
@@ -1585,8 +1606,9 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
+            Request::ResearchDesk { thread_id, action } => self.research_desk(thread_id, action)?,
             Request::PostMessage { thread_id, client_request_id, text, attachment_ids } =>
-                self.admit_post(thread_id, &client_request_id, &text, &attachment_ids)?.0,
+                self.admit_post(thread_id, &client_request_id, &text, &attachment_ids, None)?.0,
             Request::PostFromEditorTab { .. } => unreachable!("dedicated post connection"),
             Request::PostDocumentInstruction { document_id, client_request_id, route, text } => {
                 self.post_document_instruction(&document_id, &client_request_id, &route, &text, None)?
