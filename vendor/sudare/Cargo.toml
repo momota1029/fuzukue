@@ -10,3 +10,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 gpui-kit = { version = "=0.10.0", default-features = false }
 ratex-parser = "=0.1.16"
+
+# Exercise the same font registration and shaping APIs as the desktop client.
+[patch.crates-io]
+gpui-pre = { path = "../gpui-pre" }

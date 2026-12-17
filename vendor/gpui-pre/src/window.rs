@@ -1278,6 +1278,8 @@ pub struct Window {
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    #[cfg(feature = "shot-element-bounds")]
+    shot_after_present: Option<Box<dyn FnMut() -> bool>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2397,6 +2399,8 @@ impl Window {
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
             needs_present,
+            #[cfg(feature = "shot-element-bounds")]
+            shot_after_present: None,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -3894,6 +3898,10 @@ impl Window {
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
         self.platform_window.draw(&self.rendered_frame.scene);
+        #[cfg(feature = "shot-element-bounds")]
+        if self.shot_after_present.as_mut().is_some_and(|done| done()) {
+            self.shot_after_present = None;
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -3903,6 +3911,13 @@ impl Window {
         );
         self.needs_present.set(false);
         profiling::finish_frame!();
+    }
+
+    /// Observe platform draw completion until the shot's first useful frame.
+    /// Returning true removes the callback. No polling delay enters the sample.
+    #[cfg(feature = "shot-element-bounds")]
+    pub fn shot_after_present(&mut self, done: impl FnMut() -> bool + 'static) {
+        self.shot_after_present = Some(Box::new(done));
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.

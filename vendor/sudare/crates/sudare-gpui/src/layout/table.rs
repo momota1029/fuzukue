@@ -52,7 +52,11 @@ fn column_widths(columns: &[Column], available: Pixels, gaps: Pixels) -> Vec<Pix
 impl Flow {
     // Use the regular editor layout in each cell, including when a click
     // temporarily replaces a formula with its (often longer) TeX source.
-    pub(super) fn table(&mut self, parts: &[Part], window: &Window) -> Option<usize> {
+    pub(super) fn table(
+        &mut self,
+        parts: &[Part],
+        typesetter: &mut Typesetter<'_>,
+    ) -> Option<usize> {
         let end = parts
             .iter()
             .position(|p| matches!(p.block, Block::TableEnd { .. }))?;
@@ -93,7 +97,8 @@ impl Flow {
             let mut lines = if body.is_empty() {
                 vec![Row::new(parts[start].span.end)]
             } else {
-                DocumentLayout::new(body, budgets[col], self.wrap, self.theme, window, true).rows
+                DocumentLayout::new(body, budgets[col], self.wrap, self.theme, typesetter, true)
+                    .rows
             };
             for line in &mut lines {
                 // Allow indivisible formulas to widen a column in every row.

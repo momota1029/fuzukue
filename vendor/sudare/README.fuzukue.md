@@ -50,5 +50,18 @@ The local manuscript layout also retains prose styling at masked document
 boundaries, keeps common Japanese punctuation with adjacent text, and uses
 the nearest edge of the final grapheme when locating a caret.
 
+The editor retains one exact-width layout per view. GPUI places a width
+probe before the scroll subtree so wrapping, content height, navigation
+and hit testing use the same snapped edges. Invalidate the layout on any
+projection change, including composition and formula reveal. The font
+registration generation comes from the vendored GPUI text system.
+
+Expanded formulas and baseline-relative glyph meshes share a per-view
+cache across edits. A generation holds up to 2,048 formulas and 1,024
+outlines, with separate 8 MiB budgets for formula data and meshes. Recycle
+both maps together to release shared paths. The current layout can still
+own geometry outside these budgets. The headless performance driver and
+sampling conventions are in [docs/headless.md](../../docs/headless.md).
+
 Once compatible releases provide the needed APIs, update the dependencies in
 `crates/fuzukue/Cargo.toml` and regenerate `crates/fuzukue/Cargo.lock`.

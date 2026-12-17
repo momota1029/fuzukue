@@ -70,7 +70,7 @@ def capture(suite, locale, dest):
     suffix, options = SUITES[suite]
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("FUZUKUE_SHOT_")
-           or k in ("FUZUKUE_SHOT_CLIENT_LOG", "FUZUKUE_SHOT_VK_DRIVER")}
+           or k in ("FUZUKUE_SHOT_CLIENT_LOG", "FUZUKUE_SHOT_VK_DRIVER", "FUZUKUE_SHOT_EDITOR_RELEASE")}
     env.update({"FUZUKUE_SHOT_" + k: v for k, v in options.items()})
     if locale:
         env["FUZUKUE_HARNESS_LANG"] = locale

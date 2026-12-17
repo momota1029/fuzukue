@@ -1,7 +1,7 @@
 // Adapted from fuzukue's crates/fuzukue/src/math/glyphs.rs under MIT.
 // Copyright (c) 2026 the fuzukue contributors. See LICENSES/fuzukue-MIT.txt.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     App, Bounds, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, Path, PathBuilder,
@@ -85,18 +85,108 @@ enum Draw {
 
 enum GlyphPaint {
     Text {
-        line: ShapedLine,
+        // ShapedLine has a large inline decoration buffer. Only platform
+        // fallback needs it, not every outline in every formula.
+        line: Box<ShapedLine>,
         top: Point<Pixels>,
     },
-    Outline(Path<Pixels>, Hsla),
+    Outline(Rc<Path<Pixels>>, Point<Pixels>, Hsla),
+}
+
+// One editor owns both maps. Reclaim them together so that formulas cannot
+// pin evicted outlines. Account for each shared mesh once. Entry limits also
+// bound map overhead and negative results, including unsupported formulas.
+const MAX_FORMULAS: usize = 2048;
+const MAX_GLYPHS: usize = 1024;
+const MAX_FORMULA_BYTES: usize = 8 << 20;
+const MAX_OUTLINE_BYTES: usize = 8 << 20;
+
+#[derive(PartialEq, Eq, Hash)]
+struct FormulaKey {
+    expanded: String,
+    size: u32,
+    display: bool,
+    ink: [u32; 4],
 }
 
 #[derive(Default)]
-pub(super) struct GlyphFonts(HashMap<String, GlyphFont>);
+pub(super) struct MathCache {
+    formulas: HashMap<FormulaKey, Option<Rc<Formula>>>,
+    bytes: usize,
+    fonts: GlyphFonts,
+}
+
+impl MathCache {
+    pub fn formula(
+        &mut self,
+        body: &str,
+        size: f32,
+        ink: Rgba,
+        display: bool,
+        window: &Window,
+    ) -> Option<Rc<Formula>> {
+        // Projection has already expanded scoped macros. Source spans,
+        // equation numbers and alignment are properties of the occurrence.
+        let key = FormulaKey {
+            expanded: body.to_owned(),
+            size: size.to_bits(),
+            ink: [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits),
+            display,
+        };
+        if let Some(formula) = self.formulas.get(&key) {
+            #[cfg(any(test, feature = "math-audit"))]
+            crate::profile::record(|s| s.formula_hits += 1);
+            return formula.clone();
+        }
+        #[cfg(any(test, feature = "math-audit"))]
+        crate::profile::record(|s| s.formula_misses += 1);
+        if self.formulas.len() == MAX_FORMULAS || self.bytes >= MAX_FORMULA_BYTES {
+            *self = Self::default();
+        }
+        let formula = Formula::new(body, size, ink, display, window, &mut self.fonts).map(Rc::new);
+        let bytes = body.len() + formula.as_ref().map_or(0, |f| f.storage());
+        if self.fonts.full || self.bytes + bytes > MAX_FORMULA_BYTES {
+            // A single large formula may exceed either budget. It remains
+            // usable by the current layout but never enters the reuse cache.
+            *self = Self::default();
+        } else {
+            self.bytes += bytes;
+            self.formulas.insert(key, formula.clone());
+        }
+        formula
+    }
+
+    #[cfg(any(test, feature = "math-audit"))]
+    pub fn record_size(&self, stats: &mut crate::profile::Counters) {
+        stats.formula_entries = self.formulas.len();
+        stats.glyph_entries = self.fonts.entries;
+        stats.cache_bytes = self.bytes + self.fonts.bytes;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GlyphFonts {
+    faces: HashMap<String, GlyphFont>,
+    entries: usize,
+    bytes: usize,
+    full: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct GlyphKey {
+    character: char,
+    size: u32,
+    x_scale: u32,
+}
+
+fn mesh_bytes(path: &Path<Pixels>) -> usize {
+    size_of::<Path<Pixels>>() + path.vertices.capacity() * size_of::<gpui_kit::PathVertex<Pixels>>()
+}
 
 struct GlyphFont {
     font: Font,
     outline_face: Option<ttf_parser::Face<'static>>,
+    outlines: HashMap<GlyphKey, Option<Rc<Path<Pixels>>>>,
 }
 
 impl GlyphFont {
@@ -106,11 +196,33 @@ impl GlyphFont {
             Some(Cow::Borrowed(bytes)) => ttf_parser::Face::parse(bytes, 0).ok(),
             _ => None,
         };
-        Self { font, outline_face }
+        Self {
+            font,
+            outline_face,
+            outlines: HashMap::new(),
+        }
     }
 
+    fn outline_scaled(&self, character: char, size: Pixels, x_scale: f32) -> Option<Path<Pixels>> {
+        let face = self.outline_face.as_ref()?;
+        let glyph = face.glyph_index(character)?;
+        let unit = size / f32::from(face.units_per_em());
+        let mut outline = GlyphOutline {
+            path: PathBuilder::fill().with_style(PathStyle::Fill(
+                FillOptions::default().with_fill_rule(FillRule::NonZero),
+            )),
+            unit,
+            x_scale,
+        };
+        face.outline_glyph(glyph, &mut outline)?;
+        outline.path.build().ok()
+    }
+}
+
+impl GlyphFonts {
     fn paint_at(
-        &self,
+        &mut self,
+        name: &str,
         character: char,
         baseline: Point<Pixels>,
         size: Pixels,
@@ -122,8 +234,35 @@ impl GlyphFont {
         // OS/2 and zero italic angle in post. GPUI can match either even
         // when the cached request and run ID agree. Use RaTeX's exact
         // outlines to avoid both variant substitution and synthetic slant.
-        if let Some(path) = self.outline_scaled(character, baseline, size, x_scale) {
-            return GlyphPaint::Outline(path, color);
+        let face = self
+            .faces
+            .entry(name.to_owned())
+            .or_insert_with(|| GlyphFont::new(name));
+        let key = GlyphKey {
+            character,
+            size: f32::from(size).to_bits(),
+            x_scale: x_scale.to_bits(),
+        };
+        let path = if let Some(path) = face.outlines.get(&key) {
+            #[cfg(any(test, feature = "math-audit"))]
+            crate::profile::record(|s| s.glyph_hits += 1);
+            path.clone()
+        } else {
+            #[cfg(any(test, feature = "math-audit"))]
+            crate::profile::record(|s| s.glyph_misses += 1);
+            let path = face.outline_scaled(character, size, x_scale).map(Rc::new);
+            let bytes = path.as_deref().map_or(0, mesh_bytes);
+            if self.entries < MAX_GLYPHS && self.bytes + bytes <= MAX_OUTLINE_BYTES {
+                self.entries += 1;
+                self.bytes += bytes;
+                face.outlines.insert(key, path.clone());
+            } else {
+                self.full = true;
+            }
+            path
+        };
+        if let Some(path) = path {
+            return GlyphPaint::Outline(path, baseline, color);
         }
         // Unbundled fonts and missing glyphs still need platform fallback.
         let text = character.to_string();
@@ -132,7 +271,7 @@ impl GlyphFont {
             size,
             &[TextRun {
                 len: text.len(),
-                font: self.font.clone(),
+                font: face.font.clone(),
                 color,
                 background_color: None,
                 underline: None,
@@ -141,43 +280,23 @@ impl GlyphFont {
             None,
         );
         let top = baseline - point(px(0.), line.ascent);
-        GlyphPaint::Text { line, top }
-    }
-
-    fn outline_scaled(
-        &self,
-        character: char,
-        baseline: Point<Pixels>,
-        size: Pixels,
-        x_scale: f32,
-    ) -> Option<Path<Pixels>> {
-        let face = self.outline_face.as_ref()?;
-        let glyph = face.glyph_index(character)?;
-        let unit = size / f32::from(face.units_per_em());
-        let mut outline = GlyphOutline {
-            path: PathBuilder::fill().with_style(PathStyle::Fill(
-                FillOptions::default().with_fill_rule(FillRule::NonZero),
-            )),
-            baseline,
-            unit,
-            x_scale,
-        };
-        face.outline_glyph(glyph, &mut outline)?;
-        outline.path.build().ok()
+        GlyphPaint::Text {
+            line: Box::new(line),
+            top,
+        }
     }
 }
 
 /// Adapts an embedded TrueType outline (y up) to a GPUI path (y down).
 struct GlyphOutline {
     path: PathBuilder,
-    baseline: Point<Pixels>,
     unit: Pixels,
     x_scale: f32,
 }
 
 impl GlyphOutline {
     fn point(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.baseline + point(self.unit * x * self.x_scale, -self.unit * y)
+        point(self.unit * x * self.x_scale, -self.unit * y)
     }
 }
 
@@ -207,6 +326,20 @@ pub(super) struct Formula {
 }
 
 impl Formula {
+    fn storage(&self) -> usize {
+        size_of::<Self>()
+            + self.draw.capacity() * size_of::<Draw>()
+            + self
+                .draw
+                .iter()
+                .map(|draw| match draw {
+                    Draw::Path(path, _) => mesh_bytes(path),
+                    Draw::Glyph(GlyphPaint::Text { .. }) => size_of::<ShapedLine>(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+    }
+
     pub(super) fn from_boxes(
         root: &sudare_math::BoxNode,
         font_size: f32,
@@ -243,12 +376,9 @@ impl Formula {
                         x,
                         baseline,
                     } => {
-                        let face = fonts
-                            .0
-                            .entry((*font).to_string())
-                            .or_insert_with(|| GlyphFont::new(font));
                         let at = point(px(2.) + em(*x), formula.baseline + em(*baseline));
-                        let paint = face.paint_at(
+                        let paint = fonts.paint_at(
+                            font,
                             *character,
                             at,
                             em(*size),
@@ -296,9 +426,10 @@ impl Formula {
                         );
                         let top = point(px(2.) + em(*x), formula.baseline + em(*baseline))
                             - point(px(0.), line.ascent);
-                        formula
-                            .draw
-                            .push(Draw::Glyph(GlyphPaint::Text { line, top }));
+                        formula.draw.push(Draw::Glyph(GlyphPaint::Text {
+                            line: Box::new(line),
+                            top,
+                        }));
                     }
                     sudare_math::Primitive::Rule(r) => formula.draw.push(Draw::Rule {
                         bounds: Bounds::new(
@@ -364,11 +495,8 @@ impl Formula {
                     let character = char::from_u32(char_code)?;
                     let glyph_size = em(scale);
                     let baseline = position(x, y);
-                    let glyph_font = fonts
-                        .0
-                        .entry(font.clone())
-                        .or_insert_with(|| GlyphFont::new(&font));
-                    let paint = glyph_font.paint_at(
+                    let paint = fonts.paint_at(
+                        &font,
                         character,
                         baseline,
                         glyph_size,
@@ -474,33 +602,36 @@ impl Formula {
                         window.paint_quad(fill(bounds, *color));
                     }
                 }
-                Draw::Path(path, color) | Draw::Glyph(GlyphPaint::Outline(path, color)) => {
-                    let mut bounds = path.bounds;
-                    let pixel = px(1. / window.scale_factor());
-                    // Subpixel strokes can disappear between samples. Keep
-                    // thin minus signs and vertical delimiters centered.
-                    if bounds.size.height > px(0.)
-                        && bounds.size.height < pixel
-                        && bounds.size.width >= pixel * 4.
-                    {
-                        bounds.origin += origin;
-                        bounds.origin.y -= (pixel - bounds.size.height) / 2.;
-                        bounds.size.height = pixel;
-                        window.paint_quad(fill(bounds, *color));
-                    } else if bounds.size.width > px(0.)
-                        && bounds.size.width < pixel
-                        && bounds.size.height >= pixel * 4.
-                    {
-                        bounds.origin += origin;
-                        bounds.origin.x -= (pixel - bounds.size.width) / 2.;
-                        bounds.size.width = pixel;
-                        window.paint_quad(fill(bounds, *color));
-                    } else {
-                        paint_path(path, origin, *color, window);
-                    }
+                Draw::Path(path, color) => paint_outline(path, origin, *color, window),
+                Draw::Glyph(GlyphPaint::Outline(path, baseline, color)) => {
+                    paint_outline(path, origin + *baseline, *color, window);
                 }
             }
         }
+    }
+}
+
+fn paint_outline(path: &Path<Pixels>, origin: Point<Pixels>, color: Hsla, window: &mut Window) {
+    let mut bounds = path.bounds;
+    let pixel = px(1. / window.scale_factor());
+    // Subpixel strokes can disappear between samples. Keep
+    // thin minus signs and vertical delimiters centered.
+    if bounds.size.height > px(0.) && bounds.size.height < pixel && bounds.size.width >= pixel * 4.
+    {
+        bounds.origin += origin;
+        bounds.origin.y -= (pixel - bounds.size.height) / 2.;
+        bounds.size.height = pixel;
+        window.paint_quad(fill(bounds, color));
+    } else if bounds.size.width > px(0.)
+        && bounds.size.width < pixel
+        && bounds.size.height >= pixel * 4.
+    {
+        bounds.origin += origin;
+        bounds.origin.x -= (pixel - bounds.size.width) / 2.;
+        bounds.size.width = pixel;
+        window.paint_quad(fill(bounds, color));
+    } else {
+        paint_path(path, origin, color, window);
     }
 }
 
@@ -604,10 +735,99 @@ mod tests {
             ] {
                 let mut fonts = GlyphFonts::default();
                 Formula::new(body, 17., gpui_kit::rgb(0), false, window, &mut fonts).unwrap();
-                assert_eq!(fonts.0.len(), 1, "{body}");
+                assert_eq!(fonts.faces.len(), 1, "{body}");
                 assert!(
-                    fonts.0.contains_key(expected),
+                    fonts.faces.contains_key(expected),
                     "{body} should use {expected}"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn cached_mesh_is_relative_to_the_baseline_and_variant(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let mut fonts = GlyphFonts::default();
+            let mut mesh = |name, x, size, scale| {
+                let at = point(px(x), px(17.25));
+                let GlyphPaint::Outline(path, baseline, _) = fonts.paint_at(
+                    name,
+                    'x',
+                    at,
+                    px(size),
+                    scale,
+                    gpui_kit::rgb(0).into(),
+                    window,
+                ) else {
+                    panic!("expected bundled outline")
+                };
+                assert_eq!(baseline, at);
+                path
+            };
+            let regular = mesh("Main-Regular", 0., 18., 1.);
+            assert!(Rc::ptr_eq(
+                &regular,
+                &mesh("Main-Regular", 761.125, 18., 1.)
+            ));
+            for different in [
+                mesh("Main-Italic", 0., 18., 1.),
+                mesh("Main-Regular", 0., 18.25, 1.),
+                mesh("Main-Regular", 0., 18., 1.01),
+            ] {
+                assert!(!Rc::ptr_eq(&regular, &different));
+            }
+            for _ in 0..2 {
+                let fallback = fonts.paint_at(
+                    "Main-Regular",
+                    '漢',
+                    Point::default(),
+                    px(18.),
+                    1.,
+                    gpui_kit::rgb(0).into(),
+                    window,
+                );
+                assert!(matches!(fallback, GlyphPaint::Text { .. }));
+            }
+            assert_eq!(fonts.entries, 5);
+        });
+    }
+
+    #[gpui::test]
+    fn formula_keys_and_eviction_keep_only_bounded_geometry(cx: &mut TestAppContext) {
+        cx.add_empty_window().update(|window, _| {
+            let mut cache = MathCache::default();
+            let black = gpui_kit::rgb(0);
+            let body = r"\frac{x_{i^2}}{\sqrt{y}}";
+            let f = cache.formula(body, 18., black, true, window).unwrap();
+            assert!(Rc::ptr_eq(
+                &f,
+                &cache.formula(body, 18., black, true, window).unwrap()
+            ));
+            for (size, ink, display) in [
+                (18.25, black, true),
+                (18., gpui_kit::rgb(0x113355), true),
+                (18., black, false),
+            ] {
+                assert!(!Rc::ptr_eq(
+                    &f,
+                    &cache.formula(body, size, ink, display, window).unwrap()
+                ));
+            }
+            let weak = Rc::downgrade(&f);
+            drop(f);
+            for i in 0..MAX_FORMULAS {
+                cache
+                    .formula(&i.to_string(), 18., black, true, window)
+                    .unwrap();
+            }
+            assert!(weak.upgrade().is_none());
+            assert!(cache.formulas.len() <= MAX_FORMULAS && cache.bytes <= MAX_FORMULA_BYTES);
+            for i in 1..=MAX_GLYPHS + 1 {
+                cache
+                    .formula("x", 10. + i as f32 / 100., black, true, window)
+                    .unwrap();
+                assert!(
+                    cache.fonts.entries <= MAX_GLYPHS && cache.fonts.bytes <= MAX_OUTLINE_BYTES
                 );
             }
         });
@@ -640,16 +860,11 @@ mod tests {
                 .collect::<String>(),
             "01234567892"
         );
-        let baseline = point(px(0.), px(18.));
         for (character, name) in digits {
             assert_eq!(name, "Main-Regular");
             let glyph = GlyphFont::new(name);
             assert!(!glyph.outline_face.as_ref().unwrap().is_italic());
-            assert!(
-                glyph
-                    .outline_scaled(character, baseline, px(18.), 1.)
-                    .is_some()
-            );
+            assert!(glyph.outline_scaled(character, px(18.), 1.).is_some());
         }
     }
 }

@@ -424,6 +424,7 @@ impl SudaRe {
     /// Enable slide projection on the supplied manuscript range.
     pub fn with_beamer(mut self, config: Option<Beamer>) -> Self {
         self.beamer = config;
+        self.invalidate_layout();
         self.refresh_deck();
         if let Some(first) = self
             .deck

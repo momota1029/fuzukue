@@ -16,6 +16,7 @@ use crate::rich_document::Viewer;
 use super::Runner;
 
 mod math_audit;
+mod tex_profile;
 mod wrapped;
 
 const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
@@ -157,6 +158,9 @@ impl Runner {
         })
         .await?;
         if std::env::var_os("FUZUKUE_SHOT_MATH_AUDIT").is_some() {
+            if std::env::var_os("FUZUKUE_SHOT_TEX_PROFILE").is_some() {
+                return self.profile_tex(&dir, cx).await;
+            }
             return self.audit_math(&dir, cx).await;
         }
         if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {

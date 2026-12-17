@@ -28,17 +28,13 @@ pub(crate) struct Drag {
 }
 
 impl DocumentLayout {
-    pub(crate) fn build(
+    pub(super) fn slides(
         parts: &[Part],
         width: Pixels,
-        wrap: bool,
         theme: Theme,
-        window: &Window,
-        slides: Option<&(Rc<Deck>, Beamer)>,
+        typesetter: &mut Typesetter<'_>,
+        (deck, config): &(Rc<Deck>, Beamer),
     ) -> Self {
-        let Some((deck, config)) = slides else {
-            return Self::new(parts, width, wrap, theme, window, true);
-        };
         // Reserve the right margin for whole-frame dragging. Each column has
         // its own flow cursor. Absolute objects never advance either cursor.
         let paper = (width - px(44.)).max(px(360.));
@@ -91,7 +87,7 @@ impl DocumentLayout {
             for span in u.visible() {
                 let start = parts.partition_point(|p| p.span.end <= span.start);
                 let end = parts.partition_point(|p| p.span.start < span.end);
-                let mut sub = Self::new(&parts[start..end], w, true, theme, window, false);
+                let mut sub = Self::new(&parts[start..end], w, true, theme, typesetter, false);
                 for r in &mut sub.rows {
                     content_width = content_width.max(r.x + r.width + px(8.));
                     r.top += y + h;
@@ -311,7 +307,13 @@ impl Board {
                     Kind::Free(_) => "+".into(),
                     _ => "≡".into(),
                 };
-                if let Content::Text { line, .. } = shape(&label, TextStyle::Prose, theme, window) {
+                if let Content::Text { line, .. } = shape_with_font(
+                    &label,
+                    TextStyle::Prose,
+                    theme,
+                    window,
+                    window.text_style().font(),
+                ) {
                     let _ = line.paint(
                         origin + h.origin + point(px(12.), px(8.)),
                         px(26.),
@@ -323,8 +325,18 @@ impl Board {
                 }
             }
             if let Kind::Item(n) = kind {
-                let label = if n == 0 { "•".into() } else { format!("{n}.") };
-                if let Content::Text { line, .. } = shape(&label, TextStyle::Prose, theme, window) {
+                let label = if n == 0 {
+                    "•".into()
+                } else {
+                    format!("{n}.")
+                };
+                if let Content::Text { line, .. } = shape_with_font(
+                    &label,
+                    TextStyle::Prose,
+                    theme,
+                    window,
+                    window.text_style().font(),
+                ) {
                     let _ = line.paint(
                         origin + r.origin - point(px(21.), px(0.)),
                         px(24.),

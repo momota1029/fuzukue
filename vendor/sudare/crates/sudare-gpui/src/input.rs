@@ -259,11 +259,10 @@ impl EntityInputHandler for SudaRe {
         } else {
             (SourcePoint::new(range.start, Affinity::After), range.end)
         };
-        let mut bounds = match self.painted_layout() {
-            Some(layout) => layout.bounds(at, end),
-            // Some backends query immediately after updating preedit, before the next paint.
-            None => self.measure(element.size.width, window).bounds(at, end),
-        };
+        // Callers asking for local coordinates may supply empty bounds.
+        // Use the painted wrap width even when preedit invalidated the rows.
+        let width = self.geometry.as_ref().map_or(element.size.width, |g| g.bounds.size.width);
+        let mut bounds = self.measure(width, window).bounds(at, end);
         bounds.origin += element.origin;
         Some(bounds)
     }
@@ -600,7 +599,7 @@ mod tests {
                 let element = Bounds::new(point(px(40.), px(30.)), size(px(480.), px(280.)));
                 view.geometry = Some(crate::layout::Geometry {
                     bounds: element,
-                    layout: Some(Rc::new(view.measure(element.size.width, window))),
+                    layout: Some(view.measure(element.size.width, window)),
                 });
                 view.move_horizontally(true, false, window, cx);
                 assert_eq!(view.selection().head.byte, at);
@@ -621,7 +620,7 @@ mod tests {
             let element = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
             view.geometry = Some(crate::layout::Geometry {
                 bounds: element,
-                layout: Some(Rc::new(view.measure(element.size.width, window))),
+                layout: Some(view.measure(element.size.width, window)),
             });
             for at in [2, 3, 4, 5, 7] {
                 view.move_horizontally(true, false, window, cx);
@@ -677,7 +676,6 @@ mod manuscript_tests {
         LongPressEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext,
         TouchPhase, WindowHandle, point, px, size,
     };
-    use std::rc::Rc;
 
     const SOURCE: &str = "hidden A $x+1$ B $y$";
     const MATH: SourceRange = SourceRange::new(9, 14);
@@ -699,7 +697,7 @@ mod manuscript_tests {
     fn measure(view: &mut SudaRe, window: &Window) -> (Point<Pixels>, Point<Pixels>) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
         view.geometry =
-            Some(Geometry { bounds, layout: Some(Rc::new(view.measure(bounds.size.width, window))) });
+            Some(Geometry { bounds, layout: Some(view.measure(bounds.size.width, window)) });
         let math = view.source_bounds(MATH).unwrap();
         let quarter = math.size.width / 4.;
         (point(math.left() + quarter, math.center().y), point(math.right() - quarter, math.center().y))
@@ -825,7 +823,7 @@ Here $\mathcal A_j$, $\spread(\powerof{n+1})$, $\broken$ and $\notARealCommand{q
         })
         .update(cx, |view, window, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
-            let layout = Rc::new(view.measure(bounds.size.width, window));
+            let layout = view.measure(bounds.size.width, window);
             view.geometry = Some(Geometry {
                 bounds,
                 layout: Some(layout.clone()),
@@ -917,7 +915,7 @@ Here $\mathcal A_j$, $\spread(\powerof{n+1})$, $\broken$ and $\notARealCommand{q
             )
         })
         .update(cx, |view, window, cx| {
-            let layout = Rc::new(view.measure(bounds.size.width, window));
+            let layout = view.measure(bounds.size.width, window);
             view.geometry = Some(Geometry { bounds, layout: Some(layout.clone()) });
             for literal in ["$h$", "$e$", "$p$", "$a$", "$b$"] {
                 for (at, _) in source.match_indices(literal) {
@@ -979,7 +977,7 @@ End";
         })
         .update(cx, |view, window, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(360.), px(800.)));
-            let layout = Rc::new(view.measure(bounds.size.width, window));
+            let layout = view.measure(bounds.size.width, window);
             view.geometry = Some(Geometry {
                 bounds,
                 layout: Some(layout.clone()),
@@ -1064,7 +1062,7 @@ End";
         }).update(cx, |view, window, cx| {
             let bounds = Bounds::new(point(px(0.), px(0.)), size(px(480.), px(280.)));
             view.geometry = Some(Geometry {
-                bounds, layout: Some(Rc::new(view.measure(bounds.size.width, window))),
+                bounds, layout: Some(view.measure(bounds.size.width, window)),
             });
             for span in [span_of(reference), span_of(row), span_of("節")] {
                 let center = view.source_bounds(span).unwrap().center();

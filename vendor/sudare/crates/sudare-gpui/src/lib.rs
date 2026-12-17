@@ -1,12 +1,17 @@
 //! An embeddable, source-backed LaTeX editor for GPUI.
 
-use std::{cell::OnceCell, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 
 mod slides;
 pub use slides::Beamer;
 mod input;
 mod layout;
 mod math;
+#[cfg(any(test, feature = "math-audit"))]
+pub mod profile;
 mod selectable_math;
 pub use selectable_math::{MathBackend, SelectableMath};
 pub use sudare_math;
@@ -91,6 +96,7 @@ pub struct SudaRe {
     reveal_caret: bool,
     blur: Option<Subscription>,
     geometry: Option<Geometry>,
+    layouts: RefCell<layout::LayoutCache>,
     visible_range: Option<SourceRange>,
     read_only: bool,
     accept_edit: Option<AcceptEdit>,
@@ -127,6 +133,7 @@ impl SudaRe {
             reveal_caret: false,
             blur: None,
             geometry: None,
+            layouts: RefCell::default(),
             visible_range: None,
             read_only: false,
             accept_edit: None,
@@ -215,6 +222,7 @@ impl SudaRe {
     /// Use book/report counters when the host has masked the document class.
     pub fn with_chapter_numbering(mut self, enabled: bool) -> Self {
         self.chapters = enabled;
+        self.invalidate_layout();
         self.manuscript_parts.take();
         self
     }
@@ -336,6 +344,7 @@ impl SudaRe {
     pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
+            self.invalidate_layout();
             self.geometry = None;
             self.desired_x = None;
             cx.notify();
@@ -360,6 +369,7 @@ impl SudaRe {
     pub fn replace_document(&mut self, source: String, cx: &mut Context<Self>) {
         self.composition = None;
         self.buffer.replace_document(source);
+        *self.layouts.get_mut() = layout::LayoutCache::default();
         self.manuscript_parts.take();
         self.selection = collapsed(SourcePoint::new(0, Affinity::Before));
         self.geometry = None;
@@ -535,7 +545,6 @@ impl SudaRe {
         let previous = self.selection;
         if self.visible_range.is_none()
             && self.mode == ViewMode::Mixed
-            && self.painted_layout().is_some()
             && previous != selection
         {
             let nodes = self.projection_snapshot().nodes();
@@ -957,32 +966,14 @@ impl SudaRe {
 
     fn layout_for_navigation(&self, window: &Window) -> Option<Rc<DocumentLayout>> {
         let geometry = self.geometry.as_ref()?;
-        Some(
-            geometry
-                .layout
-                .clone()
-                .unwrap_or_else(|| Rc::new(self.measure(geometry.bounds.size.width, window))),
-        )
+        Some(self.measure(geometry.bounds.size.width, window))
     }
 
     fn invalidate_layout(&mut self) {
+        self.layouts.get_mut().invalidate();
         if let Some(geometry) = &mut self.geometry {
             geometry.layout = None;
         }
-    }
-
-    fn measure(&self, width: Pixels, window: &Window) -> DocumentLayout {
-        if let Some((parts, slides)) = self.slide_parts() {
-            return DocumentLayout::build(&parts, width, true, self.theme, window, Some(&slides));
-        }
-        DocumentLayout::new(
-            &self.display_parts(),
-            width,
-            self.options.wrap,
-            self.theme,
-            window,
-            true,
-        )
     }
 
     fn locate(
@@ -993,12 +984,8 @@ impl SudaRe {
         window: &Window,
     ) -> SourcePoint {
         let position = position - geometry.bounds.origin;
-        if let Some(layout) = &geometry.layout {
-            layout.point_at(position, extend)
-        } else {
-            self.measure(geometry.bounds.size.width, window)
-                .point_at(position, extend)
-        }
+        self.measure(geometry.bounds.size.width, window)
+            .point_at(position, extend)
     }
 
     fn cursor_color(&self) -> Rgba {
@@ -1080,11 +1067,8 @@ impl Render for SudaRe {
             } else {
                 None
             };
-        let (parts, slides) = match self.slide_parts() {
-            Some((p, s)) => (p, Some(s)),
-            None => (self.display_parts(), None),
-        };
-        let toolbar = slides.as_ref().filter(|_| !self.read_only).map(|(_, cfg)| {
+        let controls = self.beamer.as_ref().filter(|_| self.deck.is_some() && !self.read_only);
+        let toolbar = controls.map(|cfg| {
             let enabled = self
                 .selected_unit
                 .is_some_and(|i| self.deck.as_ref().is_some_and(|deck| deck.0[i].can_float()))
@@ -1122,18 +1106,11 @@ impl Render for SudaRe {
                 )
                 .child(cfg.hint.clone())
         });
-        let document = div()
+        let page = div()
             .id("sudare")
-            .flex_1()
-            .min_h_0()
-            .w_full()
+            .size_full()
             .overflow_scroll()
             .track_scroll(&self.scroll)
-            .map(|page| if self.visible_range.is_some() && self.beamer.is_none() {
-                page.px(gpui_kit::relative(0.042)).py(px(14.))
-            } else {
-                page.p_6()
-            })
             .bg(self.theme.background)
             .cursor(CursorStyle::IBeam)
             .track_focus(&self.focus)
@@ -1147,14 +1124,12 @@ impl Render for SudaRe {
                     view.drag = None;
                     cx.notify()
                 }),
-            )
-            .child(DocumentElement {
-                view: cx.entity(),
-                parts: parts.into(),
-                slides,
-                wrap: self.options.wrap,
-                theme: self.theme,
-            });
+            );
+        let document = DocumentElement {
+            view: cx.entity(),
+            page: Some(page),
+            manuscript: self.visible_range.is_some() && self.beamer.is_none(),
+        };
         div()
             .flex()
             .flex_col()

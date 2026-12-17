@@ -237,10 +237,16 @@ SETTINGS
 
 client_target=$(bash scripts/worker-cargo.sh --target-path)
 export FUZUKUE_WORKER_TARGET_DIR="$client_target"
+profile=debug
+build_flags=()
+if [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_RELEASE:-} == 1 ]]; then
+    profile=release
+    build_flags+=(--release)
+fi
 RUST_FONTCONFIG_DLOPEN=1 LIBRARY_PATH="$run/link${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-    bash scripts/worker-cargo.sh build --locked --manifest-path "$root/crates/fuzukue/Cargo.toml" \
+    bash scripts/worker-cargo.sh build --locked "${build_flags[@]}" --manifest-path "$root/crates/fuzukue/Cargo.toml" \
         --features headless-shot,fuzukue-client --bin fuzukue-client >&2
-client=$client_target/debug/fuzukue-client
+client=$client_target/$profile/fuzukue-client
 # Another Toryo job can replace the shared client while we build the fixture server.
 if [[ ( $stem == fuzukue-client || $editor_fixture == true ) && $client_target == /build/target && -z $attachment_address ]]; then
     pinned_client=$(mktemp "$client_target/shot-client.XXXXXXXX")
@@ -271,7 +277,7 @@ elif [[ $rename_fixture == true ]]; then
     if ((${#launcher[@]})); then server_group=-$server; else server_group=$server; fi
 elif [[ $mode == fuzukue-client ]]; then
     server_target=$client_target
-    bash "$root/scripts/worker-cargo.sh" build --locked --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
+    bash "$root/scripts/worker-cargo.sh" build --locked "${build_flags[@]}" --manifest-path "$root/Cargo.toml" -p fuzukue-server >&2
     fixture_documents=
     if [[ $tabs_fixture == true ]]; then
         copy_fixture "$root/examples/rich-document" "$run/document"
@@ -346,7 +352,7 @@ PYTHON
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
         FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
         FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
-        "$server_target/debug/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
+        "$server_target/$profile/fuzukue-server" "$run/state/fuzukue-server.json" >"$run/server.log" 2>&1 &
     server=$!
     server_group=$server
 fi
@@ -452,7 +458,9 @@ PY
         "${capture[@]}"
     fi
 )
-if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
+if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
+    [[ -s $out/profile.tsv && -s $out/memory.tsv ]] || { echo "Missing TeX profile" >&2; exit 1; }
+elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
     [[ -s $out/math.json && -s $out/math.png ]] || { echo "Missing math audit" >&2; exit 1; }
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
     for editor in markdown manuscript tex; do

@@ -1,20 +1,22 @@
 mod slides;
 mod table;
+#[cfg(test)]
+mod tests;
 pub(crate) use slides::Drag;
-type Slides = (Rc<crate::slides::Deck>, crate::Beamer);
-use std::{cell::RefCell, rc::Rc};
+use std::rc::Rc;
 
 use gpui_kit::{
-    App, AvailableSpace, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, ShapedLine, Size, Style, TextAlign,
-    TextRun, Window, canvas, div, fill, font, point, prelude::*, px, relative, size,
+    AnyElement, App, Bounds, Div, Element, ElementId, ElementInputHandler, Entity, Font,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Rgba, ShapedLine,
+    Size, Stateful, Style, TextAlign, TextRun, Window, WindowId, canvas, div, fill, font, point,
+    prelude::*, px, relative, size,
 };
 use sudare_core::{Affinity, HeadingLevel, MathSpans, Selection, Side, SourcePoint, SourceRange};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     SudaRe, Theme,
-    math::{Formula, GlyphFonts},
+    math::{Formula, GlyphFonts, MathCache},
     projection::{Block, Part, PartKind, TextStyle},
 };
 
@@ -64,15 +66,123 @@ pub(crate) fn formula_preview(body: String, theme: Theme) -> impl IntoElement {
         )
 }
 
-pub(crate) struct DocumentElement {
-    pub view: Entity<SudaRe>,
-    pub parts: Rc<[Part]>,
-    pub slides: Option<Slides>,
-    pub wrap: bool,
-    pub theme: Theme,
+// Only the current exact content width needs a layout. Invalidation drops
+// it even if an input-method query built it before the next painted frame.
+#[derive(Default)]
+pub(crate) struct LayoutCache {
+    context: Option<LayoutContext>,
+    measured: Option<(Pixels, Rc<DocumentLayout>)>,
+    math: MathCache,
 }
 
-type Measured = Rc<RefCell<Option<(Pixels, Rc<DocumentLayout>)>>>;
+#[derive(PartialEq)]
+struct LayoutContext {
+    window: WindowId,
+    font: Font,
+    font_generation: usize,
+    scale: f32,
+    rem: Pixels,
+    theme: Theme,
+}
+
+impl LayoutCache {
+    pub fn invalidate(&mut self) {
+        self.measured = None;
+    }
+}
+
+impl SudaRe {
+    pub(crate) fn measure(&self, width: Pixels, window: &Window) -> Rc<DocumentLayout> {
+        // Event handlers run outside the page's inherited text style.
+        let font = self
+            .layouts
+            .borrow()
+            .context
+            .as_ref()
+            .filter(|c| c.window == window.window_handle().window_id())
+            .map_or_else(|| window.text_style().font(), |c| c.font.clone());
+        self.layout_with_font(width, window, font)
+    }
+
+    fn layout_with_font(&self, width: Pixels, window: &Window, font: Font) -> Rc<DocumentLayout> {
+        let mut cache = self.layouts.borrow_mut();
+        let context = LayoutContext {
+            window: window.window_handle().window_id(),
+            font,
+            font_generation: window.text_system().font_generation(),
+            scale: window.scale_factor(),
+            rem: window.rem_size(),
+            theme: self.theme,
+        };
+        if cache.context.as_ref() != Some(&context) {
+            *cache = LayoutCache {
+                context: Some(context),
+                ..Default::default()
+            };
+        }
+        if let Some((previous, layout)) = &cache.measured
+            && *previous == width
+        {
+            #[cfg(any(test, feature = "math-audit"))]
+            crate::profile::record(|s| s.layout_hits += 1);
+            return layout.clone();
+        }
+
+        #[cfg(any(test, feature = "math-audit"))]
+        crate::profile::record(|s| {
+            if self.read_only {
+                s.preview_builds += 1
+            } else {
+                s.builds += 1
+            }
+        });
+        let cache = &mut *cache;
+        let mut typesetter = Typesetter {
+            window,
+            font: &cache.context.as_ref().unwrap().font,
+            math: &mut cache.math,
+        };
+        let layout = if let Some((parts, slides)) = self.slide_parts() {
+            DocumentLayout::slides(&parts, width, self.theme, &mut typesetter, &slides)
+        } else {
+            let overlay;
+            let parts = if self.visible_range.is_some()
+                && self.beamer.is_none()
+                && self.mode == crate::ViewMode::Mixed
+                && self.open_formula.is_none()
+                && self.composition.is_none()
+            {
+                self.manuscript_parts()
+            } else {
+                overlay = self.display_parts();
+                &overlay
+            };
+            DocumentLayout::new(
+                parts,
+                width,
+                self.options.wrap,
+                self.theme,
+                &mut typesetter,
+                true,
+            )
+        };
+        let layout = Rc::new(layout);
+        cache.measured = Some((width, layout.clone()));
+        layout
+    }
+}
+
+struct Typesetter<'a> {
+    window: &'a Window,
+    font: &'a Font,
+    math: &'a mut MathCache,
+}
+
+pub(crate) struct DocumentElement {
+    pub view: Entity<SudaRe>,
+    pub page: Option<Stateful<Div>>,
+    pub manuscript: bool,
+}
 
 impl IntoElement for DocumentElement {
     type Element = Self;
@@ -83,8 +193,8 @@ impl IntoElement for DocumentElement {
 }
 
 impl Element for DocumentElement {
-    type RequestLayoutState = Measured;
-    type PrepaintState = Rc<DocumentLayout>;
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = AnyElement;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -99,44 +209,26 @@ impl Element for DocumentElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        // The scroll viewport is flex-sized independently of the document.
+        // Let GPUI place an empty full-width child in its normal coordinate
+        // space: only layout_bounds knows both snapped edges at fractional DPI.
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.flex_shrink = 0.;
-        let parts = self.parts.clone();
-        let slides = self.slides.clone();
-        let wrap = self.wrap;
-        let theme = self.theme;
-        let measured: Measured = Rc::new(RefCell::new(None));
-
-        let id = window.request_measured_layout(style, {
-            let measured = measured.clone();
-            move |known, available, window, _| {
-                let width = known.width.unwrap_or(match available.width {
-                    AvailableSpace::Definite(width) => width,
-                    _ => window.viewport_size().width,
-                });
-                let mut measured = measured.borrow_mut();
-                let layout = match measured.as_ref() {
-                    Some((previous, layout)) if *previous == width => layout.clone(),
-                    _ => {
-                        let layout = Rc::new(DocumentLayout::build(
-                            &parts,
-                            width,
-                            wrap,
-                            theme,
-                            window,
-                            slides.as_ref(),
-                        ));
-                        *measured = Some((width, layout.clone()));
-                        layout
-                    }
-                };
-                size(known.width.unwrap_or(layout.size.width), layout.size.height)
-            }
-        });
-        (id, measured)
+        style.flex_grow = 1.;
+        style.flex_basis = relative(0.).into();
+        style.min_size.height = px(0.).into();
+        style.padding.left = if self.manuscript {
+            relative(0.042)
+        } else {
+            gpui_kit::rems(1.5).into()
+        };
+        style.padding.right = style.padding.left;
+        let mut content = Style::default();
+        content.size.width = relative(1.).into();
+        let id = window.request_layout(content, [], cx);
+        (window.request_layout(style, [id], cx), id)
     }
 
     fn prepaint(
@@ -144,58 +236,100 @@ impl Element for DocumentElement {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        measured: &mut Self::RequestLayoutState,
+        content: &mut LayoutId,
         window: &mut Window,
-        _: &mut App,
-    ) -> Self::PrepaintState {
-        measured
-            .borrow()
-            .as_ref()
-            .filter(|(width, _)| *width == bounds.size.width)
-            .map(|(_, layout)| layout.clone())
-            .unwrap_or_else(|| {
-                Rc::new(DocumentLayout::build(
-                    &self.parts,
-                    bounds.size.width,
-                    self.wrap,
-                    self.theme,
-                    window,
-                    self.slides.as_ref(),
-                ))
+        cx: &mut App,
+    ) -> AnyElement {
+        let content = window.layout_bounds(*content);
+        let width = content.size.width;
+        let layout = self
+            .view
+            .read(cx)
+            .layout_with_font(width, window, window.text_style().font());
+        let height = layout.size.height;
+        let owner = self.view.clone();
+        let canvas = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| Self::paint_document(owner, bounds, layout, window, cx),
+        )
+        .flex_none()
+        .w(width)
+        .h(height);
+        // As with GPUI container queries, lay out the scrollable subtree
+        // after its viewport is definite. Its extent uses the very same rows.
+        let mut page = self
+            .page
+            .take()
+            .unwrap()
+            .pl(content.left() - bounds.left())
+            .pr(bounds.right() - content.right())
+            .map(|page| {
+                if self.manuscript {
+                    page.py(px(14.))
+                } else {
+                    page.py_6()
+                }
             })
+            .child(canvas)
+            .into_any_element();
+        page.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        page
     }
 
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut Self::RequestLayoutState,
-        layout: &mut Self::PrepaintState,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        page: &mut AnyElement,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let view = self.view.read(cx);
+        page.paint(window, cx);
+    }
+}
+
+impl DocumentElement {
+    fn paint_document(
+        entity: Entity<SudaRe>,
+        bounds: Bounds<Pixels>,
+        layout: Rc<DocumentLayout>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        #[cfg(any(test, feature = "math-audit"))]
+        if entity.read(cx).accept_edit.is_some() {
+            crate::profile::record(|s| {
+                s.editable_paints += 1;
+                s.rows = layout.rows.len();
+                s.width = bounds.size.width.into();
+                entity.read(cx).layouts.borrow().math.record_size(s);
+            });
+        }
+        let view = entity.read(cx);
         let cursor = view.focus.is_focused(window).then(|| view.cursor_color());
         let selection = view.input_selection();
         let marked = view.composition.as_ref().map(|mark| mark.marked);
         let focus = view.focus.clone();
         if cursor.is_some() && !view.read_only {
-            window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+            window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
         }
         // Keep tracking the drag even when it temporarily leaves this element.
-        let owner = self.view.clone();
+        let owner = entity.clone();
         window.on_mouse_event(move |event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
-            if phase.capture() && (owner.read(cx).press.is_some() || owner.read(cx).drag.is_some()) {
+            if phase.capture() && (owner.read(cx).press.is_some() || owner.read(cx).drag.is_some())
+            {
                 owner.update(cx, |view, cx| view.mouse_move(event, window, cx));
             }
         });
-        let owner = self.view.clone();
+        let owner = entity.clone();
         let clip = window.content_mask().bounds;
         window.on_mouse_event(move |event: &gpui_kit::LongPressEvent, phase, window, cx| {
             if phase.bubble()
                 && (window.has_long_press_capture(&owner)
-                    || clip.contains(&event.start_position) && bounds.contains(&event.start_position))
+                    || clip.contains(&event.start_position)
+                        && bounds.contains(&event.start_position))
             {
                 owner.update(cx, |view, cx| view.long_press(event, window, cx));
             }
@@ -212,7 +346,7 @@ impl Element for DocumentElement {
             );
         }
         layout.paint(bounds.origin, selection, marked, cursor, window, cx);
-        self.view.update(cx, |view, cx| {
+        entity.update(cx, |view, cx| {
             // Use the newly wrapped row once after keyboard navigation or an
             // edit. Wheel and thumb scrolling must never snap back to it.
             if std::mem::take(&mut view.reveal_caret) {
@@ -276,8 +410,15 @@ struct Fragment {
 }
 
 enum Content {
-    Text { line: ShapedLine, source: bool, generated: bool },
-    Math { formula: Formula, spans: MathSpans },
+    Text {
+        line: ShapedLine,
+        source: bool,
+        generated: bool,
+    },
+    Math {
+        formula: Rc<Formula>,
+        spans: MathSpans,
+    },
 }
 
 impl Content {
@@ -408,7 +549,14 @@ impl Fragment {
 }
 
 impl DocumentLayout {
-    pub(crate) fn new(parts: &[Part], width: Pixels, wrap: bool, theme: Theme, window: &Window, prose: bool) -> Self {
+    fn new(
+        parts: &[Part],
+        width: Pixels,
+        wrap: bool,
+        theme: Theme,
+        typesetter: &mut Typesetter<'_>,
+        prose: bool,
+    ) -> Self {
         let first = parts.first().map_or(0, |part| part.span.start);
         let mut flow = Flow {
             rows: vec![Row::new(first)],
@@ -419,7 +567,7 @@ impl DocumentLayout {
             block_end: false,
             theme,
         };
-        let mut fonts = GlyphFonts::default();
+
         let mut lists = Vec::new();
         let mut skip = 0;
         for (i, part) in parts.iter().enumerate() {
@@ -428,7 +576,7 @@ impl DocumentLayout {
             }
             match part.block {
                 Block::ListStart => {
-                    let gutter = list_gutter(&parts[i + 1..], theme, window);
+                    let gutter = list_gutter(&parts[i + 1..], theme, typesetter);
                     lists.push((flow.indent, gutter));
                 }
                 Block::Item => {
@@ -440,7 +588,7 @@ impl DocumentLayout {
                     flow.block_end = true;
                 }
                 Block::Cell { first: true, .. } => {
-                    if let Some(len) = flow.table(&parts[i..], window) {
+                    if let Some(len) = flow.table(&parts[i..], typesetter) {
                         skip = i + len;
                         continue;
                     }
@@ -460,9 +608,9 @@ impl DocumentLayout {
                 flow.break_block(part.span.start);
             }
             match &part.kind {
-                PartKind::Text(style) => flow.text(part.span.start, &part.text, *style, window),
+                PartKind::Text(style) => flow.text(part.span.start, &part.text, *style, typesetter),
                 PartKind::Generated(style) => {
-                    let mut content = shape(&part.text, *style, theme, window);
+                    let mut content = shape(&part.text, *style, theme, typesetter);
                     if let Content::Text { generated, .. } = &mut content {
                         *generated = true;
                     }
@@ -474,14 +622,21 @@ impl DocumentLayout {
                         flow.indent = row.x + row.width;
                     }
                 }
-                PartKind::Math { spans, body, number, align } => {
+                PartKind::Math {
+                    spans,
+                    body,
+                    number,
+                    align,
+                } => {
                     let display = part.block == Block::Both;
                     let (size, ink) = match part.block {
                         Block::Heading(level) => (heading_size(level), theme.heading),
                         _ => (BODY_SIZE, theme.formula_ink),
                     };
                     if let Some(formula) =
-                        Formula::new(body, size, ink, display, window, &mut fonts)
+                        typesetter
+                            .math
+                            .formula(body, size, ink, display, typesetter.window)
                     {
                         flow.push(
                             part.span,
@@ -493,20 +648,27 @@ impl DocumentLayout {
                         if display {
                             let row = flow.row();
                             if let Some(at) = align {
-                                row.alignment = Formula::new(
-                                    &body[..*at], BODY_SIZE, theme.formula_ink, true, window, &mut fonts,
-                                ).map(|f| f.size.width);
+                                row.alignment = typesetter
+                                    .math
+                                    .formula(
+                                        &body[..*at],
+                                        BODY_SIZE,
+                                        theme.formula_ink,
+                                        true,
+                                        typesetter.window,
+                                    )
+                                    .map(|f| f.size.width);
                             }
                             if let Some(n) = number
                                 && let Content::Text { line, .. } =
-                                    shape(&format!("({n})"), TextStyle::Prose, theme, window)
+                                    shape(&format!("({n})"), TextStyle::Prose, theme, typesetter)
                             {
                                 row.tag = Some((width - line.width, line));
                             }
                             row.center(width, row.width / 2., row.width / 2.);
                         }
                     } else {
-                        flow.text(part.span.start, &part.text, TextStyle::Source, window);
+                        flow.text(part.span.start, &part.text, TextStyle::Source, typesetter);
                     }
                 }
             }
@@ -754,7 +916,7 @@ impl DocumentLayout {
     }
 }
 
-fn list_gutter(parts: &[Part], theme: Theme, window: &Window) -> Pixels {
+fn list_gutter(parts: &[Part], theme: Theme, typesetter: &Typesetter<'_>) -> Pixels {
     // Align the body of every item to the widest sibling
     // marker. Each nested list has its own hanging indent.
     let mut depth = 0;
@@ -765,7 +927,7 @@ fn list_gutter(parts: &[Part], theme: Theme, window: &Window) -> Pixels {
             Block::ListEnd if depth == 0 => break,
             Block::ListEnd => depth -= 1,
             Block::Item if depth == 0 => {
-                let label = shape(&marker.text, TextStyle::Prose, theme, window);
+                let label = shape(&marker.text, TextStyle::Prose, theme, typesetter);
                 gutter = gutter.max(label.metrics().0);
             }
             _ => {}
@@ -806,7 +968,7 @@ impl Flow {
         self.block_end = false;
     }
 
-    fn text(&mut self, start: usize, text: &str, style: TextStyle, window: &Window) {
+    fn text(&mut self, start: usize, text: &str, style: TextStyle, typesetter: &Typesetter<'_>) {
         let mut at = start;
         // Both CRLF and individual CR/LF are visual line breaks with original byte spans.
         for line in text.split_inclusive('\n') {
@@ -818,7 +980,7 @@ impl Flow {
                 if self.block_end && !piece.is_empty() {
                     self.break_block(at);
                 }
-                self.line(at, piece, style, window);
+                self.line(at, piece, style, typesetter);
                 at += piece.len();
                 if pieces.peek().is_some() {
                     at += 1;
@@ -833,11 +995,11 @@ impl Flow {
             }
         }
         if text.is_empty() && matches!(style, TextStyle::Heading(_)) {
-            self.push(SourceRange::new(at, at), shape(text, style, self.theme, window));
+            self.push(SourceRange::new(at, at), shape(text, style, self.theme, typesetter));
         }
     }
 
-    fn line(&mut self, mut at: usize, text: &str, style: TextStyle, window: &Window) {
+    fn line(&mut self, mut at: usize, text: &str, style: TextStyle, typesetter: &Typesetter<'_>) {
         // The list already supplies its own indentation. Source alignment
         // spaces before a display must not create a blank line of glyphs.
         let text = if self.indent > px(0.) && self.row().fragments.is_empty() && style == TextStyle::Prose {
@@ -853,7 +1015,7 @@ impl Flow {
         if !self.wrap {
             self.push(
                 SourceRange::new(at, at + text.len()),
-                shape(text, style, self.theme, window),
+                shape(text, style, self.theme, typesetter),
             );
             return;
         }
@@ -870,7 +1032,7 @@ impl Flow {
             }
             let word = &text[start..end];
             start = end;
-            let shaped = shape(word, style, self.theme, window);
+            let shaped = shape(word, style, self.theme, typesetter);
             if shaped.metrics().0 <= self.width - self.indent || word.graphemes(true).count() == 1 {
                 self.push(SourceRange::new(at, at + word.len()), shaped);
                 at += word.len();
@@ -879,7 +1041,7 @@ impl Flow {
                     let end = at + grapheme.len();
                     self.push(
                         SourceRange::new(at, end),
-                        shape(grapheme, style, self.theme, window),
+                        shape(grapheme, style, self.theme, typesetter),
                     );
                     at = end;
                 }
@@ -913,8 +1075,23 @@ fn heading_size(level: HeadingLevel) -> f32 {
     }
 }
 
-fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content {
-    let mut face = window.text_style().font();
+fn shape(text: &str, style: TextStyle, theme: Theme, typesetter: &Typesetter<'_>) -> Content {
+    shape_with_font(
+        text,
+        style,
+        theme,
+        typesetter.window,
+        typesetter.font.clone(),
+    )
+}
+
+fn shape_with_font(
+    text: &str,
+    style: TextStyle,
+    theme: Theme,
+    window: &Window,
+    mut face: Font,
+) -> Content {
     let (font_size, color) = match style {
         TextStyle::Prose => (BODY_SIZE, theme.text),
         TextStyle::Emphasis => {
