@@ -19,6 +19,10 @@ delivery; use another for commands. `get_thread` returns the full event
 history and pending prompt, and `list_threads` returns summaries. Server IDs
 are opaque to clients.
 
+The shared crate also defines [source references](../source-reference.md)
+for selections in saved editions. This independent format adds no request,
+capability or access grant.
+
 `post_message` requires a nonempty client-generated request ID unique within
 the thread. Repeating the same ID and text returns the original acceptance
 cursor, including after restart; reuse with different text is a conflict. One
