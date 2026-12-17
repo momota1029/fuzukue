@@ -466,7 +466,9 @@ elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
     done
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_FILES:-} != 1 ]]; then
     for stage in paper-structures paper-structures-narrow paper-item-edit paper-cell-edit \
-        paper-structures-reopened oversized-draft reopened; do
+        paper-structures-reopened paper-inline paper-inline-narrow paper-heading-edit \
+        paper-emphasis-edit paper-note-edit paper-label-edit paper-entry-edit \
+        paper-inline-reopened oversized-draft reopened; do
         [[ -s $out/$stage.png ]] || { echo "Missing manuscript capture $stage" >&2; exit 1; }
     done
     for stage in slides move swap positioned reopened; do

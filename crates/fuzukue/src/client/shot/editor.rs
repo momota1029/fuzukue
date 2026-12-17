@@ -562,7 +562,46 @@ impl Runner {
         }).await?;
         self.verify_long_paper(&dir, cx).await?;
         self.verify_lists_and_tables(&dir, cx).await?;
+        self.verify_inline_math(&dir, cx).await?;
         self.verify_large_root(&dir, cx).await
+    }
+
+    async fn verify_inline_math(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        let name = "orbits.tex";
+        let source = r"\documentclass{article}
+\usepackage{tikz,hyperref}
+\begin{document}
+\section{Orbit \texorpdfstring{$r_0$}{initial radius}}
+The \emph{period $T_i$} is measured in days.
+For $n$ observations see \cite[Table~$k+1$]{survey}.
+\begin{figure}
+\begin{tikzpicture}
+\draw (0,0) -- (2,0) node[right] {$v_x$};
+\end{tikzpicture}
+\caption{Velocity along the orbit.}
+\end{figure}
+\begin{thebibliography}{9}
+\bibitem{survey} A. Smith, Orbits in $R^3$, 2020.
+\end{thebibliography}
+\end{document}
+";
+        fs::write(dir.join(name), source)?;
+        self.open_editor_file(cx, name).await?;
+        self.wait_tex_fragment(cx, "$R^3$").await?;
+        self.capture(cx, "paper-inline.png")?;
+        self.capture_narrow_editor(cx, "paper-inline-narrow.png").await?;
+        self.edit_formulas(
+            dir, name, source, "$n$",
+            &[
+                ("$r_0$", "$2r_0$", "paper-heading-edit.png"),
+                ("$T_i$", "$2T_i$", "paper-emphasis-edit.png"),
+                ("$k+1$", "$2k+1$", "paper-note-edit.png"),
+                ("$v_x$", "$2v_x$", "paper-label-edit.png"),
+                ("$R^3$", "$2R^3$", "paper-entry-edit.png"),
+            ],
+            cx,
+        ).await?;
+        self.capture(cx, "paper-inline-reopened.png")
     }
 
     async fn verify_lists_and_tables(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
@@ -600,11 +639,29 @@ South & $n_2$ & $a_2$ \\
         self.capture(cx, "paper-structures.png")?;
         self.capture_narrow_editor(cx, "paper-structures-narrow.png")
             .await?;
+        self.edit_formulas(
+            dir, name, source, "$n_1$",
+            &[
+                ("$t_i$", "$2t_i$", "paper-item-edit.png"),
+                ("$a_2$", "$2a_2$", "paper-cell-edit.png"),
+            ],
+            cx,
+        ).await?;
+        self.wait_tex_fragment(cx, "$n_1+n_2$").await?;
+        self.capture(cx, "paper-structures-reopened.png")
+    }
+
+    async fn edit_formulas(
+        &self,
+        dir: &Path,
+        name: &str,
+        source: &str,
+        still_typeset: &str,
+        edits: &[(&str, &str, &str)],
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         let mut draft = source.to_owned();
-        for (formula, updated, shot) in [
-            ("$t_i$", "$2t_i$", "paper-item-edit.png"),
-            ("$a_2$", "$2a_2$", "paper-cell-edit.png"),
-        ] {
+        for &(formula, updated, shot) in edits {
             let bounds = self.wait_tex_fragment(cx, formula).await?;
             let left = point(bounds.left() + bounds.size.width / 4., bounds.center().y);
             cx.update_window(self.handle, |_, window, cx| super::click_at(window, cx, left))?;
@@ -612,7 +669,7 @@ South & $n_2$ & $a_2$ \\
                 v.shot_tex_state(cx) == Some((Some(formula), ""))
             })
             .await?;
-            self.wait_tex_fragment(cx, "$n_1$").await?;
+            self.wait_tex_fragment(cx, still_typeset).await?;
             self.capture(cx, shot)?;
             self.paste_editor(cx, "2")?;
             let next = draft.replace(formula, updated);
@@ -631,10 +688,10 @@ South & $n_2$ & $a_2$ \\
             draft = next;
         }
         self.save_and_reopen(dir, name, source, &draft, cx).await?;
-        for formula in ["$2t_i$", "$2a_2$", "$n_1+n_2$"] {
-            self.wait_tex_fragment(cx, formula).await?;
+        for &(_, updated, _) in edits {
+            self.wait_tex_fragment(cx, updated).await?;
         }
-        self.capture(cx, "paper-structures-reopened.png")
+        Ok(())
     }
 
     async fn verify_large_root(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {

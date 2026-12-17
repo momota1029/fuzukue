@@ -1,6 +1,7 @@
 //! Number a host manuscript once per revision. Only the projection changes.
 //! All hits, selections, clipboard ranges and edits use the original TeX.
 mod equations;
+mod inline;
 mod lists;
 mod tables;
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod tests;
 
 use super::*;
 use std::collections::HashMap;
-use sudare_core::{OpaqueReason, Token, TokenKind};
+use sudare_core::{CommandId, OpaqueReason, Token, TokenKind};
 
 #[derive(Clone)]
 struct Target {
@@ -344,13 +345,21 @@ impl Builder {
         if command == r"\newtheorem" {
             return self.counters.declare(args);
         }
+        if command == r"\texorpdfstring" && matches!(style, TextStyle::Heading(_)) {
+            return self.heading_alternative(doc.source(), node.span, args, style);
+        }
         if !matches!(
             command,
             r"\label" | r"\ref" | r"\eqref" | r"\autoref" | r"\cite"
         ) {
             return None;
         }
-        let key = args.required()?;
+        let Some(key) = args.required() else {
+            if self.math_preview && command == r"\cite" {
+                return self.citation_notes(doc.source(), node.span, args, style);
+            }
+            return None;
+        };
         if args.end() != node.span.end {
             return None;
         }
@@ -404,7 +413,7 @@ impl Builder {
                             && let Some(spans) = child.math_spans()
                             && renderer_candidate(child)
                         {
-                            self.math(source, spans, false, None, false);
+                            self.math(source, spans, Block::Heading(level), None, false);
                             continue;
                         }
                         if child.kind == NodeKind::Opaque(OpaqueReason::UnknownCommand)
@@ -421,6 +430,11 @@ impl Builder {
                         Block::End,
                     );
                     continue;
+                }
+                NodeKind::Command(CommandId::TextFormatting) if self.math_preview => {
+                    if self.emphasis(doc, node).is_some() {
+                        continue;
+                    }
                 }
                 NodeKind::Opaque(OpaqueReason::UnknownCommand) => {
                     if let Some(end) = self.command(doc, node, current.as_ref(), TextStyle::Prose) {
@@ -442,7 +456,8 @@ impl Builder {
                     // argument forms than RaTeX. Use the equation renderer for
                     // closed math too, retaining the original span for reveal.
                     let display = matches!(kind, MathKind::Brackets | MathKind::DisplayDollar);
-                    self.math(source, node.math_spans().unwrap(), display, None, false);
+                    let block = if display { Block::Both } else { Block::Inline };
+                    self.math(source, node.math_spans().unwrap(), block, None, false);
                     continue;
                 }
                 _ => {}
@@ -453,28 +468,12 @@ impl Builder {
 
     fn environment(&mut self, doc: &Snapshot, span: SourceRange, depth: usize) -> Option<()> {
         let source = doc.source();
-        let mut args = Args::after(doc, span.start);
-        if &source[span.start..args.end()] != r"\begin" {
-            return None;
-        }
-        let name = args.required()?;
-        // A mismatched nested end can leave a malformed node whose last
-        // command happens to close the outer environment.
-        if span.end == source.len() && doc.diagnostics().iter().any(|d| {
-            d.span == span && d.kind == sudare_core::DiagnosticKind::UnclosedEnvironment
-        }) {
-            return None;
-        }
-        let close = tokens(doc, span)
-            .iter()
-            .rev()
-            .find(|t| t.span.slice(source) == Some(r"\end"))?;
-        let mut end = Args::after(doc, close.span.start);
-        if end.required()? != name || end.end() != span.end || close.span.start < args.end() {
-            return None;
-        }
-        let body = SourceRange::new(args.end(), close.span.start);
+        let (name, body) = environment_bounds(doc, span)?;
         match name {
+            "thebibliography" | "figure" | "figure*" | "tikzpicture" if self.math_preview => {
+                self.source_environment(source, span, body, name);
+                return Some(());
+            }
             "enumerate" | "itemize" => return self.list(doc, span, body, name, depth),
             "table" | "table*" => return self.table(doc, span, body, depth),
             "tabular" if !self.in_cell => return self.tabular(doc, span, body, depth),
@@ -517,6 +516,7 @@ impl Builder {
         if let Some(t) = &target {
             heading.push_str(&format!(" {}", t.number));
         }
+        let mut args = Args::after(doc, body.start - 1);
         if let Some(note) = args.optional() {
             heading.push_str(&format!(" ({note})"));
         }
@@ -528,9 +528,9 @@ impl Builder {
             TextStyle::Theorem,
             Block::Start,
         );
-        self.environment_body(source, SourceRange::new(start, close.span.start), target, depth);
+        self.environment_body(source, SourceRange::new(start, body.end), target, depth);
         self.generated(
-            SourceRange::new(close.span.start, span.end),
+            SourceRange::new(body.end, span.end),
             String::new(),
             TextStyle::Theorem,
             Block::End,
@@ -556,7 +556,7 @@ impl Builder {
         &mut self,
         source: &str,
         spans: MathSpans,
-        display: bool,
+        block: Block,
         number: Option<String>,
         align: bool,
     ) {
@@ -570,9 +570,34 @@ impl Builder {
                 number,
                 align: None,
             },
-            block: if display { Block::Both } else { Block::Inline },
+            block,
         });
     }
+}
+
+fn environment_bounds(doc: &Snapshot, span: SourceRange) -> Option<(&str, SourceRange)> {
+    let source = doc.source();
+    let mut args = Args::after(doc, span.start);
+    if &source[span.start..args.end()] != r"\begin" {
+        return None;
+    }
+    let name = args.required()?;
+    // A mismatched nested end can leave a malformed node whose last
+    // command happens to close the outer environment.
+    if span.end == source.len() && doc.diagnostics().iter().any(|d| {
+        d.span == span && d.kind == sudare_core::DiagnosticKind::UnclosedEnvironment
+    }) {
+        return None;
+    }
+    let close = tokens(doc, span)
+        .iter()
+        .rev()
+        .find(|t| t.span.slice(source) == Some(r"\end"))?;
+    let mut end = Args::after(doc, close.span.start);
+    if end.required()? != name || end.end() != span.end || close.span.start < args.end() {
+        return None;
+    }
+    Some((name, SourceRange::new(args.end(), close.span.start)))
 }
 
 // Let RaTeX decide command coverage and single-token arguments. Keep
@@ -590,13 +615,19 @@ fn renderer_candidate(node: &Node) -> bool {
     }
 }
 
+fn shifted(span: SourceRange, by: usize) -> SourceRange {
+    SourceRange::new(span.start + by, span.end + by)
+}
+
+fn shifted_math(spans: MathSpans, by: usize) -> MathSpans {
+    MathSpans { whole: shifted(spans.whole, by), body: shifted(spans.body, by) }
+}
+
 impl Part {
     fn shift(&mut self, by: usize) {
-        let offset = |s: SourceRange| SourceRange::new(by + s.start, by + s.end);
-        self.span = offset(self.span);
+        self.span = shifted(self.span, by);
         if let PartKind::Math { spans, .. } = &mut self.kind {
-            spans.whole = self.span;
-            spans.body = offset(spans.body);
+            *spans = shifted_math(*spans, by);
         }
     }
 }

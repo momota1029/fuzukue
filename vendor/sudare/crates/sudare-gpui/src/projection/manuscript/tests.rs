@@ -50,6 +50,146 @@ fn assert_partition(source: &str, parts: &[Part]) {
 }
 
 #[test]
+fn only_the_printed_heading_branch_supplies_math_and_text() {
+    let source = r"\newcommand{\unitvec}{\mathbf u}
+\section[short $s$]{観測 \texorpdfstring{axis $\unitvec_i$}{bookmark $b$} after}\label{axes}
+\subsection*{\texorpdfstring{Text alone}{hidden $h$}} See \ref{axes}.";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    let rows = equations(&parts);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].0.contains(r"\mathbf"));
+    assert!(
+        parts.iter().any(|part| part.text == r"$\unitvec_i$"
+            && part.block == Block::Heading(HeadingLevel::Section))
+    );
+    let shown = parts.iter().map(|p| p.text.as_str()).collect::<String>();
+    assert!(shown.contains(r"観測 axis $\unitvec_i$ after"));
+    assert!(shown.contains("Text alone See 1."));
+    for hidden in [
+        "short",
+        "bookmark",
+        "hidden",
+        "texorpdfstring",
+        "$s$",
+        "$b$",
+        "$h$",
+    ] {
+        assert!(!shown.contains(hidden));
+    }
+    let bookmark = parts
+        .iter()
+        .find(|p| p.span.slice(source).unwrap().contains("$b$"))
+        .unwrap();
+    assert!(matches!(bookmark.kind, PartKind::Generated(_)) && bookmark.text.is_empty());
+}
+
+#[test]
+fn emphasized_math_in_an_item_keeps_host_offsets_and_literal_unknown_commands() {
+    let source = r"\begin{itemize}\item 日本語 \emph{first $x_i$ and \(y^2\)}.
+\emph{plain} \emph{\odd{$skip$} $z$}\end{itemize}";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    assert_eq!(
+        equations(&parts),
+        [("x_i", None), ("y^2", None), ("z", None)]
+    );
+    for text in ["first ", "plain"] {
+        assert!(
+            parts
+                .iter()
+                .any(|p| matches!(p.kind, PartKind::Text(TextStyle::Emphasis)) && p.text == text)
+        );
+    }
+    assert!(
+        parts
+            .iter()
+            .any(|p| matches!(p.kind, PartKind::Text(TextStyle::Source))
+                && p.text.contains(r"\emph{\odd{$skip$}"))
+    );
+}
+
+#[test]
+fn only_math_in_citation_notes_changes_the_source_fallback() {
+    let source = r"\cite{a,b} \cite[p.~7]{c} \cite[see $x$][{p.~]} $2\frac13$]{c, d}
+\cite[page $z$]{e} \cite[no key $q$] \citep[$r$]{x} \cite[$u$]{$key$}";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    assert_eq!(generated(&parts), ["[a, b]"]);
+    assert_eq!(
+        equations(&parts),
+        [("x", None), (r"2\frac13", None), ("z", None)]
+    );
+    let shown = parts.iter().map(|p| p.text.as_str()).collect::<String>();
+    assert_eq!(shown, source.replacen(r"\cite{a,b}", "[a, b]", 1));
+}
+
+#[test]
+fn tikz_labels_and_bibliography_math_leave_every_other_byte_visible() {
+    let source = r"\newcommand{\field}{\mathbb F}
+\begin{figure}[h]
+\begin{tikzpicture}[execute at end picture= node {$option$}]
+% node[left] {$comment$}
+\draw[style={$style$}] (0,0) -- (1,0) node[right] {$x_1$};
+\draw (0,0) -- (0,1) node[above=2pt] {値 \(x_2\)};
+\node[below] {$q$}; \verb|node {$literal$}|
+\end{tikzpicture}
+\caption{Unprojected $caption$}\label{f}
+\end{figure}
+\begin{thebibliography}{99}
+\bibitem[Ref $label$]{first} A title with $n^2$ and $\field$. \href{$url$}{link}
+\bibitem{next} \verb|$v$| More $d$.
+\end{thebibliography}";
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    assert_eq!(
+        parts.iter().map(|p| p.text.as_str()).collect::<String>(),
+        source
+    );
+    let math: Vec<_> = parts
+        .iter()
+        .filter_map(|p| match p.kind {
+            PartKind::Math { .. } => Some(p.text.as_str()),
+            _ => {
+                assert!(p.text == "\n" || matches!(p.kind, PartKind::Text(TextStyle::Source)));
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        math,
+        ["$x_1$", r"\(x_2\)", "$q$", "$n^2$", r"$\field$", "$d$"]
+    );
+    assert!(equations(&parts)[4].0.contains(r"\mathbb"));
+}
+
+#[test]
+fn incomplete_or_unrelated_wrappers_do_not_swallow_source() {
+    for source in [
+        r"\emph{open $x$",
+        r"\texorpdfstring{$x$}{text}",
+        r"\cite[p.~$x$]{unfinished",
+        r"\begin{figure}\begin{tikzpicture}node {$x$};\end{figure}",
+        r"\begin{thebibliography}{9}\bibitem{a} $x$",
+        r"\begin{picture}node {$x$};\end{picture}",
+    ] {
+        let parts = preview(source, false);
+        assert_partition(source, &parts);
+        assert!(equations(&parts).is_empty(), "{source}");
+        assert_eq!(
+            parts.iter().map(|p| p.text.as_str()).collect::<String>(),
+            source
+        );
+    }
+    let parts = preview(r"\section{A \texorpdfstring{$x$} title}", false);
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.text.contains(r"\texorpdfstring{$x$}"))
+    );
+}
+
+#[test]
 fn nested_items_keep_labels_equation_counters_and_parent_macros() {
     let source = r"\newcommand{\score}[1]{s_{#1}}
 \eqref{middle} \ref{first}
@@ -165,11 +305,8 @@ See \ref{intro}.\end{abstract}
     let opening = &parts[0];
     assert_eq!(opening.span.slice(source), Some(r"\begin{abstract}"));
     assert!(opening.block == Block::Both);
-    assert!(
-        parts.iter().any(
-            |p| p.text.starts_with("[概要] A path") && matches!(p.kind, PartKind::Text(TextStyle::Prose))
-        )
-    );
+    assert!(parts.iter().any(|p| p.text.starts_with("[概要] A path")
+        && matches!(p.kind, PartKind::Text(TextStyle::Prose))));
     assert_eq!(equations(&parts), [("x", None)]);
     assert!(
         parts

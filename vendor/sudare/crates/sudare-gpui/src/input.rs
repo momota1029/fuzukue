@@ -899,6 +899,59 @@ Here $\mathcal A_j$, $\spread(\powerof{n+1})$, $\broken$ and $\notARealCommand{q
     }
 
     #[gpui::test]
+    fn nested_inline_hits_select_only_printed_math_in_source_order(cx: &mut TestAppContext) {
+        let source = r"\section{節 \texorpdfstring{$h$}{bookmark $h$}}
+\emph{one $e$} \cite[p.~$p$]{a,b}参照．値， \emph{$\notARealCommand{q}$}
+\begin{figure}\begin{tikzpicture}
+\draw (0,0) node[left] {$a$} -- (1,0) node[right] {$a$};
+\end{tikzpicture}\end{figure}
+\begin{thebibliography}{9}\bibitem{a} Text $b$.\end{thebibliography}";
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(340.), px(800.)));
+        cx.open_window(bounds.size, |_, cx| {
+            SudaRe::manuscript(
+                source.into(),
+                SourceRange::new(0, source.len()),
+                SudaReOptions::default(),
+                |_, _, _, _| true,
+                cx,
+            )
+        })
+        .update(cx, |view, window, cx| {
+            let layout = Rc::new(view.measure(bounds.size.width, window));
+            view.geometry = Some(Geometry { bounds, layout: Some(layout.clone()) });
+            for literal in ["$h$", "$e$", "$p$", "$a$", "$b$"] {
+                for (at, _) in source.match_indices(literal) {
+                    let span = SourceRange::new(at, at + literal.len());
+                    if source[..at].ends_with("bookmark ") {
+                        assert!(!layout.has_formula(span));
+                        continue;
+                    }
+                    assert!(layout.has_formula(span));
+                    let center = view.source_bounds(span).unwrap().center();
+                    assert_eq!(view.source_at(center).unwrap().1, span);
+                    view.set_head(SourcePoint::new(at, Affinity::After), false, cx);
+                    view.move_horizontally(true, true, window, cx);
+                    assert_eq!(view.selection().range(), span);
+                    assert_eq!(view.active_formula(), None);
+                }
+            }
+            let bad = r"$\notARealCommand{q}$";
+            let start = source.find(bad).unwrap();
+            assert!(!layout.has_formula(SourceRange::new(start, start + bad.len())));
+            assert!(view.atomic_span(start).is_none());
+            // Reflow around a shortened citation note must not strand the
+            // full-width sentence punctuation on a line by itself.
+            for pair in ["照．", "値，"] {
+                let at = source.find(pair).unwrap();
+                let span = SourceRange::new(at, at + pair.len());
+                let center = view.source_bounds(span).unwrap().center();
+                assert_eq!(view.source_at(center).unwrap().1, span);
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn wrapped_cells_and_nested_items_keep_their_hits_and_edit_history(cx: &mut TestAppContext) {
         let source = r"Intro
 \begin{enumerate}

@@ -10,6 +10,7 @@ use sudare_core::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextStyle {
     Prose,
+    Emphasis,
     Source,
     Theorem,
     Missing,
@@ -33,6 +34,7 @@ pub(crate) struct Column {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Block {
     Inline,
+    Heading(HeadingLevel),
     Start,
     End,
     Both,

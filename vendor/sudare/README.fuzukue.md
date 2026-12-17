@@ -32,6 +32,13 @@ column widths together. Wrapped cells share visual baselines while caret
 lookup follows source order. Unsupported column specifications and unclosed
 environments retain their TeX.
 
+Heading math uses the heading size. In a heading, a complete
+`\texorpdfstring` shows its first argument and retains the bookmark in the
+source map. Simple `\emph` terms use italic prose. Inline math in literal
+`\cite` notes, bibliography entry text and braced TikZ node labels keeps the
+surrounding TeX visible. These paths neither resolve bibliography keys nor
+attempt a diagram layout.
+
 Math macro validation uses RaTeX's math symbols and single-atom formatting
 commands. Preserve the definition group for a zero-argument macro under an
 accent and for the display name of a declared operator. Both forms of

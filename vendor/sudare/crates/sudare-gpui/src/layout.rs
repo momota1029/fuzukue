@@ -476,8 +476,12 @@ impl DocumentLayout {
                 }
                 PartKind::Math { spans, body, number, align } => {
                     let display = part.block == Block::Both;
+                    let (size, ink) = match part.block {
+                        Block::Heading(level) => (heading_size(level), theme.heading),
+                        _ => (BODY_SIZE, theme.formula_ink),
+                    };
                     if let Some(formula) =
-                        Formula::new(body, BODY_SIZE, theme.formula_ink, display, window, &mut fonts)
+                        Formula::new(body, size, ink, display, window, &mut fonts)
                     {
                         flow.push(
                             part.span,
@@ -860,7 +864,7 @@ impl Flow {
             let end = index + word.len();
             if self.prose && style == TextStyle::Prose && end < text.len()
                 && (word.ends_with(['（', '「', '『'])
-                    || text[end..].starts_with(['、', '。', '）', '」', '』']))
+                    || text[end..].starts_with(['、', '。', '，', '．', '）', '」', '』']))
             {
                 continue;
             }
@@ -899,10 +903,24 @@ impl Flow {
     }
 }
 
+fn heading_size(level: HeadingLevel) -> f32 {
+    match level {
+        HeadingLevel::Chapter => 36.,
+        HeadingLevel::Section => 32.,
+        HeadingLevel::Subsection => 24.,
+        HeadingLevel::Subsubsection => 21.,
+        _ => BODY_SIZE,
+    }
+}
+
 fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content {
     let mut face = window.text_style().font();
     let (font_size, color) = match style {
         TextStyle::Prose => (BODY_SIZE, theme.text),
+        TextStyle::Emphasis => {
+            face.style = gpui_kit::FontStyle::Italic;
+            (BODY_SIZE, theme.text)
+        }
         TextStyle::Theorem | TextStyle::Missing => {
             face.weight = gpui_kit::FontWeight::BOLD;
             (BODY_SIZE, if style == TextStyle::Missing { theme.source_text } else { theme.heading })
@@ -913,14 +931,7 @@ fn shape(text: &str, style: TextStyle, theme: Theme, window: &Window) -> Content
         }
         TextStyle::Heading(level) => {
             face.weight = gpui_kit::FontWeight::BOLD;
-            let size = match level {
-                HeadingLevel::Chapter => 36.,
-                HeadingLevel::Section => 32.,
-                HeadingLevel::Subsection => 24.,
-                HeadingLevel::Subsubsection => 21.,
-                _ => BODY_SIZE,
-            };
-            (size, theme.heading)
+            (heading_size(level), theme.heading)
         }
     };
     let runs = [TextRun {

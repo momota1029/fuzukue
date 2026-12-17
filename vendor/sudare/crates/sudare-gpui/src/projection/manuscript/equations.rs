@@ -101,7 +101,7 @@ impl Builder {
                 }
             }
             if self.math_preview {
-                self.math(doc.source(), spans, true, number, align);
+                self.math(doc.source(), spans, Block::Both, number, align);
             } else {
                 push_text(
                     &mut self.parts,
