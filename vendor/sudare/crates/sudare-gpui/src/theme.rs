@@ -38,7 +38,7 @@ impl Theme {
         Self {
             background: rgb(0xfffcf6),
             text: rgb(0x222d3a),
-            muted_text: rgb(0x222d3a),
+            muted_text: rgb(0x496b5b),
             heading: rgb(0x17324f),
             formula_ink: rgb(0x243952),
             source_background: rgb(0xf5f0e8),
@@ -58,7 +58,7 @@ impl Theme {
         Self {
             background: rgb(0x181e27),
             text: rgb(0xe3eaf2),
-            muted_text: rgb(0xb2bdca),
+            muted_text: rgb(0x9dc8b4),
             heading: rgb(0xc5dcfb),
             formula_ink: rgb(0xd6e7ff),
             source_background: rgb(0x2c2a2d),
@@ -151,6 +151,7 @@ mod tests {
     fn built_in_palettes_keep_text_and_formulas_legible() {
         const MIN_TEXT_CONTRAST: f32 = 4.5;
         for (name, theme) in [("light", Theme::light()), ("dark", Theme::dark())] {
+            assert_ne!(theme.muted_text, theme.text, "{name} comments and prose");
             for (surface, ink, background) in [
                 ("prose", theme.text, theme.background),
                 ("muted text", theme.muted_text, theme.background),
@@ -160,6 +161,7 @@ mod tests {
                 ("preview label", theme.preview_text, theme.preview_background),
                 ("preview formula", theme.formula_ink, theme.preview_background),
                 ("selected prose", theme.text, theme.selection),
+                ("selected comment", theme.muted_text, theme.selection),
                 ("selected heading", theme.heading, theme.selection),
                 ("selected formula", theme.formula_ink, theme.selection),
                 ("selected source", theme.source_text, theme.selection),

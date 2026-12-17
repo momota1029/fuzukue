@@ -378,12 +378,31 @@ impl Builder {
 
     fn visit(&mut self, doc: &Snapshot, mut current: Option<Target>, depth: usize) {
         let source = doc.source();
+        // Each trivia node is one lexer token. Walk the tokens in source
+        // order so looking up spaces and line breaks stays linear.
+        let mut tokens = doc.tokens().iter();
         let mut skip = 0;
         for node in doc.nodes() {
             if node.span.start < skip {
                 continue;
             }
             match node.kind {
+                // Comments are ordinary editable text, including the percent
+                // sign. Leave surrounding spaces and line breaks in prose.
+                NodeKind::Trivia
+                    if tokens
+                        .find(|token| token.span.start >= node.span.start)
+                        .is_some_and(|token| token.kind == TokenKind::Comment) =>
+                {
+                    push_text(
+                        &mut self.parts,
+                        source,
+                        node.span,
+                        TextStyle::Comment,
+                        false,
+                    );
+                    continue;
+                }
                 NodeKind::Heading(level) if node.heading_title().is_some() => {
                     let title = node.heading_title().unwrap();
                     let mut args = Args::after(doc, node.span.start);

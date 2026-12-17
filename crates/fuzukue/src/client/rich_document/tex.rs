@@ -103,7 +103,9 @@ impl Manuscript {
         let Some((begin, end)) = scan::document(&self.text) else {
             return (SourceRange::new(0, self.text.len()), false);
         };
-        let start = scan::whitespace(&self.text, begin.end).min(end.start);
+        // The structural scanner skips comments too. Only trim whitespace
+        // here so a comment can be the first editable line of the document.
+        let start = end.start - self.text[begin.end..end.start].trim_start().len();
         let directives = sudare_math::core::preamble_directives(&self.text[..begin.start]);
         // Read the class before masking the file-loading directives.
         let chapters = directives.iter().any(|span| {
@@ -187,7 +189,11 @@ impl Manuscript {
 
     // Put the title above the abstract in either source order. Only the
     // literal arguments and original body own editable byte ranges.
-    fn with_title(&self, visible: Range<usize>) -> Option<Self> {
+    fn with_title(&self, mut visible: Range<usize>) -> Option<Self> {
+        // Look through opening comments for a title, keeping their original
+        // source mapping ahead of the generated heading.
+        let start = visible.start;
+        visible.start = scan::whitespace(&self.text, start).min(visible.end);
         let body = &self.text[visible.clone()];
         let (front, after_title) = Self::opening_title(body)?;
         let mut title = None;
@@ -214,7 +220,8 @@ impl Manuscript {
             }
         }
         let mut display = Self::default();
-        display.text.push_str(&self.text[..visible.start]);
+        display.text.push_str(&self.text[..start]);
+        display.append_mapped(self, start..visible.start);
         display.text.push_str(r"\section*{");
         display.append_mapped(self, title?);
         display.text.push('}');
@@ -1026,6 +1033,38 @@ mod tests {
     }
 
     const TYPE: EditAction = EditAction::Replace(Affinity::After);
+
+    #[test]
+    fn opening_comments_remain_visible_and_mapped_with_or_without_a_title() {
+        for title in ["", "\\maketitle\r\n"] {
+            let original = format!(
+                "\\documentclass{{article}}\r\n\\title{{Title}}\r\n\\begin{{document}}\r\n\
+                 % 最初のメモ\r\n{title}本文 50\\% % 行末\r\n\\end{{document}}\r\n"
+            );
+            let mut manuscript = Manuscript::default();
+            manuscript.append(&original, 0..original.len(), None);
+            let (visible, _) = manuscript.prepare_preview();
+            let body = visible.slice(&manuscript.text).unwrap();
+            assert!(body.starts_with("% 最初のメモ\r\n"));
+            assert_eq!(body.contains(r"\section*{Title}"), !title.is_empty());
+            let (mut display, mut map) = assemble(&original, &[]);
+            let mut saved = original.clone();
+            for (needle, value) in [("メモ", "注記を変更"), ("行末", "末尾")] {
+                let edit = replacement(&display, needle, value);
+                let index = map.owner(edit.range, TYPE).unwrap();
+                map.replace(&display, &edit, TYPE, index, &mut saved)
+                    .unwrap();
+                edit.apply_to(&mut display).unwrap();
+            }
+            assert_eq!(
+                saved,
+                original
+                    .replace("メモ", "注記を変更")
+                    .replace("行末", "末尾")
+            );
+            assert_eq!(assemble(&saved, &[]).0, display);
+        }
+    }
 
     #[test]
     fn front_matter_edits_map_in_both_orders_and_survive_reassembly() {

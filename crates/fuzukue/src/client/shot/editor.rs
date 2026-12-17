@@ -569,9 +569,72 @@ impl Runner {
             viewer.is_editable_text() && viewer.shot_working_source(cx) == INTRODUCTION
         }).await?;
         self.verify_long_paper(&dir, cx).await?;
+        self.verify_tex_percent_comments(&dir, cx).await?;
         self.verify_lists_and_tables(&dir, cx).await?;
         self.verify_inline_math(&dir, cx).await?;
         self.verify_large_root(&dir, cx).await
+    }
+
+    async fn verify_tex_percent_comments(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        use crate::appearance::{select, Appearance};
+
+        let name = "observations.tex";
+        let source = r"\documentclass{article}
+\title{湖畔の観測記録}
+\begin{document}
+% Draft 観測日を照合する。
+\maketitle
+湖畔の各地点で水温を測った。 % 朝の記録を再確認
+観測回数は $n=12$ とした。
+% 表の見出しに単位を追記する。前日の観測記録と時刻を照合する。
+有効な記録は 95\% だった。 % 欠測は除外した
+記入例は \verb|50%| とする。
+\begin{verbatim}
+% literal
+\end{verbatim}
+次に、地点ごとの平均を比較する。
+\end{document}
+";
+        fs::write(dir.join(name), source)?;
+        self.open_editor_file(cx, name).await?;
+        let prose = self.wait_tex_fragment(cx, "水").await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, prose.center())
+        })?;
+        self.capture(cx, "paper-percent-light.png")?;
+        self.update(cx, |_, window, cx| select(Appearance::Dark, window, cx))?;
+        let comment = self.wait_tex_fragment(cx, "Draft").await?;
+        cx.update_window(self.handle, |_, window, cx| {
+            super::click_at(window, cx, comment.center())
+        })?;
+        self.capture(cx, "paper-percent-dark.png")?;
+        self.key(cx, "home")?;
+        self.key(cx, "shift-end")?;
+        self.key(cx, "ctrl-c")?;
+        let original = "% Draft 観測日を照合する。";
+        ensure!(
+            self.update(cx, |_, _, cx| cx
+                .read_from_clipboard()
+                .and_then(|item| item.text()))?
+                .as_deref()
+                == Some(original),
+            "Copying the comment changed its TeX"
+        );
+        let revised = "% 観測日を照合した。";
+        let draft = source.replace(original, revised);
+        self.paste_editor(cx, revised)?;
+        self.key(cx, "ctrl-z")?;
+        self.wait_editor(cx, "undo TeX comment edit", |v, cx| {
+            v.shot_working_source(cx) == source
+        })
+        .await?;
+        self.key(cx, "ctrl-y")?;
+        self.save_and_reopen(dir, name, source, &draft, cx).await?;
+        self.wait_tex_fragment(cx, "$n=12$").await?;
+        self.capture_narrow_editor(cx, "paper-percent-narrow.png")
+            .await?;
+        self.update(cx, |_, window, cx| select(Appearance::Light, window, cx))?;
+        Ok(())
     }
 
     async fn verify_inline_math(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {

@@ -10,6 +10,7 @@ use sudare_core::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextStyle {
     Prose,
+    Comment,
     Emphasis,
     Source,
     Theorem,
@@ -176,7 +177,10 @@ pub(crate) fn clip(parts: &mut Vec<Part>, source: &str, visible: SourceRange) {
             part.span = span;
             // Plain prose can share a run with the spaces masking the preamble
             // or document delimiters. Trimming it must not switch fonts.
-            if !matches!(part.kind, PartKind::Text(TextStyle::Prose)) {
+            if !matches!(
+                part.kind,
+                PartKind::Text(TextStyle::Prose | TextStyle::Comment)
+            ) {
                 part.kind = PartKind::Text(TextStyle::Source);
             }
         }

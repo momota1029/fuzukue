@@ -107,6 +107,8 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 `scripts/shot.sh tests/shots/paper.json` では長い原稿をファイルタブから開き、`abstract` が `\maketitle` より前にある場合の表題、著者、要旨、節番号をダーク表示で撮影します。先頭が `paper-abstract-top.png`、右端のつまみをドラッグした後が `paper-abstract-dragged.png`、ライト表示で末尾に移動した状態が `paper-abstract-light.png` です。ホイールと Page Down での移動、フォーカスとカーソルの保持、要旨の編集と取り消し、表題の保存結果を検査します。ソースで `\maketitle` を要旨の前に移し、原稿に戻った状態が `paper-title-first.png` です。
 
+同じシナリオで、本文にカーソルを置いた `paper-percent-light.png` と、コメント内に置いた `paper-percent-dark.png` を撮影します。行頭や本文の後の `%` から行末までが本文と異なる色で読めること、`\%`、`\verb` と `verbatim` 内の `%` にコメント色が付かないことを確認します。冒頭のコメントを選択してコピーし、`%` を含む原文と照合します。書き換え、取り消しとやり直しを経て保存し、ディスク上と再オープン後の原稿を期待するバイト列と照合します。幅 420 px の `paper-percent-narrow.png` では保存したコメントと長い行の折り返しを確認できます。
+
 数式の置換に日本語を含む分数を使う場合は `scripts/shot.sh tests/shots/sudare-japanese-editor.json`、行列なら `scripts/shot.sh tests/shots/sudare-structural-edit.json` を実行します。置換直後の画面は `paper-editor-replacement.png` です。
 
 `--fuzukue-client-editor` シナリオの最後で [Beamer 編集](beamer.md) も検証します。使い捨ての slides.tex で段落の移動と交換、項目の移動、既存の自由配置と変換した段落のドラッグ、取り消しとやり直し、ページ順変更、保存と再オープンを行います。出力は `beamer-slides.png`、`beamer-move.png`、`beamer-swap.png`、`beamer-positioned.png`、`beamer-reopened.png` です。Windows 実機ではスワイプと長押しドラッグの区別、ペン操作、IME の確定位置も確認します。

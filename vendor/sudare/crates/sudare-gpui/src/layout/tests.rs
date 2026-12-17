@@ -318,6 +318,56 @@ fn assert_reflow(prefix: usize, rebuilt: usize, suffix: usize) {
 }
 
 #[gpui::test]
+fn manuscript_comments_stay_editable_across_selection_and_reflow(cx: &mut TestAppContext) {
+    let source = "先頭 $x$\r\n本文% コメントの「確認」、続き。\r\n最後";
+    cx.open_window(size(px(600.), px(400.)), |_, cx| manuscript(source, cx))
+        .update(cx, |view, window, cx| {
+            let width = px(110.);
+            let original = compare_full(view, width, window);
+            let start = source.find('%').unwrap();
+            let end = source.find("確認").unwrap();
+            let comment = |view: &SudaRe| {
+                view.display_parts()
+                    .into_iter()
+                    .find(|p| p.kind == PartKind::Text(TextStyle::Comment))
+            };
+            let before = comment(view).unwrap();
+            assert_eq!(before.text, "% コメントの「確認」、続き。");
+            view.set_head(SourcePoint::new(end, Affinity::After), false, cx);
+            assert!(comment(view) == Some(before.clone()));
+            view.set_head(SourcePoint::new(start, Affinity::After), true, cx);
+            assert_eq!(
+                view.selection().range().slice(source),
+                Some("% コメントの「")
+            );
+            assert!(Rc::ptr_eq(&original, &compare_full(view, width, window)));
+
+            view.set_head(SourcePoint::new(end, Affinity::After), false, cx);
+            view.replace_and_mark_text_in_range(None, "仮", None, window, cx);
+            assert_eq!(
+                comment(view).unwrap().text,
+                "% コメントの「仮確認」、続き。"
+            );
+            assert_eq!(view.source(), source);
+            compare_full(view, width, window);
+            view.cancel_composition(cx);
+            compare_full(view, width, window);
+
+            profile::reset();
+            view.replace_range(SourceRange::new(start, start + 1), String::new(), cx)
+                .unwrap();
+            assert!(comment(view).is_none());
+            compare_full(view, width, window);
+            assert_reflow(1, 1, 1);
+            view.history(false, cx);
+            assert_eq!(view.source(), source);
+            assert!(comment(view) == Some(before));
+            compare_full(view, width, window);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn japanese_reflow_rebases_both_ends_and_preserves_shared_geometry(cx: &mut TestAppContext) {
     let source = "序章\r\n中央の「段落」、次へ。\r\n数式 $x+y$ と日本語。\n最後";
     cx.open_window(size(px(600.), px(400.)), |_, cx| manuscript(source, cx))

@@ -50,6 +50,37 @@ fn assert_partition(source: &str, parts: &[Part]) {
 }
 
 #[test]
+fn comments_keep_their_exact_lexer_spans_and_leave_literals_alone() {
+    let source = concat!(
+        "  % 全行 $not_math$ \\section{ignored}\r\n",
+        "本文 50\\% と \\verb|% literal| % trailing % too\r",
+        "\\begin{verbatim}\n% raw\n\\end{verbatim}\n",
+        "\\verb*+%+ \\\\% after line break\n",
+        "\\begin{abstract}本文% 要旨\n続き\\end{abstract}\n",
+        "$x$%\n%末尾",
+    );
+    let parts = preview(source, false);
+    assert_partition(source, &parts);
+    assert_eq!(equations(&parts), [("x", None)]);
+    let comments: Vec<_> = parts
+        .iter()
+        .filter(|part| part.kind == PartKind::Text(TextStyle::Comment))
+        .map(|part| part.text.as_str())
+        .collect();
+    assert_eq!(
+        comments,
+        [
+            r"% 全行 $not_math$ \section{ignored}",
+            "% trailing % too",
+            "% after line break",
+            "% 要旨",
+            "%",
+            "%末尾",
+        ]
+    );
+}
+
+#[test]
 fn only_the_printed_heading_branch_supplies_math_and_text() {
     let source = r"\newcommand{\unitvec}{\mathbf u}
 \section[short $s$]{観測 \texorpdfstring{axis $\unitvec_i$}{bookmark $b$} after}\label{axes}
