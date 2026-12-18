@@ -1,6 +1,8 @@
 use super::super::overview::Overview;
 use super::*;
-use fuzukue_server_protocol::research_desk::OverviewRow;
+use fuzukue_i18n::Locale;
+use fuzukue_rich_document::chat::{reply_parts, ReplyPart};
+use fuzukue_server_protocol::research_desk::{Activity, OverviewRow};
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -58,6 +60,40 @@ pub(super) fn compact_label(name: &str, limit: usize) -> String {
     } else {
         name.to_owned()
     }
+}
+
+// GPUI's truncate() handles width, but still lays out explicit line breaks.
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn preview_line(text: &str) -> Option<String> {
+    // The server's excerpt can end midway through a tag. Skip both whole
+    // diagrams and partial blocks, then stop at any inline diagram source.
+    let line = reply_parts(text).into_iter().find_map(|part| match part {
+        ReplyPart::Markdown(md) => md.trim_start().lines().next(),
+        ReplyPart::Diagram(_) | ReplyPart::Raw(_) => None,
+    })?;
+    let prose = line.split("<fuzukue:").next()?.split("</fuzukue:").next()?;
+    let plain = markdown::to_mdast(prose, &markdown::ParseOptions::gfm()).ok()?;
+    let preview = single_line(&plain.to_string());
+    (!preview.is_empty()).then_some(preview)
+}
+
+fn activity_details(a: &Activity, results_only: bool, l: Locale) -> String {
+    let mut details = Vec::new();
+    let outcome = preview_line(&a.outcome);
+    if a.results > 1 || (a.results > 0 && outcome.is_none()) {
+        details.push(format!("{} {}", l.text("desk-result-count"), a.results));
+    }
+    if !results_only && (a.running + a.waiting > 0 || a.status == "failed") {
+        details.extend(preview_line(&a.progress));
+    }
+    details.extend(outcome);
+    if details.is_empty() {
+        return l.text("research-details").to_owned();
+    }
+    details.join("  ·  ")
 }
 
 #[derive(Copy, Clone)]
@@ -459,29 +495,13 @@ impl Client {
         } else {
             l.text("research-previous").to_owned()
         };
-        let mut details = vec![];
-        if a.results > 1 || (a.results > 0 && a.outcome.is_empty()) {
-            details.push(format!("{} {}", l.text("desk-result-count"), a.results));
-        }
-        if !o.results
-            && (a.running + a.waiting > 0 || a.status == "failed")
-            && !a.progress.is_empty()
-        {
-            details.push(a.progress.clone());
-        }
-        if !a.outcome.is_empty() {
-            details.push(a.outcome.clone());
-        }
-        if details.is_empty() {
-            details.push(l.text("research-details").to_owned());
-        }
         let thread = row.thread_id.clone();
         let id = row.question_id.clone();
-        let title = if row.unseen {
-            format!("•  {}", row.text)
-        } else {
-            row.text.clone()
-        };
+        let chat = compact_label(&single_line(chat), if narrow { 16 } else { 52 });
+        let mut title = single_line(&row.text);
+        if row.unseen {
+            title.insert_str(0, "•  ");
+        }
         let card = Card::Question {
             thread: thread.clone(),
             id: id.clone(),
@@ -504,6 +524,9 @@ impl Client {
                     .flex_1()
                     .min_w_0()
                     .id(format!("overview-open-{i}"))
+                    .h_full()
+                    .justify_center()
+                    .overflow_hidden()
                     .gap_1()
                     .py_1()
                     .px_1()
@@ -521,10 +544,11 @@ impl Client {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(muted)
-                                    .child(compact_label(chat, if narrow { 16 } else { 52 })),
+                                    .child(chat),
                             )
                             .child(
                                 div()
+                                    .max_w(relative(0.6))
                                     .truncate()
                                     .text_color(if fresh && (a.running + a.waiting) > 0 {
                                         ink(cx)
@@ -540,7 +564,7 @@ impl Client {
                             .text_sm()
                             .truncate()
                             .text_color(muted)
-                            .child(details.join("  ·  ")),
+                            .child(activity_details(a, o.results, l)),
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.open_linked_question(&thread, &id, w, cx)
@@ -870,6 +894,74 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_question_and_chat_each_take_one_line() {
+        let question = "  開花日が早まったのは\r\n\n山の北側？\t南側？  ";
+        assert_eq!(
+            single_line(question),
+            "開花日が早まったのは 山の北側？ 南側？"
+        );
+        assert_eq!(
+            single_line("21 · 新しい\u{2028}チャット"),
+            "21 · 新しい チャット"
+        );
+    }
+
+    #[test]
+    fn reply_preview_keeps_the_first_line_of_prose_and_leaves_the_source_intact() {
+        let reply = "\r\n  うん、**このチャット**で開発できるよ。\r\n\r\n続きの説明\n\n\
+                     ### 普段の流れ\n\n<fuzukue:mechanism title=\"開発\">\n<fuzukue:node id=\"chat";
+        let activity = Activity {
+            outcome: reply.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            activity_details(&activity, false, Locale::JAPANESE),
+            "うん、このチャットで開発できるよ。"
+        );
+        assert_eq!(activity.outcome, reply);
+    }
+
+    #[test]
+    fn diagram_only_outcomes_keep_result_counts_or_fall_back_to_details() {
+        let mut activity = Activity {
+            outcome: "<fuzukue:mechanism>\n<fuzukue:node id=\"first\"/>\n</fuzukue:mechanism>"
+                .into(),
+            ..Default::default()
+        };
+        let l = Locale::JAPANESE;
+        assert_eq!(
+            activity_details(&activity, false, l),
+            l.text("research-details")
+        );
+        activity.outcome.push_str("\n\n**続き**を読む");
+        assert_eq!(activity_details(&activity, false, l), "続きを読む");
+        activity.results = 1;
+        activity.outcome = "<fuzukue:mechanism title=\"途中".into();
+        assert_eq!(activity_details(&activity, true, l), "成果 1");
+    }
+
+    #[test]
+    fn progress_and_outcome_stay_separate_and_results_hide_progress() {
+        let activity = Activity {
+            running: 1,
+            progress: "### [記録](file.md) を照合中\n\n次の手順".into(),
+            outcome: "北側は4日早い。 <fuzukue:mechanism title=\"比較\">".into(),
+            results: 2,
+            ..Default::default()
+        };
+        let l = Locale::JAPANESE;
+        assert_eq!(
+            activity_details(&activity, false, l),
+            "成果 2  ·  記録 を照合中  ·  北側は4日早い。"
+        );
+        assert_eq!(
+            activity_details(&activity, true, l),
+            "成果 2  ·  北側は4日早い。"
+        );
+    }
+
     #[test]
     fn similar_titles_keep_the_project_suffix_on_narrow_rows() {
         let names = labels(BTreeMap::from([
