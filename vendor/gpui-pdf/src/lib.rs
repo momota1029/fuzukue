@@ -728,6 +728,7 @@ pub struct PdfView {
     /// Whether the table-of-contents panel is open.
     toc_open: bool,
     show_toc: bool,
+    show_toolbar: bool,
     /// Per-page clickable link annotations (internal page jumps + external URIs),
     /// extracted once on load. Overlaid as transparent click targets on each page.
     links: Vec<Vec<PdfLink>>,
@@ -940,6 +941,7 @@ impl PdfView {
             outline: Vec::new(),
             toc_open: false,
             show_toc: true,
+            show_toolbar: true,
             links: Vec::new(),
             #[cfg(feature = "forms")]
             form_fields: Vec::new(),
@@ -1079,6 +1081,12 @@ impl PdfView {
             ),
             gpui::size(px(nw * w), px(nh * h)),
         ))
+    }
+
+    /// Whether the page intersects the viewport after zoom and scroll.
+    #[cfg(any(feature = "forms", feature = "markup"))]
+    pub fn page_visible(&self, page: usize) -> bool {
+        self.page_window_bounds(page).is_some_and(|b| b.intersects(&self.scroll.bounds()))
     }
 
     #[cfg(any(feature = "forms", feature = "markup"))]
@@ -1396,6 +1404,12 @@ impl PdfView {
     /// only the error text.
     pub fn set_on_open_external(&mut self, f: OpenExternalFn) {
         self.on_open_external = Some(f);
+    }
+
+    /// Hosts with their own navigation controls can omit the built-in toolbar.
+    pub fn set_toolbar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.show_toolbar = visible;
+        cx.notify();
     }
 
     /// Hosts with offline documents can keep internal jumps and omit URI links.
@@ -3407,7 +3421,7 @@ impl PdfView {
             col
         });
 
-        root.child(header)
+        root.children(self.show_toolbar.then_some(header))
             .children(diagnostic)
             .child(
                 // Content row: the optional TOC panel beside the scrollable page column.

@@ -570,6 +570,31 @@ impl Runner {
         .await?;
         self.click(cx, "manuscript-questions")?;
         self.wait_document_button(cx, "question-stale").await?;
+        // The saved link can be inspected while the manuscript has diverged.
+        // Back must leave the working editor, its selection and undo intact.
+        let source_button = format!("source-manuscript-{}-0", second.question_id);
+        self.wait_document_button(cx, &source_button).await?;
+        let manuscript = self.update(cx, |v, _, cx| {
+            v.active_document().unwrap().unwrap().read(cx).shot_manuscript().unwrap()
+        })?;
+        let state = self.update(cx, |_, w, cx| {
+            let m = manuscript.read(cx);
+            (m.source().to_owned(), m.selection(), m.scroll_handle().offset(), m.focus_handle(cx).is_focused(w))
+        })?;
+        self.click(cx, &source_button)?;
+        self.wait_visible(cx, "source-text-reader").await?;
+        ensure!(self.update(cx, |v, _, cx| {
+            let sheet = v.research.sheet.as_ref().unwrap().upgrade().unwrap();
+            let text = sheet.read(cx).text().unwrap();
+            text.read(cx).selected_value().as_ref() == "Draft" && text.read(cx).value().as_ref() == saved
+        })?);
+        self.capture(cx, "comment-saved-passage.png")?;
+        self.click(cx, "source-back")?;
+        ensure!(self.update(cx, |_, w, cx| {
+            let m = manuscript.read(cx);
+            m.source() == state.0 && m.selection() == state.1 && m.scroll_handle().offset() == state.2
+                && m.focus_handle(cx).is_focused(w) == state.3
+        })?, "Source visit changed the manuscript");
         self.click(cx, "comment-close")?;
         self.key(cx, "ctrl-z")?;
         self.wait_editor(cx, "exact edition after undo", |v, cx| {

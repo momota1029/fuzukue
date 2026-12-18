@@ -1,5 +1,6 @@
 mod local;
 mod model;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
 pub(super) mod transport;
@@ -26,6 +27,8 @@ use model::{Entry, Post};
 
 #[derive(Default)]
 pub(super) struct Desk {
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
     pub open: bool,
     pub active: bool,
     // Hint from the conversation picker. Every actual save renegotiates.
@@ -92,6 +95,10 @@ impl Board {
     }
     fn entry(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.question.question_id == id)
+    }
+    fn source_posts(&self) -> impl Iterator<Item = u64> + '_ {
+        self.entries.iter().filter(|e| !e.question.content.sources.is_empty())
+            .flat_map(|e| e.history.posts.keys().copied())
     }
     fn install(&mut self, updates: Vec<transport::Update>) {
         let positions: HashMap<_, _> = self
@@ -319,7 +326,26 @@ impl Client {
                 };
                 board.read = None;
                 match result {
-                    Ok(updates) => board.install(updates),
+                    Ok(updates) => {
+                        let active = this.selected.as_ref() == Some(&thread);
+                        let mut linked = std::collections::HashSet::new();
+                        // A question edit may remove all links. Invalidate both
+                        // old and new rows, leaving ordinary chat alone.
+                        if active {
+                            linked.extend(board.source_posts());
+                        }
+                        board.install(updates);
+                        if active {
+                            linked.extend(board.source_posts());
+                        }
+                        if let Some(transcript) = this.transcript.as_ref().filter(|_| !linked.is_empty()) {
+                            for (index, line) in transcript.lines.iter().enumerate() {
+                                if linked.contains(&line.cursor) {
+                                    this.scroll.remeasure_items(index..index + 1);
+                                }
+                            }
+                        }
+                    }
                     Err(status) => board.connection = status,
                 }
                 cx.notify();
@@ -344,6 +370,10 @@ impl Client {
                 revision: q.revision,
                 text: q.content.text.clone(),
                 points: q.content.open_points.join("\n"),
+                sources: Some(q.content.sources.clone()),
+                reviews: board.local.reviews.iter()
+                    .filter(|r| r.question == id && q.content.sources.contains(&r.source))
+                    .cloned().collect(),
             }
         } else {
             Draft {
@@ -351,6 +381,8 @@ impl Client {
                 revision: 0,
                 text: String::new(),
                 points: String::new(),
+                sources: Some(vec![]),
+                reviews: vec![],
             }
         };
         board.local.draft = Some(draft);
@@ -424,7 +456,11 @@ impl Client {
             return;
         }
         if copy {
-            draft.id = new_id();
+            let new = new_id();
+            for review in &mut draft.reviews {
+                review.question = new.clone();
+            }
+            draft.id = new;
             draft.revision = 0;
             board.local.draft = Some(draft.clone());
             board.persist();
@@ -446,6 +482,9 @@ impl Client {
             };
             entry.question.content.clone()
         };
+        if let Some(sources) = draft.sources {
+            content.sources = sources;
+        }
         content.text = draft.text;
         content.open_points = draft
             .points
@@ -606,7 +645,10 @@ impl Client {
                         let content = save.unwrap().1;
                         if editing {
                             board.editor = None;
-                            board.local.draft = None;
+                            if let Some(draft) = board.local.draft.take() {
+                                board.local.reviews.retain(|r| r.question != id);
+                                board.local.reviews.extend(draft.reviews);
+                            }
                             board.persist();
                             board.expanded = Some(id.clone());
                         }

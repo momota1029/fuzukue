@@ -229,8 +229,12 @@ impl Client {
     ) -> Self {
         Self::install_tab_handlers(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {
-            if this.research.active && window.is_window_active() {
-                this.refresh_research(cx);
+            if window.is_window_active() {
+                if this.research.active {
+                    this.refresh_research(cx);
+                } else if let Some(thread) = this.selected.clone() {
+                    this.refresh_linked_questions(thread, cx);
+                }
             }
         }).detach();
         let locale = client_locale();
@@ -473,6 +477,7 @@ impl Client {
         self.chat_link_task = None;
         self.research.jump = self.research.jump.take().filter(|(thread, _, _)| thread == &id);
         self.selected = Some(id.clone());
+        self.refresh_linked_questions(id.clone(), cx);
         self.transcript = None;
         self.stream_error = None;
         self.scroll.reset(0);
@@ -665,6 +670,7 @@ impl Client {
                                     } = &event.body
                                     {
                                         this.confirm_post(&id, client_request_id, window, cx);
+                                        this.refresh_after_pin(id.clone(), cx);
                                     }
                                     this.queue_created_document(&opening, &id, &event);
                                     this.apply_transcript_event(event.clone());
@@ -1283,7 +1289,8 @@ impl Client {
                 ))
                 .when(!line.attachments.is_empty(), |bubble| {
                     bubble.child(self.message_files(&line.attachments, cx))
-                }),
+                })
+                .children(self.chat_source_links(line.cursor, cx)),
             ),
             Role::Reply => {
                 let copy_code = self.locale.text("chat-copy-code");

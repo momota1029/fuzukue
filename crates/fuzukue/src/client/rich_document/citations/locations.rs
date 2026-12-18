@@ -1,4 +1,5 @@
 use super::*;
+use crate::research::sources::{Candidate, Review, span};
 use crate::document_content::DocumentFile;
 use fuzukue_server_protocol::{CitationLiterature, CitationLocation, CitationLocations};
 
@@ -169,20 +170,12 @@ impl Locations {
         }
         let address = self.address;
         let root = self.root.clone();
-        let check = if self.review_open {
+        let review = if self.review_open {
             let Some([file]) = self.result.as_ref().map(|r| r.definitions.as_slice()) else {
                 return;
             };
             let Some(page) = &self.literature else { return };
-            Some((
-                Request::ListCitationLiterature {
-                    document: root.id.clone(),
-                    key: self.key.clone(),
-                    bib_file: file.clone(),
-                    offset: 0,
-                },
-                page.revision.clone(),
-            ))
+            Some(Review::from_target(root.id.clone(), self.key.clone(), file.clone(), page, &site))
         } else {
             None
         };
@@ -190,9 +183,8 @@ impl Locations {
         self.pending = Some(cx.spawn_in(window, async move |list, cx| {
             // A changed upstream source invalidates a review jump even if
             // the selected dependent card itself is byte-for-byte unchanged.
-            let current = match check {
-                Some((query, revision)) => matches!(wire::command(address, &query).await,
-                    Ok(Response::CitationLiterature(page)) if page.revision == revision),
+            let current = match &review {
+                Some(review) => review.check(address).await.is_ok(),
                 None => true,
             };
             let target = if current {
@@ -215,6 +207,11 @@ impl Locations {
                         .is_some_and(|r| r.file == root && r.address == address)
                     {
                         let label = format!("{} · {}:{}", site.file, site.line, site.column);
+                        let target = review.and_then(|review| Some(Candidate {
+                            file: file.clone(),
+                            selection: Some((site.revision.clone(), span(site.range.start..site.range.end)?)),
+                            review: Some(review),
+                        }));
                         viewer.open_source_range(
                             file,
                             text,
@@ -223,6 +220,7 @@ impl Locations {
                             window,
                             cx,
                         );
+                        viewer.remote.as_mut().unwrap().navigation.review_target = target;
                     }
                 });
             });

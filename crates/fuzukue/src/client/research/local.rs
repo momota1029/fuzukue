@@ -16,12 +16,20 @@ pub(super) struct Draft {
     pub revision: u64,
     pub text: String,
     pub points: String,
+    // None means an older draft which did not track references. Preserve
+    // the base revision's links even when the first edit is made offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<fuzukue_server_protocol::source_reference::SourceReference>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<super::sources::ReviewLink>,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Local {
     pub draft: Option<Draft>,
     pub pending: BTreeMap<String, Post>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<super::sources::ReviewLink>,
 }
 
 pub(super) struct Storage {

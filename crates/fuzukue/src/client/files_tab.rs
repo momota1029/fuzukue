@@ -824,3 +824,16 @@ fn reading_uses_only_the_matching_listed_sibling() {
     assert_eq!(chosen.locator.root_id, source.locator.root_id);
     assert_eq!(chosen.locator.toryo_id, source.locator.toryo_id);
 }
+
+impl FilesTab {
+    pub(crate) fn source_candidate(&self, cx: &gpui_kit::App) -> Option<crate::research::sources::Candidate> {
+        let (preview, content) = self.preview.as_ref()?;
+        let mut candidate = crate::research::sources::Candidate::new(preview.file.clone()?);
+        match content {
+            Preview::Reader(reader) => candidate.selection = reader.read(cx).source_selection(cx),
+            Preview::Text(_) => {}
+            _ => return None,
+        }
+        Some(candidate)
+    }
+}

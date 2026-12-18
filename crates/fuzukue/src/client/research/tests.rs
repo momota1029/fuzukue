@@ -171,6 +171,8 @@ fn offline_draft_and_frozen_send_are_scoped_and_do_not_overwrite_another_window(
         revision: 4,
         text: "new".into(),
         points: "private".into(),
+        sources: None,
+        reviews: vec![],
     });
     local.pending.insert(
         "key".into(),

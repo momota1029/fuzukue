@@ -58,6 +58,9 @@ impl Runner {
         self.wait(cx, "research desk", |v| v.research.active && v.research.ready())
             .await?;
         self.capture(cx, "research-empty.png")?;
+        if std::env::var_os("FUZUKUE_SHOT_SOURCES").is_some() {
+            return self.verify_sources(address, &thread, questions[0], cx).await;
+        }
         let mut ids = Vec::new();
         for (index, question) in questions.iter().enumerate() {
             self.click(cx, "research-new")?;

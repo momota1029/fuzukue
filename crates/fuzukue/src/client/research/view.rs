@@ -316,6 +316,7 @@ impl Client {
                                 .aria_label(l.text("research-points"))
                                 .disabled(disabled),
                         )
+                        .child(self.draft_sources(board, draft, thread, cx))
                         .when(conflict, |box_| {
                             box_.child(
                                 div()
@@ -574,6 +575,9 @@ impl Client {
                 )
             });
         if expanded {
+            if let Some(links) = self.source_links("desk", thread, q, None, cx) {
+                card = card.child(links);
+            }
             if let Some(source) = self.question_passage(thread, id, cx) {
                 card = card.child(source);
             }

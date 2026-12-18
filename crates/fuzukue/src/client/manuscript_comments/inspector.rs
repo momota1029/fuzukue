@@ -126,6 +126,9 @@ impl Client {
                         |row| row.child(l.text("research-unseen")),
                     ),
             );
+        if let Some(q) = linked.question.filter(|_| link.confirmed) {
+            detail = detail.children(self.source_links("manuscript", thread, q, None, cx));
+        }
         if let Some(brief) = linked.brief.filter(|_| link.confirmed) {
             detail = detail.child(div().whitespace_normal().child(brief.to_owned()));
         }

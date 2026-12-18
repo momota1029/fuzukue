@@ -770,3 +770,49 @@ impl Viewer {
             .is_some_and(|remote| remote.read_notice.is_some())
     }
 }
+
+impl Viewer {
+    pub(crate) fn source_dirty(&self, id: &str, cx: &App) -> bool {
+        (self.remote.as_ref().is_some_and(|r| r.file.id == id)
+            || self.tex_files.values().any(|f| f.file.id == id))
+            && (self.has_unsaved_changes(cx) || self.tex_composing(cx)
+                || self.saving() || self.rename_pending())
+    }
+
+    /// Only location hints leave a working viewer. The desk rereads the saved
+    /// document before selecting or disclosing any part of it in the dialog.
+    pub(crate) fn source_candidates(&self, thread: &str, cx: &App) -> Vec<crate::research::sources::Candidate> {
+        use crate::research::sources::{Candidate, pdf_location, span};
+        let Some(remote) = self.remote.as_ref() else { return vec![] };
+        let mut choices = vec![];
+        if let Some(review) = &remote.navigation.review_target {
+            choices.push(review.clone());
+        }
+        let mut root = Candidate::new(remote.file.clone());
+        if let Some(revision) = &remote.revision {
+            if let Some(pdf) = &remote.pdf {
+                root.selection = pdf.read(cx).reading_position()
+                    .and_then(|p| pdf_location(p.page, None)).map(|loc| (revision.clone(), loc));
+            } else if let Some(input) = remote.view_text.as_ref()
+                .or_else(|| self.workspace.as_ref().and_then(Workspace::source_input)) {
+                root.selection = span(input.read(cx).selected_range()).map(|loc| (revision.clone(), loc));
+            } else if let Some(anchor) = self.comment_selection(cx) {
+                if let Some(sources) = self.comment_sources(&anchor, thread, cx) {
+                    if let [source] = sources.as_slice() {
+                        let selection = Some((source.sha256().into(), source.location().clone()));
+                        if source.source() == remote.file.id {
+                            root.selection = selection;
+                        } else if let Some(input) = self.tex_files.values().find(|i| i.file.id == source.source()) {
+                            choices.push(Candidate { file: input.file.clone(), selection, review: None });
+                        }
+                    }
+                }
+            }
+        }
+        choices.push(root);
+        if let Some(reference) = self.workspace.as_ref().and_then(|w| w.reference.as_ref()) {
+            choices.extend(reference.read(cx).source_candidates(thread, cx));
+        }
+        choices
+    }
+}

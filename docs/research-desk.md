@@ -14,8 +14,8 @@
 | --- | --- |
 | 1. Foundation | Persist questions and link explicit chat posts to durable evidence. Retry a lost acknowledgement without duplicate work. |
 | 2. Desk | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
-| 3. Manuscript (here) | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
-| 4. References | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
+| 3. Manuscript | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
+| 4. References (here) | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
 | 5. Resume | Restore the selected question, location, open points and unseen results across sessions. Reconcile edits on reconnect. |
 | 6. Validation | Exercise the five criteria with synthetic data, restart, old peers, revoked access and changed editions. Check Linux headless screenshots and Windows interaction. |
 
@@ -97,3 +97,29 @@ FUZUKUE_SHOT_MANUSCRIPT_COMMENTS=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh 
 ```
 
 The editor fixture uses synthetic documents, temporary profile storage and a loopback server. It drops the first desk save receipt after commit, restarts the client with the same isolated profile and retries. The scenario checks IME composition, nonzero scroll, selection direction, independent drafts, a saved byte range, overlapping marks, undo and a linked result. The series includes 1200 px and 420 px light and dark captures of the handoff and linked inspector. Native IME candidate windows, touch and Windows rendering still require device checks.
+
+## Phase 4 · Saved references / 資料との往復
+
+1. Start a question or choose **Edit**. **Link a passage** (資料を紐づける) lists open documents, Files previews and recent documents from this server. Open another document in Files first if it is absent. Opening the chooser reads no new document content.
+2. Choose a file to inspect the saved edition. Select a nonempty text or TeX range and choose **Link selection**. For PDFs use the page controls and **Link page**, or drag a box and choose **Link region**. A single verifiable manuscript selection can preselect a range in its backing file, including an input. The Files reader can carry over an area. Check the selection before attaching. A PDF quote alone cannot identify a rectangle.
+3. **Unlink** changes only the working draft. **Save question** stores the ordered [SourceReference v1](source-reference.md) records in the existing question metadata. Drafts written before Phase 4 retain the sources of their base revision. No file, excerpt, path, Git operation or chat attachment is added. Sending still requires the separate text preview and explicit confirmation.
+4. Open a numbered link under **Details**, in the manuscript question inspector or on the corresponding chat message. **Back** dismisses the temporary read-only reader. The original tab and its scroll, focus and working buffers remain in place at both widths. Chat links show the **current** question references. The server retains no snapshot of the reference list at post time. The client uses the question history's exact handoff cursor within the same thread, including after reopening a conversation. Ordinary messages with identical text have no link.
+
+The [resolver](../crates/fuzukue/src/client/research/sources.rs) checks the thread, question, membership and optional handoff again on each visit. It looks up the opaque document ID with GetDocument, then requires a fresh authorized document read from the selected server. A tab or a saved digest cannot supply that permission. The reader checks the complete saved bytes, including line endings, and uses that snapshot for both location checks and display. Text ranges are half-open UTF-8 byte offsets. The display substitutes a space for the CR in CRLF to keep byte positions unchanged. A PDF box uses normalized edges on the intrinsically rotated page. Out-of-range pages fail before display. The link action freezes the location and verifies it against another read before updating the draft.
+
+An unsaved or saving buffer blocks new attachment to that document. An existing link can show the verified saved version with an explicit warning while the editor keeps its changes. Changed editions, invalid locations, ambiguous bindings, missing files and denied access stop the visit. Peers that cannot distinguish a missing file from a read failure show an unverified status. A disconnected or unsupported desk never falls back to a chat attachment. Return to the draft to select a replacement explicitly.
+
+### Citation review and edition identity
+
+After opening an exact target in the existing [review checklist](writing-navigation-citations.md#review-needed), choose the kyogo entry in the source chooser. Only the selected saved target range is eligible. Its literature query and graph revision stay in the local profile alongside the question ID and reference. Each use rechecks the literature revision as well as the target file. A unique evidence edge also supplies the existing release comparison and labels in record, source, cited order. A missing or non-unique edge leaves the comparison unknown. This workflow never infers a page from a citation key or free-form location, equates editions, writes a review, or moves acceptance to another edition. Another device with only the v1 record can verify the document bytes and location but has no local review context.
+
+### Isolated checks
+
+Run the preceding phase checks and the commands below. The source scenario uses a synthetic two-page PDF and a CRLF TeX document with repeated Japanese text. It checks selection, unlink and discard, exact destinations, saved bytes, chat correlation, changed content, focus, scroll and an independent unsent draft. The manuscript restart scenario checks inspecting saved bytes during a local edit and then undoing that edit. The client tests include a loopback peer that grants a read, denies the next visit and then reports the file missing.
+
+```sh
+RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot --bin fuzukue-client -- research:: document_content:: manuscript_comments:: rich_document::tex::tests
+cargo test --offline --locked -p fuzukue-server-protocol --test source_reference --test research_desk
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/sources-ja
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/sources-en
+```

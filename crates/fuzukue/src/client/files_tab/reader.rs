@@ -423,3 +423,21 @@ impl Reader {
         }
     }
 }
+
+impl Reader {
+    /// A quote occurrence has no stable PDF rectangle. Only carry forward
+    /// measured areas or the page, and let the researcher explicitly choose.
+    pub(super) fn source_selection(&self, cx: &gpui_kit::App)
+        -> Option<(String, fuzukue_server_protocol::source_reference::SourceLocation)> {
+        use crate::research::sources::{pdf_location, span};
+        let location = match &self.document {
+            Document::Pdf(pdf) => match self.selected.as_ref() {
+                Some(Anchor::Area { page, rect: [x,y,w,h] }) => pdf_location(page.checked_sub(1)?,
+                    Some(NormRect { x:*x, y:*y, w:*w, h:*h }))?,
+                _ => pdf_location(pdf.read(cx).reading_position()?.page, None)?,
+            },
+            Document::Text(_, ranges) => span(ranges.get(self.active?)?.clone())?,
+        };
+        Some((self.source.sha256.clone(), location))
+    }
+}
