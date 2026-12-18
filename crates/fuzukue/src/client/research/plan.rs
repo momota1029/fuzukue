@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod textbook;
+pub(super) use textbook::*;
 mod control;
 mod run;
 pub(super) use run::*;
@@ -28,6 +30,8 @@ pub(super) const MAX_IMPORT: usize = 64 * 1024;
 pub(super) struct Plan {
     pub revision: u64,
     pub artifact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<Book>,
     pub materials: Vec<Material>,
     pub steps: Vec<Step>,
     pub approved: bool,
@@ -57,6 +61,8 @@ pub(super) struct Step {
     pub output: String,
     pub criteria: String,
     pub after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Section>,
     pub link: Option<Card>,
     // A direct chat TODO needs no pinned question. For existing question
     // and result links the thread still comes exclusively from the card.
@@ -88,6 +94,7 @@ impl Step {
             output,
             criteria,
             after,
+            section: None,
             link: None,
             todo_thread: None,
             todo: None,
@@ -109,9 +116,20 @@ impl Step {
         matches!(self.review, Review::Accepted(_))
     }
 
+    fn retain_draft(&mut self) {
+        if let Some(section) = &mut self.section {
+            if let Some(original) = self.attempt.as_ref().and_then(|a| a.artifact.as_ref()) {
+                if section.draft.is_empty() {
+                    section.draft.clone_from(&original.body);
+                }
+            }
+        }
+    }
+
     fn invalidate(&mut self) {
         // Keep an uncertain or running ID reachable for reconciliation and stop.
         if !self.attempt.as_ref().is_some_and(|a| a.phase.active()) {
+            self.retain_draft();
             self.attempt = None;
         }
         if !self.evidence.is_empty() {
@@ -126,6 +144,7 @@ fn valid(text: &str) -> bool {
 
 impl Plan {
     fn validate(&self) -> Result<()> {
+        self.validate_book()?;
         ensure!(valid(&self.artifact) && self.steps.len() <= MAX_STEPS);
         ensure!(!self.approved || !self.steps.is_empty() && !self.stale);
         ensure!(self
@@ -177,8 +196,8 @@ impl Plan {
                     ensure!(valid(&output.body) && digest(&output.body) == output.digest);
                     ensure!(a.job.is_some() && a.cursor.is_some());
                 }
-                if step.review != Review::Open {
-                    ensure!(a.evidence().as_ref() == Some(&step.evidence));
+                if !matches!(step.review, Review::Open | Review::Outdated) {
+                    ensure!(step.proof().as_ref() == Some(&step.evidence));
                 }
                 ensure!(a.memo.is_none() || step.accepted());
             }
@@ -222,6 +241,15 @@ impl Plan {
             // A proposal for an earlier brief can still be opened in Questions.
             self.request = None;
             self.artifact = artifact;
+            if self.materials != materials {
+                for section in self
+                    .steps
+                    .iter_mut()
+                    .filter_map(|step| step.section.as_mut())
+                {
+                    section.passages.clear();
+                }
+            }
             self.materials = materials;
         }
         self.stale = false;
@@ -287,8 +315,13 @@ impl Plan {
             .ok_or_else(|| anyhow::anyhow!("unknown step"))?;
         ensure!(valid(&evidence) && self.approved && self.ready(step));
         ensure!(!step.accepted() && step.review != Review::Submitted);
-        if let Some(a) = &step.attempt {
-            ensure!(a.phase == Phase::Complete && a.evidence().as_ref() == Some(&evidence));
+        if step.section.is_some() || step.attempt.is_some() {
+            ensure!(
+                step.attempt
+                    .as_ref()
+                    .is_none_or(|a| a.phase == Phase::Complete)
+                    && step.proof().as_ref() == Some(&evidence)
+            );
         }
         self.steps[index].evidence = evidence;
         self.steps[index].review = Review::Submitted;
@@ -322,9 +355,19 @@ struct Proposal {
     output: String,
     criteria: String,
     after: Vec<usize>,
+    #[serde(default)]
+    requires: Option<String>,
+    #[serde(default)]
+    teaches: Option<String>,
+    #[serde(default)]
+    cards: Option<String>,
 }
 
-pub(super) fn parse_proposal(raw: &str) -> Result<Vec<Step>> {
+fn parse_proposal(raw: &str) -> Result<Vec<Step>> {
+    parse_steps(raw, false)
+}
+
+fn parse_steps(raw: &str, book: bool) -> Result<Vec<Step>> {
     ensure!(raw.len() <= MAX_IMPORT);
     let text = raw.trim();
     let text = text
@@ -342,7 +385,22 @@ pub(super) fn parse_proposal(raw: &str) -> Result<Vec<Step>> {
             after.push(steps[n - 1].id.clone());
         }
         ensure!(valid(&item.title) && valid(&item.criteria) && valid(&item.output));
-        steps.push(Step::new(item.title, item.output, item.criteria, after));
+        let mut step = Step::new(item.title, item.output, item.criteria, after);
+        if book {
+            let s = Section {
+                requires: item.requires.unwrap_or_default(),
+                teaches: item.teaches.unwrap_or_default(),
+                cards: item.cards.unwrap_or_default(),
+                ..Default::default()
+            };
+            ensure!([&s.requires, &s.teaches, &s.cards]
+                .iter()
+                .all(|v| v.len() <= 1024));
+            step.section = Some(s);
+        } else {
+            ensure!(item.requires.is_none() && item.teaches.is_none() && item.cards.is_none());
+        }
+        steps.push(step);
     }
     Ok(steps)
 }

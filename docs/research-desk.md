@@ -34,6 +34,16 @@
 
 計画は一つのグループに一つです。保存前に［戻る］で編集を離れると入力内容は残りません。グループ名を変えても計画は残ります。グループを解散すると、その計画は机から開けなくなります。同じ名前で作り直しても引き継ぎません。
 
+### 教科書の章と節を作る
+
+1. ［作業計画］で使用を許可したファイルやメモを選んで保存し、［教科書］を開きます。読者、到達目標、既知の概念、記法、文体を保存します。計画と執筆には会話の作業役を別々に指定できます。初期値はどちらも軽い作業です。
+2. ［章立てを計画］または［節を追加］を選びます。[本のカード](book-harness.md)の `structure.yaml` から手入力を始めることもできます。章と節の題名、到達目標、合格の条件、前提と導入する概念を記入します。前の節が既定の依存先です。必要なら先に終える工程を変更します。
+3. ［下書きを編集］で検索語を追加し、［該当箇所を探す］で保存版を検索します。明示した語、カード ID、題名、目標、概念、関連する kyogo の箇所から候補を選びます。不要な行を除外し、［引用］で本文末に記号を付け、［下書きと出典を保存］を押します。行頭に `?` を付けた仮説は事実と分けて表示します。定義は `名前 = 値` と書くと照合できます。
+4. 手で書く場合も［計画を承認］してからレビューに回します。作業役に頼む場合は［下書きを依頼］から会話と作業先を確認します。抜粋に加え、執筆方針、下書き、合格した前提の目標・概念・冒頭を送ります。作業役は設定先のプロジェクトも読めます。機外に出せない資料は送らないでください。
+5. 構成案の合格後、［節の取り込みを確認］で JSON を編集し、追加して再承認します。本文は節ごとに編集・保存してからレビューします。出典の欠落、版の相違、前提の不足、同一の記述や値の矛盾を確認します。変更時は表示された依存先まで合格が取り消され、以前の下書きは残ります。証拠の強さや意味の一致は人が判定します。
+
+[合成データでの比較手順](textbook-comparison.md)では、章をまたぐ 3 節を題材に検査と採点の仕組みを試せます。
+
 ### 承認した工程を作業役に依頼する
 
 1. ［工程を依頼］で先行工程が合格済みの工程を1〜4件選び、会話と作業役を指定します。作業役はサーバーの既定の Toryo プロジェクトを読めます。会話の権限が広くても、工程の提案ではファイルの変更、ネットワーク、公開は許可しません。
@@ -93,7 +103,19 @@ After the reply, refresh the plan and choose **Edit chat reply** for the latest 
 ]
 ```
 
-Use one-based indices within the proposed array. Only these four fields are accepted. Preview validates the whole array, assigns fresh local IDs and leaves the saved plan untouched. Back returns to the edited JSON. **Add as draft** appends the steps and clears plan approval. Edit the steps to connect them to existing work before approving. A plan holds up to 64 steps, with 8 KiB per text field and 64 KiB per import.
+Use one-based indices within the proposed array. Ordinary steps accept only these four fields. Preview validates the whole array, assigns fresh local IDs and leaves the saved plan untouched. Back returns to the edited JSON. **Add as draft** appends the steps and clears plan approval. Edit the steps to connect them to existing work before approving. A plan holds up to 64 steps, with 8 KiB per text field and 64 KiB per import.
+
+### Write a textbook
+
+After saving the allowed materials, choose **Textbook**. Supply readers and learning goals, prior concepts, notation and style. Set **Planner** and **Writer** independently to Light, Heavy or Bulk. Both initially use the common Light role. The chat determines the actual model. Check the resolved destination before sending.
+
+Use **Plan chapters** for an outline or **Add section** to start directly. With a saved [book deck](book-harness.md) structure among the materials, **Use structure.yaml** previews its ordered sections and card IDs. This copies the outline once. Select each source card or text file separately. The app never follows paths from a card, question or proposal. To import an accepted planner draft, use **Preview sections**. In textbook mode each object may also contain `requires`, `teaches` and `cards` as comma-separated strings. New sections depend on the last book step by default. Adjust dependencies before approval.
+
+**Edit draft** opens the section and its saved sources. **Find passages** ranks saved UTF-8 lines by extra search terms, title, goal, concepts, card IDs and linked kyogo spans. Results replace the working list when matches are found. Inspect and exclude lines before saving. The search processes one document at a time, including view-only ranges up to 4 MiB. It skips PDFs, images and lines over 640 bytes. The shortlist holds up to six lines and 3 KiB of text. A linked pinned question or result can supply device-local kyogo metadata for a unique overlapping span of that exact file revision. Edition differences and unknown labels require human review. No bibliography lookup grants access.
+
+Write one claim per line. **Cite** appends the marker for the exact source, edition, one-based line and text, inserting the quotation as well on an empty line. Start a hypothesis with `?`. Use `name = value` for definitions and notation. The review flags missing or outdated markers, wording requiring verification, hypotheses, missing concepts, identical claims and conflicting assignments. These are literal checks against selected lines and accepted dependencies. They cannot establish entailment or detect arbitrary contradictions. Record your decision in **Review**. New material editions clear the selected passages. Select and cite them again.
+
+Save a manual draft locally or use **Delegate draft** after approval. A book request contains the saved brief, current text, selected quotations with edition and line, and accepted prerequisites with their goals, concepts, draft hashes and opening text (480 characters for the most recent, 100 each for earlier steps). Oversized requests stop at preview. Read-only workers can also read their configured project. Human edits and the worker receipt remain distinct. Submitting binds the draft and its sources to a digest. Edits reopen the listed downstream steps and preserve their text. The book deck stays untouched. See the [offline comparison](textbook-comparison.md) for reproducible harness checks.
 
 ### Delegate approved steps
 

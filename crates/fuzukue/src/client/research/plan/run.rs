@@ -162,9 +162,22 @@ impl Plan {
                     && a.phase == Phase::Queued
                     && self.revision == a.revision
             );
+            if let Some(role) = self.book_role(*i) {
+                let brief = a
+                    .brief()
+                    .ok_or_else(|| anyhow::anyhow!("Missing section brief"))?;
+                ensure!(
+                    batch.len() == 1
+                        && a.dispatch.destination.role == role
+                        && brief["textbook"] == self.book_brief(*i)?
+                        && brief["excerpts"] == json!([])
+                );
+            }
         }
         for (i, a) in batch {
             let s = &mut self.steps[*i];
+            // A failed revision request must leave the previous proposal editable.
+            s.retain_draft();
             s.review = Review::Open;
             s.evidence.clear();
             s.attempt = Some(a.clone());
@@ -221,11 +234,21 @@ fn excerpt(text: &str, range: &str) -> Result<String> {
     Ok(quote)
 }
 
-async fn read_material(address: SocketAddr, material: &Material) -> Result<String> {
+pub(super) async fn read_material(address: SocketAddr, material: &Material) -> Result<String> {
     match &material.resource {
         Resource::File { file } => {
-            let saved = file.read_text(address).await?;
-            ensure!(saved.revision == material.version && saved.is_valid());
+            let saved = match file.read_text(address).await {
+                Err(e)
+                    if e.downcast_ref::<crate::document_content::ReadResponseError>()
+                        .is_some_and(|e| e.code == "file_too_large") =>
+                {
+                    file.read_view_text(address, "Invalid material range")
+                        .await?
+                }
+                result => result?,
+            };
+            // Both readers verify the content hash. A range read is view-only.
+            ensure!(saved.revision == material.version);
             Ok(saved.text)
         }
         Resource::Memo { id } => {
@@ -259,6 +282,17 @@ pub(super) async fn prepare(
             && !selection.thread.is_empty()
             && ranges.len() == plan.materials.len()
     );
+    for &i in &selection.steps {
+        ensure!(plan.can_send(i));
+        if let Some(role) = plan.book_role(i) {
+            ensure!(
+                selection.steps.len() == 1
+                    && selection.role == role
+                    && ranges.iter().all(String::is_empty)
+            );
+        }
+    }
+    textbook::verify_passages(address, plan, &selection.steps).await?;
     let thread = selection.thread;
     let response = transport::write(
         address,
@@ -291,10 +325,16 @@ pub(super) async fn prepare(
         ensure!(plan.can_send(i));
         let step = &plan.steps[i];
         let request_id = format!("plan-{}", new_id());
-        let brief = serde_json::to_string_pretty(&json!({
+        let mut data = json!({
             "goal":plan.artifact, "step":step.title, "output":step.output, "criteria":step.criteria,
             "excerpts":excerpts, "request":request_id, "revision":plan.revision,
-        }))?;
+        });
+        let brief = if step.section.is_some() {
+            data["textbook"] = plan.book_brief(i)?;
+            serde_json::to_string(&data)?
+        } else {
+            serde_json::to_string_pretty(&data)?
+        };
         let instruction = instruction(&brief);
         ensure!(instruction.len() <= 12 * 1024 && !instruction.contains('\0'));
         batch.push((
@@ -610,7 +650,7 @@ impl Attempt {
         })
     }
 
-    pub async fn adopt(&self, address: SocketAddr) -> Result<String> {
+    pub async fn adopt(&self, address: SocketAddr, text: &str) -> Result<String> {
         let artifact = self
             .artifact
             .as_ref()
@@ -623,7 +663,14 @@ impl Attempt {
         let Response::EditorTabChanged { tab: Some(tab) } = crate::wire::command(
             address,
             &Request::CreateMemo {
-                client_request_id: format!("adopt-{}", self.dispatch.request_id),
+                client_request_id: if text == artifact.body {
+                    format!("adopt-{}", self.dispatch.request_id)
+                } else {
+                    format!(
+                        "adopt-{}",
+                        digest(&format!("{}:{text}", self.dispatch.request_id))
+                    )
+                },
             },
         )
         .await?
@@ -640,14 +687,14 @@ impl Attempt {
             &Request::SaveMemo {
                 tab,
                 expected_revision: 0,
-                text: artifact.body.clone(),
+                text: text.to_owned(),
             },
         )
         .await?
         else {
             anyhow::bail!("Draft changed")
         };
-        ensure!(memo.id == memo_id && memo.revision == 1 && memo.text == artifact.body);
+        ensure!(memo.id == memo_id && memo.revision == 1 && memo.text == text);
         Ok(memo_id)
     }
 }

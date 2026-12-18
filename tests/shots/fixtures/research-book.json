@@ -18,7 +18,23 @@
     ],
     "evidence": "表 1・5 月の記録",
     "review": "全行の日付と単位を確認",
-    "edit": "巻末の索引を作る"
+    "edit": "巻末の索引を作る",
+    "brief": [
+      "中学 1 年生",
+      "潮位の変化を説明する",
+      "長さ",
+      "h = 潮位",
+      "身近な観察から始める"
+    ],
+    "section": [
+      "第 2 章 · 朝の記録",
+      "朝夕の測定値を比べる",
+      "記録と単位を照合",
+      "平均",
+      "潮位",
+      ""
+    ],
+    "hypothesis": "? 明日も同じ潮位になる。"
   },
   "en": {
     "title": "Shoreline field guide",
@@ -39,6 +55,22 @@
     ],
     "evidence": "Table 1 · May readings",
     "review": "Checked all dates and units",
-    "edit": "Prepare the index"
+    "edit": "Prepare the index",
+    "brief": [
+      "First-year students",
+      "Explain changes in water level",
+      "Length",
+      "h = water level",
+      "Begin with a field observation"
+    ],
+    "section": [
+      "Chapter 2 · Dawn",
+      "Compare both readings",
+      "Check units against the log",
+      "Mean",
+      "Tides",
+      ""
+    ],
+    "hypothesis": "? Tomorrow will follow the same pattern."
   }
 }

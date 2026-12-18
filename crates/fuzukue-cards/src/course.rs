@@ -498,7 +498,12 @@ pub fn book_sections(book: &Path) -> Result<Vec<BookSection>> {
 /// Read a book's ordered sections from a caller-resolved structure file.
 pub fn book_sections_from(path: &Path) -> Result<Vec<BookSection>> {
     let text = fs::read_to_string(path).with_context(|| format!("{} を読めない", path.display()))?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&text)?;
+    parse_book_sections(&text)
+}
+
+/// Parse a saved, permission-checked structure snapshot without resolving any paths.
+pub fn parse_book_sections(text: &str) -> Result<Vec<BookSection>> {
+    let value: serde_yaml::Value = serde_yaml::from_str(text)?;
     let sections = value["sections"].as_sequence().context("structure.yaml に sections がない")?;
     let mut out: Vec<BookSection> = Vec::new();
     for (index, section) in sections.iter().enumerate() {
@@ -904,3 +909,19 @@ pub fn commit(
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn saved_book_snapshot_and_file_use_the_same_order_and_proof_ids() -> Result<()> {
+    let text = "sections:\n- key: shore\n  items: [gauge, {proof: gauge}, {proof: tide}]\n- key: shore\n  items: [rise]\n";
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("structure.yaml");
+    fs::write(&path, text)?;
+    let from_file = book_sections_from(&path)?;
+    let parsed = parse_book_sections(text)?;
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].cards, ["gauge", "tide"]);
+    assert_eq!(parsed[1].key, "shore-2");
+    assert_eq!(from_file[1].key, parsed[1].key);
+    assert!(parse_book_sections("sections: [{key: '../bad'}]").is_err());
+    Ok(())
+}

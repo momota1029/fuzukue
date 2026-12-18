@@ -546,6 +546,10 @@ elif [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
     done
 elif [[ $desk_path == book ]]; then
     if [[ ${FUZUKUE_SHOT_PLAN:-} == 1 ]]; then
+        for variant in brief brief-narrow draft draft-narrow review review-narrow; do
+            file="$out/textbook-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
         for variant in day day-narrow return return-narrow preview edit review request send reply todo todo-narrow todo-edit todo-edit-narrow changed; do
             file="$out/plan-$variant.png"
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }

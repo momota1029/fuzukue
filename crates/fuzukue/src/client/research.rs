@@ -910,6 +910,13 @@ impl Desk {
         self.plan.as_ref()?.inputs.get(index).cloned()
     }
 
+    pub(crate) fn plan_preview(&self) -> Option<serde_json::Value> {
+        let session = self.plan.as_ref()?;
+        let plan::Page::Dispatch(batch) = &session.page else { return None };
+        let [(_, attempt)] = batch.as_slice() else { return None };
+        Some(serde_json::json!({"role":attempt.dispatch.destination.role, "brief":attempt.brief()?}))
+    }
+
     pub(crate) fn plan_snapshot(&self) -> Option<serde_json::Value> {
         let session = self.plan.as_ref()?;
         (!session.busy).then(|| serde_json::to_value(&session.plan).unwrap())

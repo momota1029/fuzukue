@@ -229,3 +229,62 @@ fn mismatched_receipts_edits_and_unverified_claims_cannot_release_dependents() -
     assert!(!plan.can_send(4));
     Ok(())
 }
+
+#[test]
+fn textbook_receipt_and_author_revision_stay_distinct() -> Result<()> {
+    let mut p = fixture();
+    p.book = Some(Book {
+        audience: "Learners".into(),
+        goals: "Tides".into(),
+        writer: WorkRole::Bulk,
+        ..Default::default()
+    });
+    p.steps[0].section = Some(Section::default());
+    let mut a = queued(&p, 0);
+    let mut brief = a.brief().unwrap();
+    brief["textbook"] = p.book_brief(0)?;
+    a.dispatch.instruction = instruction(&brief.to_string());
+    ensure!(p.reserve(&[(0, a.clone())]).is_err());
+    a.dispatch.destination.role = WorkRole::Bulk;
+    let mut wrong = a.clone();
+    brief["textbook"]["audience"] = json!("Wrong readers");
+    wrong.dispatch.instruction = instruction(&brief.to_string());
+    ensure!(p.reserve(&[(0, wrong)]).is_err());
+    p.reserve(&[(0, a)])?;
+    p.validate()?;
+    let a = p.steps[0].attempt.as_mut().unwrap();
+    a.phase = Phase::Complete;
+    a.cursor = Some(1);
+    a.job = Some("synthetic".into());
+    a.artifact = Some(Artifact {
+        remote: "fixture".into(),
+        body: "First".into(),
+        digest: digest("First"),
+    });
+    let receipt = a.evidence().unwrap();
+    let original = p.steps[0].proof().unwrap();
+    let mut returned = p.clone();
+    returned.submit(0, original.clone())?;
+    returned.review(0, "Revise".into(), false)?;
+    ensure!(returned.book_brief(0)?["current_draft"] == "First");
+    let mut retry = queued(&returned, 0);
+    let mut data = retry.brief().unwrap();
+    data["textbook"] = returned.book_brief(0)?;
+    retry.dispatch.instruction = instruction(&data.to_string());
+    retry.dispatch.destination.role = WorkRole::Bulk;
+    returned.reserve(&[(0, retry)])?;
+    returned.validate()?;
+    ensure!(returned.steps[0].text() == "First");
+    p.save_draft(0, "Corrected".into(), vec![])?;
+    ensure!(p.steps[0].attempt.as_ref().unwrap().evidence() == Some(receipt));
+    ensure!(p.submit(0, original).is_err());
+    p.submit(0, p.steps[0].proof().unwrap())?;
+    p.review(0, "Reviewed the correction".into(), true)?;
+    p.validate()?;
+    let mut tampered = p.clone();
+    tampered.steps[0].section.as_mut().unwrap().draft = "Another change".into();
+    ensure!(tampered.validate().is_err());
+    p.reopen(0)?;
+    ensure!(p.steps[0].text() == "Corrected" && !p.can_send(4));
+    Ok(())
+}

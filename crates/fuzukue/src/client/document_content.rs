@@ -199,7 +199,7 @@ impl DocumentFile {
             Media::Text => match self.read_text(address).await {
                 Err(error) if error.downcast_ref::<ReadResponseError>()
                     .is_some_and(|error| error.code == "file_too_large") => {
-                    self.read_view_text(address, locale).await.map(|s| Content::Text(s, TextAccess::View))
+                    self.read_view_text(address, locale.text("fuzukue-client-document-invalid-chunk")).await.map(|s| Content::Text(s, TextAccess::View))
                 }
                 result => result.map(|s| Content::Text(s, TextAccess::Edit)),
             },
@@ -225,10 +225,9 @@ impl DocumentFile {
         }
     }
 
-    // Keep read_text strict for editable TeX inputs. Only the viewer assembles ranges.
-    async fn read_view_text(&self, address: SocketAddr, locale: Locale) -> Result<DocumentSnapshot> {
+    // Keep read_text strict for editable inputs. Only read-only consumers assemble ranges.
+    pub(super) async fn read_view_text(&self, address: SocketAddr, invalid: &str) -> Result<DocumentSnapshot> {
         use fuzukue_server_protocol::DOCUMENT_CHUNK_BYTES;
-        let invalid = locale.text("fuzukue-client-document-invalid-chunk");
         let mut connection = wire::Connection::connect(address).await?;
         let mut text = String::new();
         let mut revision = None;

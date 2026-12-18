@@ -39,6 +39,8 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-plan <出力先>` は同じ架空の本で、会話なしでの計画作成、資料 2 件の版、工程の編集と依存、レビュー待ちでの再起動と合格後の再開を検査します。英語版は `FUZUKUE_HARNESS_LANG=en` を指定します。`plan-day.png` と `plan-return.png`（1280 px）、`plan-day-narrow.png` と `plan-return-narrow.png`（420 px）を比較します。`plan-edit.png` と `plan-review.png` は工程と判定の入力欄です。
 
+同じシナリオの終盤で［教科書］を開き、計画を重い作業、執筆を一括作業に設定します。朝夕の測定記録から第 3 行を引用し、仮説を加えて保存します。依頼のプレビューで担当、読者、版、引用記号と編集した下書きを照合し、送信せずにレビューに回します。`textbook-brief.png`、`textbook-draft.png`、`textbook-review.png`（1280 px）と各 `-narrow.png`（420 px）で、前提の不足、仮説、引用先を確認します。言語別に出力先を分けます。
+
 再開の検査後にだけ、専用サーバーの架空の会話で計画案を依頼します。`plan-request.png` と `plan-send.png` で宛先と本文を確認します。送信前は投稿 0 件、応答消失から復帰した後は 1 件です。固定の返信を編集し、`plan-reply.png` で取り込み前の案を確認します。実際の AI には接続しません。続けて［会話の TODO から］で既存の項目を選び、題名と仕様を引き継いだ工程を追加します。元の TODO と投稿数が変わらないことも検査します。選択画面は `plan-todo.png`（1280 px）と `plan-todo-narrow.png`（420 px）、編集画面は `plan-todo-edit.png` と `plan-todo-edit-narrow.png` です。最後に架空の観測記録を変更し、`plan-changed.png` で承認と合格が取り消されたことを確認します。
 
 同じ `--research-desk-plan` で、承認後の［工程を依頼］からメモへの採用まで検証します。`plan-dispatch.png`、`plan-dispatch-narrow.png` で会話、作業先、引用行と実際の依頼文を比較します。最初の受付応答を失っても2件だけが並行して進み、3件目は一時停止後に中止されます。`plan-progress.png`、`plan-workers.png`、`plan-result.png`、`plan-result-narrow.png`、`plan-adopted.png` で進捗、照合した成果、差分、採用を確認します。架空の会話と資料、実際の受付トランザクション、固定の作業報告を使い、外部 AI には接続しません。

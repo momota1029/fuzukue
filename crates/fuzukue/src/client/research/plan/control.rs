@@ -204,6 +204,11 @@ impl Client {
                         a.phase = Phase::Missing;
                         a.artifact = None;
                     }
+                    if a.phase == Phase::Complete {
+                        if let Some(s) = &mut step.section {
+                            s.draft.clear();
+                        }
+                    }
                     step.attempt = Some(a);
                 }
                 if !next.approved {
@@ -244,12 +249,13 @@ impl Client {
             || !s.plan.approved
             || !step.accepted()
             || !s.plan.ready(step)
-            || a.evidence().as_ref() != Some(&step.evidence)
+            || step.proof().as_ref() != Some(&step.evidence)
             || a.memo.is_some()
         {
             s.error = Some("plan-invalid");
             return;
         }
+        let text = step.text().to_owned();
         if !s.save(s.plan.clone()) {
             return;
         }
@@ -257,7 +263,7 @@ impl Client {
         let address = self.address;
         s.busy = true;
         cx.spawn(async move |view, cx| {
-            let memo = a.adopt(address).await;
+            let memo = a.adopt(address, &text).await;
             let _ = view.update(cx, |this, cx| {
                 if this.address != address {
                     return;

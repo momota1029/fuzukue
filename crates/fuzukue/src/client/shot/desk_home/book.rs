@@ -229,6 +229,9 @@ struct BookSample<'a> {
     evidence: &'a str,
     review: &'a str,
     edit: &'a str,
+    brief: [&'a str; 5],
+    section: [&'a str; 6],
+    hypothesis: &'a str,
 }
 
 impl Runner {
@@ -357,7 +360,7 @@ impl Runner {
             Response::Threads { threads } if threads.is_empty())
         );
         if morning && std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
-            self.check_plan_chat(cx, address, sample.edit).await?;
+            self.check_plan_chat(cx, address, &sample).await?;
         }
         Ok(())
     }
@@ -554,9 +557,10 @@ impl Runner {
         &self,
         cx: &mut AsyncApp,
         address: SocketAddr,
-        edit: &str,
+        sample: &BookSample<'_>,
     ) -> Result<()> {
         use crate::shot::posted_messages;
+        let edit = sample.edit;
         self.click(cx, "research-tab")?;
         let Response::Thread { thread } = wire::command(
             address,
@@ -853,6 +857,7 @@ impl Runner {
         self.capture(cx, "plan-adopted.png")?;
         press(cx, "research-back")?;
 
+        self.check_textbook(cx, sample).await?;
         let readings = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
             .join(SHARED)
             .join(READINGS);
@@ -874,6 +879,119 @@ impl Runner {
         self.wait_visible(cx, "plan-cancel-dissolve").await?;
         self.click(cx, "plan-cancel-dissolve")?;
         self.wait_visible(cx, "desk-plan-0").await?;
+        Ok(())
+    }
+
+    async fn check_textbook(&self, cx: &mut AsyncApp, sample: &BookSample<'_>) -> Result<()> {
+        let press = |cx: &mut AsyncApp, key: &str| -> Result<()> {
+            self.scroll_area_to(cx, "desk-plan", &[key])?;
+            self.click(cx, key)
+        };
+        let fill = |cx: &mut AsyncApp, fields: &[&str]| -> Result<()> {
+            for (n, value) in fields.iter().enumerate() {
+                let input = self
+                    .update(cx, |v, _, _| v.research.plan_input(n))?
+                    .context("textbook input")?;
+                self.update(cx, |_, w, cx| {
+                    input.update(cx, |i, cx| i.replace_all(value.to_string(), w, cx))
+                })?;
+            }
+            Ok(())
+        };
+        press(cx, "book-settings")?;
+        press(cx, "book-planner-run-heavy")?;
+        press(cx, "book-writer-run-bulk")?;
+        fill(cx, &sample.brief)?;
+        self.capture_textbook(cx, "brief").await?;
+        press(cx, "book-save")?;
+        press(cx, "book-section")?;
+        fill(cx, &sample.section)?;
+        press(cx, "plan-save-step")?;
+        press(cx, "plan-approve")?;
+        self.wait(cx, "approved textbook", |v| {
+            v.research
+                .plan_snapshot()
+                .is_some_and(|p| p["approved"] == true)
+        })
+        .await?;
+        press(cx, "book-edit-4")?;
+        fill(cx, &["", "Dawn Evening"])?;
+        press(cx, "book-search")?;
+        self.wait(cx, "ranked saved lines", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        press(cx, "book-cite-0")?;
+        let draft = self.update(cx, |v, _, cx| {
+            v.research
+                .plan_input(0)
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string()
+        })?;
+        ensure!(
+            draft.contains("Dawn: 1 m ["),
+            "wrong textbook passage: {draft}"
+        );
+        let note = sample.hypothesis;
+        fill(cx, &[&format!("{draft}{note}")])?;
+        self.scroll_area_to(cx, "desk-plan", &["research-back"])?;
+        self.capture_textbook(cx, "draft").await?;
+        press(cx, "book-save-draft")?;
+        let plan = self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap())?;
+        let source = &plan["steps"][4]["section"]["passages"][0];
+        ensure!(
+            plan["book"]["planner"] == "heavy"
+                && plan["book"]["writer"] == "bulk"
+                && source["line"] == 3
+                && source["version"] == plan["materials"][1]["version"]
+        );
+        press(cx, "book-run-4")?;
+        self.wait(cx, "book worker selection", |v| {
+            !v.fetching && v.threads.len() == 1
+        })
+        .await?;
+        press(cx, "run-chat-0")?;
+        press(cx, "run-preview")?;
+        self.wait(cx, "section preview", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        let preview = self
+            .update(cx, |v, _, _| v.research.plan_preview())?
+            .context("Missing textbook dispatch preview")?;
+        let brief = &preview["brief"]["textbook"];
+        ensure!(
+            preview["role"] == "bulk"
+                && brief["audience"] == sample.brief[0]
+                && brief["passages"][0]["edition"] == source["version"]
+                && brief["passages"][0]["cite"] == source["tag"]
+                && brief["current_draft"].as_str().unwrap().contains(note)
+        );
+        self.scroll_area_to(cx, "desk-plan", &["run-dispatch"])?;
+        press(cx, "research-back")?;
+        press(cx, "plan-submit-4")?;
+        self.wait(cx, "section review", |v| {
+            v.research
+                .plan_snapshot()
+                .is_some_and(|p| p["steps"][4]["review"] == "submitted")
+        })
+        .await?;
+        press(cx, "plan-review-4")?;
+        self.capture_textbook(cx, "review").await?;
+        press(cx, "research-back")?;
+        self.scroll_area_to(cx, "desk-plan", &["plan-refresh"])?;
+        Ok(())
+    }
+
+    async fn capture_textbook(&self, cx: &mut AsyncApp, stage: &str) -> Result<()> {
+        for (width, suffix) in [(1280., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 960.).await?;
+            self.leave_desk_controls(cx)?;
+            self.capture(cx, &format!("textbook-{stage}{suffix}.png"))?;
+        }
+        self.resize_scenario(cx, 1280., 960.).await?;
         Ok(())
     }
 }

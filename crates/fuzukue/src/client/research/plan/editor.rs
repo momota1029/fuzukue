@@ -23,6 +23,8 @@ pub(in crate::research) struct Session {
 #[derive(Clone)]
 pub(in crate::research) enum Page {
     Summary,
+    Book(Book),
+    Draft(usize, Vec<Passage>),
     Configure(Selection),
     Dispatch(Vec<(usize, Attempt)>),
     Artifact(usize),
@@ -42,6 +44,10 @@ pub(in crate::research) enum Page {
 pub(in crate::research) enum Action {
     Back,
     PickStep(usize),
+    BookRole(bool, fuzukue_server_protocol::WorkRole),
+    Search(Option<usize>),
+    Cite(usize),
+    Exclude(usize),
     PickRole(fuzukue_server_protocol::WorkRole),
     PickChat(String),
     Prepare,
@@ -154,11 +160,43 @@ impl Session {
                 next.steps.swap(a, b);
                 next.approved = false;
             }
+            (Action::Save, Page::Book(roles)) => {
+                let b = Book {
+                    audience: self.value(0, cx),
+                    goals: self.value(1, cx),
+                    prior: self.value(2, cx),
+                    notation: self.value(3, cx),
+                    style: self.value(4, cx),
+                    ..roles.clone()
+                };
+                if next.book.as_ref() != Some(&b) {
+                    next.approved = false;
+                    for i in 0..next.steps.len() {
+                        if next.steps[i].section.is_some() {
+                            next.reopen(i)?;
+                        }
+                    }
+                    next.book = Some(b);
+                }
+            }
+            (Action::Save, Page::Draft(i, passages)) => next.save_draft(
+                *i,
+                self.inputs[0].read(cx).value().to_string(),
+                passages.clone(),
+            )?,
             (Action::Save, Page::Step(i, step)) => {
                 let mut step = step.clone();
                 step.title = self.value(0, cx);
                 step.output = self.value(1, cx);
                 step.criteria = self.value(2, cx);
+                if let Some(s) = &mut step.section {
+                    s.requires = self.value(3, cx);
+                    s.teaches = self.value(4, cx);
+                    s.cards = self.value(5, cx);
+                    if next.steps.get(*i).is_some_and(|old| old.link != step.link) {
+                        s.passages.clear();
+                    }
+                }
                 next.edit(*i, step)?;
             }
             (Action::Save, Page::Delete(i)) => next.remove(*i)?,
@@ -270,10 +308,22 @@ impl Client {
     fn plan_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         let s = self.research.plan.as_mut().unwrap();
         let empty = String::new();
+        let initial;
         let values = match &page {
+            Page::Book(b) => vec![&b.audience, &b.goals, &b.prior, &b.notation, &b.style],
+            Page::Draft(i, _) => {
+                initial = s.plan.steps[*i].text().to_string();
+                vec![&initial, &empty]
+            }
             Page::Configure(_) => vec![&empty; s.plan.materials.len()],
             Page::Goal(_) => vec![&s.plan.artifact],
-            Page::Step(_, step) => vec![&step.title, &step.output, &step.criteria],
+            Page::Step(_, step) => {
+                let mut fields = vec![&step.title, &step.output, &step.criteria];
+                if let Some(unit) = &step.section {
+                    fields.extend([&unit.requires, &unit.teaches, &unit.cards]);
+                }
+                fields
+            }
             Page::Submit(i) => vec![&s.plan.steps[*i].evidence],
             Page::Import(text) => vec![text],
             _ => vec![],
@@ -283,7 +333,9 @@ impl Client {
             .enumerate()
             .map(|(i, value)| {
                 // A copied specification may wrap before the editor has measured it.
-                let rows = if i == 2 && matches!(page, Page::Step(..)) {
+                let rows = if i == 0 && matches!(page, Page::Draft(..)) {
+                    5
+                } else if i == 2 && matches!(page, Page::Step(..)) {
                     3
                 } else {
                     1
@@ -404,7 +456,11 @@ impl Client {
             } else if matches!(s.page, Page::Todos(_)) {
                 self.plan_page(Page::Chats, w, cx);
             } else if let Page::Preview(_, raw) = &s.page {
-                let page = Page::Import(raw.clone());
+                let page = if raw.is_empty() {
+                    Page::Summary
+                } else {
+                    Page::Import(raw.clone())
+                };
                 self.plan_page(page, w, cx);
             } else {
                 self.plan_page(Page::Summary, w, cx);
@@ -431,6 +487,34 @@ impl Client {
             return;
         }
         match action {
+            Action::BookRole(planner, role) => {
+                if let Page::Book(b) = &mut s.page {
+                    if planner {
+                        b.planner = role;
+                    } else {
+                        b.writer = role;
+                    }
+                }
+            }
+            Action::Search(structure) => self.search_book(structure, cx),
+            Action::Exclude(n) => {
+                if let Page::Draft(_, passages) = &mut s.page {
+                    passages.remove(n);
+                    s.key = new_id();
+                }
+            }
+            Action::Cite(n) => {
+                if let Page::Draft(_, passages) = &s.page {
+                    if let Some(p) = passages.get(n) {
+                        let mut text = s.inputs[0].read(cx).value().to_string();
+                        if text.is_empty() || text.ends_with('\n') {
+                            text.push_str(&p.text);
+                        }
+                        text.push_str(&format!(" {}\n", p.tag));
+                        s.inputs[0].update(cx, |input, cx| input.replace_all(text, w, cx));
+                    }
+                }
+            }
             Action::PickStep(i) => {
                 if let Page::Configure(selection) = &mut s.page {
                     if selection.steps.contains(&i) {
@@ -505,12 +589,33 @@ impl Client {
                     }
                 }
             }
-            Action::Parse => match parse_proposal(&s.value(0, cx)) {
-                Ok(items) if items.len() + s.plan.steps.len() <= MAX_STEPS => {
+            Action::Parse => match if s.plan.book.is_some() {
+                parse_steps(&s.value(0, cx), true)
+            } else {
+                parse_proposal(&s.value(0, cx))
+            } {
+                Ok(mut items) if items.len() + s.plan.steps.len() <= MAX_STEPS => {
+                    if s.plan.book.is_some() {
+                        let mut after = s.plan.book_after();
+                        for step in &mut items {
+                            for dep in after {
+                                if !step.after.contains(&dep) {
+                                    step.after.push(dep);
+                                }
+                            }
+                            after = vec![step.id.clone()];
+                        }
+                    }
                     let raw = s.value(0, cx);
                     self.plan_page(Page::Preview(items, raw), w, cx)
                 }
-                _ => s.error = Some("plan-import-invalid"),
+                _ => {
+                    s.error = Some(if s.plan.book.is_some() {
+                        "book-import-help"
+                    } else {
+                        "plan-import-invalid"
+                    })
+                }
             },
             Action::VisitChat(thread_id) => {
                 self.research.plan = None;
@@ -528,7 +633,25 @@ impl Client {
                         self.plan_page(Page::Summary, w, cx);
                     }
                 }
-                Err(_) => s.error = Some("plan-invalid"),
+                Err(_) => {
+                    s.error = Some(
+                        if matches!(
+                            s.page,
+                            Page::Book(_)
+                                | Page::Step(
+                                    _,
+                                    Step {
+                                        section: Some(_),
+                                        ..
+                                    }
+                                )
+                        ) {
+                            "book-invalid"
+                        } else {
+                            "plan-invalid"
+                        },
+                    )
+                }
             },
         }
     }
@@ -555,6 +678,24 @@ impl Client {
             _ => vec![],
         };
         let verifying = s.plan.proofs(&targets);
+        let targets = if matches!(check, Check::Resume | Check::Approve) {
+            s.plan
+                .steps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, step)| {
+                    let section = step.section.as_ref()?;
+                    section
+                        .passages
+                        .iter()
+                        .any(|p| p.kyogo.is_some())
+                        .then_some(i)
+                })
+                .collect()
+        } else {
+            targets
+        };
+        let snapshot = s.plan.clone();
         if s.plan.stale && !matches!(check, Check::Resume | Check::Goal) {
             s.error = Some("plan-changed-help");
             return;
@@ -592,6 +733,9 @@ impl Client {
         s.busy = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
+            let passages_ok = textbook::verify_passages(address, &snapshot, &targets)
+                .await
+                .is_ok();
             let mut missing = None;
             let mut offline = false;
             for (i, mut a) in verifying {
@@ -661,6 +805,11 @@ impl Client {
                         });
                         return;
                     } else {
+                        if !passages_ok {
+                            s.running = false;
+                            s.error = Some("book-search-error");
+                            return;
+                        }
                         if offline {
                             s.running = false;
                             s.error = Some("run-disconnected");
@@ -686,12 +835,11 @@ impl Client {
                                 this.adopt_step(i, cx);
                                 return;
                             }
-                            Check::Submit(i) if next.steps[i].attempt.is_some() => {
-                                let evidence = next.steps[i]
-                                    .attempt
-                                    .as_ref()
-                                    .and_then(Attempt::evidence)
-                                    .unwrap_or_default();
+                            Check::Submit(i)
+                                if next.steps[i].attempt.is_some()
+                                    || next.steps[i].section.is_some() =>
+                            {
+                                let evidence = next.steps[i].proof().unwrap_or_default();
                                 next.submit(i, evidence)
                             }
                             Check::Approve => next.approve(),

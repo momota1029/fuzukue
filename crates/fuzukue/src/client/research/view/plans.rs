@@ -1,5 +1,7 @@
 use super::*;
-use crate::research::plan::{Action, Check, Page, Phase, Review, Selection, Session, Step};
+use crate::research::plan::{
+    Action, Check, Page, Passage, Phase, Review, Selection, Session, Step,
+};
 use fuzukue_server_protocol::WorkRole;
 
 fn source_label(resource: &Resource, memo: &str) -> String {
@@ -133,6 +135,99 @@ impl Client {
             .justify_start()
             .when(selected, |b| b.bg(accent.opacity(0.10)).text_color(accent))
         };
+        let roles = [
+            (WorkRole::Light, "run-light"),
+            (WorkRole::Heavy, "run-heavy"),
+            (WorkRole::Bulk, "run-bulk"),
+        ];
+        let role_label = |role| l.text(roles.iter().find(|(r, _)| *r == role).unwrap().1);
+        let guidance = |i: usize, text: &str, passages: &[Passage]| {
+            let mut info = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .text_sm()
+                .whitespace_normal();
+            let affected = plan
+                .impact(i)
+                .iter()
+                .map(|j| format!("#{}", j + 1))
+                .collect::<Vec<_>>();
+            if !affected.is_empty() {
+                info = info.child(hint(format!(
+                    "{}  {}",
+                    l.text("book-impact"),
+                    affected.join(", ")
+                )));
+            }
+            let findings = plan.findings(i, text, passages);
+            for item in findings.iter().take(20) {
+                let color = if matches!(item.message, "book-hypothesis" | "book-verify") {
+                    accent
+                } else {
+                    cx.theme().danger
+                };
+                info = info.child(div().text_color(color).child(format!(
+                    "{}  ·  {}",
+                    l.text(item.message),
+                    item.detail
+                )));
+            }
+            if findings.len() > 20 {
+                info = info.child(hint(format!("+ {}", findings.len() - 20)));
+            }
+            info
+        };
+        let passage_list = |passages: &[Passage], editing: bool| {
+            let mut list = v_flex().w_full().min_w_0().gap_2();
+            for (j, p) in passages.iter().enumerate() {
+                let m = &plan.materials[p.source - 1];
+                let source = short_source(&m.resource, l.text("desk-memo"), narrow);
+                let mut card = box_()
+                    .text_sm()
+                    .whitespace_normal()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .text_color(accent)
+                            .child(format!("{}  {} · L{}", p.tag, source, p.line)),
+                    )
+                    .child(div().child(p.text.clone()))
+                    .child(hint(format!(
+                        "#{} · {}  {}",
+                        p.source,
+                        p.version,
+                        p.card.as_deref().unwrap_or_default()
+                    )));
+                if let Some(k) = &p.kyogo {
+                    card = card.child(hint(format!(
+                        "kyogo · {} · {} · {}",
+                        k.review.key,
+                        l.text(&k.review.comparison),
+                        k.review.releases.join(" / ")
+                    )));
+                }
+                if editing {
+                    card = card.child(
+                        row()
+                            .child(btn(
+                                format!("book-cite-{j}"),
+                                l.text("book-cite").into(),
+                                Action::Cite(j),
+                                false,
+                            ))
+                            .child(btn(
+                                format!("book-exclude-{j}"),
+                                l.text("book-exclude").into(),
+                                Action::Exclude(j),
+                                false,
+                            )),
+                    );
+                }
+                list = list.child(card);
+            }
+            list
+        };
         let desc = |step: &Step, steps: &[Step]| {
             let mut details = v_flex()
                 .w_full()
@@ -156,8 +251,22 @@ impl Client {
                 ("plan-criteria", &step.criteria),
                 ("plan-evidence", &step.evidence),
             ] {
-                if !value.is_empty() && !(key == "plan-evidence" && step.attempt.is_some()) {
+                if !value.is_empty()
+                    && !(key == "plan-evidence"
+                        && (step.attempt.is_some() || step.section.is_some()))
+                {
                     details = details.child(div().child(format!("{}  ·  {value}", l.text(key))));
+                }
+            }
+            if let Some(unit) = &step.section {
+                for (key, value) in [
+                    ("book-needs", &unit.requires),
+                    ("book-teaches", &unit.teaches),
+                    ("book-cards", &unit.cards),
+                ] {
+                    if !value.is_empty() {
+                        details = details.child(hint(format!("{} · {value}", l.text(key))));
+                    }
                 }
             }
             if let Review::Accepted(note) | Review::Returned(note) = &step.review {
@@ -227,20 +336,123 @@ impl Client {
             );
         }
         match &s.page {
-            Page::Configure(selection) => {
-                panel = panel.child(hint(l.text("run-selection").into()));
-                for (i, step) in plan
-                    .steps
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| plan.can_send(*i))
+            Page::Book(b) => {
+                panel = panel.child(hint(l.text("book-help").into()));
+                for (planner, role, key) in [
+                    (true, b.planner, "book-planner"),
+                    (false, b.writer, "book-writer"),
+                ] {
+                    let mut bar = row()
+                        .items_center()
+                        .child(div().font_semibold().text_sm().child(l.text(key)));
+                    for (r, name) in roles {
+                        bar = bar.child(btn(
+                            format!("{key}-{name}"),
+                            l.text(name).into(),
+                            Action::BookRole(planner, r),
+                            r == role,
+                        ));
+                    }
+                    panel = panel.child(bar);
+                }
+                for (i, key) in [
+                    "book-audience",
+                    "book-goals",
+                    "book-prior",
+                    "book-notation",
+                    "book-style",
+                ]
+                .into_iter()
+                .enumerate()
                 {
-                    panel = panel.child(choice(
-                        format!("run-step-{i}"),
-                        format!("#{}  {}", i + 1, step.title),
-                        selection.steps.contains(&i),
-                        Action::PickStep(i),
-                    ));
+                    panel = panel.child(field(i, key));
+                }
+                panel = panel.child(row().child(button("book-save", Action::Save, true)));
+            }
+            Page::Draft(i, passages) => {
+                let step = &plan.steps[*i];
+                let unit = step.section.as_ref().unwrap();
+                let b = plan.book.as_ref().unwrap();
+                panel = panel
+                    .child(
+                        box_()
+                            .bg(accent.opacity(0.045))
+                            .child(
+                                div()
+                                    .font_semibold()
+                                    .whitespace_normal()
+                                    .child(step.title.clone()),
+                            )
+                            .child(hint(format!("{} · {}", b.audience, b.goals)))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(step.output.clone()),
+                            )
+                            .when(!b.prior.is_empty(), |panel| {
+                                panel.child(hint(format!("{} · {}", l.text("book-known"), b.prior)))
+                            })
+                            .when(!b.notation.is_empty(), |panel| {
+                                panel.child(hint(b.notation.clone()))
+                            })
+                            .when(!b.style.is_empty(), |panel| {
+                                panel.child(hint(b.style.clone()))
+                            }),
+                    )
+                    .child(field(
+                        0,
+                        if unit.outline {
+                            "book-json"
+                        } else {
+                            "book-draft"
+                        },
+                    ))
+                    .child(hint(
+                        l.text(if unit.outline {
+                            "book-import-help"
+                        } else {
+                            "book-format"
+                        })
+                        .into(),
+                    ))
+                    .child(guidance(*i, &s.value(0, cx), passages))
+                    .child(row().child(button("book-save-draft", Action::Save, true)))
+                    .child(field(1, "book-query"))
+                    .child(row().child(button("book-search", Action::Search(None), false)))
+                    .child(hint(l.text("book-search-help").into()))
+                    .child(passage_list(passages, true));
+            }
+            Page::Configure(selection) => {
+                let book = selection
+                    .steps
+                    .first()
+                    .copied()
+                    .filter(|i| plan.book_role(*i).is_some());
+                if let Some(i) = book {
+                    panel = panel
+                        .child(div().font_semibold().child(plan.steps[i].title.clone()))
+                        .child(hint(format!(
+                            "{} · {}",
+                            l.text("run-role"),
+                            role_label(selection.role)
+                        )))
+                        .child(hint(l.text("book-delegate").into()));
+                } else {
+                    panel = panel.child(hint(l.text("run-selection").into()));
+                    for (i, step) in plan
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| plan.can_send(*i) && plan.book_role(*i).is_none())
+                    {
+                        panel = panel.child(choice(
+                            format!("run-step-{i}"),
+                            format!("#{}  {}", i + 1, step.title),
+                            selection.steps.contains(&i),
+                            Action::PickStep(i),
+                        ));
+                    }
                 }
                 panel = panel.child(div().font_semibold().child(l.text("desk-choose")));
                 if self.threads.is_empty() && !self.fetching {
@@ -257,30 +469,31 @@ impl Client {
                         .tooltip(thread),
                     );
                 }
-                let mut roles = row();
-                for (role, name) in [
-                    (WorkRole::Light, "run-light"),
-                    (WorkRole::Heavy, "run-heavy"),
-                    (WorkRole::Bulk, "run-bulk"),
-                ] {
-                    roles =
-                        roles.child(button(name, Action::PickRole(role), role == selection.role));
-                }
-                panel = panel
-                    .child(div().font_semibold().child(l.text("run-role")))
-                    .child(roles);
-                if !plan.materials.is_empty() {
-                    panel = panel.child(hint(l.text("run-lines-help").into()));
-                    for (i, m) in plan.materials.iter().enumerate() {
-                        panel = panel.child(
-                            box_()
-                                .child(div().text_sm().whitespace_normal().child(format!(
-                                    "#{}  {}",
-                                    i + 1,
-                                    source_label(&m.resource, l.text("desk-memo"))
-                                )))
-                                .child(field(i, "run-range")),
-                        );
+                if book.is_none() {
+                    let mut choices = row();
+                    for (role, name) in roles {
+                        choices = choices.child(button(
+                            name,
+                            Action::PickRole(role),
+                            role == selection.role,
+                        ));
+                    }
+                    panel = panel
+                        .child(div().font_semibold().child(l.text("run-role")))
+                        .child(choices);
+                    if !plan.materials.is_empty() {
+                        panel = panel.child(hint(l.text("run-lines-help").into()));
+                        for (i, m) in plan.materials.iter().enumerate() {
+                            panel = panel.child(
+                                box_()
+                                    .child(div().text_sm().whitespace_normal().child(format!(
+                                        "#{}  {}",
+                                        i + 1,
+                                        source_label(&m.resource, l.text("desk-memo"))
+                                    )))
+                                    .child(field(i, "run-range")),
+                            );
+                        }
                     }
                 }
                 panel = panel.child(row().child(
@@ -336,6 +549,9 @@ impl Client {
                             )))
                             .child(hint(l.text("run-scope").into())),
                     );
+                    if let Some(unit) = &plan.steps[batch[0].0].section {
+                        panel = panel.child(passage_list(&unit.passages, false));
+                    }
                     if let Some(brief) = a.brief() {
                         for quote in brief["excerpts"].as_array().into_iter().flatten() {
                             let n = quote["source"].as_u64().unwrap_or_default() as usize;
@@ -393,6 +609,9 @@ impl Client {
                         let reference = a
                             .brief()
                             .and_then(|b| {
+                                if let Some(original) = b["textbook"]["current_draft"].as_str() {
+                                    return Some(original.to_owned());
+                                }
                                 b["excerpts"].as_array().map(|items| {
                                     items
                                         .iter()
@@ -404,7 +623,9 @@ impl Client {
                             .unwrap_or_default();
                         let mut changes =
                             box_().child(div().font_semibold().text_color(accent).child(l.text(
-                                if reference.is_empty() {
+                                if step.section.is_some() {
+                                    "book-diff"
+                                } else if reference.is_empty() {
                                     "run-diff"
                                 } else {
                                     "run-compare"
@@ -438,6 +659,25 @@ impl Client {
                         }
                         panel = panel.child(hint(l.text("run-proof-help").into()));
                         let mut actions = row();
+                        if let Some(section) = &step.section {
+                            panel = panel
+                                .child(
+                                    box_()
+                                        .child(div().font_semibold().child(l.text("book-draft")))
+                                        .child(
+                                            div().whitespace_normal().child(step.text().to_owned()),
+                                        ),
+                                )
+                                .child(guidance(*i, step.text(), &section.passages))
+                                .child(passage_list(&section.passages, false));
+                            if !plan.pending() && !plan.stale {
+                                actions = actions.child(button(
+                                    "book-edit",
+                                    Action::Show(Page::Draft(*i, section.passages.clone())),
+                                    false,
+                                ));
+                            }
+                        }
                         if let Some(id) = &a.memo {
                             actions = actions.child(button(
                                 "run-open",
@@ -523,9 +763,30 @@ impl Client {
             }
             Page::Step(i, step) => {
                 panel = panel
-                    .child(field(0, "plan-step"))
-                    .child(field(1, "plan-output"))
+                    .child(field(
+                        0,
+                        if step.section.is_some() {
+                            "book-title"
+                        } else {
+                            "plan-step"
+                        },
+                    ))
+                    .child(field(
+                        1,
+                        if step.section.is_some() {
+                            "book-goals"
+                        } else {
+                            "plan-output"
+                        },
+                    ))
                     .child(field(2, "plan-criteria"));
+                if step.section.is_some() {
+                    panel = panel
+                        .child(field(3, "book-needs"))
+                        .child(field(4, "book-teaches"))
+                        .child(field(5, "book-cards"))
+                        .child(hint(l.text("book-order").into()));
+                }
                 if *i > 0 {
                     panel = panel.child(hint(l.text("plan-after").into()));
                     for (j, prev) in plan.steps[..*i].iter().enumerate() {
@@ -592,7 +853,18 @@ impl Client {
             }
             Page::Submit(i) | Page::Review(i) => {
                 panel = panel.child(box_().child(desc(&plan.steps[*i], &plan.steps)));
-                if let Some(a) = &plan.steps[*i].attempt {
+                let step = &plan.steps[*i];
+                if let Some(unit) = &step.section {
+                    panel = panel
+                        .child(
+                            box_()
+                                .child(div().font_semibold().child(l.text("book-draft")))
+                                .child(div().whitespace_normal().child(step.text().to_owned())),
+                        )
+                        .child(guidance(*i, step.text(), &unit.passages))
+                        .child(hint(l.text("book-check").into()))
+                        .child(passage_list(&unit.passages, false));
+                } else if let Some(a) = &plan.steps[*i].attempt {
                     if let Some(artifact) = &a.artifact {
                         panel = panel.child(
                             box_()
@@ -689,17 +961,39 @@ impl Client {
             }
             Page::Import(_) => {
                 panel = panel
-                    .child(hint(l.text("plan-import-help").into()))
-                    .child(field(0, "plan-import-text"))
+                    .child(hint(
+                        l.text(if plan.book.is_some() {
+                            "book-import-help"
+                        } else {
+                            "plan-import-help"
+                        })
+                        .into(),
+                    ))
+                    .child(field(
+                        0,
+                        if plan.book.is_some() {
+                            "book-json"
+                        } else {
+                            "plan-import-text"
+                        },
+                    ))
                     .child(row().child(button("plan-preview", Action::Parse, true)));
             }
             Page::Preview(items, _) => {
-                panel = panel.child(hint(l.text("plan-import-help").into()));
+                panel = panel.child(hint(
+                    l.text(if plan.book.is_some() {
+                        "book-import-help"
+                    } else {
+                        "plan-import-help"
+                    })
+                    .into(),
+                ));
+                let all: Vec<_> = plan.steps.iter().chain(items).cloned().collect();
                 for (i, step) in items.iter().enumerate() {
                     panel = panel.child(
                         box_()
-                            .child(hint(format!("#{}", i + 1)))
-                            .child(desc(step, items)),
+                            .child(hint(format!("#{}", plan.steps.len() + i + 1)))
+                            .child(desc(step, &all)),
                     );
                 }
                 panel = panel.child(row().child(button("plan-append", Action::Save, true)));
@@ -739,6 +1033,8 @@ impl Client {
                 if let Some(i) = next.filter(|_| plan.approved && !plan.pending()) {
                     let page = if plan.steps[i].review == Review::Submitted {
                         Page::Review(i)
+                    } else if let Some(unit) = &plan.steps[i].section {
+                        Page::Draft(i, unit.passages.clone())
                     } else if plan.steps[i]
                         .attempt
                         .as_ref()
@@ -755,7 +1051,10 @@ impl Client {
                     };
                     bar = bar.child(button("plan-resume", Action::Show(page), true));
                 }
-                if !plan.pending() && (0..plan.steps.len()).any(|i| plan.can_send(i)) {
+                if !plan.pending()
+                    && (0..plan.steps.len())
+                        .any(|i| plan.can_send(i) && plan.book_role(i).is_none())
+                {
                     bar = bar.child(button(
                         "run-configure",
                         Action::Show(Page::Configure(Selection::default())),
@@ -866,6 +1165,38 @@ impl Client {
                     );
                 }
                 panel = panel.child(banner);
+                let mut author = row().child(button(
+                    "book-settings",
+                    Action::Show(Page::Book(plan.book.clone().unwrap_or_default())),
+                    false,
+                ));
+                if let Some(b) = &plan.book {
+                    for (outline, key) in [(true, "book-outline"), (false, "book-section")] {
+                        let mut step = Step::book_step(outline, plan.book_after());
+                        if outline {
+                            step.title = l.text("book-outline").into();
+                            step.output = b.goals.clone();
+                            step.criteria = l.text("book-order").into();
+                        }
+                        author = author.child(button(
+                            key,
+                            Action::Show(Page::Step(plan.steps.len(), step)),
+                            !outline,
+                        ));
+                    }
+                    for (i, m) in plan.materials.iter().enumerate() {
+                        if matches!(&m.resource,Resource::File{file} if file.locator.relative_path.rsplit(['/', '\\']).next()==Some("structure.yaml"))
+                        {
+                            author = author.child(btn(
+                                format!("book-structure-{i}"),
+                                format!("{} #{}", l.text("book-structure"), i + 1),
+                                Action::Search(Some(i)),
+                                false,
+                            ));
+                        }
+                    }
+                }
+                panel = panel.child(author);
                 let add = Page::Step(
                     plan.steps.len(),
                     Step::new(String::new(), String::new(), String::new(), vec![]),
@@ -874,10 +1205,12 @@ impl Client {
                     row()
                         .child(button("plan-add", Action::Show(add), plan.steps.is_empty()))
                         .child(button("plan-from-todo", Action::Show(Page::Chats), false))
-                        .child(
-                            button("plan-ask", Action::Show(Page::Ask), false)
-                                .disabled(s.busy || plan.stale),
-                        )
+                        .when(plan.book.is_none(), |bar| {
+                            bar.child(
+                                button("plan-ask", Action::Show(Page::Ask), false)
+                                    .disabled(s.busy || plan.stale),
+                            )
+                        })
                         .child(button(
                             "plan-import",
                             Action::Show(Page::Import(String::new())),
@@ -954,14 +1287,58 @@ impl Client {
                     let item = |key: &'static str, action, primary| {
                         btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
                     };
+                    if let Some(unit) = &step.section {
+                        let role = plan.book_role(i).unwrap();
+                        card = card
+                            .child(hint(format!(
+                                "{} · {} · {} {}",
+                                l.text(if unit.outline {
+                                    "book-planner"
+                                } else {
+                                    "book-writer"
+                                }),
+                                role_label(role),
+                                unit.passages.len(),
+                                l.text("book-passages")
+                            )))
+                            .child(guidance(i, step.text(), &unit.passages));
+                        if !plan.pending() && !plan.stale {
+                            controls = controls.child(item(
+                                "book-edit",
+                                Action::Show(Page::Draft(i, unit.passages.clone())),
+                                !step.accepted(),
+                            ));
+                            if plan.can_send(i) {
+                                controls = controls.child(item(
+                                    "book-run",
+                                    Action::Show(Page::Configure(Selection {
+                                        steps: vec![i],
+                                        role,
+                                        ..Default::default()
+                                    })),
+                                    false,
+                                ));
+                            }
+                            if unit.outline && step.accepted() {
+                                controls = controls.child(item(
+                                    "book-use",
+                                    Action::Show(Page::Import(step.text().into())),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
                     if plan.approved
                         && !plan.pending()
                         && ready
                         && !step.accepted()
                         && (step.attempt.is_none() || step.review == Review::Submitted)
+                        && (step.section.is_none() || step.proof().is_some())
                     {
                         controls = controls.child(if step.review == Review::Submitted {
                             item("plan-review", Action::Show(Page::Review(i)), true)
+                        } else if step.section.is_some() {
+                            item("plan-submit", Action::Check(Check::Submit(i)), true)
                         } else {
                             item("plan-record", Action::Show(Page::Submit(i)), true)
                         });
