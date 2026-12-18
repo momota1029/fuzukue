@@ -17,9 +17,9 @@ use gpui_kit::{
     },
     canvas, div, fill,
     prelude::*,
-    px, Anchor, AnyElement, Context, CursorStyle, ElementId, Entity, Focusable as _, HitboxBehavior,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyleRefinement,
-    TouchDragEvent, TouchPhase, Window,
+    px, Anchor, AnyElement, Context, CursorStyle, Div, ElementId, Entity, Focusable as _, HitboxBehavior,
+    Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Stateful,
+    StyleRefinement, TouchDragEvent, TouchPhase, Window,
 };
 
 use super::{
@@ -38,6 +38,8 @@ const MORE: &[u8] = include_bytes!("../../assets/icons/ellipsis.svg");
 const MIN_WIDTH: f32 = 180.;
 const MAX_WIDTH: f32 = 480.;
 const NARROW_WINDOW: Pixels = px(700.);
+const TAB_INSET: Pixels = px(6.);
+const TAB_ROW_GROUP: &str = "sidebar-tab-row";
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -395,8 +397,37 @@ fn sidebar_tab_button(id: impl Into<ElementId>, foreground: gpui_kit::Hsla, cx: 
             .hover(transparent)
             .active(transparent))
         .h(crate::sizes::ROW_HEIGHT)
+        .px(px(6.))
         .min_w_0()
         .flex_1()
+}
+
+fn sidebar_tab_row() -> Div {
+    h_flex()
+        .relative()
+        .group(TAB_ROW_GROUP)
+        .w_full()
+        .flex_none()
+        .gap(px(4.))
+        .pl(TAB_INSET)
+        // Keep the full divider grip clear of the controls.
+        .pr(TOUCH_TARGET / 2.)
+}
+
+fn sidebar_tab_background(selected: bool, foreground: Hsla, cx: &Context<Client>) -> Stateful<Div> {
+    // Inset the paint while keeping the row's hover and drop region full width.
+    div()
+        .id("tab-background")
+        .rounded(px(4.))
+        .when(selected, |background| desk_ui::selected(background, cx))
+        .when(!selected, |background| {
+            background.group_hover(TAB_ROW_GROUP, move |style| style.bg(foreground.opacity(0.06)))
+        })
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(TAB_INSET)
+        .right(TAB_INSET)
 }
 
 impl Client {
@@ -652,7 +683,8 @@ impl Client {
             .h_full()
             .bg(cx.theme().sidebar)
             .overflow_y_scrollbar().id("open-tabs")
-            .gap(crate::sizes::TARGET_GAP)
+            .pt(px(8.))
+            .gap(px(10.))
             .children(
                 [true, false].into_iter().flat_map(|pinned| {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
@@ -678,11 +710,11 @@ impl Client {
                 let mut args = fuzukue_i18n::FluentArgs::new();
                 args.set("title", label);
                 let close = self.locale.format("fuzukue-client-close-tab", &args);
-                tabs.child(h_flex().w_full().flex_none().gap(crate::sizes::TARGET_GAP).pr(TOUCH_TARGET / 2.)
+                tabs.child(sidebar_tab_row()
+                    .id("research-sidebar-row")
                     .drag_over::<crate::research::DeskDrag>(|s, _, _, cx| s.bg(cx.theme().sidebar_accent).border_b_2().border_color(cx.theme().ring))
                     .on_drop(cx.listener(|this, drag: &crate::research::DeskDrag, w, cx| this.drop_on_desk(drag, w, cx)))
-                    .when(selected, |row| desk_ui::selected(row, cx))
-                    .when(!selected, |row| row.hover(move |style| style.bg(fg.opacity(0.06))))
+                    .child(sidebar_tab_background(selected, fg, cx))
                     .child(sidebar_tab_button("research-tab".to_owned(), fg, cx)
                         .accessibility_label(label)
                         .child(h_flex().w_full().gap_2()
@@ -718,15 +750,9 @@ impl Client {
         let selected = self.files_panes.active == Some(id) && !self.sidebar_search.visible;
         let theme = cx.theme();
         let foreground = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
-        let hover = foreground.opacity(0.06);
-        h_flex()
+        sidebar_tab_row()
             .id(format!("files-sidebar-row-{id}"))
-            .w_full()
-            .flex_none()
-            .gap(crate::sizes::TARGET_GAP)
-            .pr(TOUCH_TARGET / 2.)
-            .when(selected, |row| desk_ui::selected(row, cx))
-            .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+            .child(sidebar_tab_background(selected, foreground, cx))
             .child(sidebar_tab_button(format!("files-sidebar-tab-{id}"), foreground, cx)
                 .accessibility_label(label.tooltip.clone())
                 .tooltip(label.tooltip)
@@ -768,7 +794,6 @@ impl Client {
         let active = !self.sidebar_search.visible && !self.local_tab_active() && self.active_tab == Some(index);
         let theme = cx.theme();
         let foreground = if active { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
-        let hover = foreground.opacity(0.06);
         let ring = theme.ring;
         let pinned = tab.pinned;
         let available = self.tabs_available();
@@ -865,14 +890,9 @@ impl Client {
                             })),
                     )
             });
-        h_flex()
+        sidebar_tab_row()
             .id(format!("tab-row-{index}"))
-            .gap(crate::sizes::TARGET_GAP)
-            .w_full()
-            .flex_none()
-            .pr(TOUCH_TARGET / 2.)
-            .when(active, |row| desk_ui::selected(row, cx))
-            .when(!active, |row| row.hover(move |style| style.bg(hover)))
+            .child(sidebar_tab_background(active, foreground, cx))
             .child(
                 sidebar_tab_button(format!("tab-{index}"), foreground, cx)
                     .accessibility_label(format!("{label} · {detail}"))
