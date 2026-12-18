@@ -10,7 +10,7 @@ use fuzukue_i18n::FluentArgs;
 use fuzukue_server_protocol::{DocumentRoot, DocumentSummary, EditorTabTarget, Request, Response};
 use gpui_kit::{
     assets::IconName,
-    base::{Button as BaseButton, Disableable as _, StyledExt as _},
+    base::{Button as BaseButton, Disableable as _, Selectable as _, StyledExt as _},
     component::{
         button::ButtonVariants as _,
         h_flex,
@@ -316,6 +316,8 @@ impl Client {
                     .flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(text))))
             .child(self.progress_toggle(thread, cx))
             .child(touch_button("work-toggle").ghost()
+                .selected(self.right_area == Some(RightArea::Progress))
+                .accessibility_label(todo.clone())
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(todo))
                 .text_color(cx.theme().muted_foreground)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -325,7 +327,8 @@ impl Client {
             .child(gpui_kit::component::popover::Popover::new(format!("chat-settings-popover-{thread}"))
                 .anchor(gpui_kit::Anchor::BottomRight)
                 .trigger(touch_button("chat-settings").ghost()
-                    .icon(Icon::new(IconName::Menu).data(include_bytes!("../../assets/icons/settings.svg")))
+                    .selected(self.chat_role_models.is_some())
+                    .icon(Icon::new(IconName::Menu).data(desk_ui::SETTINGS))
                     .tooltip(self.locale.text("chat-settings-title"))
                     .accessibility_label(self.locale.text("chat-settings-title")))
                 .on_open_change({
@@ -343,11 +346,12 @@ impl Client {
                 .content({
                     let view = cx.weak_entity();
                     move |_, window, cx| {
-                        let width = (window.viewport_size().width - px(32.)).clamp(px(180.), px(380.));
+                        let width = desk_ui::dialog_width(window, 380.).max(px(180.)) - px(12.);
                         let height = window.viewport_size().height * 0.65;
+                        let popup = cx.weak_entity();
                         view.update(cx, |this, cx| {
                             div().w(width).max_h(height)
-                                .children(this.chat_settings_panel(height, cx)).into_any_element()
+                                .children(this.chat_settings_panel(height, popup, cx)).into_any_element()
                         }).unwrap_or_else(|_| div().into_any_element())
                     }
                 }))
@@ -603,7 +607,10 @@ impl Client {
         for (message, seen) in current.into_iter().zip(&mut self.seen_notices) {
             if message != seen.as_ref() {
                 *seen = message.cloned();
-                if message.is_some() {
+                // Search has a persistent local error with a refresh action.
+                let in_search = self.sidebar_search.visible && message.is_some()
+                    && (message == self.sidebar_search.error.as_ref() || message == self.list_error.as_ref());
+                if message.is_some() && !in_search {
                     latest = message;
                 }
             }

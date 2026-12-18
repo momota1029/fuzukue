@@ -8,6 +8,25 @@ use gpui_kit::{px, Context, FollowMode, Window};
 
 use super::{wire, Client, RightArea, Transcript};
 
+// Retain only an event and its inset, not the loaded conversation. A fresh
+// opening of the same chat starts at the tail again.
+#[derive(Clone, Copy)]
+pub(super) struct ChatPosition {
+    generation: i64,
+    cursor: u64,
+    inset: gpui_kit::Pixels,
+}
+
+impl ChatPosition {
+    fn offset(self, generation: i64, transcript: &Transcript) -> Option<gpui_kit::ListOffset> {
+        if self.generation != generation {
+            return None;
+        }
+        let item_ix = transcript.lines.iter().position(|line| line.cursor == self.cursor)?;
+        Some(gpui_kit::ListOffset { item_ix, offset_in_item: self.inset })
+    }
+}
+
 pub(super) struct PagedHistory {
     thread: Thread,
     before: u64,
@@ -128,6 +147,43 @@ async fn read_prefix(stream: &mut wire::Connection, id: &str, before: u64) -> Re
 }
 
 impl Client {
+    pub(super) fn remember_chat_position(&mut self) {
+        let (Some(id), Some(opening), Some(transcript)) =
+            (&self.selected, &self.selected_opening, &self.transcript) else { return };
+        let Some(draft) = self.drafts.get_mut(id) else { return };
+        if self.scroll.is_following_tail() {
+            // An unfinished restore can be interrupted by another tab switch.
+            if self.history_page_task.is_none() {
+                draft.reading = None;
+            }
+            return;
+        }
+        let top = self.scroll.logical_scroll_top();
+        draft.reading = transcript.lines.get(top.item_ix).map(|line| ChatPosition {
+            generation: opening.generation,
+            cursor: line.cursor,
+            inset: top.offset_in_item,
+        });
+    }
+
+    pub(super) fn restore_chat_position(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(opening), Some(transcript)) =
+            (&self.selected, &self.selected_opening, &self.transcript) else { return };
+        let Some(draft) = self.drafts.get_mut(id) else { return };
+        let Some(position) = draft.reading.take() else { return };
+        if !self.scroll.is_following_tail() || self.research.jump.is_some() {
+            return; // The reader has already moved.
+        }
+        if let Some(offset) = position.offset(opening.generation, transcript) {
+            self.scroll.scroll_to(offset);
+        } else if position.generation == opening.generation
+            && self.paged_history.as_ref().is_some_and(|page| position.cursor < page.before)
+        {
+            draft.reading = Some(position);
+            self.load_older_history(false, cx);
+        }
+    }
+
     pub(super) fn reset_history_pages(&mut self) {
         self.paged_history = None;
         self.history_page_task = None;
@@ -174,6 +230,7 @@ impl Client {
                 });
             }
         }
+        self.restore_chat_position(cx);
     }
 
     pub(super) fn load_history_for_right_area(&mut self, cx: &mut Context<Self>) {
@@ -227,6 +284,7 @@ impl Client {
                 match result {
                     Ok(page) => {
                         this.prepend_history(page);
+                        this.restore_chat_position(cx);
                         if !entire_prefix {
                             this.load_history_for_right_area(cx);
                         }
@@ -319,6 +377,21 @@ mod tests {
             permission_mode: PermissionMode::default(),
             events,
         }
+    }
+
+    #[test]
+    fn reading_position_follows_an_event_across_pages_but_not_a_reopened_tab() {
+        let locale = Locale::supported("en").unwrap();
+        let position = ChatPosition { generation: 12, cursor: 4, inset: px(13.) };
+        let tail = thread(vec![user(7, "Latest")]);
+        let suffix = Transcript::from_history_with_context(&tail, &[], locale);
+        assert!(position.offset(12, &suffix).is_none());
+        let full = thread(vec![user(1, "Earlier"), user(4, "Reading"), user(7, "Latest")]);
+        let transcript = Transcript::from_history_with_context(&full, &[], locale);
+        let offset = position.offset(12, &transcript).unwrap();
+        assert_eq!(offset.item_ix, 1);
+        assert_eq!(offset.offset_in_item, px(13.));
+        assert!(position.offset(13, &transcript).is_none());
     }
 
     #[test]

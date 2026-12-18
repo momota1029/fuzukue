@@ -10,6 +10,7 @@ mod research;
 mod take_break;
 mod research_day;
 mod desk_home;
+mod desktop;
 mod resume;
 mod sources;
 mod document_rename;
@@ -136,6 +137,8 @@ pub(super) fn run(
                     runner.verify_workspace_entry(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FOLDER_ACTIONS").as_deref() == Ok("1") {
                     runner.verify_folder_actions(cx).await
+                } else if let Ok(stage) = std::env::var("FUZUKUE_SHOT_DESKTOP") {
+                    runner.verify_desktop(&stage, cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FILES").as_deref() == Ok("1") {
                     runner.verify_files(cx).await
                 } else if let Some(fixture) = memo_restart {

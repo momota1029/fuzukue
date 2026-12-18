@@ -37,6 +37,23 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --development-chat <出力先>` は通常の開発チャットだけを使います。英語版は `en` を指定し、別の出力先を使います。架空の名前解決の例で、修正前に失敗し修正後に成功するテストを実行してから、窓口と作業役の応答を再現します。出力した `resolver-before.log`、`resolver.log`、`resolve.rs` と、各幅の `chat-ready`、`chat-discussion`、`chat-result`、`chat-continued` を照合できます。意図の判断と委任の選択は台本です。[検査の範囲](thread-todos-acceptance.md)も参照してください。
 
+### 研究机とデスクトップの往復
+
+共有ビルドで `bash scripts/test-desk-surfaces.sh after <出力先>` を実行します。日英の画面を撮影し、続けてタブ・会話履歴・設定・ファイル一覧・翻訳のテストと、原稿や PDF を開く `--workspace-navigation` を実行します。データは撮影用の会話、文書、設定に限定します。接続先は使い捨てのループバックサーバーです。
+
+画面だけを比較するときは、変更前のソースに撮影用の `crates/fuzukue/src/client/shot.rs` と `shot/desktop.rs` だけを重ね、次のコマンドの `after` を 2 か所とも `before` に変更します。変更後はそのまま実行します。
+
+```sh
+for lang in ja en; do
+    FUZUKUE_HARNESS_LANG=$lang FUZUKUE_SHOT_FILES=1 FUZUKUE_SHOT_DESKTOP=after \
+        bash scripts/shot.sh --fuzukue-client "target/desktop/after/$lang"
+done
+```
+
+各言語の `workspace-{menu,chat,scope,settings,search,empty,error,roots,listing}[-narrow]-{light,dark}.png` で、1280 px と 420 px の表示を見比べます。［＋］と会話設定はタップ、検索は Ctrl+K、ファイル選択は矢印と Enter を使います。エラー画面は検索の取得失敗をメモリ上で再現したものです。変更後は［更新］、Esc、［戻る］で入力先と未送信の文章を照合します。机を経由したファイル一覧への復帰では、同じタブの選択・並べ替え・スクロール位置を照合します。
+
+変更後の `workspace-folder-{empty,error}[-narrow]-{light,dark}.png` は、空のフォルダーと存在しないパスを使います。［戻る］で元の一覧に戻れることも検査します。`workspace-chats.png` で同名の会話を区別し、↑／↓ と Enter で元の会話を開きます。`workspace-reading.png` は読み位置の検査開始時です。撮影用にメモリ上で会話履歴を作り、設定を閉じた後と、先頭に20件多い履歴で同じタブを選び直した後で、画面上端のメッセージと行内の位置を照合します。実際のタブ移動と原稿・PDF の検査には別途 `--workspace-navigation` を使います。
+
 ### ワークスペースのフォルダーと接続先
 
 `bash scripts/test-workspace-entry.sh <出力先>` はフォルダー選択、接続先、タブ、翻訳、参考資料の保存の回帰テストと日英の撮影を行います。撮影だけなら次の 2 本を使います。英語では両方の `ja` を `en` に変えます。比較前と比較後で出力先を分けてください。

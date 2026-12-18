@@ -16,7 +16,7 @@ for entry in xcb:1 xkbcommon:0 xkbcommon-x11:0; do
 done
 export LIBRARY_PATH="$links${LIBRARY_PATH:+:$LIBRARY_PATH}"
 bash scripts/worker-cargo.sh test --locked --manifest-path crates/fuzukue/Cargo.toml \
-    --features headless-shot --bin fuzukue-client -- navigation:: sidebar:: tabs:: research:: files_tab::
+    --features headless-shot --bin fuzukue-client -- navigation:: sidebar:: tabs:: research:: files_tab:: chat_settings:: history_pages::
 bash scripts/worker-cargo.sh test --locked -p fuzukue-i18n --lib
 for lang in ja en; do
     FUZUKUE_HARNESS_LANG=$lang bash scripts/shot.sh --workspace-navigation "$out/$lang"

@@ -158,6 +158,7 @@ impl Render for ResidentSetting {
             };
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .justify_between()
                 .child(locale.text(key))
                 .child(
@@ -195,11 +196,9 @@ impl Render for ResidentSetting {
                                         .child(locale.text("fuzukue-client-resident-confirm")),
                                 )
                                 .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .justify_end()
+                                    desk_ui::actions()
                                         .child(
-                                            touch_button("resident-stop-cancel")
+                                            touch_button("resident-stop-cancel").ghost()
                                                 .label(locale.text("fuzukue-client-cancel"))
                                                 .on_click(cx.listener(|setting, _, _, cx| {
                                                     setting.confirming = false;
@@ -231,10 +230,7 @@ impl Render for ResidentSetting {
             })
             .when_some(self.error, |panel, key| {
                 panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(locale.text(key)),
+                    desk_ui::status(locale.text(key), true, cx),
                 )
             })
     }

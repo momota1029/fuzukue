@@ -8,7 +8,7 @@ use gpui_kit::{
     canvas,
     component::{
         button::ButtonVariants as _, h_flex, input::Input, popover::Popover, v_flex,
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Icon, WindowExt as _,
     },
     div, img,
     prelude::*,
@@ -18,7 +18,7 @@ use gpui_kit::{
 use crate::{
     desk_ui, fonts,
     research::Resource,
-    sizes::{dialog_title, touch_button, ICON_SIZE, TOUCH_TARGET},
+    sizes::{touch_button, TOUCH_TARGET},
 };
 
 use super::{
@@ -27,7 +27,18 @@ use super::{
 };
 
 const FILE_ICON: &[u8] = include_bytes!("../../../assets/icons/file-text.svg");
-const FOLDER_ICON: &[u8] = include_bytes!("../../../assets/icons/folder.svg");
+
+#[derive(Clone, Copy, PartialEq)]
+enum FileStatus {
+    ListingLoading,
+    ListingUnavailable,
+    NoRoots,
+    EmptyFolder,
+    PreviewLoading,
+    PreviewUnsupported,
+    PreviewTooLarge,
+    PreviewUnavailable,
+}
 
 impl gpui_kit::Render for FilesTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,14 +47,14 @@ impl gpui_kit::Render for FilesTab {
         let breadcrumbs = self.breadcrumb_bar(cx);
         let preview = self.preview(cx);
         let content = match &self.listing {
-            Listing::Loading => self.status("fuzukue-client-files-loading-folder", cx),
-            Listing::Unavailable => self.status("fuzukue-client-files-folder-unavailable", cx),
+            Listing::Loading => self.status(FileStatus::ListingLoading, cx),
+            Listing::Unavailable => self.status(FileStatus::ListingUnavailable, cx),
             Listing::Roots(roots) if roots.is_empty() => {
-                self.status("fuzukue-client-no-toryos", cx)
+                self.status(FileStatus::NoRoots, cx)
             }
             Listing::Roots(roots) => {
                 let roots = roots.clone();
-                v_flex()
+                desk_ui::group(cx)
                     .id(self.pane.id("environments"))
                     .flex_1()
                     .min_h_0()
@@ -159,13 +170,9 @@ impl FilesTab {
             .flex_1()
             .min_w(TOUCH_TARGET * 2.)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .pl_2()
-                    .child(self.sidebar_title()),
+                h_flex().flex_1().min_w_0().overflow_hidden().gap_2().pl_2()
+                    .when(self.width >= 350., |title| title.child(desk_ui::icon(desk_ui::FOLDER, cx)))
+                    .child(div().min_w_0().truncate().font_semibold().child(self.sidebar_title())),
             )
             .child(
                 touch_button(pane.id("back"))
@@ -256,14 +263,12 @@ impl FilesTab {
                             .on_click(cx.listener(move |menu, _, window, cx| {
                                 menu.dismiss(window, cx);
                                 let target = fonts::Target::Files(weak.clone());
-                                window.open_dialog(cx, move |dialog, _, cx| {
+                                window.open_dialog(cx, move |dialog, w, cx| {
                                     dialog
                                         .close_button(false)
-                                        .title(dialog_title(
-                                            font_label,
-                                            locale.text("fuzukue-client-close"),
-                                        ))
-                                        .child(fonts::controls(target.clone(), locale, cx))
+                                        .w(desk_ui::dialog_width(w, 460.))
+                                        .title(desk_ui::dialog_title(desk_ui::SETTINGS, font_label, locale, cx))
+                                        .child(desk_ui::group(cx).p_2().child(fonts::controls(target.clone(), locale, cx)))
                                 });
                             }))
                     })
@@ -395,12 +400,7 @@ impl FilesTab {
                     )
                 })
                 .children(self.invalid_path.then(|| {
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(self.locale.text("fuzukue-client-files-invalid-path"))
+                    desk_ui::status(self.locale.text("fuzukue-client-files-invalid-path"), true, cx).px_2()
                 }))
                 .into_any_element(),
         )
@@ -488,7 +488,7 @@ impl FilesTab {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_sort(column, cx)))
             }));
         let body = if count == 0 {
-            self.status("fuzukue-client-files-empty", cx)
+            self.status(FileStatus::EmptyFolder, cx)
         } else {
             let this = cx.weak_entity();
             uniform_list(self.pane.id("rows"), count, move |range, _, cx| {
@@ -544,11 +544,8 @@ impl FilesTab {
             .cursor_pointer()
             .border_b_1()
             .border_color(cx.theme().border)
-            .hover(move |style| style.bg(hover))
-            .when(selected, |row| {
-                row.bg(cx.theme().accent)
-                    .text_color(cx.theme().accent_foreground)
-            })
+            .when(!selected, |row| row.hover(move |style| style.bg(hover)))
+            .when(selected, |row| desk_ui::selected(row, cx))
             .children(columns.visible_columns().map(|column| {
                 let cell = self
                     .font()
@@ -561,7 +558,10 @@ impl FilesTab {
                     .overflow_hidden();
                 match column {
                     Column::Name => cell
-                        .child(entry_icon(row.kind))
+                        .child(desk_ui::icon(match row.kind {
+                            EntryKind::Folder => desk_ui::FOLDER,
+                            EntryKind::File => FILE_ICON,
+                        }, cx))
                         .child(div().min_w_0().truncate().child(label.clone())),
                     Column::Size => {
                         let value = row.size.map_or_else(
@@ -680,12 +680,9 @@ impl FilesTab {
                         let view = view.clone();
                         let owner = owner.clone();
                         let resource = resource.clone();
-                        v_flex()
+                        desk_ui::group(cx)
                             .children(folder.clone().map(|folder| {
-                                touch_button(pane.id("open-new-tab"))
-                                    .ghost()
-                                    .label(open)
-                                    .accessibility_label(open)
+                                desk_ui::action(pane.id("open-new-tab"), desk_ui::FOLDER, open, cx).w_full()
                                     .on_click(cx.listener(move |menu, _, window, cx| {
                                         menu.dismiss(window, cx);
                                         let _ = view.update(cx, |this, cx| {
@@ -694,10 +691,7 @@ impl FilesTab {
                                     }))
                             }))
                             .child(
-                                touch_button(pane.id("desk-add"))
-                                    .ghost()
-                                    .label(add)
-                                    .accessibility_label(add)
+                                desk_ui::action(pane.id("desk-add"), desk_ui::BOOK, add, cx).w_full()
                                     .on_click(cx.listener(move |menu, _, window, cx| {
                                         menu.dismiss(window, cx);
                                         let _ = owner.update(cx, |this, cx| {
@@ -710,13 +704,46 @@ impl FilesTab {
             .into_any_element()
     }
 
-    fn status(&self, key: &'static str, cx: &Context<Self>) -> AnyElement {
-        div()
-            .px_4()
-            .py_3()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(self.locale.text(key))
+    fn status(&self, status: FileStatus, cx: &Context<Self>) -> AnyElement {
+        use FileStatus::*;
+        let key = match status {
+            ListingLoading => "fuzukue-client-files-loading-folder",
+            ListingUnavailable => "fuzukue-client-files-folder-unavailable",
+            NoRoots => "fuzukue-client-no-toryos",
+            EmptyFolder => "fuzukue-client-files-empty",
+            PreviewLoading => "fuzukue-client-files-loading-preview",
+            PreviewUnsupported => "fuzukue-client-files-preview-unsupported",
+            PreviewTooLarge => "fuzukue-client-files-preview-too-large",
+            PreviewUnavailable => "fuzukue-client-files-preview-unavailable",
+        };
+        let unavailable = status == ListingUnavailable;
+        let listing = matches!(status, ListingUnavailable | NoRoots | EmptyFolder);
+        let preview = status == PreviewUnavailable;
+        let pane = self.pane;
+        let back = !self.history.back.is_empty();
+        let actions = desk_ui::actions()
+            .when(listing && back, |actions| actions.child(
+                desk_ui::back(pane.id("status-back"), self.locale, cx)
+                    .on_click(cx.listener(|this, _, w, cx| this.travel(false, w, cx)))))
+            .child(touch_button(pane.id(if preview { "retry-preview" } else { "retry-list" }))
+                .outline().label(self.locale.text("fuzukue-client-refresh"))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.focus.focus(w, cx);
+                    if preview {
+                        if let Some((file, _)) = &this.preview {
+                            this.load_preview(file.clone(), false, w, cx);
+                        }
+                    } else {
+                        this.load_listing(cx);
+                    }
+                })));
+        v_flex().id(pane.id(key))
+            .size_full().min_h_0().overflow_y_scroll().p_2()
+            .child(desk_ui::group(cx).flex_none().gap_1().p_2()
+                .child(desk_ui::status(self.locale.text(key), unavailable || preview, cx))
+                .when(unavailable, |notice| notice.child(div().text_sm()
+                    .child(self.locale.text("desktop-files-retry"))))
+                .when(listing || preview, |notice| notice.child(actions)))
             .into_any_element()
     }
 
@@ -760,10 +787,10 @@ impl FilesTab {
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            Preview::Loading => self.status("fuzukue-client-files-loading-preview", cx),
-            Preview::Unsupported => self.status("fuzukue-client-files-preview-unsupported", cx),
-            Preview::TooLarge => self.status("fuzukue-client-files-preview-too-large", cx),
-            Preview::Unavailable => self.status("fuzukue-client-files-preview-unavailable", cx),
+            Preview::Loading => self.status(FileStatus::PreviewLoading, cx),
+            Preview::Unsupported => self.status(FileStatus::PreviewUnsupported, cx),
+            Preview::TooLarge => self.status(FileStatus::PreviewTooLarge, cx),
+            Preview::Unavailable => self.status(FileStatus::PreviewUnavailable, cx),
         };
         Some(
             v_flex()
@@ -875,14 +902,4 @@ fn column_label(column: Column) -> &'static str {
         Column::Modified => "fuzukue-client-files-modified",
         Column::Kind => "fuzukue-client-files-kind",
     }
-}
-
-fn entry_icon(kind: EntryKind) -> Icon {
-    Icon::default()
-        .data(match kind {
-            EntryKind::Folder => FOLDER_ICON,
-            EntryKind::File => FILE_ICON,
-        })
-        .with_size(ICON_SIZE)
-        .flex_none()
 }

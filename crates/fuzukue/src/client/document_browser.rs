@@ -158,12 +158,11 @@ impl DocumentBrowser {
         browser.update(cx, |browser, cx| {
             browser.load_document_folder(None, window, cx)
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, w, cx| {
             dialog
-                .close_button(false).title(crate::sizes::dialog_title(
-                    locale.text(title), locale.text("fuzukue-client-close"),
-                ))
-                .w(px(460.))
+                .close_button(false)
+                .title(desk_ui::dialog_title(desk_ui::FOLDER, locale.text(title), locale, cx))
+                .w(desk_ui::dialog_width(w, 460.))
                 .on_ok(|_, _, _| false)
                 .child(browser.clone())
         });
@@ -199,10 +198,10 @@ impl DocumentBrowser {
                 cx.notify();
             });
         }).detach();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.close_button(false).title(crate::sizes::dialog_title(
-                    locale.text("fuzukue-client-open-file"), locale.text("fuzukue-client-close"),
-                )).w(px(460.)).child(browser.clone())
+        window.open_dialog(cx, move |dialog, w, cx| {
+            dialog.close_button(false).title(desk_ui::dialog_title(
+                    desk_ui::FOLDER, locale.text("fuzukue-client-open-file"), locale, cx,
+                )).w(desk_ui::dialog_width(w, 460.)).child(browser.clone())
         });
     }
 
@@ -321,10 +320,7 @@ impl gpui_kit::Render for DocumentBrowser {
             } else {
                 Some((*index, String::new()))
             };
-            let parent_button = touch_button("document-folder-up")
-                .ghost()
-                .icon(desk_ui::icon(include_bytes!("../../assets/icons/arrow-left.svg"), cx))
-                .label(self.locale.text("fuzukue-client-folder-back"))
+            let parent_button = desk_ui::back("document-folder-up", self.locale, cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if parent.is_some() {
                         this.load_document_folder(parent.clone(), window, cx);
@@ -463,11 +459,7 @@ impl gpui_kit::Render for DocumentBrowser {
             .child(heading)
             .children(path_field)
             .child(listing.children(status.map(|status| {
-                div()
-                    .p_2()
-                    .text_sm()
-                    .text_color(if self.error.is_some() { cx.theme().danger } else { cx.theme().muted_foreground })
-                    .child(status)
+                desk_ui::status(status, self.error.is_some(), cx).p_2()
             })))
             .when(selection.is_some() && folder.is_some(), |body| {
                 if let Some(folder) = &target {

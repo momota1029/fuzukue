@@ -28,13 +28,13 @@ impl Client {
             Creation { owner, address: self.address, locale, destination, input, sending: false, error: None }
         });
         let focus = form.read(cx).input.read(cx).focus_handle(cx);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, w, cx| {
             let cancel = form.clone();
             dialog
                 .close_button(false)
                 .overlay_closable(false)
-                .title(locale.text("menu-new-file"))
-                .w(px(420.))
+                .title(desk_ui::heading(desk_ui::FOLDER, locale.text("menu-new-file"), cx))
+                .w(desk_ui::dialog_width(w, 420.))
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, _, cx| !cancel.read(cx).sending)
                 .child(form.clone())
@@ -113,12 +113,15 @@ impl gpui_kit::Render for Creation {
         let locale = self.locale;
         v_flex()
             .gap_3()
-            .child(div().text_sm().child(self.destination.display_path()))
-            .child(Input::new(&self.input).id("file-create-name").disabled(self.sending))
+            .child(desk_ui::section(locale.text("workspace-target"), cx)
+                .child(div().text_sm().whitespace_normal().child(self.destination.display_path())))
+            .child(Input::new(&self.input).id("file-create-name")
+                .h(crate::sizes::CONTROL_HEIGHT).aria_label(locale.text("thread-document-name"))
+                .disabled(self.sending))
             .children(self.error.as_ref().map(|error| {
-                div().id("file-create-error").text_sm().text_color(cx.theme().danger).child(error.clone())
+                desk_ui::status(error.clone(), true, cx).id("file-create-error")
             }))
-            .child(h_flex().justify_end().gap_2()
+            .child(desk_ui::actions()
                 .child(touch_button("file-create-cancel").ghost()
                     .disabled(self.sending)
                     .label(locale.text("fuzukue-client-folder-cancel"))

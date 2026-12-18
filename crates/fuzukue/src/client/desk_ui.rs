@@ -3,16 +3,21 @@
 use crate::sizes::{touch_button, ICON_SIZE, TARGET_GAP};
 use fuzukue_i18n::Locale;
 use gpui_kit::{
-    base::StyledExt as _,
+    base::{Selectable as _, StyledExt as _},
     component::{
-        button::ButtonVariants as _, h_flex, notification::Notification, v_flex,
+        button::{Button, ButtonVariants as _}, h_flex, notification::Notification, v_flex,
         ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
     },
-    div, prelude::*, px, Anchor, App, Div, Hsla, Window,
+    div, prelude::*, px, Anchor, App, Div, ElementId, Hsla, Window,
 };
 
 pub const FOLDER: &[u8] = include_bytes!("../../assets/icons/folder.svg");
 pub const SERVER: &[u8] = include_bytes!("../../assets/icons/server.svg");
+pub const CHAT: &[u8] = include_bytes!("../../assets/icons/message-square.svg");
+pub const SETTINGS: &[u8] = include_bytes!("../../assets/icons/settings.svg");
+pub const BACK: &[u8] = include_bytes!("../../assets/icons/arrow-left.svg");
+pub const BOOK: &[u8] = include_bytes!("../../assets/icons/book-open.svg");
+pub const SEARCH: &[u8] = include_bytes!("../../assets/icons/search.svg");
 
 pub fn ink(cx: &App) -> Hsla {
     gpui_kit::rgb(if cx.theme().is_dark() { 0x83cbbc } else { 0x25695f }).into()
@@ -53,6 +58,46 @@ pub fn dialog_title(data: &'static [u8], title: &'static str, locale: Locale, cx
 
 pub fn actions() -> Div {
     h_flex().w_full().flex_none().flex_wrap().justify_end().gap(TARGET_GAP)
+}
+
+pub fn section(title: &'static str, cx: &App) -> Div {
+    group(cx).flex_none().min_w_0().p_3().gap_2()
+        .child(div().text_sm().font_semibold().text_color(ink(cx)).child(title))
+}
+
+pub fn action(id: impl Into<ElementId>, data: &'static [u8], label: &'static str, cx: &App) -> Button {
+    touch_button(id).ghost().justify_start()
+        .accessibility_label(label)
+        .child(h_flex().w_full().min_w_0().gap_3()
+            .child(icon(data, cx))
+            .child(div().min_w_0().truncate().child(label)))
+}
+
+pub fn back(id: impl Into<ElementId>, locale: Locale, cx: &App) -> Button {
+    action(id, BACK, locale.text("research-back"), cx).flex_none()
+}
+
+pub fn choice(id: impl Into<ElementId>, selected: bool, name: String) -> Button {
+    touch_button(id).ghost().w_full().flex_none().h(px(52.)).justify_start()
+        .selected(selected).accessibility_label(name.clone()).tooltip(name)
+}
+
+// A leading mark also distinguishes selection from hover in dense tables.
+// It occupies no column or button space, even at the minimum sidebar width.
+pub fn selected<T: Styled + ParentElement>(row: T, cx: &App) -> T {
+    row.relative().bg(ink(cx).opacity(if cx.theme().is_dark() { 0.16 } else { 0.10 }))
+        .child(div().absolute().left_0().top_1().bottom_1().w(px(3.)).bg(ink(cx)))
+}
+
+pub fn status(message: impl Into<String>, error: bool, cx: &App) -> Div {
+    let (data, color) = if error {
+        (include_bytes!("../../assets/icons/triangle-alert.svg").as_slice(), cx.theme().danger)
+    } else {
+        (include_bytes!("../../assets/icons/info.svg").as_slice(), cx.theme().muted_foreground)
+    };
+    h_flex().w_full().min_w_0().gap_2().py_1().text_sm().text_color(color)
+        .child(icon(data, cx).text_color(color))
+        .child(div().flex_1().min_w_0().child(message.into()))
 }
 
 // Keep the state next to the name, visible even when a long name is clipped.

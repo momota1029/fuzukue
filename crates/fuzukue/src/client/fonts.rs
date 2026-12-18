@@ -16,7 +16,7 @@ use gpui_kit::{
 pub(super) use super::font_preferences::FontChoice;
 use super::font_preferences::{Preferences, SIZES};
 use super::{files_tab::FilesTab, preferences};
-use crate::sizes::{dialog_title, touch_button, TARGET_GAP, TOUCH_TARGET};
+use crate::{desk_ui, sizes::{touch_button, TARGET_GAP, TOUCH_TARGET}};
 
 const DEFAULT_FONT: FontChoice = FontChoice {
     family: None,
@@ -286,13 +286,11 @@ impl FontPicker {
                 scroll: UniformListScrollHandle::new(),
             }
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, w, cx| {
             dialog
                 .close_button(false)
-                .title(dialog_title(
-                    locale.text(field),
-                    locale.text("fuzukue-client-close"),
-                ))
+                .w(desk_ui::dialog_width(w, 440.))
+                .title(desk_ui::dialog_title(desk_ui::SETTINGS, locale.text(field), locale, cx))
                 .child(picker.clone())
         });
     }
@@ -324,6 +322,9 @@ impl Render for FontPicker {
                     .h(TOUCH_TARGET)
                     .aria_label(self.locale.text("fuzukue-client-font-search"))
             }))
+            .when(!query.is_empty() && rows.len() == 1, |panel| {
+                panel.child(desk_ui::status(self.locale.text("fuzukue-client-search-empty"), false, cx))
+            })
             .child(
                 uniform_list("font-options", rows.len(), move |range, _, _| {
                     range

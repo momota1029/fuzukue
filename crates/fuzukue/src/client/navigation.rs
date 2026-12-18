@@ -311,11 +311,11 @@ impl Client {
         let chats = self.desk_chats();
         let mut hints = self.open_tab_hints(cx);
         let mut items = Vec::new();
-        let mut push = |place: Place, icon, title: String, detail: String, path: String, dirty| {
+        let mut push = |place: Place, icon, title: String, detail: String, path: String, mark: Option<&'static str>| {
             let mut notes = Vec::new();
             let active = (Some(&place) == current.as_ref()).then(|| self.locale.text("workspace-current"));
-            if dirty {
-                notes.push(self.locale.text("editor-unsaved"));
+            if let Some(mark) = mark {
+                notes.push(mark);
             }
             if !detail.is_empty() && detail != title {
                 notes.push(&detail);
@@ -351,7 +351,7 @@ impl Client {
                     label.unwrap_or_else(|| self.tab_label(tab, cx)),
                     hints.remove(&index).unwrap_or_default(),
                     path.unwrap_or_default(),
-                    tab.has_unsaved_changes(cx),
+                    self.tab_mark(tab, cx),
                 );
             }
         }
@@ -362,7 +362,7 @@ impl Client {
                 self.locale.text("research-title").to_owned(),
                 String::new(),
                 String::new(),
-                false,
+                None,
             );
         }
         for (tab, label) in self
@@ -379,7 +379,7 @@ impl Client {
                     tab.read(cx).folder_location().map_or_else(String::new, |(root, _)| root.toryo_id.clone())
                 } else { label.detail },
                 label.tooltip,
-                false,
+                None,
             );
         }
         items
@@ -556,7 +556,7 @@ impl Render for Switcher {
                     .aria_label(self.locale.text("workspace-filter")),
             )
             .when_some(status, |body, key| {
-                body.child(div().text_sm().child(self.locale.text(key)))
+                body.child(desk_ui::status(self.locale.text(key), self.error.is_some(), cx))
             })
             .child(
                 desk_ui::group(cx)
@@ -572,15 +572,7 @@ impl Render for Switcher {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join(" · ");
-                        touch_button(format!("workspace-result-{row}"))
-                            .ghost()
-                            .w_full()
-                            .flex_none()
-                            .h(px(52.))
-                            .justify_start()
-                            .selected(row == self.selected)
-                            .accessibility_label(name.clone())
-                            .tooltip(name)
+                        desk_ui::choice(format!("workspace-result-{row}"), row == self.selected, name)
                             .child(desk_ui::context(
                                 item.icon, item.title.clone(), active, item.detail.clone(), cx,
                             ))

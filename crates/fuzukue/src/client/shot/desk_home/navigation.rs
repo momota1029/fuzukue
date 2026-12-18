@@ -209,6 +209,18 @@ impl Runner {
             self.key(cx, "ctrl-shift-h")?;
         }
         self.edit_chapter(cx, &dir, &FIRST, 9).await?;
+        // Temporary surfaces must not reopen the document or reset its edit.
+        let origin = self.update(cx, |_, w, cx| w.focused(cx))?.context("chapter focus")?;
+        self.tap(cx, "title-settings")?;
+        self.wait_visible(cx, "global-settings-content").await?;
+        self.key(cx, "escape")?;
+        ensure!(self.update(cx, |_, w, _| origin.is_focused(w))?, "Settings lost editor focus");
+        self.key(cx, "ctrl-k")?;
+        self.wait_visible(cx, "search-back").await?;
+        self.tap(cx, "search-back")?;
+        ensure!(self.update(cx, |_, w, _| origin.is_focused(w))?, "Search lost editor focus");
+        self.check_chapter(cx, &dir, &FIRST, true).await?;
+        self.wait(cx, "document search completed", |v| v.tabs_available()).await?;
         self.click(cx, "workspace-home")?;
         self.edit_chapter(cx, &dir, &SECOND, 10).await?;
         // Keep the work set outside the viewport as well as the first page.
@@ -319,7 +331,15 @@ impl Runner {
                             .await?
                     }
                     2 => self.check_paper_caret(cx).await?,
-                    3 => self.check_pdf_anchor(cx, groups::EXAMPLE).await?,
+                    3 => {
+                        self.check_pdf_anchor(cx, groups::EXAMPLE).await?;
+                        if route == "desk" {
+                            self.tap(cx, "title-settings")?;
+                            self.wait_visible(cx, "global-settings-content").await?;
+                            self.key(cx, "escape")?;
+                            self.check_pdf_anchor(cx, groups::EXAMPLE).await?;
+                        }
+                    }
                     4 => self.check_chapter(cx, &dir, &FIRST, true).await?,
                     6 => self.check_project_line(cx, &dir, SPEC, false).await?,
                     _ => self.check_chapter(cx, &dir, &SECOND, true).await?,
