@@ -19,7 +19,7 @@ pub(super) struct Remote {
     pub(super) locale: Locale,
     pub(super) writing: WritingCapabilities,
     pub(super) pdf_revision: Option<PdfRevision>,
-    revision: Option<String>,
+    pub(super) revision: Option<String>,
     read_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     read_notice: Option<String>,

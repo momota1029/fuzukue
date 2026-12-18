@@ -1,17 +1,20 @@
+mod desk;
+mod inspector;
 mod model;
 mod panel;
 
 use fuzukue_server_protocol::{Document, EditorTabTarget};
 use gpui_kit::{
-    Context, Entity, Focusable as _, Window, component::input::TextareaState, prelude::*,
+    component::input::TextareaState, prelude::*, Context, Entity, Focusable as _, Window,
 };
 use std::{cell::RefCell, collections::HashMap};
 
-use crate::{Client, client_state_dir, composing, rich_document::Viewer, wire};
+use crate::{client_state_dir, composing, rich_document::Viewer, wire, Client};
 pub(crate) use model::{Anchor, Position, Span};
-use model::{Batch, Book, Change, Draft};
+use model::{Batch, Book, Change, Draft, Link};
 
 pub(crate) struct StartComment(pub Anchor);
+pub(crate) struct InspectQuestion(pub usize);
 
 struct Editor {
     draft: Draft,
@@ -22,6 +25,7 @@ struct Editor {
 struct Positions {
     revision: Option<(gpui_kit::EntityId, usize)>,
     by_id: HashMap<String, Position>,
+    fingerprint: Option<String>,
 }
 
 pub(super) struct Comments {
@@ -32,6 +36,7 @@ pub(super) struct Comments {
     open: bool,
     editing: Option<Editor>,
     choosing: bool,
+    inspecting: Option<String>,
     pub(super) sending: bool,
     notice: Option<&'static str>,
 }
@@ -44,18 +49,51 @@ impl Comments {
     // Moving a selection, scrolling or typing in a comment must not search
     // the manuscript again. Only a new projection, edit or changed anchor can
     // invalidate these results. Recheck independently at jump and send time.
-    fn position(&self, viewer: &Viewer, draft: &Draft, cx: &gpui_kit::App) -> Position {
+    fn positions(&self, viewer: &Viewer) -> std::cell::RefMut<'_, Positions> {
         let mut cache = self.positions.borrow_mut();
         let revision = viewer.comment_revision();
         if cache.revision != revision {
-            cache.revision = revision;
-            cache.by_id.clear();
+            *cache = Positions {
+                revision,
+                ..Default::default()
+            };
         }
         cache
+    }
+
+    fn fingerprint(&self, viewer: &Viewer, cx: &gpui_kit::App) -> Option<String> {
+        let mut cache = self.positions(viewer);
+        if cache.fingerprint.is_none() {
+            cache.fingerprint = viewer.comment_fingerprint(cx);
+        }
+        cache.fingerprint.clone()
+    }
+
+    fn position(&self, viewer: &Viewer, draft: &Draft, cx: &gpui_kit::App) -> Position {
+        self.positions(viewer)
             .by_id
             .entry(draft.id.clone())
             .or_insert_with(|| viewer.comment_position(&draft.anchor, cx))
             .clone()
+    }
+
+    fn pinned_position(
+        &self,
+        viewer: &Viewer,
+        id: &str,
+        anchor: &Anchor,
+        cx: &gpui_kit::App,
+    ) -> Position {
+        let Some(fingerprint) = self.fingerprint(viewer, cx) else {
+            return Position::Missing;
+        };
+        let position = self
+            .positions(viewer)
+            .by_id
+            .entry(id.to_owned())
+            .or_insert_with(|| viewer.comment_position(anchor, cx))
+            .clone();
+        anchor.pinned(position, &fingerprint)
     }
 
     fn save(&mut self, change: Change) -> bool {
@@ -90,10 +128,12 @@ impl Client {
                 open: false,
                 editing: None,
                 choosing: false,
+                inspecting: None,
                 sending: false,
                 notice: None,
             },
         );
+        self.observe_question_marks(&id, viewer, window, cx);
         cx.subscribe_in(
             viewer,
             window,
@@ -142,6 +182,7 @@ impl Client {
             return;
         }
         state.open = true;
+        state.inspecting = None;
         state.choosing = false;
         if let Some(edit) = &state.editing {
             edit.input.read(cx).focus_handle(cx).focus(window, cx);
@@ -158,6 +199,7 @@ impl Client {
             input.read(cx).focus_handle(cx).focus(window, cx);
             state.editing = Some(Editor { draft, input });
             state.notice = None;
+            self.load_threads(None, window, cx);
         }
         self.report_tab_drafts();
         cx.notify();
@@ -186,6 +228,8 @@ impl Client {
                 return;
             }
         }
+        // Cancelling an edited attachment restores the original draft.
+        state.positions.get_mut().by_id.clear();
         state.editing = None;
         state.open = save || state.book.as_ref().is_some_and(|b| !b.entries.is_empty());
         if let Some(focus) = tab.viewer.as_ref().and_then(|v| v.read(cx).tab_focus(cx)) {
@@ -272,6 +316,20 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Comments {
+    pub(super) fn shot_link(&self) -> Option<(String, String, bool, String)> {
+        let link = self.links().last()?;
+        Some((
+            link.thread().to_owned(),
+            link.draft.id.clone(),
+            link.confirmed,
+            link.draft.anchor.quote(),
+        ))
+    }
+
+    pub(super) fn shot_input(&self) -> Option<Entity<TextareaState>> {
+        Some(self.editing.as_ref()?.input.clone())
+    }
+
     pub(super) fn shot_notice(&self) -> Option<&'static str> {
         self.notice
     }

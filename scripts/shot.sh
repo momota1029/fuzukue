@@ -350,7 +350,11 @@ with open(sys.argv[1], "w") as file:
     ]), file)
 PYTHON
     fi
-    env FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
+    fixture_options=()
+    if [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
+        fixture_options+=(FUZUKUE_SHOT_RESEARCH=1)
+    fi
+    env "${fixture_options[@]}" FUZUKUE_SERVER_FIXTURE_ADDRESS=127.0.0.1:0 FUZUKUE_SERVER_FIXTURE_EVENT_INTERVAL_MS=400 \
         FUZUKUE_SERVER_FIXTURE_DOCUMENTS="$fixture_documents" \
         FUZUKUE_SERVER_FIXTURE_LEGACY_ROOTS="$tabs_fixture" \
         FUZUKUE_SHOT_SAVE_OUTCOME="$run/save-outcome.json" \
@@ -459,13 +463,16 @@ PY
     else
         "${capture[@]}"
     fi
+    if [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
+        FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
+    fi
 )
 if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
     [[ -s $out/profile.tsv && -s $out/memory.tsv ]] || { echo "Missing TeX profile" >&2; exit 1; }
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
     [[ -s $out/math.json && -s $out/math.png ]] || { echo "Missing math audit" >&2; exit 1; }
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
-    for stage in selection draft review narrow stale missing; do
+    for stage in selection draft review narrow stale missing pin-light pin-dark pin-narrow-light pin-narrow-dark linked-light linked-dark linked-narrow-light linked-narrow-dark restart; do
         [[ -s $out/comment-$stage.png ]] || { echo "Missing comment capture $stage" >&2; exit 1; }
     done
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then

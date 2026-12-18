@@ -55,7 +55,7 @@ impl State {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Connection {
+pub(crate) enum Connection {
     #[default]
     Unknown,
     Ready,

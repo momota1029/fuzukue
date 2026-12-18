@@ -2,7 +2,7 @@ mod local;
 mod model;
 #[cfg(test)]
 mod tests;
-mod transport;
+pub(super) mod transport;
 mod view;
 
 use crate::{client_state_dir, composing, Client, RightArea};
@@ -21,12 +21,15 @@ use std::{
 };
 
 use local::{Draft, Local, Storage};
-use model::{Connection, Entry, Post};
+pub(super) use model::Connection;
+use model::{Entry, Post};
 
 #[derive(Default)]
 pub(super) struct Desk {
     pub open: bool,
     pub active: bool,
+    // Hint from the conversation picker. Every actual save renegotiates.
+    pub supported: Option<bool>,
     thread: Option<String>,
     boards: HashMap<String, Board>,
     poll: Option<Task<()>>,
@@ -47,6 +50,8 @@ struct Board {
     preview: Option<(String, Post)>,
     expanded: Option<String>,
     archived: bool,
+    // Only an explicit manuscript jump prioritizes a card.
+    pinned: Option<String>,
 }
 
 struct Editor {
@@ -72,6 +77,7 @@ impl Board {
             preview: None,
             expanded: None,
             archived: false,
+            pinned: None,
         }
     }
     fn persist(&mut self) -> bool {
@@ -128,6 +134,11 @@ impl Board {
                 std::cmp::Reverse(e.history.posts.keys().next().copied().unwrap_or(u64::MAX)),
             )
         });
+        if let Some(id) = self.pinned.as_deref() {
+            if let Some(entry) = self.entry(id) {
+                self.archived = entry.question.content.archived;
+            }
+        }
         self.checked = Some((
             Instant::now(),
             chrono::Local::now().format("%H:%M:%S").to_string(),
@@ -136,7 +147,36 @@ impl Board {
     }
 }
 
+pub(super) struct Linked<'a> {
+    pub status: &'static str,
+    pub question: Option<&'a ResearchQuestion>,
+    pub brief: Option<&'a str>,
+    pub result: Option<(u64, &'a str)>,
+}
+
 impl Desk {
+    pub fn linked(&self, thread: &str, id: &str) -> Linked<'_> {
+        let board = self.boards.get(thread);
+        let entry = board.and_then(|b| b.entry(id));
+        let latest = entry.and_then(|e| e.history.posts.last_key_value());
+        let status = match board.map(Board::status).unwrap_or_default() {
+            Connection::Unsupported => "research-unsupported",
+            Connection::Disconnected => "research-disconnected",
+            Connection::Stale => "research-stale",
+            Connection::Unknown => "research-unknown",
+            Connection::Ready if board.is_some_and(|b| b.local.pending.contains_key(id)) => "research-uncertain",
+            Connection::Ready => entry.map_or("research-unknown", |e| e.state().label()),
+        };
+        Linked {
+            status,
+            question: entry.map(|e| &e.question),
+            brief: latest.map(|(_, h)| h.brief()).filter(|s| !s.is_empty()),
+            // The compact inspector describes the latest handoff only.
+            // Earlier results remain available in the full desk history.
+            result: latest.and_then(|(&cursor, h)| h.results.last().map(|(_, result)| (cursor, result.as_str()))),
+        }
+    }
+
     pub fn writing(&self) -> bool {
         self.boards.values().any(|board| board.writing.is_some())
     }
@@ -230,6 +270,7 @@ impl Client {
             .entry(thread.clone())
             .or_insert_with(|| Board::new(self.address, &thread));
         board.preview = None;
+        board.pinned = None;
         if board.connection == Connection::Ready {
             board.connection = Connection::Stale;
         }
@@ -243,7 +284,19 @@ impl Client {
         let Some(thread) = self.research.thread.clone() else {
             return;
         };
-        let board = self.research.boards.get_mut(&thread).unwrap();
+        self.refresh_linked_questions(thread, cx);
+    }
+
+    pub(super) fn refresh_after_pin(&mut self, thread: String, cx: &mut Context<Self>) {
+        // A list started before the save may omit the new question.
+        if let Some(board) = self.research.boards.get_mut(&thread) {
+            board.read = None;
+        }
+        self.refresh_linked_questions(thread, cx);
+    }
+
+    pub(super) fn refresh_linked_questions(&mut self, thread: String, cx: &mut Context<Self>) {
+        let board = self.research.boards.entry(thread.clone()).or_insert_with(|| Board::new(self.address, &thread));
         if board.writing.is_some() || board.read.is_some() {
             cx.notify();
             return;
@@ -304,6 +357,7 @@ impl Client {
         board.error = None;
         board.preview = None;
         board.archived = false;
+        board.pinned = None;
         self.research_editor(thread, true, window, cx);
     }
 
@@ -412,6 +466,11 @@ impl Client {
 
     fn mark_research(&mut self, question: &ResearchQuestion, review: bool, cx: &mut Context<Self>) {
         let mut content = question.content.clone();
+        if !review {
+            if let Some(board) = self.research.board_mut() {
+                board.pinned = None;
+            }
+        }
         if review {
             content.reviewed_through = question.latest_cursor;
         } else {
@@ -611,6 +670,17 @@ impl Client {
 }
 
 impl Client {
+    pub(super) fn open_linked_question(&mut self, thread: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs_available() || window.has_marked_text(cx) { return; }
+        self.research.thread = Some(thread.to_owned());
+        self.open_research(false, window, cx);
+        if let Some(board) = self.research.board_mut() {
+            board.expanded = Some(id.to_owned());
+            board.pinned = Some(id.to_owned());
+            board.archived = board.entry(id).is_some_and(|e| e.question.content.archived);
+        }
+    }
+
     pub(super) fn locate_research_post(&mut self) {
         let Some((thread, cursor, _)) = &self.research.jump else {
             return;

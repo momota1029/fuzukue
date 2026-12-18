@@ -763,6 +763,15 @@ fn client(
             }
             *s = next;
         }
+        // The manuscript fixture also loses the first save receipt. A
+        // retry must use the original ID, even across a client restart.
+        static LOST_SAVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if std::env::var_os("FUZUKUE_SHOT_MANUSCRIPT_COMMENTS").is_some()
+            && matches!(response, R::ResearchQuestionSaved { .. })
+            && !LOST_SAVE.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(());
+        }
         if drop_receipt && matches!(response, R::Accepted { .. }) {
             return Ok(());
         }

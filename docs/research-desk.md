@@ -13,8 +13,8 @@
 | Phase | Deliverable and acceptance check |
 | --- | --- |
 | 1. Foundation | Persist questions and link explicit chat posts to durable evidence. Retry a lost acknowledgement without duplicate work. |
-| 2. Desk (here) | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
-| 3. Manuscript | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
+| 2. Desk | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
+| 3. Manuscript (here) | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
 | 4. References | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
 | 5. Resume | Restore the selected question, location, open points and unseen results across sessions. Reconcile edits on reconnect. |
 | 6. Validation | Exercise the five criteria with synthetic data, restart, old peers, revoked access and changed editions. Check Linux headless screenshots and Windows interaction. |
@@ -74,3 +74,26 @@ FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-c
 ```
 
 The positional fixture uses temporary SQLite storage, real chat admission and synthetic worker checkpoints. The scenario creates a first chat from an empty desk, then chooses a different conversation for the handoffs. The fixture drops the first post receipt after commit. The client recovers the handoff by reading its linked message. The first worker returns a result during the second question's turn. That turn fails, and a third question asks for input. The scenario checks the actual chat transcript before and after confirmation, follows the result and tests review and archive separately. See [headless setup](headless.md) for fonts, link libraries and Windows-only checks.
+
+## Phase 3 · Manuscript questions / 原稿からの問い
+
+In an editable TeX manuscript, select text or math in SudaRe and choose **Comment**. You can also edit a saved comment. Check the destination (title and thread ID), quoted TeX and question. When no conversation is associated, choose one in this editor. This choice applies to the single note. The existing batch chooser still binds unassigned saved comments as a group. The editor checks desk support while loading conversations. Each save negotiates it again and cannot fall back to a plain chat message.
+
+- **Save** keeps an ordinary local comment. **Add to desk** (研究机に置く) moves only the displayed note to that conversation's desk. The manuscript stays open. Other notes, the chat composer and the desk's working draft are independent. There is no manuscript write or chat post. To start work, open the desk, preview and explicitly send the question.
+- The note becomes the question text. The quotation, manuscript locator, context and mapping stay on this device. For a clean manuscript, each verifiable source span contributes a thread-scoped SourceReference with an opaque document ID, the whole saved file's SHA-256 and its UTF-8 byte range. Each slice must match the selected bytes and the digest must match the loaded revision. An unsaved manuscript, a save in progress or any unverified span yields **no** saved references. The client never hashes the expanded projection as a saved edition.
+- Select a mark in the manuscript margin to inspect a question. The book button beside the comments count works even with no visible mark. **Next** cycles through the manuscript's questions, including overlapping selections. Refresh loads linked activity. Opening a result follows the linked conversation and cursor. Opening the desk expands the question, including one in the archive. Inspection never marks it reviewed.
+- While the editable manuscript is open, the expanded desk card shows the local quote and can reveal an exact match. The local fingerprint covers the projection, root and included files, including their document IDs. A changed edition, context, file mapping or missing text requires a fresh selection and **Attach to selection**. Reattachment moves only the local mark. The original quote, saved references, question ID and worker history survive. A legacy comment without a projection fingerprint can still be sent in a batch. Select its passage again before adding it to the desk.
+
+The existing endpoint-and-locator scoped plaintext comment book now has an optional `links` array. The comment ID becomes the question ID. A locked, atomic replacement moves exactly one note out of the batch and freezes the creation request before network I/O. A definite initial rejection returns the note to drafts. Uncertain saves remain visible with **Retry save**. Reopening does not submit them. A retry repeats revision zero, the same ID, destination and content. Only the matching revision-one receipt confirms creation. A conflicting later edit cannot be overwritten. The local association does not follow a rename or sync to other devices.
+
+### Isolated editor checks
+
+Run the Phase 2 checks above and the following from the repository root.
+
+```sh
+RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot --bin fuzukue-client -- manuscript_comments:: research:: rich_document::tex::tests
+FUZUKUE_SHOT_MANUSCRIPT_COMMENTS=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-editor /tmp/manuscript-ja
+FUZUKUE_SHOT_MANUSCRIPT_COMMENTS=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client-editor /tmp/manuscript-en
+```
+
+The editor fixture uses synthetic documents, temporary profile storage and a loopback server. It drops the first desk save receipt after commit, restarts the client with the same isolated profile and retries. The scenario checks IME composition, nonzero scroll, selection direction, independent drafts, a saved byte range, overlapping marks, undo and a linked result. The series includes 1200 px and 420 px light and dark captures of the handoff and linked inspector. Native IME candidate windows, touch and Windows rendering still require device checks.

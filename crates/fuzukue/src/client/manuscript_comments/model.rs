@@ -8,10 +8,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{ensure, Result};
 use fuzukue_i18n::Locale;
 use fuzukue_proto::CommentSource;
-use fuzukue_server_protocol::{DocumentLocator, Request, Response};
+use fuzukue_server_protocol::{
+    research_desk::{QuestionContent, ResearchAction, MAX_SAVE_BYTES},
+    source_reference::SourceReference,
+    DocumentLocator, Request, Response,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -25,6 +29,10 @@ pub(crate) struct Span {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Anchor {
+    // Older batch drafts have no edition. They still work as comments, but
+    // need an explicit selection before they can be pinned to a question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<String>,
     pub source: CommentSource,
     pub spans: Vec<Span>,
 }
@@ -47,6 +55,21 @@ impl Position {
 }
 
 impl Anchor {
+    #[cfg(test)]
+    fn fingerprint(tex: &str) -> String {
+        format!("{:x}", Sha256::digest(tex.as_bytes()))
+    }
+
+    pub fn pinned(&self, position: Position, fingerprint: &str) -> Position {
+        if position == Position::Current && self.projection.as_deref() != Some(fingerprint) {
+            // Even if the old offsets happen to match, another edition may
+            // have duplicated or replaced the passage.
+            Position::Changed(None)
+        } else {
+            position
+        }
+    }
+
     pub fn quote(&self) -> String {
         let mut quote = String::new();
         let mut last = 0;
@@ -104,6 +127,8 @@ pub(super) struct Book {
     address: SocketAddr,
     pub locator: DocumentLocator,
     pub entries: Vec<Draft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
 }
 
 impl Book {
@@ -123,6 +148,7 @@ impl Book {
                     address,
                     locator: locator.clone(),
                     entries: Vec::new(),
+                    links: Vec::new(),
                 });
             }
             Err(e) => return Err(e.into()),
@@ -136,7 +162,11 @@ impl Book {
                 && saved.entries.iter().all(|d| ids.insert(&d.id)
                     && d.anchor.valid()
                     && !d.note.trim().is_empty()
-                    && d.thread.as_ref().is_none_or(|id| !id.is_empty())),
+                    && d.thread.as_ref().is_none_or(|id| !id.is_empty()))
+                && saved
+                    .links
+                    .iter()
+                    .all(|link| ids.insert(&link.draft.id) && link.valid()),
             "Invalid manuscript comments"
         );
         Ok(saved)
@@ -168,6 +198,39 @@ impl Book {
         lock.try_lock()?;
         let mut latest = Self::load(profile, self.address, &self.locator)?;
         match change {
+            Change::Stage(link) => {
+                ensure!(link.valid() && !link.confirmed && link.fits());
+                let id = &link.draft.id;
+                let old = self.entries.iter().find(|d| &d.id == id);
+                ensure!(old == latest.entries.iter().find(|d| &d.id == id));
+                ensure!(old.is_none_or(|d| d.thread.is_none() || d.thread == link.draft.thread));
+                ensure!(!latest.links.iter().any(|l| &l.draft.id == id));
+                // Move exactly one note out of batch admission before I/O.
+                latest.entries.retain(|d| &d.id != id);
+                latest.links.push(link);
+            }
+            Change::Restore(link) => {
+                ensure!(!link.confirmed && latest.links.contains(&link));
+                latest.links.retain(|l| l != &link);
+                latest.entries.push(link.draft);
+            }
+            Change::Confirm(link) => {
+                let found = latest
+                    .links
+                    .iter_mut()
+                    .find(|l| **l == link)
+                    .ok_or_else(|| anyhow::anyhow!("Question changed"))?;
+                found.confirmed = true;
+            }
+            Change::Attach(link, anchor) => {
+                ensure!(anchor.valid() && link.confirmed);
+                let found = latest
+                    .links
+                    .iter_mut()
+                    .find(|l| **l == link)
+                    .ok_or_else(|| anyhow::anyhow!("Question changed"))?;
+                found.attachment = Some(anchor);
+            }
             Change::Delivered(batch) => latest.entries.retain(|d| !batch.contains(d)),
             Change::Bind(thread) => {
                 ensure!(!thread.is_empty());
@@ -181,11 +244,12 @@ impl Book {
             }
             Change::Save(draft) => {
                 ensure!(draft.anchor.valid() && !draft.note.trim().is_empty());
+                ensure!(!latest.links.iter().any(|l| l.draft.id == draft.id));
                 let previous = self.entries.iter().find(|d| d.id == draft.id);
                 let current = latest.entries.iter_mut().find(|d| d.id == draft.id);
                 ensure!(current.as_deref() == previous);
                 if let Some(entry) = current {
-                    ensure!(entry.thread == draft.thread);
+                    ensure!(entry.thread.is_none() || entry.thread == draft.thread);
                     *entry = draft;
                 } else {
                     latest.entries.push(draft);
@@ -202,7 +266,74 @@ impl Book {
     }
 }
 
+// A frozen question creation also doubles as the recovery record. The
+// local attachment can change without rewriting the pinned question.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Link {
+    pub draft: Draft,
+    pub unsaved: bool,
+    pub sources: Vec<SourceReference>,
+    pub confirmed: bool,
+    pub attachment: Option<Anchor>,
+}
+
+impl Link {
+    pub fn anchor(&self) -> &Anchor {
+        self.attachment.as_ref().unwrap_or(&self.draft.anchor)
+    }
+
+    pub fn thread(&self) -> &str {
+        self.draft.thread.as_deref().unwrap_or_default()
+    }
+
+    fn valid(&self) -> bool {
+        !self.thread().is_empty()
+            && (1..=128).contains(&self.draft.id.len())
+            && self
+                .draft
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            && self.draft.anchor.valid()
+            && !self.draft.note.trim().is_empty()
+            && self.attachment.as_ref().is_none_or(Anchor::valid)
+            && (!self.unsaved || self.sources.is_empty())
+            && self.sources.iter().all(|r| r.scope() == self.thread())
+    }
+
+    pub fn action(&self) -> ResearchAction {
+        ResearchAction::Save {
+            question_id: self.draft.id.clone(),
+            expected_revision: 0,
+            content: QuestionContent {
+                text: self.draft.note.clone(),
+                open_points: vec![],
+                sources: self.sources.clone(),
+                reviewed_through: 0,
+                archived: false,
+            },
+        }
+    }
+
+    pub fn fits(&self) -> bool {
+        serde_json::to_vec(&Request::ResearchDesk {
+            thread_id: self.thread().into(),
+            action: self.action(),
+        })
+        .is_ok_and(|frame| frame.len() < MAX_SAVE_BYTES)
+    }
+
+    pub fn accepted(&self, response: &Response) -> bool {
+        matches!(response, Response::ResearchQuestionSaved { thread_id, question_id, revision: 1 }
+            if thread_id == self.thread() && question_id == &self.draft.id)
+    }
+}
+
 pub(super) enum Change {
+    Stage(Link),
+    Restore(Link),
+    Confirm(Link),
+    Attach(Link, Anchor),
     Save(Draft),
     Delete(Draft),
     Bind(String),
@@ -289,6 +420,7 @@ mod tests {
         let start = tex.find(needle).unwrap();
         let range = start..start + needle.len();
         Anchor {
+            projection: Some(Anchor::fingerprint(tex)),
             source: CommentSource {
                 context: fuzukue_view::comment_anchor::selection_context(tex, &range),
                 range,
@@ -413,6 +545,133 @@ mod tests {
         assert_eq!(open(path, "main.tex").entries, [draft("three", Some("B"))]);
     }
 
+    fn link() -> Link {
+        Link {
+            draft: draft("desk", Some("A")),
+            confirmed: false,
+            unsaved: true,
+            sources: vec![],
+            attachment: None,
+        }
+    }
+
+    #[test]
+    fn interrupted_creation_restarts_with_one_frozen_question_and_keeps_batches() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let mut book = open(path, "one.tex");
+        let mut pending = link();
+        let other = draft("other", Some("B"));
+        let sibling = draft("same", Some("A"));
+        for entry in [pending.draft.clone(), other.clone(), sibling.clone()] {
+            book.change(path, Change::Save(entry)).unwrap();
+        }
+        let mut second = book.clone();
+        pending.draft.note = "Does equality hold?".into();
+        book.change(path, Change::Stage(pending.clone())).unwrap();
+        assert!(second.change(path, Change::Stage(pending.clone())).is_err());
+        assert!(book.change(path, Change::Stage(pending.clone())).is_err());
+        drop(book);
+        let mut loaded = open(path, "one.tex");
+        assert_eq!(loaded.entries, [other, sibling.clone()]);
+        assert_eq!(loaded.links, [pending.clone()]);
+        assert!(open(path, "two.tex").links.is_empty());
+        assert!(
+            Book::load(path, "127.0.0.1:21".parse().unwrap(), &loaded.locator)
+                .unwrap()
+                .links
+                .is_empty()
+        );
+        let batch = Batch::new(&loaded, "A", Locale::JAPANESE, |_| Position::Current).unwrap();
+        assert_eq!(batch.entries, [sibling]);
+        let frozen = serde_json::to_value(loaded.links[0].action()).unwrap();
+        assert_eq!(frozen, serde_json::to_value(pending.action()).unwrap());
+        assert_eq!(frozen["expected_revision"], 0);
+        assert_eq!(frozen["content"]["sources"], serde_json::json!([]));
+        assert_eq!(frozen["content"]["text"], pending.draft.note);
+        assert!(!frozen.to_string().contains("one.tex"));
+        let receipt = |t: &str, id: &str, revision| Response::ResearchQuestionSaved {
+            thread_id: t.into(),
+            question_id: id.into(),
+            revision,
+        };
+        assert!(!pending.accepted(&receipt("B", "desk", 1)));
+        assert!(!pending.accepted(&receipt("A", "other", 1)));
+        assert!(!pending.accepted(&receipt("A", "desk", 2)));
+        assert!(pending.accepted(&receipt("A", "desk", 1)));
+        loaded
+            .change(path, Change::Confirm(pending.clone()))
+            .unwrap();
+        assert!(loaded
+            .change(path, Change::Restore(pending.clone()))
+            .is_err());
+        let mut restarted = open(path, "one.tex");
+        assert!(restarted.links[0].confirmed);
+        let replacement = selected("別の式", "式");
+        restarted
+            .change(
+                path,
+                Change::Attach(restarted.links[0].clone(), replacement.clone()),
+            )
+            .unwrap();
+        let linked = &open(path, "one.tex").links[0];
+        assert_eq!(linked.anchor(), &replacement);
+        assert_eq!(linked.draft, pending.draft);
+        assert_eq!(serde_json::to_value(linked.action()).unwrap(), frozen);
+    }
+
+    #[test]
+    fn rejected_create_restores_only_that_draft_and_invalid_pins_never_stage() {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let mut book = open(path, "one.tex");
+        let mut pending = link();
+        book.change(path, Change::Stage(pending.clone())).unwrap();
+        book.change(path, Change::Restore(pending.clone())).unwrap();
+        assert_eq!(open(path, "one.tex").entries, [pending.draft.clone()]);
+        pending.sources.push(
+            SourceReference::new(
+                "A",
+                "doc",
+                b"x",
+                fuzukue_server_protocol::source_reference::SourceLocation::Utf8Span {
+                    bytes: [0, 1].try_into().unwrap(),
+                },
+            )
+            .unwrap(),
+        );
+        assert!(book.change(path, Change::Stage(pending.clone())).is_err());
+        pending.unsaved = false;
+        pending.draft.thread = Some("B".into());
+        assert!(!pending.valid());
+        pending = link();
+        pending.draft.note = "界".repeat(MAX_SAVE_BYTES / 3);
+        assert!(!pending.fits());
+        assert!(book.change(path, Change::Stage(pending)).is_err());
+        assert!(open(path, "one.tex").links.is_empty());
+    }
+
+    #[test]
+    fn changed_edition_never_reuses_an_apparently_exact_location() {
+        let text = format!("abc{}abc", " ".repeat(300));
+        let anchor = selected(&text, "abc");
+        let changed = format!("{text} abc");
+        let exact = anchor.locate(&changed, || anchor.spans.clone());
+        assert_eq!(exact, Position::Current);
+        assert_eq!(
+            anchor.pinned(exact, &Anchor::fingerprint(&changed)),
+            Position::Changed(None)
+        );
+        assert_eq!(anchor.locate("gone", Vec::new), Position::Missing);
+        assert_eq!(anchor.locate("abc abc", Vec::new), Position::Changed(None));
+        let mut old = anchor.clone();
+        old.projection = None;
+        assert_eq!(
+            old.pinned(Position::Current, &Anchor::fingerprint(&text)),
+            Position::Changed(None)
+        );
+    }
+
     #[test]
     fn conflicting_and_corrupt_files_are_not_overwritten() {
         let dir = tempdir().unwrap();
@@ -423,10 +682,9 @@ mod tests {
         let mut changed = a.entries[0].clone();
         changed.note = "new".into();
         a.change(path, Change::Save(changed)).unwrap();
-        assert!(
-            b.change(path, Change::Delete(b.entries[0].clone()))
-                .is_err()
-        );
+        assert!(b
+            .change(path, Change::Delete(b.entries[0].clone()))
+            .is_err());
         let file = Book::path(path, a.address, &a.locator).unwrap();
         fs::write(&file, "{").unwrap();
         assert!(a.change(path, Change::Save(draft("2", None))).is_err());

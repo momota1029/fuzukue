@@ -1,13 +1,13 @@
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use fuzukue_cards::latex_book::scan;
-use fuzukue_server_protocol::{DocumentLocator, DocumentSnapshot};
+use fuzukue_server_protocol::{DocumentLocator, DocumentSnapshot, source_reference::{SourceLocation, SourceReference}};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use sudare_gpui::{Affinity, EditAction, SourceEdit, SourceRange, SudaRe, SudaReOptions, Theme};
 
 use super::*;
 use crate::document_content::DocumentFile;
-use crate::manuscript_comments::{Anchor, Position, Span, StartComment};
+use crate::manuscript_comments::{Anchor, InspectQuestion, Position, Span, StartComment};
 
 const MANUSCRIPT_WIDTH: Pixels = px(840.);
 const MAX_INCLUDE_DEPTH: usize = 64;
@@ -542,7 +542,7 @@ pub(super) struct Preview {
 impl Viewer {
     /// SudaRe target for Show in PDF and Insert citation. During include
     /// loading the preview has no editable manuscript or stable source map.
-    pub(super) fn manuscript_input(&self) -> Option<&Entity<SudaRe>> {
+    pub(crate) fn manuscript_input(&self) -> Option<&Entity<SudaRe>> {
         let preview = self.tex_preview.as_ref()?;
         (!preview.loading).then_some(&preview.view)
     }
@@ -676,6 +676,7 @@ impl Viewer {
             if let Some(previous) = self.workspace.as_mut().and_then(|w| w.previous_manuscript.take()) {
                 view.update(cx, |view, cx| view.resume_from(&previous, cx));
             }
+            cx.subscribe(&view, |_, _, _: &sudare_gpui::MarginRows, cx| cx.notify()).detach();
             cx.subscribe(&view, |this, view, bounds: &sudare_gpui::SelectionBounds, cx| {
                 if let Some(preview) = this.tex_preview.as_mut().filter(|p| p.view == view) {
                     preview.action = bounds.0;
@@ -838,6 +839,31 @@ impl Viewer {
         }
         let slides = view.read(cx).beamer().is_some();
         let scroll = view.read(cx).scroll_handle().clone();
+        // Stay inside the existing 4.2% manuscript gutter. Co-located
+        // questions share one mark and remain individually accessible below.
+        let width = (scroll.bounds().size.width * 0.042).min(px(28.));
+        let mut previous = None;
+        let mut marks = vec![];
+        for &(byte, y) in &view.read(cx).margin_rows().0 {
+            if previous.is_some_and(|last: Pixels| (y - last).abs() < px(20.)) { continue; }
+            previous = Some(y);
+            marks.push(
+                div().id(format!("question-mark-{byte}"))
+                    .absolute().left_0().top((y - px(12.)).max(px(0.)))
+                    .w(width).h(px(24.)).flex().items_center().justify_center()
+                    .cursor_pointer().occlude()
+                    .role(Role::Button).aria_label(self.locale().text("research-manuscript-links"))
+                    .hover(move |el| el.bg(theme.heading.opacity(0.12)))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        if !window.has_marked_text(cx) { cx.emit(InspectQuestion(byte)); }
+                    }))
+                    .child(div().w(px(5.)).h(px(13.)).rounded_full().bg(theme.heading.opacity(0.7)))
+            );
+        }
         let action = self.tex_preview.as_ref().and_then(|p| p.action)
             .filter(|_| self.comment_manuscript(cx).is_some() && !view.read(cx).is_composing())
             .map(|head| {
@@ -884,6 +910,7 @@ impl Viewer {
                         .min_h(crate::sizes::TOUCH_TARGET)
                         .relative()
                         .child(view)
+                        .children(marks)
                         .children(action),
                 )
                 .when(!slides, |pane| {
@@ -1243,6 +1270,7 @@ Second}
 }
 
 impl gpui_kit::EventEmitter<StartComment> for Viewer {}
+impl gpui_kit::EventEmitter<InspectQuestion> for Viewer {}
 
 impl Viewer {
     pub(crate) fn comment_manuscript<'a>(&self, cx: &'a App) -> Option<&'a SudaRe> {
@@ -1274,6 +1302,28 @@ impl Viewer {
         }).collect()
     }
 
+    // A projection may mask a preamble or expand multiple files. Include
+    // the exact backing bytes and identities in this device-local check.
+    pub(crate) fn comment_fingerprint(&self, cx: &App) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let view = self.comment_manuscript(cx)?;
+        let mut hash = Sha256::new();
+        let mut add = |value: &str| {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        };
+        add(view.source());
+        add(&self.remote.as_ref()?.file.id);
+        add(&self.document.source);
+        let mut files: Vec<_> = self.tex_files.values().collect();
+        files.sort_by_key(|f| &f.file.id);
+        for input in files {
+            add(&input.file.id);
+            add(&input.text);
+        }
+        Some(format!("{:x}", hash.finalize()))
+    }
+
     pub(crate) fn comment_selection(&self, cx: &App) -> Option<Anchor> {
         let view = self.comment_manuscript(cx)?;
         if view.is_composing() { return None; }
@@ -1282,6 +1332,7 @@ impl Viewer {
         if text.trim().is_empty() { return None; }
         let range = range.start..range.end;
         let anchor = Anchor {
+            projection: self.comment_fingerprint(cx),
             spans: self.comment_spans(range.clone()),
             source: fuzukue_proto::CommentSource {
                 context: fuzukue_view::comment_anchor::selection_context(view.source(), &range),
@@ -1289,6 +1340,31 @@ impl Viewer {
             },
         };
         (!anchor.quote().trim().is_empty()).then_some(anchor)
+    }
+
+    // Only assert a saved edition when every mapped span can be proved
+    // against its full, unchanged backing file. Never hash projected TeX as
+    // a saved source (it can include title markup and expanded inputs).
+    pub(crate) fn comment_sources(&self, anchor: &Anchor, thread: &str, cx: &App) -> Option<Vec<SourceReference>> {
+        if self.has_unsaved_changes(cx) || self.saving() || self.comment_position(anchor, cx) != Position::Current {
+            return None;
+        }
+        let remote = self.remote.as_ref()?;
+        anchor.spans.iter().map(|span| {
+            let (file, text, revision) = if let Some(path) = &span.path {
+                let mut inputs = self.tex_files.values().filter(|f| &f.file.locator.relative_path == path);
+                let input = inputs.next()?;
+                if inputs.next().is_some() { return None; }
+                (&input.file, &input.text, &input.base.revision)
+            } else {
+                (&remote.file, &self.document.source, remote.revision.as_ref()?)
+            };
+            let end = span.start.checked_add(span.bytes.len())?;
+            if text.get(span.start..end)? != anchor.source.text.get(span.bytes.clone())? { return None; }
+            let bytes = [span.start.try_into().ok()?, end.try_into().ok()?].try_into().ok()?;
+            let reference = SourceReference::new(thread, file.id.clone(), text.as_bytes(), SourceLocation::Utf8Span { bytes }).ok()?;
+            (reference.sha256() == revision).then_some(reference)
+        }).collect()
     }
 
     pub(crate) fn comment_revision(&self) -> Option<(gpui_kit::EntityId, usize)> {
@@ -1299,6 +1375,13 @@ impl Viewer {
     pub(crate) fn comment_position(&self, anchor: &Anchor, cx: &App) -> Position {
         let Some(view) = self.comment_manuscript(cx) else { return Position::Missing };
         anchor.locate(view.source(), || self.comment_spans(anchor.source.range.clone()))
+    }
+
+    pub(crate) fn jump_to_question(&self, anchor: &Anchor, window: &mut Window, cx: &mut App) {
+        if anchor.projection.is_some() && anchor.projection == self.comment_fingerprint(cx)
+            && self.comment_position(anchor, cx) == Position::Current {
+            self.jump_to_comment(anchor, window, cx);
+        }
     }
 
     pub(crate) fn jump_to_comment(&self, anchor: &Anchor, window: &mut Window, cx: &mut App) {

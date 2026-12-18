@@ -20,7 +20,7 @@ fn ink(cx: &Context<Client>) -> gpui_kit::Hsla {
 }
 
 impl Client {
-    fn research_destination(&self, thread: &str) -> String {
+    pub(crate) fn research_destination(&self, thread: &str) -> String {
         let Some(t) = self.threads.iter().find(|t| t.id == thread) else {
             return thread.to_string();
         };
@@ -209,6 +209,7 @@ impl Client {
                                 .label(format!("{}  {n}", l.text(key)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(board) = this.research.board_mut() {
+                                        board.pinned = None;
                                         board.archived = archived;
                                         board.preview = None;
                                         board.expanded = None;
@@ -361,11 +362,12 @@ impl Client {
                 );
             }
             if board.preview.is_none() {
-                let entries = board
-                    .entries
-                    .iter()
-                    .filter(|e| e.question.content.archived == board.archived);
-                if entries.clone().next().is_none() && board.editor.is_none() && board.ready() {
+                let mut entries: Vec<_> = board.entries.iter()
+                    .filter(|e| e.question.content.archived == board.archived).collect();
+                if let Some(id) = &board.pinned {
+                    entries.sort_by_key(|e| e.question.question_id != *id);
+                }
+                if entries.is_empty() && board.editor.is_none() && board.ready() {
                     panel = panel.child(
                         v_flex()
                             .w_full()
@@ -384,7 +386,7 @@ impl Client {
                     );
                 }
                 panel =
-                    panel.children(entries.map(|entry| self.research_card(board, entry, thread, narrow, cx)));
+                    panel.children(entries.into_iter().map(|entry| self.research_card(board, entry, thread, narrow, cx)));
             }
         } else {
             panel = panel.child(
@@ -405,7 +407,8 @@ impl Client {
                     ),
             );
         }
-        let scroll = format!("research-{thread}-{mode}-{}", board.is_some_and(|b| b.archived));
+        let scroll = format!("research-{thread}-{mode}-{}-{}", board.is_some_and(|b| b.archived),
+            board.and_then(|b| b.pinned.as_deref()).unwrap_or(""));
         v_flex()
             .size_full()
             .min_h_0()
@@ -571,6 +574,9 @@ impl Client {
                 )
             });
         if expanded {
+            if let Some(source) = self.question_passage(thread, id, cx) {
+                card = card.child(source);
+            }
             for point in &q.content.open_points {
                 card = card.child(div().text_sm().text_color(muted).child(format!("·  {point}")));
             }
@@ -728,7 +734,7 @@ impl Client {
         card.into_any_element()
     }
 
-    fn open_research_link(
+    pub(crate) fn open_research_link(
         &mut self,
         thread: &str,
         cursor: u64,
@@ -736,7 +742,7 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs_available() || self.research.thread.as_deref() != Some(thread) {
+        if !self.tabs_available() || window.has_marked_text(cx) || (self.research.active && self.research.thread.as_deref() != Some(thread)) {
             return;
         }
         self.research.jump = Some((thread.to_owned(), cursor, result));

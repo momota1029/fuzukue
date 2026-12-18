@@ -37,7 +37,7 @@ async fn exchange(
         })
 }
 
-pub(super) async fn write(address: SocketAddr, thread: &str, action: Action) -> Result<Response, Connection> {
+pub(crate) async fn write(address: SocketAddr, thread: &str, action: Action) -> Result<Response, Connection> {
     exchange(&mut connect(address).await?, thread, action).await
 }
 

@@ -80,6 +80,11 @@ struct Press {
 #[derive(Clone, Copy, PartialEq)]
 pub struct SelectionBounds(pub Option<gpui_kit::Bounds<Pixels>>);
 
+/// Visible source offsets and the centers of their painted rows, relative
+/// to the scroll viewport. Hosts can decorate the margin without editing TeX.
+#[derive(Default, Clone, PartialEq)]
+pub struct MarginRows(pub Vec<(usize, Pixels)>);
+
 /// A GPUI view that owns its source and reports each effective replacement as a [SourceEdit].
 pub struct SudaRe {
     chapters: bool,
@@ -100,6 +105,8 @@ pub struct SudaRe {
     scroll: gpui_kit::ScrollHandle,
     reveal_caret: bool,
     selection_bounds: SelectionBounds,
+    margin_offsets: Vec<usize>,
+    margin_rows: MarginRows,
     blur: Option<Subscription>,
     geometry: Option<Geometry>,
     layouts: RefCell<layout::LayoutCache>,
@@ -138,6 +145,8 @@ impl SudaRe {
             scroll: gpui_kit::ScrollHandle::new(),
             reveal_caret: false,
             selection_bounds: SelectionBounds(None),
+            margin_offsets: Vec::new(),
+            margin_rows: MarginRows::default(),
             blur: None,
             geometry: None,
             layouts: RefCell::default(),
@@ -272,6 +281,17 @@ impl SudaRe {
                 .then_some(part.span),
             _ => None,
         }
+    }
+
+    pub fn set_margin_offsets(&mut self, offsets: Vec<usize>, cx: &mut Context<Self>) {
+        if self.margin_offsets != offsets {
+            self.margin_offsets = offsets;
+            cx.notify();
+        }
+    }
+
+    pub fn margin_rows(&self) -> &MarginRows {
+        &self.margin_rows
     }
 
     pub fn is_composing(&self) -> bool {
@@ -990,6 +1010,7 @@ impl Focusable for SudaRe {
 
 impl EventEmitter<SourceEdit> for SudaRe {}
 impl EventEmitter<SelectionBounds> for SudaRe {}
+impl EventEmitter<MarginRows> for SudaRe {}
 
 impl SudaRe {
     fn painted_layout(&self) -> Option<&DocumentLayout> {

@@ -174,6 +174,7 @@ impl Client {
                         .p_1()
                         .pl_2()
                         .children(self.comments_button(document, viewer, cx))
+                        .children(self.questions_button(document, viewer, cx))
                         .child(
                             div()
                                 .flex_1()

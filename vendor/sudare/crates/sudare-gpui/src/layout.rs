@@ -408,6 +408,24 @@ impl DocumentElement {
                 view.selection_bounds = crate::SelectionBounds(position);
                 cx.emit(view.selection_bounds);
             }
+            if !view.margin_offsets.is_empty() || !view.margin_rows.0.is_empty() {
+                let viewport = view.scroll.bounds();
+                let mut rows = crate::MarginRows::default();
+                if marked.is_none() && view.beamer.is_none() {
+                    for &byte in &view.margin_offsets {
+                        if !view.source().is_char_boundary(byte) { continue; }
+                        let at = SourcePoint::new(byte, Affinity::After);
+                        let center = layout.bounds(at, byte).center().y + bounds.top() - viewport.top();
+                        if center >= px(0.) && center < viewport.size.height {
+                            rows.0.push((byte, center));
+                        }
+                    }
+                }
+                if view.margin_rows != rows {
+                    view.margin_rows = rows.clone();
+                    cx.emit(rows);
+                }
+            }
             view.geometry = Some(Geometry {
                 bounds,
                 layout: Some(layout.clone()),

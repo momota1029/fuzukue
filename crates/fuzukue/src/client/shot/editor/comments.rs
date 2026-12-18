@@ -1,9 +1,11 @@
 use super::*;
+use crate::appearance::{select, Appearance};
 use crate::{
     shot::{posted_messages, seed},
     wire,
 };
-use fuzukue_server_protocol::{Request, Response};
+use fuzukue_server_protocol::{research_desk::ResearchAction, Request, Response};
+use gpui_kit::Focusable as _;
 
 const INLINE: &str = r"\(a+b\)";
 const DISPLAY: &str = r"\[c^2=a^2+b^2\]";
@@ -18,6 +20,10 @@ impl Runner {
         let name = "comments.tex";
         let original = format!(
             "\\documentclass{{article}}\n\\begin{{document}}\n\\section{{長さの比較}}\nまず {MIXED}\n\n最後に単位を確認する。\n\\end{{document}}\n"
+        );
+        let original = original.replace(
+            r"\end{document}",
+            &format!("{}\\end{{document}}", "測定方法を記録する。\n\n".repeat(35)),
         );
         fs::write(dir.join(name), &original)?;
         self.resize_scenario(cx, 1200., 860.).await?;
@@ -258,6 +264,354 @@ impl Runner {
                     .has_unsaved_changes(cx)
         })?);
         ensure!(fs::read_to_string(dir.join(name))? == expected);
+        self.click(cx, "comment-close")?;
+        let ja = self.update(cx, |v, _, _| v.locale.tag() == "ja")?;
+        self.update(cx, |v, w, cx| {
+            v.load_threads(
+                Some(if ja { "観測記録" } else { "Survey records" }.into()),
+                w,
+                cx,
+            )
+        })?;
+        self.wait(cx, "new destination", |v| {
+            v.selected.is_some() && v.transcript.is_some() && v.tabs_available()
+        })
+        .await?;
+        self.update(cx, |v, w, cx| v.open_research(true, w, cx))?;
+        self.wait(cx, "desk before handoff", |v| {
+            v.research.ready() && v.tabs_available()
+        })
+        .await?;
+        self.click(cx, "research-new")?;
+        self.update(cx, |v, w, cx| {
+            v.research.inputs().unwrap()[0].update(cx, |e, cx| {
+                e.replace_all("Keep this independent desk draft", w, cx);
+            })
+        })?;
+        self.click(cx, "research-close")?;
+        self.wait(cx, "return from desk", |v| {
+            v.selected.is_some() && v.tabs_available()
+        })
+        .await?;
+        let thread = self.update(cx, |v, w, cx| {
+            let thread = v.selected.clone().unwrap();
+            v.open_chat_document(v.tabs[1].document.as_ref().unwrap().id.clone(), w, cx);
+            thread
+        })?;
+        self.wait(cx, "draft manuscript", |v| {
+            !v.tab_busy && v.active_tab == Some(1)
+        })
+        .await?;
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..7 {
+            self.key(cx, "shift-right")?;
+        }
+        self.wait_document_button(cx, "manuscript-comment").await?;
+        self.click(cx, "manuscript-comment")?;
+        self.paste_editor(cx, "Keep this batch draft")?;
+        self.click(cx, "comment-save")?;
+        self.click(cx, "comment-close")?;
+        self.wait_document_button(cx, "manuscript-comment").await?;
+        self.click(cx, "manuscript-comment")?;
+        let question = if ja {
+            "観測年によって結果は変わる？"
+        } else {
+            "Does the result depend on the survey year?"
+        };
+        let editor = self.update(cx, |v, _, _| {
+            v.manuscript_comments
+                .values()
+                .find_map(|s| s.shot_input())
+                .unwrap()
+        })?;
+        self.update(cx, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, "かんそく", Some(4..4), w, cx);
+            })
+        })?;
+        self.click(cx, "question-pin")?;
+        ensure!(
+            self.update(cx, |v, w, cx| {
+                crate::composing(&editor, w, cx)
+                    && v.manuscript_comments
+                        .values()
+                        .all(|s| s.shot_link().is_none())
+            })?,
+            "A composing question was consumed"
+        );
+        self.update(cx, |_, w, cx| {
+            editor.update(cx, |e, cx| {
+                e.unmark_text(w, cx);
+                e.replace_all(question, w, cx);
+            })
+        })?;
+        self.question_captures(cx, "pin").await?;
+        let manuscript = self.update(cx, |v, _, cx| {
+            v.tabs[1]
+                .viewer
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .shot_manuscript()
+                .unwrap()
+        })?;
+        let (selection, offset, text) = self.update(cx, |_, _, cx| {
+            let m = manuscript.read(cx);
+            m.scroll_handle()
+                .set_offset(point(gpui_kit::px(0.), gpui_kit::px(-8.)));
+            (
+                m.selection(),
+                m.scroll_handle().offset(),
+                m.source().to_owned(),
+            )
+        })?;
+        ensure!(selection.range().slice(&text) == Some("Updated") && offset.y < gpui_kit::px(0.));
+        self.click(cx, "question-pin")?;
+        self.wait(cx, "lost save receipt", |v| {
+            v.manuscript_comments
+                .values()
+                .any(|s| !s.sending && s.shot_notice() == Some("research-save-unknown"))
+        })
+        .await?;
+        let (dest, key, confirmed, quote) = self.update(cx, |v, _, _| {
+            v.manuscript_comments
+                .values()
+                .find_map(|s| s.shot_link())
+                .unwrap()
+        })?;
+        ensure!(dest == thread && !confirmed && quote == "Updated");
+        self.click(cx, "comment-close")?;
+        let mark = format!("question-mark-{}", selection.range().start);
+        self.wait_document_button(cx, &mark).await?;
+        self.click(cx, &mark)?;
+        self.wait_document_button(cx, "question-retry").await?;
+        self.capture(cx, "comment-unconfirmed.png")?;
+        ensure!(
+            self.update(cx, |v, w, cx| {
+                let m = manuscript.read(cx);
+                !v.research.active
+                    && v.active_tab == Some(1)
+                    && m.selection() == selection
+                    && m.scroll_handle().offset() == offset
+                    && m.source() == text
+                    && m.focus_handle(cx).is_focused(w)
+                    && v.drafts[&other].input.read(cx).value().as_ref() == "Keep my draft"
+            })?,
+            "Lost manuscript state or chat draft"
+        );
+        self.click(cx, "question-back")?;
+        ensure!(
+            self.editor_element(cx, "comment-edit-0")?
+                && !self.editor_element(cx, "comment-edit-1")?
+        );
+        ensure!(posted_messages(address, &thread).await?.is_empty());
+        let q = only_question(address, &thread).await?;
+        ensure!(q.question_id == key && q.content.text == question && q.content.sources.is_empty());
+        ensure!(fs::read_to_string(dir.join(name))? == expected);
         Ok(())
     }
+
+    async fn question_captures(&self, cx: &mut AsyncApp, stage: &str) -> Result<()> {
+        for (width, suffix) in [(1200., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 880.).await?;
+            for (theme, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+                self.update(cx, |_, w, cx| select(theme, w, cx))?;
+                self.capture(cx, &format!("comment-{stage}{suffix}-{name}.png"))?;
+            }
+        }
+        self.resize_scenario(cx, 1200., 880.).await
+    }
+
+    pub(super) async fn verify_question_restart(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.wait(cx, "restart tabs", |v| {
+            v.active_tab.is_some() && v.tabs_available()
+        })
+        .await?;
+        self.resize_scenario(cx, 1200., 900.).await?;
+        self.focus_editor_window(cx).await?;
+        self.open_editor_file(cx, "comments.tex").await?;
+        self.wait_document_button(cx, "manuscript-questions")
+            .await?;
+        self.click(cx, "manuscript-questions")?;
+        self.wait_document_button(cx, "question-stale").await?;
+        self.wait_document_button(cx, "question-retry").await?;
+        self.capture(cx, "comment-restart.png")?;
+        let address = self.update(cx, |v, _, _| v.address)?;
+        let (thread, id, confirmed, quote) = self.update(cx, |v, _, _| {
+            v.manuscript_comments
+                .values()
+                .find_map(|s| s.shot_link())
+                .unwrap()
+        })?;
+        ensure!(!confirmed && quote == "Updated");
+        self.click(cx, "question-retry")?;
+        self.wait(cx, "save retry", |v| {
+            v.manuscript_comments
+                .values()
+                .any(|s| s.shot_link().is_some_and(|(_, _, ok, _)| ok))
+        })
+        .await?;
+        let q = only_question(address, &thread).await?;
+        ensure!(q.question_id == id && q.revision == 1 && q.content.sources.is_empty());
+        ensure!(posted_messages(address, &thread).await?.is_empty());
+        self.update(cx, |v, w, cx| {
+            v.active_document()
+                .unwrap()
+                .unwrap()
+                .read(cx)
+                .tab_focus(cx)
+                .unwrap()
+                .focus(w, cx)
+        })?;
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..5 {
+            self.key(cx, "shift-right")?;
+        }
+        self.wait_document_button(cx, "question-attach").await?;
+        self.click(cx, "question-attach")?;
+        self.wait_document_button(cx, "question-jump").await?;
+        self.click(cx, "question-open")?;
+        self.wait(cx, "linked desk", |v| {
+            v.research.active && v.research.ready()
+        })
+        .await?;
+        self.wait_document_button(cx, &format!("research-passage-{id}"))
+            .await?;
+        ensure!(
+            self.update(cx, |v, _, cx| v
+                .research
+                .inputs()
+                .is_some_and(|fields| fields[0].read(cx).value().as_ref()
+                    == "Keep this independent desk draft"))?,
+            "Lost desktop draft"
+        );
+        self.capture(cx, "comment-desk.png")?;
+        self.click(cx, &format!("research-passage-{id}"))?;
+        self.wait_editor(cx, "reattached range", |v, cx| {
+            v.shot_tex_state(cx) == Some((None, "Draft"))
+        })
+        .await?;
+        // The other draft still belongs to this thread. Reattach it to
+        // the saved text before moving this one note out of its batch.
+        self.click(cx, "question-back")?;
+        self.click(cx, "comment-edit-0")?;
+        self.wait_document_button(cx, "question-attach").await?;
+        self.click(cx, "question-attach")?;
+        self.click(cx, "question-pin")?;
+        self.wait(cx, "saved edition", |v| {
+            v.manuscript_comments
+                .values()
+                .any(|s| s.shot_link().is_some_and(|(_, key, ok, _)| ok && key != id))
+        })
+        .await?;
+        let Response::ResearchQuestions { questions, .. } = wire::command(
+            address,
+            &Request::ResearchDesk {
+                thread_id: thread.clone(),
+                action: ResearchAction::List { after: None },
+            },
+        )
+        .await?
+        else {
+            anyhow::bail!("Missing questions")
+        };
+        ensure!(questions.len() == 2);
+        let second = questions
+            .iter()
+            .find(|other| other.question_id != id)
+            .unwrap();
+        let saved = self.update(cx, |v, _, cx| {
+            v.active_document()
+                .unwrap()
+                .unwrap()
+                .read(cx)
+                .shot_working_source(cx)
+        })?;
+        ensure!(
+            second.content.sources.len() == 1
+                && second.content.sources[0].scope() == thread
+                && second.content.sources[0].utf8_selection(saved.as_bytes()) == Some("Draft"),
+            "Missing saved source reference"
+        );
+        ensure!(posted_messages(address, &thread).await?.is_empty());
+        // Synthetic remote activity through the normal linked worker fixture.
+        for (n, question) in [&q, second].into_iter().enumerate() {
+            let action = ResearchAction::Post {
+                question_id: question.question_id.clone(),
+                expected_revision: 1,
+                client_request_id: format!("synthetic-{n}"),
+                text: question.content.text.clone(),
+                attachment_ids: vec![],
+            };
+            ensure!(matches!(
+                wire::command(
+                    address,
+                    &Request::ResearchDesk {
+                        thread_id: thread.clone(),
+                        action
+                    }
+                )
+                .await?,
+                Response::Accepted { .. }
+            ));
+        }
+        self.click(cx, "question-next")?;
+        self.wait_document_button(cx, "question-result").await?;
+        self.question_captures(cx, "linked").await?;
+        // Typing elsewhere removes both overlapping marks without removing
+        // either question. Undo brings back the exact original projection.
+        self.click(cx, "comment-close")?;
+        self.key(cx, "ctrl-home")?;
+        self.paste_editor(cx, "Draft ")?;
+        self.wait_editor(cx, "ambiguous anchors hidden", |v, cx| {
+            v.shot_manuscript()
+                .is_some_and(|m| m.read(cx).margin_rows().0.is_empty())
+        })
+        .await?;
+        self.click(cx, "manuscript-questions")?;
+        self.wait_document_button(cx, "question-stale").await?;
+        self.click(cx, "comment-close")?;
+        self.key(cx, "ctrl-z")?;
+        self.wait_editor(cx, "exact edition after undo", |v, cx| {
+            v.shot_manuscript()
+                .is_some_and(|m| !m.read(cx).margin_rows().0.is_empty())
+        })
+        .await?;
+        self.click(cx, "manuscript-questions")?;
+        self.click(cx, "question-next")?;
+        self.wait_document_button(cx, "question-result").await?;
+        self.click(cx, "question-result")?;
+        self.wait(cx, "linked result", |v| {
+            v.selected.as_ref() == Some(&thread)
+                && v.results
+                    .iter()
+                    .any(|((t, _), value)| t == &thread && value.contains("Fixture result content"))
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+async fn only_question(
+    address: std::net::SocketAddr,
+    thread: &str,
+) -> Result<fuzukue_server_protocol::research_desk::ResearchQuestion> {
+    let response = wire::command(
+        address,
+        &Request::ResearchDesk {
+            thread_id: thread.into(),
+            action: ResearchAction::List { after: None },
+        },
+    )
+    .await?;
+    let Response::ResearchQuestions {
+        thread_id,
+        mut questions,
+        has_more,
+    } = response
+    else {
+        anyhow::bail!("No desk")
+    };
+    ensure!(thread_id == thread && questions.len() == 1 && !has_more);
+    Ok(questions.pop().unwrap())
 }

@@ -348,6 +348,7 @@ impl Client {
             return;
         }
         let creating = title.is_some();
+        let choosing_question = !creating && self.manuscript_comments.values().any(|s| s.editing());
         if creating {
             self.tab_busy = true;
         }
@@ -357,6 +358,7 @@ impl Client {
         let address = self.address;
         cx.spawn_in(window, async move |view, cx| {
             let mut created = None;
+            let mut desk_supported = None;
             let result = async {
                 let response = if let Some(title) = &title {
                     let request = Request::CreateThread {
@@ -369,6 +371,10 @@ impl Client {
                         response => return Err(unexpected(response)),
                     }
                     stream.bounded_receive().await?
+                } else if choosing_question {
+                    let mut stream = wire::Connection::open(address, &Request::ListThreads).await?;
+                    desk_supported = Some(stream.supports(fuzukue_server_protocol::negotiation::RESEARCH_DESK) == Some(true));
+                    stream.bounded_receive().await?
                 } else {
                     wire::command(address, &Request::ListThreads).await?
                 };
@@ -380,6 +386,9 @@ impl Client {
             .await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.fetching = false;
+                if let Some(supported) = desk_supported {
+                    this.research.supported = Some(supported);
+                }
                 if creating {
                     this.tab_busy = false;
                 }
