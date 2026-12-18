@@ -613,6 +613,25 @@ impl Runner {
                     .any(|((t, _), value)| t == &thread && value.contains("Fixture result content"))
         })
         .await?;
+        // Close the manuscript, then explicitly return through Resume to the
+        // reattached local mark. No saved SourceReference exists on this question.
+        self.click(cx, "research-tab")?;
+        self.wait(cx, "desk after result", |v| v.research.active && v.research.ready() && v.tabs_available()).await?;
+        let opening = self.update(cx, |v, _, _| {
+            v.tabs.iter().find(|t| t.document.as_ref().is_some_and(|d|
+                d.locator.relative_path.ends_with("comments.tex"))).unwrap().opening.clone()
+        })?;
+        self.update(cx, |v, w, cx| v.close_tab(&opening, w, cx))?;
+        self.wait(cx, "manuscript tab closed", |v| v.tabs_available() && v.tabs.iter().all(|t| t.opening != opening)).await?;
+        self.click(cx, "research-resume")?;
+        let button = format!("resume-manuscript-{id}");
+        self.wait_visible(cx, &button).await?;
+        self.click(cx, &button)?;
+        self.wait_document_button(cx, "question-jump").await?;
+        self.wait_editor(cx, "resumed reattached range", |v, cx| {
+            v.shot_tex_state(cx) == Some((None, "Draft"))
+        }).await?;
+        self.capture(cx, "resume-manuscript.png")?;
         Ok(())
     }
 }

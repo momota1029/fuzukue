@@ -360,16 +360,19 @@ impl Sheet {
                     } else if matches!(event, gpui_pdf::PdfEvent::LockChanged) {
                         if let Some(target) = &target {
                             match pdf_target(target, pdf.read(cx).page_count()) {
-                                Ok((page, region)) => pdf.update(cx, |view, cx| {
-                                    this.page = page;
-                                    if let Some(rect) = region {
-                                        view.set_highlights(vec![highlight(page, rect)], cx);
-                                        view.center_on_position(page, rect.y + rect.h / 2., cx);
-                                    } else {
-                                        view.fit_page(cx);
-                                        view.center_on_position(page, 0.5, cx);
-                                    }
-                                }),
+                                Ok((page, region)) => {
+                                    pdf.update(cx, |view, cx| {
+                                        this.page = page;
+                                        if let Some(rect) = region {
+                                            view.set_highlights(vec![highlight(page, rect)], cx);
+                                            view.center_on_position(page, rect.y + rect.h / 2., cx);
+                                        } else {
+                                            view.fit_page(cx);
+                                            view.center_on_position(page, 0.5, cx);
+                                        }
+                                    });
+                                    this.record_visit(cx);
+                                }
                                 Err(e) => this.error = Some(e),
                             }
                         }
@@ -381,7 +384,25 @@ impl Sheet {
             }
             _ => return Err(UNSUPPORTED),
         });
+        if matches!(self.reader, Some(Reader::Text(..))) {
+            self.record_visit(cx);
+        }
         Ok(())
+    }
+
+    fn record_visit(&self, cx: &mut Context<Self>) {
+        if let Some(link) = &self.link {
+            let _ = self.client.update(cx, |client, _| {
+                if client.address == self.address {
+                    client.remember_question(
+                        &self.thread,
+                        &self.question,
+                        Some(link.source.clone()),
+                        None,
+                    );
+                }
+            });
+        }
     }
 
     fn select_region(&mut self, page: usize, rect: NormRect, cx: &mut Context<Self>) {

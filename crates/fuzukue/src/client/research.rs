@@ -1,5 +1,6 @@
 mod local;
 mod model;
+mod resume;
 pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,8 @@ use model::{Entry, Post};
 pub(super) struct Desk {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
+    resume: resume::Resume,
+    pub reveal: Option<Subscription>,
     pub open: bool,
     pub active: bool,
     // Hint from the conversation picker. Every actual save renegotiates.
@@ -53,7 +56,7 @@ struct Board {
     preview: Option<(String, Post)>,
     expanded: Option<String>,
     archived: bool,
-    // Only an explicit manuscript jump prioritizes a card.
+    // Only explicit navigation prioritizes a card.
     pinned: Option<String>,
 }
 
@@ -229,6 +232,10 @@ impl Client {
         if matches!(self.right_area, Some(RightArea::History | RightArea::Progress)) {
             self.select_right_area(None, cx);
         }
+        if from_menu || !self.research.open {
+            self.research.resume.active = false;
+        }
+        self.research.reveal = None;
         self.research.open = true;
         self.research.active = true;
         self.research.jump = None;
@@ -390,6 +397,10 @@ impl Client {
         board.preview = None;
         board.archived = false;
         board.pinned = None;
+        self.research.resume.active = false;
+        if let Some(id) = id {
+            self.remember_question(&thread, id, None, None);
+        }
         self.research_editor(thread, true, window, cx);
     }
 
@@ -421,12 +432,19 @@ impl Client {
                     return;
                 };
                 let value = input.read(cx).value().to_string();
-                if is_text {
-                    draft.text = value;
-                } else {
-                    draft.points = value;
+                let field = if is_text { &mut draft.text } else { &mut draft.points };
+                if *field == value {
+                    return;
                 }
+                *field = value;
+                let id = draft.id.clone();
                 board.persist();
+                // Coalesce typing, including when a draft is restored after a restart.
+                if this.research.resume.visits.first().is_none_or(|v|
+                    v.thread != thread || v.question != id || chrono::Local::now().timestamp().saturating_sub(v.time) >= 60)
+                {
+                    this.remember_question(&thread, &id, None, None);
+                }
                 cx.notify();
             }));
         }
@@ -624,6 +642,9 @@ impl Client {
         board.read = None;
         board.writing = Some(id.clone());
         board.error = None;
+        if editing || save.is_none() {
+            self.remember_question(&thread, &id, None, None);
+        }
         let address = self.address;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -714,6 +735,8 @@ impl Client {
 impl Client {
     pub(super) fn open_linked_question(&mut self, thread: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_available() || window.has_marked_text(cx) { return; }
+        self.research.resume.active = false;
+        self.remember_question(thread, id, None, None);
         self.research.thread = Some(thread.to_owned());
         self.open_research(false, window, cx);
         if let Some(board) = self.research.board_mut() {

@@ -463,6 +463,9 @@ PY
     else
         "${capture[@]}"
     fi
+    if [[ ${FUZUKUE_SHOT_RESUME:-} == 1 && ${FUZUKUE_SHOT_RESEARCH:-} == 1 && $stem == fuzukue-client && -z $attachment_address ]]; then
+        FUZUKUE_SHOT_RESUME_RESTART=1 "${capture[@]}"
+    fi
     if [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi

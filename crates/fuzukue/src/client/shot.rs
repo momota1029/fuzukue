@@ -6,6 +6,7 @@ mod chat_markdown;
 mod compaction;
 mod followups;
 mod research;
+mod resume;
 mod sources;
 mod document_rename;
 mod editor;

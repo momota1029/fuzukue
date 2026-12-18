@@ -186,7 +186,10 @@ fn offline_draft_and_frozen_send_are_scoped_and_do_not_overwrite_another_window(
     storage.save(&local).unwrap();
     assert!(second.save(&Local::default()).is_err());
     assert_eq!(Storage::open(root.path(), address, "one").1, local);
-    assert_eq!(Storage::open(root.path(), address, "two").1, Local::default());
+    assert_eq!(
+        Storage::open(root.path(), address, "two").1,
+        Local::default()
+    );
     assert_eq!(
         Storage::open(root.path(), "127.0.0.1:8".parse().unwrap(), "one").1,
         Local::default()
@@ -201,15 +204,23 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     let peer = std::thread::spawn(move || {
         for round in 0..3 {
             let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut io = BufReader::new(stream);
             let mut line = String::new();
             io.read_line(&mut line).unwrap();
             let Request::Hello { offer } = serde_json::from_str(&line).unwrap() else {
                 panic!()
             };
-            let mut send =
-                |response| writeln!(io.get_mut(), "{}", serde_json::to_string(&response).unwrap()).unwrap();
+            let mut send = |response| {
+                writeln!(
+                    io.get_mut(),
+                    "{}",
+                    serde_json::to_string(&response).unwrap()
+                )
+                .unwrap()
+            };
             if round == 0 {
                 send(Response::Error {
                     code: "invalid_request".into(),
@@ -239,7 +250,12 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
                 questions: vec![],
                 has_more: false,
             };
-            writeln!(io.get_mut(), "{}", serde_json::to_string(&response).unwrap()).unwrap();
+            writeln!(
+                io.get_mut(),
+                "{}",
+                serde_json::to_string(&response).unwrap()
+            )
+            .unwrap();
         }
     });
     let fetch = || smol::block_on(transport::read(address, "one", HashMap::new()));
@@ -247,4 +263,111 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     assert!(matches!(fetch(), Err(Connection::Disconnected)));
     assert!(fetch().unwrap().is_empty());
     peer.join().unwrap();
+}
+
+#[test]
+fn reconnect_replays_late_evidence_for_the_original_post_and_preserves_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let (storage, local) = Storage::open(root.path(), "127.0.0.1:8".parse().unwrap(), "one");
+    let mut b = Board {
+        storage,
+        local,
+        connection: Connection::Disconnected,
+        checked: None,
+        entries: vec![],
+        disk_error: false,
+        read: None,
+        writing: None,
+        error: None,
+        editor: None,
+        preview: None,
+        expanded: None,
+        archived: false,
+        pinned: None,
+    };
+    let mut later = start();
+    later.handoff_cursor = 4;
+    later.turn_cursor = 4;
+    later.event.cursor = 4;
+    later.revision = 3;
+    if let E::UserMessage { text, .. } = &mut later.event.body {
+        *text = "Changed question".into();
+    }
+    let question = ResearchQuestion {
+        question_id: "q".into(),
+        revision: 4,
+        latest_cursor: 7,
+        content: QuestionContent {
+            text: "Current question".into(),
+            sources: vec![],
+            archived: true,
+            reviewed_through: 2,
+            open_points: vec!["From another device".into()],
+        },
+    };
+    b.local.draft = Some(Draft {
+        id: "q".into(),
+        revision: 3,
+        text: "Changed question".into(),
+        points: "Private edit".into(),
+        sources: Some(vec![]),
+        reviews: vec![],
+    });
+    let report = event(
+        6,
+        E::Progress {
+            text: "Unrelated progress".into(),
+            worker_report: Some(WorkerReport::Outcome {
+                job_id: "worker".into(),
+                outcome: "succeeded".into(),
+                summary: "Report".into(),
+                reason: None,
+                evidence: vec![fuzukue_server_protocol::WorkerEvidence {
+                    kind: "file".into(),
+                    id: "log".into(),
+                }],
+            }),
+        },
+    );
+    let result = event(
+        7,
+        E::ResultLinked {
+            job_id: "remote".into(),
+            toryo_host: "fixture".into(),
+            result_id: "right".into(),
+        },
+    );
+    for _ in 0..2 {
+        b.connection = Connection::Disconnected;
+        b.install(vec![transport::Update {
+            question: question.clone(),
+            reset: true,
+            events: vec![
+                start(),
+                finish(2, "completed"),
+                later.clone(),
+                report.clone(),
+                result.clone(),
+            ],
+        }]);
+        let e = b.entry("q").unwrap();
+        let posts = e.by_activity();
+        assert_eq!(posts[0].0, 1);
+        assert_eq!(posts[0].1.text, "same");
+        assert_eq!(posts[0].1.results, [(7, "right".into())]);
+        assert_eq!(posts[0].1.outcomes.len(), 1);
+        assert_eq!(posts[0].1.outcomes[0].evidence[0].id, "log");
+        assert_eq!(posts[1].1.text, "Changed question");
+        assert!(posts[1].1.results.is_empty());
+        assert_eq!(
+            serde_json::to_value(&e.question).unwrap(),
+            serde_json::to_value(&question).unwrap()
+        );
+        assert_eq!(b.local.draft.as_ref().unwrap().points, "Private edit");
+        assert_eq!(b.local.draft.as_ref().unwrap().revision, 3);
+        assert_eq!(resume::Resume::default().entries("one", &b).len(), 1);
+    }
+    b.install(vec![]);
+    assert!(b.entry("q").is_none());
+    assert!(b.local.draft.is_some());
 }

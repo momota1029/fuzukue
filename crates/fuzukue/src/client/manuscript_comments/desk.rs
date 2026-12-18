@@ -110,6 +110,7 @@ impl Client {
         state.choosing = false;
         state.inspecting = Some(key.to_owned());
         state.notice = None;
+        self.remember_question(&thread, key, None, Some(document.to_owned()));
         self.refresh_linked_questions(thread, cx);
         cx.notify();
     }
@@ -145,8 +146,11 @@ impl Client {
             return;
         };
         if let Some(link) = state.links().iter().find(|l| l.draft.id == key).cloned() {
-            state.save(Change::Attach(link, anchor));
-            state.update_marks(&viewer, cx);
+            let thread = link.thread().to_owned();
+            if state.save(Change::Attach(link, anchor)) {
+                state.update_marks(&viewer, cx);
+                self.remember_question(&thread, key, None, Some(document.to_owned()));
+            }
         } else if let Some(editor) = state.editing.as_mut().filter(|e| e.draft.id == key) {
             if composing(&editor.input, window, cx) {
                 return;
@@ -269,6 +273,7 @@ impl Client {
         }
         state.sending = true;
         state.notice = None;
+        self.remember_question(link.thread(), key, None, Some(document.to_owned()));
         self.report_tab_drafts();
         cx.notify();
 
@@ -324,5 +329,74 @@ impl Client {
             });
         })
         .detach();
+    }
+}
+
+impl Client {
+    // Only called for a matching, explicitly requested tab activation. The
+    // projection may arrive later than the tab. Never search by quote.
+    pub(crate) fn reveal_question_when_ready(
+        &mut self,
+        document: &str,
+        thread: &str,
+        question: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(viewer) = self.active_document().and_then(Result::ok) else {
+            return;
+        };
+        let Some(tab) = self
+            .active_tab
+            .and_then(|i| self.tabs[i].document.as_ref())
+            .filter(|d| d.id == document)
+        else {
+            return;
+        };
+        let Some(state) = self.manuscript_comments.get(document).filter(|s| {
+            s.book
+                .as_ref()
+                .is_some_and(|book| book.locator == tab.locator)
+        }) else {
+            return;
+        };
+        if state.editing() || state.sending {
+            return;
+        }
+        let Some(link) = state
+            .links()
+            .iter()
+            .find(|l| l.thread() == thread && l.draft.id == question)
+        else {
+            self.creation_notice = Some(self.locale.text("editor-comment-missing").into());
+            return;
+        };
+        let anchor = link.anchor().clone();
+        let document = document.to_owned();
+        let question = question.to_owned();
+        let reveal = move |this: &mut Self,
+                           viewer: Entity<Viewer>,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+            if this.local_tab_active()
+                || this.active_document().and_then(Result::ok).as_ref() != Some(&viewer)
+                || window.has_marked_text(cx)
+                || this.close_request.is_some()
+            {
+                this.research.reveal = None;
+                return;
+            }
+            if viewer.read(cx).comment_manuscript(cx).is_none() {
+                return;
+            }
+            this.research.reveal = None;
+            this.inspect_question(&document, &question, window, cx);
+            viewer.update(cx, |v, cx| v.jump_to_question(&anchor, window, cx));
+        };
+        if viewer.read(cx).comment_manuscript(cx).is_some() {
+            reveal(self, viewer, window, cx);
+        } else {
+            self.research.reveal = Some(cx.observe_in(&viewer, window, reveal));
+        }
     }
 }

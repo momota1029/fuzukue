@@ -191,6 +191,20 @@ impl Client {
                     "research-source-saved"
                 })),
         );
+        let last = self
+            .research
+            .resume
+            .visit(thread, id)
+            .filter(|_| origin == "resume")
+            .and_then(|v| v.source.as_ref());
+        if last.is_some_and(|r| !question.content.sources.contains(r)) {
+            row = row.child(
+                div()
+                    .id(format!("resume-unlinked-{id}"))
+                    .text_sm()
+                    .child(l.text("research-source-unlinked")),
+            );
+        }
         for (i, source) in question.content.sources.iter().enumerate() {
             let review = local
                 .reviews
@@ -204,7 +218,10 @@ impl Client {
                 review,
             };
             let thread = thread.to_owned();
-            let label = format!("{}   {}", i + 1, caption(l, source));
+            let mut label = format!("{}   {}", i + 1, caption(l, source));
+            if last == Some(source) {
+                label = format!("{}  ·  {label}", l.text("research-last-passage"));
+            }
             row = row.child(
                 touch_button(format!("source-{origin}-{id}-{i}"))
                     .outline()

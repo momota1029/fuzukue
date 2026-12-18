@@ -4,6 +4,8 @@ use crate::appearance::{select, Appearance};
 use fuzukue_server_protocol::{source_reference::SourceLocation, DocumentLocator};
 use gpui_kit::{MouseButton, MouseMoveEvent};
 
+pub(super) const PASSAGE: &str = "北斜面 · $n=42$";
+
 impl Runner {
     async fn wait_source_page(&self, cx: &mut AsyncApp) -> Result<()> {
         let start = Instant::now();
@@ -54,7 +56,7 @@ impl Runner {
     ) -> Result<()> {
         let root = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?);
         let path = root.join("field.tex");
-        let quote = "北斜面 · $n=42$";
+        let quote = PASSAGE;
         let mut saved = format!("\\section{{Field notes}}\r\n{quote}\r\n");
         for n in 1..=50 {
             saved += &format!("Station {n:02} · altitude {} m\r\n", 1200 + n * 5);
@@ -216,6 +218,9 @@ impl Runner {
             "Expected the second identical TeX passage, scrolled into view"
         );
         self.click(cx, "source-back")?;
+        if std::env::var_os("FUZUKUE_SHOT_RESUME").is_some() {
+            return Ok(());
+        }
         self.click(cx, &format!("source-desk-{id}-1"))?;
         self.wait_visible(cx, "source-pdf-reader").await?;
         self.wait_source_page(cx).await?;

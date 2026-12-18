@@ -88,7 +88,14 @@ pub(super) struct History {
 }
 
 // Keep evidence by original handoff, including workers reporting after a later question.
+pub(super) struct Outcome {
+    pub cursor: u64,
+    pub summary: String,
+    pub evidence: Vec<fuzukue_server_protocol::WorkerEvidence>,
+}
+
 pub(super) struct Handoff {
+    pub last_event: u64,
     pub request: String,
     pub text: String,
     pub revision: u64,
@@ -97,7 +104,7 @@ pub(super) struct Handoff {
     prompts: BTreeMap<String, (String, Option<String>)>,
     workers: BTreeMap<String, State>,
     pub milestones: Vec<String>,
-    pub outcomes: Vec<String>,
+    pub outcomes: Vec<Outcome>,
     pub results: Vec<(u64, String)>,
     reply: String,
     progress: String,
@@ -133,7 +140,7 @@ impl Handoff {
             return &self.progress;
         }
         if let Some(summary) = self.outcomes.last() {
-            return summary;
+            return &summary.summary;
         }
         if !self.reply.is_empty() {
             return &self.reply;
@@ -177,6 +184,7 @@ impl History {
                     self.posts.insert(
                         key,
                         Handoff {
+                            last_event: cursor,
                             request: client_request_id,
                             text,
                             revision: link.revision,
@@ -197,6 +205,7 @@ impl History {
             let Some(h) = self.posts.get_mut(&key) else {
                 continue;
             };
+            h.last_event = cursor;
             if link.turn_cursor > h.turn {
                 h.turn = link.turn_cursor;
                 h.desk = State::Accepted;
@@ -230,7 +239,8 @@ impl History {
                     let job = link.job_id.unwrap_or(job_id);
                     let status = State::worker(&status);
                     if matches!(status, State::Complete | State::Cancelled | State::Failed) {
-                        h.prompts.retain(|_, (_, owner)| owner.as_ref() != Some(&job));
+                        h.prompts
+                            .retain(|_, (_, owner)| owner.as_ref() != Some(&job));
                     }
                     h.workers.insert(job, status);
                 }
@@ -249,9 +259,12 @@ impl History {
                         }),
                     ..
                 } => {
-                    h.workers.insert(link.job_id.unwrap_or(job_id), State::Running);
+                    h.workers
+                        .insert(link.job_id.unwrap_or(job_id), State::Running);
                     let label = match step.zip(total) {
-                        Some((n, count)) if count > 0 && n <= count => format!("{n}/{count}   {message}"),
+                        Some((n, count)) if count > 0 && n <= count => {
+                            format!("{n}/{count}   {message}")
+                        }
                         _ => message,
                     };
                     h.milestones.push(label);
@@ -263,15 +276,19 @@ impl History {
                             outcome,
                             summary,
                             reason,
-                            ..
+                            evidence,
                         }),
                     ..
                 } => {
                     h.workers
                         .insert(link.job_id.unwrap_or(job_id), State::worker(&outcome));
-                    h.outcomes.push(match reason.filter(|s| !s.is_empty()) {
-                        Some(reason) => format!("{summary} · {reason}"),
-                        None => summary,
+                    h.outcomes.push(Outcome {
+                        cursor,
+                        summary: match reason.filter(|s| !s.is_empty()) {
+                            Some(reason) => format!("{summary} · {reason}"),
+                            None => summary,
+                        },
+                        evidence,
                     });
                 }
                 E::Progress {
@@ -310,6 +327,17 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    pub fn by_activity(&self) -> Vec<(u64, &Handoff)> {
+        let mut posts: Vec<_> = self
+            .history
+            .posts
+            .iter()
+            .map(|(&key, h)| (key, h))
+            .collect();
+        posts.sort_by_key(|(_, h)| std::cmp::Reverse(h.last_event));
+        posts
+    }
+
     pub fn state(&self) -> State {
         if self.question.latest_cursor == 0 {
             return State::Draft;

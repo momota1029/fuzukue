@@ -5,8 +5,13 @@ use gpui_kit::{AsyncApp, Focusable as _};
 use std::net::SocketAddr;
 
 impl Runner {
-    pub(super) async fn verify_research(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {
-        self.wait(cx, "initial tabs", |v| v.tabs_available()).await?;
+    pub(super) async fn verify_research(
+        &self,
+        address: SocketAddr,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.wait(cx, "initial tabs", |v| v.tabs_available())
+            .await?;
         self.resize_scenario(cx, 1280., 980.).await?;
         let ja = self.update(cx, |v, _, _| v.locale.tag() == "ja")?;
         let questions = if ja {
@@ -22,31 +27,38 @@ impl Runner {
                 "At equal elevations, does snowmelt still predict flowering?",
             ]
         };
+        let title = if ja {
+            "山地の開花記録"
+        } else {
+            "Alpine flowering records"
+        };
+        if std::env::var_os("FUZUKUE_SHOT_RESUME_RESTART").is_some() {
+            return self.verify_resume(address, title, &questions, cx).await;
+        }
+        let resume = std::env::var_os("FUZUKUE_SHOT_RESUME").is_some();
         // A first launch with neither a chat nor a document can start here.
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
-        self.wait(cx, "empty desk", |v| v.research.active && v.tabs_available())
-            .await?;
+        self.wait(cx, "empty desk", |v| {
+            v.research.active && v.tabs_available()
+        })
+        .await?;
         self.click(cx, "research-create")?;
         self.wait(cx, "desk-created chat", |v| {
             v.research.ready() && v.tabs_available()
         })
         .await?;
         let other = self.update(cx, |v, _, _| v.threads[0].id.clone())?;
+        if resume {
+            self.click(cx, "research-new")?;
+            let input = self.update(cx, |v, _, _| v.research.inputs().unwrap()[0].clone())?;
+            self.update(cx, |_, w, cx| {
+                input.update(cx, |i, cx| i.replace_all("Private draft", w, cx))
+            })?;
+        }
         self.click(cx, "research-close")?;
         self.update(cx, |v, window, cx| {
-            v.load_threads(
-                Some(
-                    if ja {
-                        "山地の開花記録"
-                    } else {
-                        "Alpine flowering records"
-                    }
-                    .into(),
-                ),
-                window,
-                cx,
-            )
+            v.load_threads(Some(title.into()), window, cx)
         })?;
         self.wait(cx, "synthetic chat", |v| {
             v.transcript.is_some() && v.tabs_available()
@@ -55,11 +67,15 @@ impl Runner {
         let thread = self.update(cx, |v, _, _| v.selected.clone().unwrap())?;
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
-        self.wait(cx, "research desk", |v| v.research.active && v.research.ready())
-            .await?;
+        self.wait(cx, "research desk", |v| {
+            v.research.active && v.research.ready()
+        })
+        .await?;
         self.capture(cx, "research-empty.png")?;
         if std::env::var_os("FUZUKUE_SHOT_SOURCES").is_some() {
-            return self.verify_sources(address, &thread, questions[0], cx).await;
+            return self
+                .verify_sources(address, &thread, questions[0], cx)
+                .await;
         }
         let mut ids = Vec::new();
         for (index, question) in questions.iter().enumerate() {
@@ -84,8 +100,12 @@ impl Runner {
             })?;
             if index == 0 {
                 self.click(cx, "research-refresh")?;
-                self.wait(cx, "draft preserved", |v| v.research.ready()).await?;
-                ensure!(self.update(cx, |_, w, cx| inputs[0].read(cx).focus_handle(cx).is_focused(w))?);
+                self.wait(cx, "draft preserved", |v| v.research.ready())
+                    .await?;
+                ensure!(self.update(cx, |_, w, cx| inputs[0]
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(w))?);
                 self.capture(cx, "research-compose.png")?;
             }
             self.click(cx, "research-save")?;
@@ -117,7 +137,10 @@ impl Runner {
                 })?;
                 self.click(cx, "research-save")?;
                 self.wait(cx, "edited open points", |v| {
-                    v.research.ready() && v.research.question(question).is_some_and(|q| q.revision == 2)
+                    v.research.ready()
+                        && v.research
+                            .question(question)
+                            .is_some_and(|q| q.revision == 2)
                 })
                 .await?;
             }
@@ -134,9 +157,14 @@ impl Runner {
             ensure!(posted_messages(address, &thread).await? == questions[..=index]);
             ids.push(id);
             if index == 0 {
-                ensure!(self.update(cx, |v, _, _| v.research.snapshot(&ids[0]).unwrap().0
-                    == "research-working")?);
+                ensure!(
+                    self.update(cx, |v, _, _| v.research.snapshot(&ids[0]).unwrap().0
+                        == "research-working")?
+                );
                 self.capture(cx, "research-worker.png")?;
+                if resume {
+                    return Ok(());
+                }
             }
         }
         let (first, failed, waiting) = self.update(cx, |v, _, _| {
@@ -168,7 +196,10 @@ impl Runner {
                     };
                     ensure!(bounds("research-heading")?.right() < bounds("research-new")?.left());
                     ensure!(bounds("research-refresh")?.right() <= window.viewport_size().width);
-                    ensure!(bounds("research-destination")?.right() <= bounds("research-refresh")?.left());
+                    ensure!(
+                        bounds("research-destination")?.right()
+                            <= bounds("research-refresh")?.left()
+                    );
                     Ok::<_, anyhow::Error>(())
                 })??;
             }
@@ -179,9 +210,9 @@ impl Runner {
         self.click(cx, &format!("research-review-{id}"))?;
         self.wait(cx, "review without archive", |v| {
             v.research.ready()
-                && v.research
-                    .question(questions[0])
-                    .is_some_and(|q| q.content.reviewed_through == q.latest_cursor && !q.content.archived)
+                && v.research.question(questions[0]).is_some_and(|q| {
+                    q.content.reviewed_through == q.latest_cursor && !q.content.archived
+                })
         })
         .await?;
         let (event, result) = &first.3[0];
@@ -197,8 +228,10 @@ impl Runner {
         self.wait_visible(cx, "work-result").await?;
         self.capture(cx, "research-result.png")?;
         self.click(cx, "research-tab")?;
-        self.wait(cx, "return to desk", |v| v.research.active && v.research.ready())
-            .await?;
+        self.wait(cx, "return to desk", |v| {
+            v.research.active && v.research.ready()
+        })
+        .await?;
         let failed_id = &ids[1];
         self.click(cx, &format!("research-details-{failed_id}"))?;
         self.click(cx, &format!("research-store-{failed_id}"))?;

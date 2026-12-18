@@ -66,6 +66,7 @@ enum TabAction {
     Startup(Option<PathBuf>),
     Refresh,
     OpenDocument { document_id: String, pin: bool },
+    OpenQuestion { document_id: String, thread: String, question: String },
     Open(EditorTabTarget),
     CreateMemo,
     OpenCreated(Vec<(EditorTab, String, u64)>),
@@ -198,6 +199,13 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         self.change_tabs(TabAction::OpenDocument { document_id, pin: false }, window, cx);
+    }
+
+    pub(super) fn open_question_manuscript(
+        &mut self, document_id: String, thread: String, question: String,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        self.change_tabs(TabAction::OpenQuestion { document_id, thread, question }, window, cx);
     }
 
     pub(super) fn document_is_pinned(&self, document_id: &str) -> bool {
@@ -394,6 +402,7 @@ impl Client {
                         }
                     }
                     TabAction::OpenChatDocument { document_id, .. }
+                    | TabAction::OpenQuestion { document_id, .. }
                     | TabAction::OpenDocument { document_id, .. } => Request::OpenEditorTab {
                         target: EditorTabTarget::Document { document_id: document_id.clone() },
                         client_request_id,
@@ -552,6 +561,12 @@ impl Client {
                                 && !window.has_active_dialog(cx) && this.close_request.is_none())
                     })
                 }));
+                let passage = match (&action, &focus) {
+                    (TabAction::OpenQuestion { document_id, thread, question },
+                        Some(EditorTabTarget::Document { document_id: opened })) if opened == document_id =>
+                        Some((document_id, thread, question)),
+                    _ => None,
+                };
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(
                         snapshot, migrations.unwrap_or_default(), focus, first_page, window, cx,
@@ -559,6 +574,9 @@ impl Client {
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
                 if this.document_error.is_none() {
+                    if let Some((document, thread, question)) = passage {
+                        this.reveal_question_when_ready(document, thread, question, window, cx);
+                    }
                     if let TabAction::OpenPaper { source, document_id }
                         | TabAction::OpenChatDocument { source, document_id } = &action {
                         origins.push((document_id.clone(), source.target.clone()));
@@ -741,6 +759,7 @@ impl Client {
         &mut self, index: usize, page: Option<fuzukue_server_protocol::ThreadPage>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        self.research.reveal = None;
         self.research.active = false;
         self.files_panes.active = None;
         self.sidebar_search.visible = false;

@@ -1,3 +1,5 @@
+mod resume;
+
 use super::{model::State, *};
 use crate::sizes::touch_button;
 use gpui_kit::component::input::Textarea;
@@ -34,6 +36,7 @@ impl Client {
         let narrow = width < px(520.);
         let thread = self.research.thread.as_deref().unwrap_or("");
         let board = self.research.board();
+        let resuming = self.research.resume.active;
         let choices = self.threads.clone();
         let view = cx.weak_entity();
         let current = self.research.thread.clone();
@@ -203,11 +206,12 @@ impl Client {
                         .map(|(archived, key, n)| {
                             touch_button(key)
                                 .ghost()
-                                .when(board.archived == archived, |btn| {
+                                .when(!resuming && board.archived == archived, |btn| {
                                     btn.bg(accent.opacity(0.10)).text_color(accent)
                                 })
                                 .label(format!("{}  {n}", l.text(key)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.research.resume.active = false;
                                     if let Some(board) = this.research.board_mut() {
                                         board.pinned = None;
                                         board.archived = archived;
@@ -217,6 +221,13 @@ impl Client {
                                     cx.notify();
                                 }))
                         }),
+                    )
+                    .child(
+                        touch_button("research-resume")
+                            .ghost()
+                            .when(resuming, |btn| btn.bg(accent.opacity(0.10)).text_color(accent))
+                            .label(l.text("research-resume"))
+                            .on_click(cx.listener(|this, _, window, cx| this.show_resume(window, cx))),
                     )
                     .child(div().flex_1())
                     .child(
@@ -236,7 +247,10 @@ impl Client {
             {
                 panel = panel.child(div().text_sm().text_color(cx.theme().danger).child(l.text(key)));
             }
-            if let Some((id, post)) = &board.preview {
+            if resuming {
+                mode = "resume";
+                panel = panel.child(self.resume_view(board, thread, cx));
+            } else if let Some((id, post)) = &board.preview {
                 mode = "preview";
                 let id = id.clone();
                 let thread = thread.to_owned();
@@ -339,9 +353,13 @@ impl Client {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(b) = this.research.board_mut() {
                                                 b.editor = None;
-                                                b.local.draft = None;
+                                                let new = b.local.draft.take().filter(|d| d.revision == 0);
                                                 b.error = None;
-                                                b.persist();
+                                                if b.persist() {
+                                                    if let (Some(d), Some(thread)) = (new, this.research.thread.clone()) {
+                                                        this.forget_new_draft(&thread, &d.id);
+                                                    }
+                                                }
                                             }
                                             cx.notify();
                                         })),
@@ -362,7 +380,7 @@ impl Client {
                         ),
                 );
             }
-            if board.preview.is_none() {
+            if !resuming && board.preview.is_none() {
                 let mut entries: Vec<_> = board.entries.iter()
                     .filter(|e| e.question.content.archived == board.archived).collect();
                 if let Some(id) = &board.pinned {
@@ -551,6 +569,11 @@ impl Client {
                                 if let Some(b) = this.research.board_mut() {
                                     b.expanded = (!expanded).then(|| key.clone());
                                 }
+                                if !expanded {
+                                    if let Some(thread) = this.research.thread.clone() {
+                                        this.remember_question(&thread, &key, None, None);
+                                    }
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -634,39 +657,13 @@ impl Client {
                 for text in h
                     .outcomes
                     .iter()
-                    .map(String::as_str)
+                    .map(|o| o.summary.as_str())
                     .chain([h.reply()])
                     .filter(|s| !s.is_empty() && *s != h.brief())
                 {
                     card = card.child(div().text_sm().whitespace_normal().child(text.to_owned()));
                 }
-                let chat = thread.to_owned();
-                card = card.child(
-                    h_flex()
-                        .flex_wrap()
-                        .w_full()
-                        .gap_2()
-                        .child(
-                            touch_button(format!("research-chat-{id}-{cursor}"))
-                                .outline()
-                                .label(l.text("research-open-chat"))
-                                .disabled(!self.tabs_available())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_research_link(&chat, cursor, None, window, cx)
-                                })),
-                        )
-                        .children(h.results.iter().map(|(event, result)| {
-                            let chat = thread.to_owned();
-                            let result = result.clone();
-                            touch_button(format!("research-result-{id}-{event}"))
-                                .outline()
-                                .label(format!("{}  #{event}", l.text("research-result")))
-                                .disabled(!self.tabs_available())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_research_link(&chat, cursor, Some(result.clone()), window, cx)
-                                }))
-                        })),
-                );
+                card = card.child(self.handoff_actions("research", thread, id, cursor, h, cx));
             }
         }
         if expanded {
@@ -738,6 +735,39 @@ impl Client {
         card.into_any_element()
     }
 
+    fn handoff_actions(
+        &self, origin: &str, thread: &str, id: &str, cursor: u64,
+        handoff: &model::Handoff, cx: &Context<Self>,
+    ) -> AnyElement {
+        let l = self.locale;
+        let chat = thread.to_owned();
+        h_flex()
+            .flex_wrap()
+            .w_full()
+            .gap_2()
+            .child(
+                touch_button(format!("{origin}-chat-{id}-{cursor}"))
+                    .outline()
+                    .label(l.text("research-open-chat"))
+                    .disabled(!self.tabs_available())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_research_link(&chat, cursor, None, window, cx)
+                    })),
+            )
+            .children(handoff.results.iter().map(|(event, result)| {
+                let chat = thread.to_owned();
+                let result = result.clone();
+                touch_button(format!("{origin}-result-{id}-{event}"))
+                    .outline()
+                    .label(format!("{}  #{event}", l.text("research-result")))
+                    .disabled(!self.tabs_available())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_research_link(&chat, cursor, Some(result.clone()), window, cx)
+                    }))
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn open_research_link(
         &mut self,
         thread: &str,
@@ -748,6 +778,15 @@ impl Client {
     ) {
         if !self.tabs_available() || window.has_marked_text(cx) || (self.research.active && self.research.thread.as_deref() != Some(thread)) {
             return;
+        }
+        // Only the exact linked message can identify the question.
+        let question = self.research.boards.get(thread).and_then(|board| {
+            let mut matches = board.entries.iter().filter(|e| e.history.posts.contains_key(&cursor));
+            let entry = matches.next()?;
+            matches.next().is_none().then(|| entry.question.question_id.clone())
+        });
+        if let Some(id) = question {
+            self.remember_question(thread, &id, None, None);
         }
         self.research.jump = Some((thread.to_owned(), cursor, result));
         self.open_conversation(thread.to_owned(), window, cx);

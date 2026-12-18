@@ -15,8 +15,8 @@
 | 1. Foundation | Persist questions and link explicit chat posts to durable evidence. Retry a lost acknowledgement without duplicate work. |
 | 2. Desk | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
 | 3. Manuscript | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
-| 4. References (here) | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
-| 5. Resume | Restore the selected question, location, open points and unseen results across sessions. Reconcile edits on reconnect. |
+| 4. References | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
+| 5. Resume (here) | Return to the selected question, location, open points and linked results across sessions. Reconcile edits on reconnect. |
 | 6. Validation | Exercise the five criteria with synthetic data, restart, old peers, revoked access and changed editions. Check Linux headless screenshots and Windows interaction. |
 
 ## Phase 1 contract
@@ -61,7 +61,7 @@ Open **＋ → Open research desk** (研究机を開く). The desk is a closable
 
 While visible, the desk checks its destination every five seconds and on activation. Refresh also reloads the conversation list. It pages through metadata and fetches only changed histories from the last linked cursor. After an interruption it reads from zero. Polling has no send path. A missing capability disables saves and handoffs. A dropped connection, an inconsistent snapshot, and an unknown state are distinct from a failed turn. The last successful check uses the client's local clock. After 15 seconds without confirmation the previous observation is stale. Step counts come only from linked worker milestones. A desk turn finishing does not complete outstanding workers.
 
-The client keeps one working draft per conversation and unconfirmed posts per question, in plaintext under the client profile's `research-desk/` directory. The filename hashes the endpoint and thread ID. Closing the tab keeps drafts. Reopening never posts. An unconfirmed send is reconciled against the linked user message, request ID, revision and any acknowledged cursor. An explicit retry uses the frozen binding. A revision conflict preserves the edit for comparison and offers to save it as a separate question. Cross-device draft merging and restoring the selected question at startup remain in Phase 5.
+The client keeps one working draft per conversation and unconfirmed posts per question, in plaintext under the client profile's `research-desk/` directory. The filename hashes the endpoint and thread ID. Closing the tab keeps drafts. Reopening never posts. An unconfirmed send is reconciled against the linked user message, request ID, revision and any acknowledged cursor. An explicit retry uses the frozen binding. A revision conflict preserves the edit for comparison and offers to save it as a separate question. Phase 5 adds an explicit return view. Drafts remain device-local and the researcher resolves conflicts.
 
 ### Isolated Linux validation
 
@@ -123,3 +123,30 @@ cargo test --offline --locked -p fuzukue-server-protocol --test source_reference
 FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/sources-ja
 FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/sources-en
 ```
+
+## Phase 5 · Resume / 昨日の続き
+
+Choose **＋ → Open research desk → Resume** (研究机を開く → 昨日の続き). The usual startup tab and the regular desk remain the defaults. There is no notification, deadline, or automatic visit at midnight. A question or draft is enough to start.
+
+- The selected chat stays in the header. Return to a draft or pick up the most recently used question first. Shortcuts lead to up to three other recently used chats still in the conversation list. The header chooser covers the rest. Only the selected conversation supplies the cards. A missing question gets a notice on a successful refresh. A connection failure leaves local drafts available and hides unverified history.
+- The heading is the current saved question. **Sent to chat** identifies each original message by its handoff cursor and repeats the actual text if it differs or there were multiple posts. A worker report shows its own event number, supplied summary, reason and evidence identifiers. Chat replies are labelled separately. Use **Open chat**, **Open result** or **Details** to check the linked records. A worker can finish long after another handoff. Each question shows the handoff with the most recent linked event first. Archived questions with activity beyond their review cursor can appear with their archive label.
+- **Still open → Edit** uses the normal draft and explicit save. Open points stay out of chat. Continue an existing draft before starting another in the same conversation. If a different device changes the saved revision, compare the retained draft with the current card and choose whether to save a new question. Reconnect refreshes the evidence and never resubmits the edit. Only the regular desk's explicit actions can send, mark reviewed, archive or restore. Finishing work says nothing about the author's decision.
+- **Last read** identifies the exact saved reference previously visited. Use the numbered link for a fresh Phase 4 check. If that reference disappears, a different link at the same list position never inherits the mark. A missing file, changed edition or denied read cannot be replaced with cached text. For a local manuscript mark, **Return to manuscript** can reopen the document and its inspector. The Phase 3 projection and range checks gate selection, including after explicit reattachment. A stale or missing mark needs the author's attention. Ordinary document browsing outside a question is not tracked.
+
+### Local history and dates
+
+The [return index](../crates/fuzukue/src/client/research/resume.rs) lives in the client profile under `research-desk/resume-<endpoint hash>.json`. It keeps up to 96 distinct conversation and question pairs in visit order. The plaintext records contain opaque IDs, a timestamp, the linked cursor observed if known, an optional SourceReference and a local manuscript document ID. They contain no quotations, chat bodies, conclusions, access grants or review flags. The locked read-modify-write and atomic replacement are independent of working drafts. With the client closed, removing this index clears the visit order and remembered locations for the endpoint. It leaves the separate drafts, comment books and server records intact.
+
+Explicit question edits, saves, handoffs, details, evidence links, manuscript interactions and verified passage visits record a place. Repeated typing is coalesced for a minute. Background checks and incoming replies do not move that place. Today and yesterday use the local calendar. Older visits show their date and time without a one-day cutoff. Activity since a visit compares linked cursors for that question. It is independent of review and does not estimate an event's wall-clock time. The client rebuilds evidence from the current server, so removed records and withdrawn artifacts may be unavailable.
+
+### Isolated restart checks
+
+Run the preceding focused checks and `cargo test --offline --locked -p fuzukue-i18n --lib`. For the client use its own manifest and `RUST_FONTCONFIG_DLOPEN=1` as in Phase 4.
+
+```sh
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_RESUME=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/resume-ja
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_RESUME=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/resume-en
+FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_RESUME=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/resume-source-ja
+```
+
+The first process leaves a private draft in one chat and a worker running in another. A synthetic peer advances the worker before the second process opens the desk. Check the 1280 and 420 px light and dark captures, edit open points, follow the exact result and verify the transcript and review cursor. The source variant returns to the second identical TeX passage after restart, removes the synthetic file, then removes the link. The Phase 3 editor scenario also closes the manuscript tab and reopens a reattached selection from Resume. Calendar boundaries use synthetic dates in unit tests. Native Windows rendering, IME and touch still require device checks.
