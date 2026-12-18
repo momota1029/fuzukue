@@ -19,7 +19,8 @@ impl Runner {
         }
         let questions = if ja {
             [
-                "開花日が早まったのは、山の北側と南側のどちらだろう？",
+                "開花日が早まったのは、山の北側と南側のどちらだろう？　\
+                 観測した標高や調査日の違いを考慮して、過去の台帳と今年の記録を同じ地点ごとに比較できるかな？",
                 "旧版の台帳にも同じ観測地点が載っているか？",
                 "標高をそろえても、雪解けと開花の関係は残る？",
             ]
@@ -227,7 +228,8 @@ impl Runner {
                 })??;
             }
         }
-        self.resize_scenario(cx, 1280., 1150.).await?;
+        // Leave room for the full multiline report above its review button.
+        self.resize_scenario(cx, 1280., 1550.).await?;
         let id = &ids[0];
         self.click(cx, &format!("research-details-{id}"))?;
         self.click(cx, &format!("research-review-{id}"))?;
@@ -249,6 +251,7 @@ impl Runner {
         })
         .await?;
         self.wait_visible(cx, "work-result").await?;
+        self.resize_scenario(cx, 1280., 1150.).await?;
         self.capture(cx, "research-result.png")?;
         self.click(cx, "research-tab")?;
         self.wait(cx, "return to desk", |v| {
@@ -351,12 +354,45 @@ impl Runner {
             for (theme, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
                 self.update(cx, |_, window, cx| select(theme, window, cx))?;
                 self.capture(cx, &format!("desk-overview{suffix}-{name}.png"))?;
+                self.update(cx, |_, window, _| {
+                    let bounds = |id: &str| {
+                        window
+                            .shot_element_bounds(id)
+                            .with_context(|| format!("Missing {id}"))
+                    };
+                    let mut bottom = bounds("overview-chat")?.bottom();
+                    for i in 0..4 {
+                        let row = bounds(&format!("overview-row-{i}"))?;
+                        let open = bounds(&format!("overview-open-{i}"))?;
+                        let menu = bounds(&format!("overview-move-{i}"))?;
+                        ensure!(row.top() >= bottom);
+                        ensure!(row.top() <= open.top() && open.bottom() <= row.bottom());
+                        ensure!(open.right() <= menu.left() && menu.right() <= row.right());
+                        bottom = row.bottom();
+                    }
+                    ensure!(bottom <= bounds("overview-refresh")?.top());
+                    Ok::<_, anyhow::Error>(())
+                })??;
             }
         }
         self.click(cx, "overview-active")?;
         self.wait_visible(cx, "overview-open-1").await?;
         self.assert_visible(cx, "overview-open-2", false)?;
         self.click(cx, "overview-results")?;
+        self.wait_visible(cx, "overview-result-0").await?;
+        self.click(cx, "overview-move-0")?;
+        self.wait_visible(cx, "desk-loose").await?;
+        self.key(cx, "escape")?;
+        self.click(cx, "overview-open-0")?;
+        self.wait(cx, "original question and full report", |v| {
+            v.research.ready()
+                && v.research
+                    .question(questions[0])
+                    .is_some_and(|q| q.question_id == ids[0])
+                && v.research.snapshot(&ids[0]).as_ref() == Some(&first)
+        })
+        .await?;
+        self.click(cx, "desk-back")?;
         self.wait_visible(cx, "overview-result-0").await?;
         self.click(cx, "overview-result-0")?;
         self.wait(cx, "overview result in original chat", |v| {

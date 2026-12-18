@@ -385,7 +385,13 @@ impl FixtureEditorTabs {
         {
             // The first worker returns while the second turn is still active.
             let summary = if ja {
-                "北側の開花は前年より平均4日早く、南側ではほぼ変わりません。"
+                // Home receives only the first 180 characters, ending inside the diagram.
+                "**北側の開花は前年より平均4日早く**、南側ではほぼ変わりません。\n\n\
+                 両年の共通地点で比較しました。\n\n### 台帳の照合\n\n\
+                 <fuzukue:mechanism title=\"開花日の比較\">\n\
+                 <fuzukue:node id=\"old\" label=\"昨年の台帳\"/>\n\
+                 <fuzukue:node id=\"new\" label=\"今年の台帳\"/>\n\
+                 </fuzukue:mechanism>"
             } else {
                 "Flowering began four days earlier in the north and barely changed in the south."
             };
