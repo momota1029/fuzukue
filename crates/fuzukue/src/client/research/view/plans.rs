@@ -13,6 +13,23 @@ fn source_label(resource: &Resource, memo: &str) -> String {
 }
 
 // Preserve the distinguishing part of a path and the edition on narrow desks.
+fn pdf_id(file: &crate::document_content::DocumentFile) -> String {
+    file.id
+        .strip_prefix("document-")
+        .unwrap_or(&file.id)
+        .chars()
+        .take(8)
+        .collect()
+}
+
+fn pdf_name(file: &crate::document_content::DocumentFile) -> String {
+    let path = &file.locator.relative_path;
+    let mut parts = path.rsplit(['/', '\\']);
+    let name = parts.next().unwrap_or(path);
+    let folder = parts.next().map(|f| format!(" · {f}")).unwrap_or_default();
+    format!("{} · {name}{folder}", pdf_id(file))
+}
+
 fn short_source(resource: &Resource, memo: &str, narrow: bool) -> String {
     let Resource::File { file } = resource else {
         return overview::compact_label(&source_label(resource, memo), 20);
@@ -83,7 +100,7 @@ impl Client {
                 touch_button(id)
                     .when(primary, |b| b.primary())
                     .when(!primary, |b| b.ghost())
-                    .disabled(s.busy && !matches!(action, Action::Back))
+                    .disabled(s.busy && !matches!(action, Action::Back | Action::CancelSearch))
                     .tooltip(label.clone())
                     .accessibility_label(label.clone())
                     .child(div().min_w_0().truncate().child(label))
@@ -182,7 +199,15 @@ impl Client {
             let mut list = v_flex().w_full().min_w_0().gap_2();
             for (j, p) in passages.iter().enumerate() {
                 let m = &plan.materials[p.source - 1];
-                let source = short_source(&m.resource, l.text("desk-memo"), narrow);
+                let source = if let (Some(file), Some(pdf)) = (m.pdf(), &p.pdf) {
+                    format!("PDF · p. {} · {}", pdf.page, pdf_name(file))
+                } else {
+                    format!(
+                        "{} · L{}",
+                        short_source(&m.resource, l.text("desk-memo"), narrow),
+                        p.line
+                    )
+                };
                 let mut card = box_()
                     .text_sm()
                     .whitespace_normal()
@@ -190,9 +215,13 @@ impl Client {
                         div()
                             .font_semibold()
                             .text_color(accent)
-                            .child(format!("{}  {} · L{}", p.tag, source, p.line)),
+                            .child(format!("{}  {}", p.tag, source)),
                     )
-                    .child(div().child(p.text.clone()))
+                    .child(div().child(if p.text.is_empty() {
+                        l.text("book-pdf-visual").to_owned()
+                    } else {
+                        p.text.clone()
+                    }))
                     .child(hint(format!(
                         "#{} · {}  {}",
                         p.source,
@@ -207,22 +236,35 @@ impl Client {
                         k.review.releases.join(" / ")
                     )));
                 }
-                if editing {
-                    card = card.child(
-                        row()
-                            .child(btn(
-                                format!("book-cite-{j}"),
-                                l.text("book-cite").into(),
-                                Action::Cite(j),
-                                false,
-                            ))
-                            .child(btn(
-                                format!("book-exclude-{j}"),
-                                l.text("book-exclude").into(),
-                                Action::Exclude(j),
-                                false,
-                            )),
+                let mut controls = row();
+                if let Some(pdf) = &p.pdf {
+                    controls = controls.child(
+                        btn(
+                            format!("book-page-{j}"),
+                            format!("{} · p. {}", l.text("book-pdf-open"), pdf.page),
+                            Action::OpenPage(p.clone()),
+                            false,
+                        )
+                        .tooltip(source_label(&m.resource, l.text("desk-memo"))),
                     );
+                }
+                if editing {
+                    controls = controls
+                        .child(btn(
+                            format!("book-cite-{j}"),
+                            l.text("book-cite").into(),
+                            Action::Cite(j),
+                            false,
+                        ))
+                        .child(btn(
+                            format!("book-exclude-{j}"),
+                            l.text("book-exclude").into(),
+                            Action::Exclude(j),
+                            false,
+                        ));
+                }
+                if editing || p.pdf.is_some() {
+                    card = card.child(controls);
                 }
                 list = list.child(card);
             }
@@ -435,8 +477,115 @@ impl Client {
                     .child(row().child(button("book-save-draft", Action::Save, true)))
                     .child(field(1, "book-query"))
                     .child(row().child(button("book-search", Action::Search(None), false)))
-                    .child(hint(l.text("book-search-help").into()))
-                    .child(passage_list(passages, true));
+                    .child(hint(l.text("book-search-help").into()));
+                if let Some(source) = s.pdf_source {
+                    let mut pdf = box_();
+                    let selected = &plan.materials[source - 1];
+                    let file = selected.pdf().unwrap();
+                    pdf = pdf.child(
+                        btn(
+                            "book-pdf-source".into(),
+                            format!(
+                                "▾  {} #{} · {}",
+                                l.text("book-pdf-source"),
+                                source,
+                                short_source(&selected.resource, l.text("desk-memo"), true)
+                            ),
+                            Action::PdfList,
+                            false,
+                        )
+                        .w_full()
+                        .justify_start()
+                        .tooltip(source_label(&selected.resource, l.text("desk-memo"))),
+                    );
+                    if !s.choosing_pdf {
+                        pdf = pdf.child(hint(pdf_name(file)));
+                    }
+                    if s.choosing_pdf {
+                        for (i, m) in plan.materials.iter().enumerate() {
+                            if let Some(file) = m.pdf() {
+                                pdf = pdf.child(
+                                    choice(
+                                        format!("book-pdf-source-{i}"),
+                                        if narrow {
+                                            format!(
+                                                "#{} · {} · {}",
+                                                i + 1,
+                                                pdf_id(file),
+                                                short_source(
+                                                    &m.resource,
+                                                    l.text("desk-memo"),
+                                                    true
+                                                )
+                                            )
+                                        } else {
+                                            format!("#{} · {}", i + 1, pdf_name(file))
+                                        },
+                                        source == i + 1,
+                                        Action::ChoosePdf(i + 1),
+                                    )
+                                    .tooltip(source_label(&m.resource, l.text("desk-memo"))),
+                                );
+                                if narrow {
+                                    pdf = pdf.child(hint(short_source(
+                                        &m.resource,
+                                        l.text("desk-memo"),
+                                        false,
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    pdf = pdf
+                        .child(field(2, "book-pdf-page"))
+                        .child(
+                            row()
+                                .child(button("book-pdf-read", Action::ReadPage(false), false))
+                                .child(button("book-pdf-add", Action::ReadPage(true), false)),
+                        )
+                        .child(hint(l.text("book-pdf-help").into()));
+                    if s.search.progress.is_some()
+                        || s.search.pages > 0
+                        || s.search.more()
+                        || !s.search.notices.is_empty()
+                    {
+                        let mut status = v_flex().id("book-pdf-status").gap_2().w_full().min_w_0();
+                        if let Some((n, page)) = s.search.progress {
+                            let at = if page == 0 {
+                                format!("#{n}")
+                            } else {
+                                format!("#{n} · p. {page}")
+                            };
+                            status = status.child(row().child(hint(at)).child(button(
+                                "book-pdf-cancel",
+                                Action::CancelSearch,
+                                false,
+                            )));
+                        } else if s.search.pages > 0 {
+                            status = status.child(hint(format!(
+                                "{}  {}",
+                                l.text("book-pdf-read-count"),
+                                s.search.pages
+                            )));
+                        }
+                        if s.search.more() {
+                            status = status.child(row().child(button(
+                                "book-pdf-more",
+                                Action::ContinueSearch,
+                                true,
+                            )));
+                        }
+                        for (key, at) in &s.search.notices {
+                            status = status.child(hint(format!("{at}  ·  {}", l.text(key))));
+                        }
+                        if s.search.omitted > 0 {
+                            status = status.child(hint(format!("+ {}", s.search.omitted)));
+                        }
+                        pdf = pdf.child(status);
+                    }
+                    panel = panel.child(pdf);
+                }
+                panel = panel.child(passage_list(passages, true));
             }
             Page::Configure(selection) => {
                 let book = selection
@@ -755,8 +904,18 @@ impl Client {
                         options.push(r);
                     }
                 }
+                if options.iter().any(|r| matches!(r, Resource::File {file} if matches!(file.media(),crate::document_content::Media::Pdf))) {
+                    panel = panel.child(row().child(button("book-pdf-all", Action::AddPdfs, false)));
+                }
                 for (i, r) in options.into_iter().enumerate() {
-                    let mut label = short_source(r, l.text("desk-memo"), false);
+                    let mut label = match r {
+                        Resource::File { file }
+                            if matches!(file.media(), crate::document_content::Media::Pdf) =>
+                        {
+                            pdf_name(file)
+                        }
+                        _ => short_source(r, l.text("desk-memo"), false),
+                    };
                     if !group.is_some_and(|g| g.cards.contains(&r.clone().into())) {
                         label = format!("{} · {label}", l.text("editor-comment-unavailable"));
                     }
@@ -1171,9 +1330,19 @@ impl Client {
                                     .gap_2()
                                     .w_full()
                                     .min_w_0()
-                                    .child(div().min_w_0().flex_1().text_left().truncate().child(
-                                        short_source(&m.resource, l.text("desk-memo"), narrow),
-                                    ))
+                                    .child(
+                                        div().min_w_0().flex_1().text_left().truncate().child(
+                                            m.pdf()
+                                                .map(|f| format!("#{} · {}", i + 1, pdf_name(f)))
+                                                .unwrap_or_else(|| {
+                                                    short_source(
+                                                        &m.resource,
+                                                        l.text("desk-memo"),
+                                                        narrow,
+                                                    )
+                                                }),
+                                        ),
+                                    )
                                     .child(
                                         div()
                                             .flex_none()
@@ -1311,13 +1480,20 @@ impl Client {
                         );
                     }
                     let topic = take_break::Topic::Step(s.store.group.clone(), step.id.clone());
-                    let chat = step.attempt.as_ref().map(|a| a.thread.clone())
+                    let chat = step
+                        .attempt
+                        .as_ref()
+                        .map(|a| a.thread.clone())
                         .or_else(|| step.thread().map(str::to_owned));
-                    let mut controls = row().child(touch_button(format!("plan-break-{i}"))
-                        .ghost().label(l.text("break-title")).disabled(s.busy)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.open_break(chat.clone(), Some(topic.clone()), w, cx)
-                        })));
+                    let mut controls = row().child(
+                        touch_button(format!("plan-break-{i}"))
+                            .ghost()
+                            .label(l.text("break-title"))
+                            .disabled(s.busy)
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.open_break(chat.clone(), Some(topic.clone()), w, cx)
+                            })),
+                    );
                     let item = |key: &'static str, action, primary| {
                         btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
                     };

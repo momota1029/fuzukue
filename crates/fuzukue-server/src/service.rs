@@ -771,6 +771,7 @@ impl Server {
         let mut plan_dispatch = false;
         let mut overview = false;
         let mut file_stream = false;
+        let mut pdf_batch = false;
         let mut create_file = false;
         let mut tab_work_events = false;
         let mut desk_papers = false;
@@ -876,7 +877,7 @@ impl Server {
                         negotiation::THREAD_HISTORY_PAGES,
                         negotiation::RESEARCH_DESK, negotiation::PLAN_DISPATCH, negotiation::BREAK_CHAT,
                         negotiation::RESEARCH_OVERVIEW,
-                        negotiation::FILE_STREAM,
+                        negotiation::FILE_STREAM, negotiation::PDF_BATCH,
                         negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
                         negotiation::DESK_REPLY_PREVIEW,
@@ -904,6 +905,7 @@ impl Server {
                     break_chat = ack.supports(negotiation::BREAK_CHAT);
                     plan_dispatch = ack.supports(negotiation::PLAN_DISPATCH);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
+                    pdf_batch = ack.supports(negotiation::PDF_BATCH);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     desk_papers = ack.supports(negotiation::DESK_PAPERS);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
@@ -1190,13 +1192,16 @@ impl Server {
                     });
                     send(&mut output, response).await?;
                 }
+                Ok(Request::ReadPdfBatch { .. }) if !pdf_batch => {
+                    send(&mut output, error("unsupported_capability", "Negotiate PDF batches first")).await?;
+                }
                 Ok(request @ Request::CreateFile { .. }) => {
                     if !create_file {
                         return send(&mut output, error("unsupported_capability", "Negotiate file creation first")).await;
                     }
                     send(&mut output, self.document_request(request).await).await?;
                 }
-                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
+                Ok(request @ (Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. } | Request::ReadFileChunk { .. } | Request::ReadDocument { .. } | Request::ReadPdfBatch { .. } | Request::ReadDocumentRange { .. } | Request::PreviewDocumentEdit { .. }
                     | Request::WriteDocument { .. } | Request::RenameDocument { .. })) => {
                     let response = match self.document_request(request).await {
                         Response::DocumentRead { ref snapshot, .. } if snapshot.text.len() > writing.document_limit() =>
@@ -1737,7 +1742,7 @@ impl Server {
             | Request::ListGitHistory { .. } | Request::Hello { .. } | Request::UpdateStatus | Request::WatchOpenWork { .. } | Request::Subscribe { .. } | Request::GetResult { .. }
             | Request::CreateFile { .. } | Request::ListDocumentRoots | Request::ListEnvironments | Request::ListEnvironmentFiles { .. } | Request::ResolveEnvironmentPath { .. } | Request::ListFiles { .. } | Request::MigrateDocument { .. }
             | Request::ReadFileChunk { .. } | Request::ReadFileStream { .. } | Request::WatchFile { .. }
-            | Request::ReadDocumentRange { .. }
+            | Request::ReadPdfBatch { .. } | Request::ReadDocumentRange { .. }
             | Request::ReadDocument { .. } | Request::PreviewDocumentEdit { .. } | Request::WriteDocument { .. }
             | Request::LocatePdf { .. } | Request::LocateSourceInPdf { .. }
             | Request::SearchCitations { .. } | Request::CheckCitations { .. }
@@ -2302,6 +2307,24 @@ impl FixtureEditorTabs {
                     Err(toryo_core::Error::DocumentTooLarge) => document_edits::file_too_large(),
                     Err(_) => unavailable(),
                 },
+                None => missing_document(),
+            },
+            Request::ReadPdfBatch { document_id, revision, first, last } => match self.document_file(document_id)? {
+                Some((files, path)) => {
+                    let session = toryo_core::CommandSession::new(files.core.clone(), files.actor.clone());
+                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                    match runtime.block_on(session.read_pdf_batch(
+                        files.workspace.clone(), path, revision.clone(), *first, *last,
+                    )) {
+                        Ok(pages) => Response::PdfBatch {
+                            document_id: document_id.clone(), revision: revision.clone(), first: *first, pages,
+                        },
+                        Err(toryo_core::Error::DocumentRevisionChanged) => error("revision_changed", "PDF changed"),
+                        Err(toryo_core::Error::InvalidInput) => error("invalid_request", "Invalid PDF or page"),
+                        Err(toryo_core::Error::DocumentTooLarge) => document_edits::file_too_large(),
+                        Err(_) => unavailable(),
+                    }
+                }
                 None => missing_document(),
             },
             Request::ReadFileChunk { document_id, offset } => match self.document_file(document_id)? {

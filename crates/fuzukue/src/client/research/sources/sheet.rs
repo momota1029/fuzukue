@@ -29,6 +29,7 @@ pub(crate) struct Sheet {
     thread: String,
     question: String,
     link: Option<Link>,
+    book: bool,
     choices: Vec<Candidate>,
     selected: Option<Candidate>,
     reader: Option<Reader>,
@@ -58,19 +59,48 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_source_sheet(thread, question, link, None, window, cx);
+    }
+
+    pub(in crate::research) fn book_source_sheet(
+        &mut self,
+        selection: Candidate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_source_sheet(
+            String::new(),
+            String::new(),
+            None,
+            Some(selection),
+            window,
+            cx,
+        );
+    }
+
+    fn open_source_sheet(
+        &mut self,
+        thread: String,
+        question: String,
+        link: Option<Link>,
+        selection: Option<Candidate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let book = selection.is_some();
         if window.has_active_dialog(cx) || window.has_marked_text(cx) {
             return;
         }
         let client = cx.weak_entity();
         let locale = self.locale;
         let address = self.address;
-        let title = locale.text(if link.is_some() {
+        let title = locale.text(if link.is_some() || book {
             "research-source-saved"
         } else {
             "research-source-choose"
         });
         let mut choices = vec![];
-        if link.is_none() {
+        if link.is_none() && !book {
             for tab in self.files_panes.tabs.iter().chain(self.files_panes.right()) {
                 choices.extend(tab.read(cx).source_candidate(cx));
             }
@@ -90,7 +120,8 @@ impl Client {
             viewport: None,
             page: 0,
             excerpt: None,
-            selected: None,
+            book,
+            selected: selection,
             reader: None,
             region: None,
             error: None,
@@ -127,7 +158,7 @@ impl Client {
                     }
                 })
                 .detach();
-                if s.link.is_some() {
+                if s.link.is_some() || s.book {
                     s.load(None, window, cx);
                 } else {
                     s.recent(cx);
@@ -202,7 +233,11 @@ impl Sheet {
                     }
                 });
                 if let Err(error) = installed {
-                    this.error = Some(error);
+                    this.error = Some(if this.book && error == CHANGED {
+                        "book-pdf-changed"
+                    } else {
+                        error
+                    });
                 }
                 cx.notify();
             });
@@ -328,7 +363,7 @@ impl Sheet {
                     pdf.set_external_links_enabled(false, cx);
                     pdf.set_toolbar_visible(false, cx);
                     pdf.fit_width(cx);
-                    if self.link.is_none() {
+                    if self.link.is_none() && !self.book {
                         pdf.toggle_area_mode(cx);
                         pdf.set_on_create_area(
                             Rc::new(move |index, rect, _, window, cx| {
@@ -492,7 +527,7 @@ impl Render for Sheet {
         let muted = cx.theme().muted_foreground;
         let height = (window.viewport_size().height - px(180.)).max(px(210.));
         let busy = self.pending.is_some();
-        let picking = self.link.is_none();
+        let picking = self.link.is_none() && !self.book;
         let mut panel = v_flex().min_w_0().w_full().gap_2().text_sm();
         if let Some(error) = self.error {
             panel = panel.child(

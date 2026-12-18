@@ -247,6 +247,9 @@ impl Runner {
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
         self.wait_visible(cx, "desk-heading").await?;
+        if std::env::var_os("FUZUKUE_SHOT_PLAN_REOPEN").is_some() {
+            return self.reopen_textbook(cx).await;
+        }
         self.wait(cx, "author desk without a chat or open documents", |v| {
             v.research.overview_ready() && !v.fetching && v.threads.is_empty() && v.tabs.is_empty()
         })
@@ -266,7 +269,12 @@ impl Runner {
             let layout = self.desk_layout(cx)?;
             ensure!(
                 layout["groups"].as_array().unwrap().len() == 1
-                    && layout["groups"][0]["cards"].as_array().unwrap().len() == 6
+                    && layout["groups"][0]["cards"].as_array().unwrap().len()
+                        == if std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+                            7
+                        } else {
+                            6
+                        }
                     && layout["groups"][0]["cards"][5]["type"] == "note"
                     && layout["loose"].as_array().unwrap().is_empty()
             );
@@ -379,6 +387,15 @@ impl Runner {
         fs::create_dir(root.join(SHARED))?;
         fs::write(root.join(SHARED).join(REFERENCE), MANUSCRIPT_PDF)?;
         fs::write(root.join(SHARED).join(READINGS), READINGS_TEXT)?;
+        let mixed = std::env::var_os("FUZUKUE_SHOT_PLAN").is_some();
+        if mixed {
+            fs::write(
+                root.join(BOOK).join(REFERENCE),
+                include_bytes!(
+                    "../../../../../../tests/fixtures/reading-companion/synthetic/mixed.pdf"
+                ),
+            )?;
+        }
         self.click(cx, "desk-files")?;
         self.wait_visible(cx, "files-main-root-0").await?;
         self.click(cx, "files-main-root-0")?;
@@ -391,6 +408,11 @@ impl Runner {
         self.desk_enter_folder(cx, SHARED).await?;
         self.drag_file(cx, REFERENCE, 4).await?;
         self.desk_pin_file(cx, READINGS).await?;
+        if mixed {
+            self.click(cx, "files-main-back")?;
+            self.desk_enter_folder(cx, BOOK).await?;
+            self.desk_pin_file(cx, REFERENCE).await?;
+        }
         self.click(cx, "research-tab")?;
         self.create_desk_group(cx, title, 0).await?;
         for index in 0..5 {
@@ -405,6 +427,9 @@ impl Runner {
         })?;
         self.click(cx, "note-keep")?;
         self.choose_move(cx, "note-move-0", "desk-to-0").await?;
+        if mixed {
+            self.choose_move(cx, "desk-move-pin-5", "desk-to-0").await?;
+        }
         ensure!(self.update(cx, |v, _, _| v.research.recent().is_empty())?);
         Ok(())
     }
@@ -487,6 +512,7 @@ impl Runner {
             fill(cx, &[artifact])?;
             press(cx, "plan-source-0")?;
             press(cx, "plan-source-4")?;
+            press(cx, "book-pdf-all")?;
             press(cx, "plan-save-goal")?;
             self.wait_visible(cx, "plan-add").await?;
             press(cx, "plan-add")?;
@@ -519,7 +545,7 @@ impl Runner {
         ensure!(
             plan["approved"] == true
                 && plan["artifact"] == artifact
-                && plan["materials"].as_array().unwrap().len() == 2
+                && plan["materials"].as_array().unwrap().len() == 4
                 && plan["steps"][0]["review"] == "submitted"
                 && plan["steps"][0]["link"]["type"] == "note"
                 && plan["steps"][1]["after"][0] == plan["steps"][0]["id"]
@@ -783,17 +809,24 @@ impl Runner {
         // Both buttons must stay usable and in place throughout the read.
         let controls = |cx: &mut AsyncApp| {
             self.update(cx, |v, w, _| {
-                (v.research.plan_snapshot(), w.shot_element_bounds("run-stop-1"),
-                 w.shot_element_bounds("run-continue"))
+                (
+                    v.research.plan_snapshot(),
+                    w.shot_element_bounds("run-stop-1"),
+                    w.shot_element_bounds("run-continue"),
+                )
             })
         };
         let before = controls(cx)?;
         ensure!(before.0.is_some() && before.1.is_some() && before.2.is_some());
         self.update(cx, |v, _, cx| v.poll_plan_jobs(cx))?;
         ensure!(self.update(cx, |v, _, _| v.research.polling_steps())? && controls(cx)? == before);
-        self.wait(cx, "idle progress check", |v| !v.research.polling_steps()).await?;
+        self.wait(cx, "idle progress check", |v| !v.research.polling_steps())
+            .await?;
         self.capture(cx, "plan-idle.png")?;
-        ensure!(controls(cx)? == before, "passive poll moved controls or rewrote the plan");
+        ensure!(
+            controls(cx)? == before,
+            "passive poll moved controls or rewrote the plan"
+        );
         fs::write(
             PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("finish-plan"),
             "",
@@ -872,7 +905,42 @@ impl Runner {
         self.capture(cx, "plan-adopted.png")?;
         press(cx, "research-back")?;
 
-        self.check_textbook(cx, sample).await?;
+        self.check_textbook(cx, sample).await
+    }
+
+    async fn reopen_textbook(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.scroll_area_to(cx, "desk-home", &["desk-plan-0"])?;
+        self.click(cx, "desk-plan-0")?;
+        self.wait(cx, "restored PDF review", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                p["steps"][4]["review"] == "submitted"
+                    && p["steps"][4]["section"]["passages"][1]["pdf"]["page"] == 2
+            })
+        })
+        .await?;
+        self.scroll_area_to(cx, "desk-plan", &["plan-review-4"])?;
+        self.click(cx, "plan-review-4")?;
+        self.scroll_area_to(cx, "desk-plan", &["book-page-1"])?;
+        self.click(cx, "book-page-1")?;
+        self.wait_source_page(cx).await?;
+        self.capture_textbook(cx, "pdf-page").await?;
+        self.wait_visible(cx, "source-back").await?;
+        self.click(cx, "source-back")?;
+        self.scroll_area_to(cx, "desk-plan", &["book-page-1"])?;
+        let pdf = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
+            .join(SHARED)
+            .join(REFERENCE);
+        let mut changed = MANUSCRIPT_PDF.to_vec();
+        changed.extend_from_slice(b"\n% changed edition\n");
+        fs::write(&pdf, changed)?;
+        self.click(cx, "book-page-1")?;
+        self.wait_visible(cx, "book-pdf-changed").await?;
+        self.assert_visible(cx, "source-pdf-reader", false)?;
+        self.capture_textbook(cx, "pdf-changed").await?;
+        self.click(cx, "source-back")?;
+        self.scroll_area_to(cx, "desk-plan", &["research-back"])?;
+        self.click(cx, "research-back")?;
+        self.scroll_area_to(cx, "desk-plan", &["plan-refresh"])?;
         let readings = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
             .join(SHARED)
             .join(READINGS);
@@ -930,7 +998,32 @@ impl Runner {
         })
         .await?;
         press(cx, "book-edit-4")?;
-        fill(cx, &["", "Dawn Evening"])?;
+        fill(cx, &["", "sunset inputs", "1"])?;
+        press(cx, "book-search")?;
+        self.wait(cx, "mixed PDF and same-named paper", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        ensure!(
+            self.update(cx, |v, _, _| {
+                let pages = v.research.book_pages();
+                pages.contains(&(4, 18)) && pages.contains(&(3, 2))
+            })?,
+            "Expected both named PDFs including page 18 from a later batch"
+        );
+        press(cx, "book-pdf-source")?;
+        self.capture_textbook(cx, "pdf-sources").await?;
+        press(cx, "book-pdf-source-3")?;
+        press(cx, "book-pdf-add")?;
+        self.wait(cx, "image-only page", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        ensure!(self.update(cx, |v, _, _| v.research.book_pages().first()
+            == Some(&(4, 1)))?);
+        press(cx, "book-pdf-source")?;
+        press(cx, "book-pdf-source-2")?;
+        fill(cx, &["", "Dawn: Evening"])?;
         press(cx, "book-search")?;
         self.wait(cx, "ranked saved lines", |v| {
             v.research.plan_snapshot().is_some()
@@ -950,7 +1043,28 @@ impl Runner {
             "wrong textbook passage: {draft}"
         );
         let note = sample.hypothesis;
-        fill(cx, &[&format!("{draft}{note}")])?;
+        fill(cx, &[&draft, "inputs result", "2"])?;
+        press(cx, "book-pdf-read")?;
+        self.wait(cx, "PDF page excerpts", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        press(cx, "book-cite-1")?;
+        let cited = self.update(cx, |v, _, cx| {
+            v.research
+                .plan_input(0)
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string()
+        })?;
+        ensure!(
+            cited.contains("For the inputs 1 and 3 the result is 2. ["),
+            "wrong page: {cited}"
+        );
+        fill(cx, &[&format!("{cited}{note}")])?;
+        self.scroll_area_to(cx, "desk-plan", &["book-page-1"])?;
+        self.capture_textbook(cx, "pdf-draft").await?;
         self.scroll_area_to(cx, "desk-plan", &["research-back"])?;
         self.capture_textbook(cx, "draft").await?;
         press(cx, "book-save-draft")?;
@@ -961,6 +1075,12 @@ impl Runner {
                 && plan["book"]["writer"] == "bulk"
                 && source["line"] == 3
                 && source["version"] == plan["materials"][1]["version"]
+        );
+        let pdf = &plan["steps"][4]["section"]["passages"][1];
+        ensure!(
+            pdf["pdf"]["page"] == 2
+                && pdf["version"] == plan["materials"][2]["version"]
+                && pdf["pdf"]["document_id"] == plan["materials"][2]["resource"]["file"]["id"]
         );
         press(cx, "book-run-4")?;
         self.wait(cx, "book worker selection", |v| {
@@ -982,6 +1102,10 @@ impl Runner {
                 && brief["audience"] == sample.brief[0]
                 && brief["passages"][0]["edition"] == source["version"]
                 && brief["passages"][0]["cite"] == source["tag"]
+                && brief["passages"][1]["page"] == 2
+                && brief["passages"][1]["document_id"] == pdf["pdf"]["document_id"]
+                && brief["passages"][1]["edition"] == pdf["version"]
+                && !brief.to_string().contains("fuzukue-shot.")
                 && brief["current_draft"].as_str().unwrap().contains(note)
         );
         self.scroll_area_to(cx, "desk-plan", &["run-dispatch"])?;
@@ -995,6 +1119,8 @@ impl Runner {
         .await?;
         press(cx, "plan-review-4")?;
         self.capture_textbook(cx, "review").await?;
+        self.scroll_area_to(cx, "desk-plan", &["book-page-1"])?;
+        self.capture_textbook(cx, "pdf-review").await?;
         press(cx, "research-back")?;
         self.scroll_area_to(cx, "desk-plan", &["plan-refresh"])?;
         Ok(())
@@ -1003,7 +1129,23 @@ impl Runner {
     async fn capture_textbook(&self, cx: &mut AsyncApp, stage: &str) -> Result<()> {
         for (width, suffix) in [(1280., ""), (420., "-narrow")] {
             self.resize_scenario(cx, width, 960.).await?;
+            if stage == "pdf-sources" {
+                self.scroll_area_to(cx, "desk-plan", &["book-pdf-status", "book-cite-0"])?;
+            }
+            if matches!(stage, "pdf-draft" | "pdf-review") {
+                self.scroll_area_to(cx, "desk-plan", &["book-page-1"])?;
+            }
             self.leave_desk_controls(cx)?;
+            if stage == "pdf-page" {
+                self.wait_source_page(cx).await?;
+                ensure!(
+                    self.update(cx, |v, _, cx| {
+                        let sheet = v.research.sheet.as_ref().unwrap().upgrade().unwrap();
+                        sheet.read(cx).pdf().unwrap().read(cx).page_visible(1)
+                    })?,
+                    "Cited page is offscreen at {width}px"
+                );
+            }
             self.capture(cx, &format!("textbook-{stage}{suffix}.png"))?;
         }
         self.resize_scenario(cx, 1280., 960.).await?;

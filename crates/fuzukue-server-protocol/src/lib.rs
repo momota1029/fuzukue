@@ -625,6 +625,9 @@ pub enum Request {
         destination: String,
         expected_revision: String,
     },
+    /// One-based, inclusive. Up to 16 pages of an approved PDF revision.
+    /// A short response means the last requested page was past EOF.
+    ReadPdfBatch { document_id: DocumentId, revision: String, first: u32, last: u32 },
     ReadFileChunk { document_id: DocumentId, offset: u64 },
     /// One immutable snapshot on a dedicated connection. FileChunk responses
     /// start at offset zero and end when size bytes have been received.
@@ -1242,6 +1245,7 @@ pub enum Response {
     LegacyTabDocuments { documents: Vec<Document> },
     FileEntries { toryo_id: String, relative_path: String, entries: Vec<FileEntry> },
     EnvironmentPath { local_path: Option<String> },
+    PdfBatch { document_id: DocumentId, revision: String, first: u32, pages: Vec<String> },
     FileChunk { document_id: DocumentId, chunk: FileChunk },
     FileChanged { document_id: DocumentId, revision: Option<String> },
     DocumentRangeRead { document_id: DocumentId, chunk: DocumentChunk },

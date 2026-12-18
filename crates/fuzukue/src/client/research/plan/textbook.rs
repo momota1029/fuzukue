@@ -5,6 +5,9 @@ use crate::research::{sources, Client, Context};
 use fuzukue_server_protocol::{source_reference::SourceLocation, WorkRole};
 use serde_json::{json, Value};
 
+mod pdf;
+pub(in crate::research) use pdf::{PdfPage, SearchMode, SearchStatus};
+
 #[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::research) struct Book {
@@ -33,7 +36,11 @@ pub(in crate::research) struct Section {
 pub(in crate::research) struct Passage {
     pub source: usize,
     pub version: String,
+    // Text line, or one-based extract within a PDF page. Zero is a
+    // page-only reference with no quoted text.
     pub line: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf: Option<PdfPage>,
     pub text: String,
     pub tag: String,
     pub card: Option<String>,
@@ -61,6 +68,9 @@ impl Passage {
         // A quotation fills its own line. Leave a hand-written claim open
         // for another source, e.g. when comparing two measurements.
         let line = draft.rsplit('\n').next().unwrap_or_default();
+        if self.text.is_empty() && line.trim().is_empty() {
+            return false;
+        }
         if line.is_empty() {
             draft.push_str(&self.text);
             draft.push_str(&format!(" {}\n", self.tag));
@@ -148,13 +158,28 @@ impl Plan {
                     .get(p.source.wrapping_sub(1))
                     .ok_or_else(|| anyhow::anyhow!("invalid material"))?;
                 ensure!(
-                    p.version == m.version
-                        && p.line > 0
-                        && valid(&p.text)
-                        && p.text.len() <= LINE_BYTES
-                        && p.tag == marker(m, p.line, &p.text)
-                        && tags.insert(&p.tag)
+                    p.version == m.version && p.text.len() <= LINE_BYTES && tags.insert(&p.tag)
                 );
+                match (&p.pdf, m.pdf()) {
+                    (None, None) => {
+                        ensure!(p.line > 0 && valid(&p.text) && p.tag == marker(m, p.line, &p.text))
+                    }
+                    (Some(location), Some(file)) => {
+                        ensure!(
+                            location.document_id == file.id
+                                && p.card.is_none()
+                                && p.version.len() == 64
+                                && p.version.bytes().all(|b| b.is_ascii_hexdigit())
+                                && ((p.line == 0 && p.text.is_empty())
+                                    || (p.line > 0 && valid(&p.text)))
+                                && p.tag == location.marker(m, p.line, &p.text)
+                        );
+                        if let Some(k) = &p.kyogo {
+                            ensure!(location.matches(k, &p.version));
+                        }
+                    }
+                    _ => anyhow::bail!("Passage format does not match the material"),
+                }
                 if let Some(k) = &p.kyogo {
                     ensure!(
                         matches!(&m.resource, Resource::File {file} if file.id == k.source.source())
@@ -260,11 +285,18 @@ impl Plan {
         let passages = s
             .passages
             .iter()
+            // A visual reference can support a human review only.
+            .filter(|p| !p.text.is_empty())
             .map(|p| {
-                json!({
-                    "cite":p.tag,"source":p.source,"edition":p.version,"line":p.line,
-                    "card":p.card,"text":p.text
-                })
+                if let Some(pdf) = &p.pdf {
+                    json!({"cite":p.tag,"source":p.source,"edition":p.version,
+                        "document_id":pdf.document_id,"page":pdf.page,"text":p.text})
+                } else {
+                    json!({
+                        "cite":p.tag,"source":p.source,"edition":p.version,"line":p.line,
+                        "card":p.card,"text":p.text
+                    })
+                }
             })
             .collect::<Vec<_>>();
         let task = if s.outline {
@@ -318,6 +350,12 @@ impl Search {
         }
     }
 
+    fn score(&self, quote: &str) -> usize {
+        let lower = quote.to_lowercase();
+        let count = |words: &[String]| words.iter().filter(|w| lower.contains(w.as_str())).count();
+        count(&self.words) + 8 * count(&self.query)
+    }
+
     fn scan(&mut self, source: usize, m: &Material, text: &str, links: &[sources::ReviewLink]) {
         let mut card = None;
         let mut first = 0;
@@ -363,18 +401,7 @@ impl Search {
             {
                 continue;
             }
-            let lower = quote.to_lowercase();
-            let mut score = self
-                .words
-                .iter()
-                .filter(|w| lower.contains(w.as_str()))
-                .count();
-            score += self
-                .query
-                .iter()
-                .filter(|q| lower.contains(q.as_str()))
-                .count()
-                * 8;
+            let mut score = self.score(quote);
             if card_hit {
                 score += 8;
             }
@@ -403,6 +430,7 @@ impl Search {
                         source,
                         version: m.version.clone(),
                         line: n + 1,
+                        pdf: None,
                         text: quote.into(),
                         tag: marker(m, n + 1, quote),
                         card: card.clone(),
@@ -426,6 +454,13 @@ impl Search {
     }
 }
 
+pub(super) fn passage_error(error: &anyhow::Error) -> Option<&'static str> {
+    error.downcast_ref::<&'static str>().copied().filter(|key| {
+        key.starts_with("book-pdf-")
+            || matches!(*key, "research-source-unavailable" | "plan-changed-help")
+    })
+}
+
 pub(super) async fn verify_passages(
     address: SocketAddr,
     plan: &Plan,
@@ -447,12 +482,17 @@ pub(super) async fn verify_passages(
     for (i, m) in plan.materials.iter().enumerate() {
         let selected = passages
             .iter()
+            .copied()
             .filter(|p| p.source == i + 1)
             .collect::<Vec<_>>();
         if selected.is_empty() {
             continue;
         }
         ensure!(m.resource.check(address).await.as_ref() == Some(&m.version));
+        if let Some(file) = m.pdf() {
+            pdf::verify(address, file, &m.version, &selected).await?;
+            continue;
+        }
         let text = read_material(address, m).await?;
         for p in selected {
             ensure!(text.lines().nth(p.line - 1) == Some(p.text.as_str()));
@@ -465,38 +505,6 @@ pub(super) async fn verify_passages(
         }
     }
     Ok(())
-}
-
-impl Search {
-    async fn find(
-        mut self,
-        address: SocketAddr,
-        plan: &Plan,
-        links: Vec<sources::ReviewLink>,
-    ) -> Result<Vec<Passage>> {
-        let links = std::sync::Arc::new(links);
-        for (i, m) in plan.materials.iter().enumerate() {
-            if matches!(&m.resource,Resource::File{file} if !matches!(file.media(),crate::document_content::Media::Text))
-            {
-                continue;
-            }
-            ensure!(m.resource.check(address).await.as_ref() == Some(&m.version));
-            let text = read_material(address, m).await?;
-            let material = m.clone();
-            let reviews = links.clone();
-            // Only one document and the bounded shortlist are live at a time.
-            self = smol::unblock(move || {
-                self.scan(i + 1, &material, &text, &reviews);
-                self
-            })
-            .await;
-        }
-        let hits = self.finish();
-        for k in hits.iter().filter_map(|p| p.kyogo.as_ref()) {
-            ensure!(k.review.check(address).await.is_ok());
-        }
-        Ok(hits)
-    }
 }
 
 impl Plan {
@@ -527,21 +535,54 @@ impl Plan {
 }
 
 impl Client {
-    pub(super) fn search_book(&mut self, structure: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn open_book_pdf(
+        &mut self,
+        p: Passage,
+        w: &mut crate::research::Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.research.pins.reload(self.address);
+        let s = self.research.plan.as_mut().unwrap();
+        let Some(location) = p.pdf else { return };
+        let m = &s.plan.materials[p.source - 1];
+        let Some(file) = m.pdf() else { return };
+        if s.plan.stale
+            || location.document_id != file.id
+            || p.version != m.version
+            || !self
+                .research
+                .pins
+                .layout
+                .groups
+                .iter()
+                .any(|g| g.id == s.store.group && g.cards.contains(&m.resource.clone().into()))
+        {
+            s.error = Some("plan-changed-help");
+            return;
+        }
+        let mut candidate = sources::Candidate::new(file.clone());
+        candidate.selection = Some((
+            p.version,
+            SourceLocation::PdfPage {
+                page: location.page,
+            },
+        ));
+        candidate.review = p.kyogo.map(|k| k.review);
+        self.book_source_sheet(candidate, w, cx);
+    }
+
+    pub(super) fn search_book(
+        &mut self,
+        structure: Option<usize>,
+        mode: SearchMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.research.pins.reload(self.address);
         let s = self.research.plan.as_mut().unwrap();
         let plan = s.plan.clone();
         let address = self.address;
         let key = s.key.clone();
-        if plan.stale
-            || plan.book.is_none()
-            || !self.research.pins.layout.groups.iter().any(|g| {
-                g.id == s.store.group
-                    && plan
-                        .materials
-                        .iter()
-                        .all(|m| g.cards.contains(&m.resource.clone().into()))
-            })
-        {
+        if plan.stale || plan.book.is_none() || !s.materials_pinned(&self.research.pins) {
             s.error = Some("plan-changed-help");
             return;
         }
@@ -566,19 +607,41 @@ impl Client {
             _ => return,
         };
         let criteria = self.locale.text("book-check");
+        let status = if matches!(mode, SearchMode::Continue) {
+            std::mem::take(&mut s.search)
+        } else {
+            s.search = SearchStatus::default();
+            SearchStatus::default()
+        };
         s.busy = true;
         cx.spawn(async move |view, cx| {
             let result = if let Some((i, search)) = query {
                 search
-                    .find(address, &plan, links)
+                    .find(address, &plan, links, mode, status, |source, page| {
+                        view.update(cx, |this, cx| {
+                            let Some(session) = this
+                                .research
+                                .plan
+                                .as_mut()
+                                .filter(|s| s.key == key && this.address == address)
+                            else {
+                                return false;
+                            };
+                            session.search.progress = Some((source, page));
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false)
+                    })
                     .await
-                    .map(|hits| Page::Draft(i, hits))
+                    .map(|(hits, status)| (Page::Draft(i, hits), status))
             } else {
                 plan.structure(address, structure.unwrap(), criteria)
                     .await
-                    .map(|steps| Page::Preview(steps, String::new()))
+                    .map(|steps| (Page::Preview(steps, String::new()), SearchStatus::default()))
             };
             let _ = view.update(cx, |this, cx| {
+                this.research.pins.reload(address);
                 let dirty = plan.materials.iter().any(|m| {
                     m.resource
                         .tab(this)
@@ -593,20 +656,40 @@ impl Client {
                     return;
                 };
                 s.busy = false;
+                s.search.progress = None;
                 if dirty {
                     s.error = Some("research-source-dirty");
-                } else if let Ok(page) = result {
-                    if matches!(&page,Page::Draft(_, hits) if hits.is_empty()) {
-                        s.error = Some("book-empty");
-                    } else {
-                        if matches!(page, Page::Preview(..)) {
-                            s.scroll.set_offset(Default::default());
+                } else if !s.materials_pinned(&this.research.pins)
+                    || s.store.read().ok().as_ref() != Some(&plan)
+                {
+                    s.error = Some("plan-conflict");
+                } else if let Ok((page, status)) = result {
+                    s.search = status;
+                    if let (Page::Draft(i, hits), Page::Draft(_, old)) = (&page, &s.page) {
+                        if hits.is_empty() {
+                            if s.search.notices.is_empty() && !s.search.more() {
+                                s.error = Some("book-empty");
+                            }
+                        } else {
+                            let draft = s.value(0, cx);
+                            let merged = pdf::merge(
+                                old,
+                                &draft,
+                                hits.clone(),
+                                matches!(mode, SearchMode::Page { .. }),
+                            );
+                            if !hits.iter().any(|hit| merged.contains(hit)) {
+                                s.error = Some("book-pdf-full");
+                            }
+                            s.page = Page::Draft(*i, merged);
                         }
+                    } else {
+                        s.scroll.set_offset(Default::default());
                         s.page = page;
-                        s.invalidate_reads();
                     }
-                } else {
-                    s.error = Some("book-search-error");
+                    s.invalidate_reads();
+                } else if let Err(error) = result {
+                    s.error = Some(passage_error(&error).unwrap_or("book-search-error"));
                 }
                 cx.notify();
             });
@@ -692,6 +775,9 @@ impl Plan {
             flag("book-missing", missing.into());
         }
         for p in passages {
+            if p.text.is_empty() {
+                flag("book-pdf-visual", p.tag.clone());
+            }
             if let Some(k) = &p.kyogo {
                 if k.review.comparison != "citations-release-matches" {
                     flag("book-edition", format!("{} · {}", p.tag, k.review.key));

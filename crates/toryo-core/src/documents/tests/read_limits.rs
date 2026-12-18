@@ -41,7 +41,8 @@ fn edit_and_view_have_distinct_inclusive_limits() -> anyhow::Result<()> {
             } else {
                 assert_eq!(edit, Err(Error::DocumentTooLarge));
             }
-            let view = core.read_document_range(&actor, &ws, "draft.tex", 0, DOCUMENT_CHUNK_BYTES, None);
+            let view =
+                core.read_document_range(&actor, &ws, "draft.tex", 0, DOCUMENT_CHUNK_BYTES, None);
             if size > MAX_DOCUMENT_VIEW_BYTES {
                 assert_eq!(view, Err(Error::DocumentTooLarge));
             } else {
@@ -88,7 +89,10 @@ fn text_ranges_require_the_same_revision_and_complete_utf8() -> anyhow::Result<(
     assert!(!read(8, 1, revision)?.has_more);
     assert_eq!(read(9, 1, revision), Err(Error::InvalidInput));
     assert_eq!(read(0, 0, None), Err(Error::InvalidInput));
-    assert_eq!(read(0, DOCUMENT_CHUNK_BYTES + 1, None), Err(Error::InvalidInput));
+    assert_eq!(
+        read(0, DOCUMENT_CHUNK_BYTES + 1, None),
+        Err(Error::InvalidInput)
+    );
     // Replace with a different, same-size revision without relying on timestamp granularity.
     let next = file.with_extension("tmp");
     fs::write(&next, "b文🌸")?;
@@ -176,6 +180,71 @@ fn preflight_lists_each_applicable_limit_and_observe_uses_eligible_files() -> an
 }
 
 #[tokio::test]
+async fn pdf_batches_bind_identity_revision_and_page_even_for_duplicate_names() -> anyhow::Result<()>
+{
+    let (dir, core, actor, ws) = fixture()?;
+    let root = dir.path().join("repo");
+    let path = "a/paper.pdf";
+    let other = "b/paper.pdf";
+    let pdf =
+        include_bytes!("../../../../../tests/fixtures/reading-companion/synthetic/note/main.pdf");
+    fs::create_dir(root.join("a"))?;
+    fs::create_dir(root.join("b"))?;
+    fs::write(root.join(path), pdf)?;
+    let second =
+        include_bytes!("../../../../../tests/fixtures/reading-companion/synthetic/mixed.pdf");
+    fs::write(root.join(other), second)?;
+    let revision = core.file_revision(&actor, &ws, path)?;
+    let other_revision = core.file_revision(&actor, &ws, other)?;
+    let denied = crate::CommandSession::new(core.clone(), "other".into());
+    assert_eq!(
+        denied
+            .read_pdf_batch(ws.clone(), path.into(), revision.clone(), 1, 1)
+            .await,
+        Err(Error::Forbidden)
+    );
+    let session = crate::CommandSession::new(core, actor);
+    let read = |path: &str, revision: &String, first, last| {
+        session.read_pdf_batch(ws.clone(), path.into(), revision.clone(), first, last)
+    };
+    for (first, last) in [(0, 1), (1, 17), (2, 1)] {
+        assert_eq!(
+            read(path, &revision, first, last).await,
+            Err(Error::InvalidInput)
+        );
+    }
+    assert_eq!(
+        read(other, &revision, 1, 2).await,
+        Err(Error::DocumentRevisionChanged)
+    );
+    if Command::new("pdftotext").arg("-v").output().is_ok() {
+        let pages = read(path, &revision, 1, 16).await?;
+        assert_eq!(pages.len(), 2);
+        assert!(pages[1].contains("Examples"));
+        let mixed = read(other, &other_revision, 1, 16).await?;
+        assert_eq!(mixed.len(), 16);
+        assert!(mixed[0].trim().is_empty());
+        assert!(mixed[1].contains("Chart"));
+        let tail = read(other, &other_revision, 16, 31).await?;
+        assert_eq!(tail.len(), 3);
+        assert!(tail[2].contains("Dawn"));
+        assert_eq!(read(other, &other_revision, 18, 18).await?, tail[2..]);
+        assert_eq!(
+            read(other, &other_revision, 19, 19).await,
+            Err(Error::InvalidInput)
+        );
+    } else {
+        assert_eq!(read(path, &revision, 1, 2).await, Err(Error::Unavailable));
+    }
+    fs::write(root.join(path), second)?;
+    assert_eq!(
+        read(path, &revision, 1, 2).await,
+        Err(Error::DocumentRevisionChanged)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pdf_page_ranges_are_one_based_and_bounded() -> anyhow::Result<()> {
     let (dir, core, actor, ws) = fixture()?;
     let file = dir.path().join("repo/book.pdf");
@@ -247,7 +316,10 @@ async fn preflight_and_observation_are_available_over_the_owner_socket() -> anyh
 
 #[tokio::test]
 async fn large_document_round_trips_over_the_authenticated_owner_socket() -> anyhow::Result<()> {
-    use crate::{client::Endpoint, local::{AgentCall, LocalServer, Request, Response}};
+    use crate::{
+        client::Endpoint,
+        local::{AgentCall, LocalServer, Request, Response},
+    };
     use fuzukue_server_protocol::{DocumentWriteOutcome, LEGACY_DOCUMENT_BYTES};
     let (dir, core, actor, ws) = fixture()?;
     let file = dir.path().join("repo/large.tex");
@@ -258,20 +330,27 @@ async fn large_document_round_trips_over_the_authenticated_owner_socket() -> any
     let endpoint = Endpoint::Unix(server.socket_path().to_owned());
     let serving = tokio::spawn(server.serve());
     let read = || AgentCall::ReadDocument {
-        workspace: ws.clone(), relative_path: "large.tex".into(),
+        workspace: ws.clone(),
+        relative_path: "large.tex".into(),
     };
     let save = |text| Request::WriteDocument {
-        workspace: ws.clone(), relative_path: "large.tex".into(),
-        expected_revision: original.revision.clone(), text,
+        workspace: ws.clone(),
+        relative_path: "large.tex".into(),
+        expected_revision: original.revision.clone(),
+        text,
     };
-    assert!(endpoint.agent_call(&key, read()).await? == Response::DocumentSnapshot(original.clone()));
+    assert!(
+        endpoint.agent_call(&key, read()).await? == Response::DocumentSnapshot(original.clone())
+    );
     let text = "\x01".repeat(MAX_DOCUMENT_BYTES - 3) + "終";
     let expected = DocumentSnapshot::new(text.clone());
     assert!(matches!(endpoint.owner_call(&key, save(text)).await?,
         Response::DocumentWrite(DocumentWriteOutcome::Saved { revision, .. }) if revision == expected.revision));
-    assert!(matches!(endpoint.owner_call(&key, save("old".into())).await?,
+    assert!(
+        matches!(endpoint.owner_call(&key, save("old".into())).await?,
         Response::DocumentWrite(DocumentWriteOutcome::RevisionChanged { latest: Some(text), .. })
-        if text == expected.text));
+        if text == expected.text)
+    );
     assert!(fs::read(&file)? == expected.text.as_bytes());
     assert!(endpoint.agent_call(&key, read()).await? == Response::DocumentSnapshot(expected));
     serving.abort();

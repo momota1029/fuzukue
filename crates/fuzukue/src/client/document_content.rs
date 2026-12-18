@@ -276,7 +276,7 @@ impl DocumentFile {
         }
     }
 
-    async fn read_binary(
+    pub(super) async fn read_binary(
         &self,
         address: SocketAddr,
         locale: Locale,

@@ -3,7 +3,12 @@ use crate::research::{Client, Context};
 
 impl Client {
     pub(super) fn prepare_batch(&mut self, cx: &mut Context<Self>) {
+        self.research.pins.reload(self.address);
         let s = self.research.plan.as_mut().unwrap();
+        if s.plan.stale || !s.materials_pinned(&self.research.pins) {
+            s.error = Some("plan-changed-help");
+            return;
+        }
         let Page::Configure(selection) = s.page.clone() else {
             return;
         };
@@ -36,7 +41,10 @@ impl Client {
                     s.error = Some("research-source-dirty");
                     return;
                 }
-                if s.store.read().ok().as_ref() != Some(&plan) {
+                this.research.pins.reload(address);
+                if !s.materials_pinned(&this.research.pins)
+                    || s.store.read().ok().as_ref() != Some(&plan)
+                {
                     s.error = Some("plan-conflict");
                     return;
                 }
@@ -46,7 +54,10 @@ impl Client {
                         s.invalidate_reads();
                         s.scroll.set_offset(Default::default());
                     }
-                    Err(_) => s.error = Some("run-prepare-error"),
+                    Err(error) => {
+                        s.error =
+                            Some(textbook::passage_error(&error).unwrap_or("run-prepare-error"))
+                    }
                 }
             });
         })

@@ -61,7 +61,7 @@
 3. ［計画を承認］で作業を始めます。承認だけで会話への投稿や作業の実行は起きません。［成果を記録］して［レビューに回す］と、合格の条件と実際の成果を照らし合わせられます。［レビュー］に判断の根拠を書き、合格か差し戻しを選びます。合格すると後続の工程に進めます。先頭の案内は着手できる工程のうち、レビュー待ち、差し戻し、本文のある工程の順に優先し、同じ状態なら計画の順を保ちます。
 4. 工程を変更すると、その工程と依存する後続工程の合格が取り消されます。計画を編集したら再度承認します。資料の版が変わったら［目標と資料］で選択を見直して保存します。目標と資料は全工程で共通なので、変更時はすべての成果を再確認します。以前の成果欄は書き直せます。
 
-**AI に計画案を頼む場合**は、［AI に案を頼む］で依頼文と資料名を確認して会話を選び、通常の問いとして編集・保存します。送信前のプレビューで内容と宛先を確認します。原本の本文や未選択の資料は自動で含めません。返信後、同じ計画で［更新］→［返信を編集］、または［案を取り込む］で JSON 配列を貼り付けます。［工程をプレビュー］から戻って修正できます。［下書きに追加］した工程は手入力と同じように編集できます。追加と承認は別の操作です。
+**AI に計画案を頼む場合**は、［AI に案を頼む］で依頼文と資料名を確認して会話を選び、通常の問いとして編集・保存します。送信前のプレビューで内容と宛先を確認します。原本の本文や未選択の資料は自動で含めません。資料名と版の一覧は 3 KiB までで、残りは件数だけを示します。返信後、同じ計画で［更新］→［返信を編集］、または［案を取り込む］で JSON 配列を貼り付けます。［工程をプレビュー］から戻って修正できます。［下書きに追加］した工程は手入力と同じように編集できます。追加と承認は別の操作です。
 
 計画は一つのグループに一つです。保存前に［戻る］で編集を離れると入力内容は残りません。グループ名を変えても計画は残ります。グループを解散すると、その計画は机から開けなくなります。同じ名前で作り直しても引き継ぎません。
 
@@ -74,6 +74,16 @@
 5. 構成案の合格後、［節の取り込みを確認］で JSON を編集し、追加して再承認します。本文は節ごとに編集・保存してからレビューします。出典の欠落、版の相違、前提の不足、同一の記述や値の矛盾を確認します。変更時は表示された依存先まで合格が取り消され、以前の下書きは残ります。証拠の強さや意味の一致は人が判定します。
 
 二つの数値を比較するときは、文を書いて改行する前に両方の行で［引用］を押します。文末の記号をそれぞれ保存した候補と照合します。原文の言い換えや計算結果については、表示された行に戻って確かめます。
+
+#### 論文や補足資料の PDF を使う
+
+1. 手元の PDF を［ファイル］から同じグループにピン留めし、［目標と資料］で使うものを選びます。［ピン留めした PDF をすべて選択］はこのグループ内の PDF だけを追加します。同じファイル名は親フォルダーと文書 ID の先頭で区別します。補足資料も独立した資料として選びます。フォルダーの走査や外部サイトからの取得は行いません。
+2. ［下書きを編集］で［該当箇所を探す］と、選択したテキスト、メモ、PDF を横断して検索します。PDF は資料を順番に切り替えながら、一度に最大 16 ページずつ抽出します。32 回分でいったん区切り、続きがあれば同じ検索語で［PDF の検索を続ける］を押します。中止しても編集欄と検索前の出典は残ります。再検索では引用済みの出典を優先して残します。
+3. ページが分かる場合は PDF 名を押して資料を選び、表紙を 1 としたページ番号を入力します。印刷されたノンブルとは異なる場合があります。［このページから探す］で、検索語と一致しない場合もそのページから候補を出せます。［PDF を開く］で原本を確認し、必要な箇所だけを残して［引用］します。
+4. 文字を抽出できないページは資料番号とページ番号で示します。画像のみのページに OCR は行いません。ほかのページの文字は利用できます。抽出には資料があるホストの Poppler（`pdftotext`）と対応するサーバー、Toryo が必要です。使えない場合や図を直接参照したい場合は［ページだけ追加］を使い、先に主張を書いてから［引用］します。この場合、AI の抜粋欄にページの画像や本文は入りません。下書きの記述と引用記号は送信前の確認対象です。
+5. ［下書きと出典を保存］で、文書 ID、版（PDF 全体の SHA-256）、ページ、抜粋が主張の記号と結び付きます。再起動後もレビューから［PDF を開く］で同じページに戻れます。版や権限が変わった場合は元の出典のまま照合できません。計画を更新し、［目標と資料］で版を選び直して、本文に残った古い記号を削除して引用し直します。同じ文献名や kyogo の記録から別のファイルやページへ読み替えることはありません。
+
+作業計画で使う PDF はビューアと同じく 1 ファイル 50 MiB までです。大きな本は分割した資料を別々に選びます。抽出の上限は 1 回 15 秒、出力 128 KiB です。候補はテキストを含め 1 件 640 バイト、合計 6 件・3 KiB までです。作業役への依頼文は 12 KiB を超えると送れません。
 
 [合成データでの比較手順](textbook-comparison.md)では、章をまたぐ 3 節を題材に検査と採点の仕組みを試せます。
 
@@ -146,13 +156,15 @@ After saving the allowed materials, choose **Textbook**. Supply readers and lear
 
 Use **Plan chapters** for an outline or **Add section** to start directly. With a saved [book deck](book-harness.md) structure among the materials, **Use structure.yaml** previews its ordered sections and card IDs. This copies the outline once. Select each source card or text file separately. The app never follows paths from a card, question or proposal. To import an accepted planner draft, use **Preview sections**. In textbook mode each object may also contain `requires`, `teaches` and `cards` as comma-separated strings. New sections depend on the last book step by default. Adjust dependencies before approval.
 
-**Edit draft** opens the section and its saved sources. **Find passages** ranks saved UTF-8 lines by extra search terms, title, goal, concepts, card IDs and linked kyogo spans. Results replace the working list when matches are found. Inspect and exclude lines before saving. The search processes one document at a time, including view-only ranges up to 4 MiB. It skips PDFs, images and lines over 640 bytes. The shortlist holds up to six lines and 3 KiB of text. A linked pinned question or result can supply device-local kyogo metadata for a unique overlapping span of that exact file revision. Edition differences and unknown labels require human review. No bibliography lookup grants access.
+**Edit draft** opens the section and its saved sources. **Find passages** ranks UTF-8 lines and PDF excerpts by search terms, title, goal, concepts, card IDs and linked kyogo references. Existing citations take priority when replacing results. Inspect and exclude passages before saving. The search processes one text document (including view-only ranges up to 4 MiB) or one PDF batch at a time. It skips standalone images and text lines over 640 bytes. Long PDF lines split at UTF-8 boundaries. The shortlist holds up to six items and 3 KiB of text. A linked pinned question or result can supply device-local kyogo metadata for a unique overlapping text span or exact PDF page in that revision. Edition differences and unknown labels require human review. No bibliography lookup grants access.
 
-Write one claim per line. **Cite** appends a marker for the exact source, edition, one-based line and text. For a comparison, click **Cite** on both sources before pressing Enter. On an empty line the button inserts a quotation with its marker. Start a hypothesis with `?`. Use `name = value` for definitions and notation.
+Pin each local paper or supplement to the group and choose it in the plan. **Select all pinned PDFs** adds the group’s PDFs. Check the folder and short document ID for duplicate names. PDF search rotates among documents, reading up to 16 pages per batch for 32 batches. Use **Continue PDF search** for more. The viewer limit of 50 MiB per document applies. Extraction needs Poppler’s `pdftotext` on the host. It has a 15-second timeout and a 128 KiB output limit per batch. Select a PDF and enter a page counted from 1 to **Find on page**. For scans, figures or unavailable extraction, **Add page only** creates a visual reference. Write the claim first. No OCR, downloads or page images are included. **Open PDF** returns to the verified page in the draft or review without leaving the plan.
+
+Write one claim per line. **Cite** appends a marker for the exact source, edition, one-based line or PDF page and selected text. For a comparison, click **Cite** on both sources before pressing Enter. On an empty line the button inserts a quotation with its marker. Start a hypothesis with `?`. Use `name = value` for definitions and notation.
 
 Review checks each trailing marker and flags missing or outdated references, wording requiring verification, hypotheses, missing concepts, identical claims and conflicting assignments. These are literal checks against selected lines and accepted dependencies. They cannot establish entailment or detect arbitrary contradictions. Record your decision in **Review**. New material editions clear the selected passages. Select and cite them again.
 
-Save a manual draft locally or use **Delegate draft** after approval. A book request contains the saved brief, current text, selected quotations with edition and line, and accepted prerequisites with their goals, concepts, draft hashes and opening text (480 characters for the most recent, 100 each for earlier steps). Oversized requests stop at preview. Read-only workers can also read their configured project. Human edits and the worker receipt remain distinct. Submitting binds the draft and its sources to a digest. Edits reopen the listed downstream steps and preserve their text. The book deck stays untouched. See the [offline comparison](textbook-comparison.md) for reproducible harness checks.
+Save a manual draft locally or use **Delegate draft** after approval. A book request contains the saved brief, current text, selected quotations with edition and line or PDF document ID and page, and accepted prerequisites with their goals, concepts, draft hashes and opening text (480 characters for the most recent, 100 each for earlier steps). Oversized requests stop at preview. Read-only workers can also read their configured project. Human edits and the worker receipt remain distinct. Submitting binds the draft and its sources to a digest. Edits reopen the listed downstream steps and preserve their text. The book deck stays untouched. See the [offline comparison](textbook-comparison.md) for reproducible harness checks.
 
 ### Delegate approved steps
 

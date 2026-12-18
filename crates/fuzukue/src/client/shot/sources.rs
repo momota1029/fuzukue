@@ -7,7 +7,7 @@ use gpui_kit::{MouseButton, MouseMoveEvent};
 pub(super) const PASSAGE: &str = "北斜面 · $n=42$";
 
 impl Runner {
-    async fn wait_source_page(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn wait_source_page(&self, cx: &mut AsyncApp) -> Result<()> {
         let start = Instant::now();
         loop {
             self.wait_visible(cx, "source-pdf-reader").await?;

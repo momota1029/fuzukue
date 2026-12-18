@@ -535,6 +535,9 @@ PY
         FUZUKUE_SHOT_GROUPS=return "${capture[@]}"
     elif [[ $desk_path == book ]]; then
         FUZUKUE_SHOT_DESK_MORNING=1 "${capture[@]}"
+        if [[ ${FUZUKUE_SHOT_PLAN:-} == 1 ]]; then
+            FUZUKUE_SHOT_PLAN_REOPEN=1 "${capture[@]}"
+        fi
     elif [[ $desk_path == home ]]; then
         FUZUKUE_SHOT_HOME_RESTART=1 "${capture[@]}"
         FUZUKUE_SHOT_HOME_RESTART=2 "${capture[@]}"

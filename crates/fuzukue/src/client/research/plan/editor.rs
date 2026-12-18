@@ -12,6 +12,9 @@ pub(in crate::research) struct Session {
     pub page: Page,
     pub inputs: Vec<Entity<TextareaState>>,
     pub busy: bool,
+    pub search: SearchStatus,
+    pub pdf_source: Option<usize>,
+    pub choosing_pdf: bool,
     pub polling: bool,
     pub return_input: usize,
     // Permission to release additional queued steps lasts only in this view.
@@ -48,6 +51,13 @@ pub(in crate::research) enum Action {
     PickStep(usize),
     BookRole(bool, fuzukue_server_protocol::WorkRole),
     Search(Option<usize>),
+    ContinueSearch,
+    CancelSearch,
+    ChoosePdf(usize),
+    PdfList,
+    ReadPage(bool),
+    OpenPage(Passage),
+    AddPdfs,
     Cite(usize),
     Exclude(usize),
     PickRole(fuzukue_server_protocol::WorkRole),
@@ -87,6 +97,17 @@ pub(in crate::research) enum Check {
 impl Session {
     // Callbacks from the previous page or operation no longer own this
     // session, including the slot for the next passive progress check.
+    pub(super) fn materials_pinned(&self, pins: &pins::Pins) -> bool {
+        pins.layout.groups.iter().any(|g| {
+            g.id == self.store.group
+                && self
+                    .plan
+                    .materials
+                    .iter()
+                    .all(|m| g.cards.contains(&m.resource.clone().into()))
+        })
+    }
+
     pub(super) fn invalidate_reads(&mut self) {
         self.key = new_id();
         self.polling = false;
@@ -137,12 +158,15 @@ impl Session {
     }
 
     pub fn prompt(&self, instruction: &str) -> String {
+        // The optional planning question includes names and editions only.
+        // Bound this independently of the number of PDFs pinned to the group.
+        let mut left: usize = 3 * 1024;
         let names: Vec<_> = self
             .plan
             .materials
             .iter()
             .enumerate()
-            .map(|(i, m)| {
+            .map_while(|(i, m)| {
                 let name = match &m.resource {
                     Resource::File { file } => file
                         .locator
@@ -153,10 +177,18 @@ impl Session {
                         .to_string(),
                     _ => format!("#{}", i + 1),
                 };
-                format!("{name} @ {}", m.version)
+                let label = match m.pdf() {
+                    Some(file) => format!("#{} {name} · {} @ {}", i + 1, file.id, m.version),
+                    None => format!("{name} @ {}", m.version),
+                };
+                left = left.checked_sub(serde_json::to_string(&label).ok()?.len() + 1)?;
+                Some(label)
             })
             .collect();
-        let brief = serde_json::json!({"artifact": self.plan.artifact, "materials": names});
+        let mut brief = serde_json::json!({"artifact": self.plan.artifact, "materials": names});
+        if names.len() < self.plan.materials.len() {
+            brief["omitted_materials"] = (self.plan.materials.len() - names.len()).into();
+        }
         format!("{instruction}\n{brief}\n\n[{{\"title\":\"…\",\"output\":\"…\",\"criteria\":\"…\",\"after\":[]}},{{\"title\":\"…\",\"output\":\"…\",\"criteria\":\"…\",\"after\":[1]}}]")
     }
 
@@ -297,6 +329,9 @@ impl Client {
             key: new_id(),
             inputs: vec![],
             busy: false,
+            search: SearchStatus::default(),
+            pdf_source: None,
+            choosing_pdf: false,
             polling: false,
             return_input: 0,
             running: false,
@@ -324,7 +359,7 @@ impl Client {
             Page::Book(b) => vec![&b.audience, &b.goals, &b.prior, &b.notation, &b.style],
             Page::Draft(i, _) => {
                 initial = s.plan.steps[*i].text().to_string();
-                vec![&initial, &empty]
+                vec![&initial, &empty, &empty]
             }
             Page::Configure(_) => vec![&empty; s.plan.materials.len()],
             Page::Goal(_) => vec![&s.plan.artifact],
@@ -339,6 +374,14 @@ impl Client {
             Page::Import(text) => vec![text],
             _ => vec![],
         };
+        s.search = SearchStatus::default();
+        s.choosing_pdf = false;
+        s.pdf_source = s
+            .plan
+            .materials
+            .iter()
+            .position(|m| m.pdf().is_some())
+            .map(|i| i + 1);
         s.inputs = values
             .into_iter()
             .enumerate()
@@ -479,6 +522,12 @@ impl Client {
             }
             return;
         }
+        if matches!(action, Action::CancelSearch) && s.search.progress.is_some() {
+            s.invalidate_reads();
+            s.busy = false;
+            s.search = SearchStatus::default();
+            return;
+        }
         if s.busy {
             return;
         }
@@ -508,10 +557,64 @@ impl Client {
                     }
                 }
             }
-            Action::Search(structure) => self.search_book(structure, cx),
+            Action::Search(structure) => self.search_book(structure, SearchMode::All, cx),
+            Action::ContinueSearch => self.search_book(None, SearchMode::Continue, cx),
+            Action::PdfList => s.choosing_pdf = !s.choosing_pdf,
+            Action::ChoosePdf(source) => {
+                s.pdf_source = Some(source);
+                s.choosing_pdf = false;
+            }
+            Action::ReadPage(visual) => {
+                let Some(source) = s.pdf_source else { return };
+                let Some(page) = s
+                    .value(2, cx)
+                    .parse::<std::num::NonZeroU32>()
+                    .ok()
+                    .filter(|page| page.get() <= i32::MAX as u32)
+                else {
+                    s.error = Some("book-pdf-invalid");
+                    return;
+                };
+                self.search_book(
+                    None,
+                    SearchMode::Page {
+                        source,
+                        page,
+                        visual,
+                    },
+                    cx,
+                );
+            }
+            Action::OpenPage(p) => self.open_book_pdf(p, w, cx),
+            Action::AddPdfs => {
+                if let Page::Goal(items) = &mut s.page {
+                    if let Some(group) = self
+                        .research
+                        .pins
+                        .layout
+                        .groups
+                        .iter()
+                        .find(|g| g.id == s.store.group)
+                    {
+                        for card in &group.cards {
+                            if let Card::Resource {
+                                resource: r @ Resource::File { file },
+                            } = card
+                            {
+                                if matches!(file.media(), crate::document_content::Media::Pdf)
+                                    && !items.iter().any(|item| item.same(r))
+                                {
+                                    items.push(r.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Action::Exclude(n) => {
                 if let Page::Draft(_, passages) = &mut s.page {
-                    passages.remove(n);
+                    let removed = passages.remove(n);
+                    s.search.exclude(&removed.tag);
                     s.invalidate_reads();
                 }
             }
@@ -519,7 +622,16 @@ impl Client {
                 if let Page::Draft(_, passages) = &s.page {
                     if let Some(p) = passages.get(n) {
                         let mut text = s.inputs[0].read(cx).value().to_string();
-                        if p.cite(&mut text) {
+                        if p.text.is_empty()
+                            && text
+                                .rsplit('\n')
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                                .is_empty()
+                        {
+                            s.error = Some("book-pdf-claim");
+                        } else if p.cite(&mut text) {
                             s.inputs[0].update(cx, |input, cx| input.replace_all(text, w, cx));
                         }
                     }
@@ -667,6 +779,7 @@ impl Client {
     }
 
     pub(super) fn check_plan(&mut self, check: Check, cx: &mut Context<Self>) {
+        self.research.pins.reload(self.address);
         let s = self.research.plan.as_mut().unwrap();
         let targets: Vec<usize> = match (&s.page, check) {
             (Page::Dispatch(batch), Check::Dispatch) => batch.iter().map(|(i, _)| *i).collect(),
@@ -698,7 +811,7 @@ impl Client {
                     section
                         .passages
                         .iter()
-                        .any(|p| p.kyogo.is_some())
+                        .any(|p| p.kyogo.is_some() || p.pdf.is_some())
                         .then_some(i)
                 })
                 .collect()
@@ -743,9 +856,9 @@ impl Client {
         s.busy = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let passages_ok = textbook::verify_passages(address, &snapshot, &targets)
+            let passage_error = textbook::verify_passages(address, &snapshot, &targets)
                 .await
-                .is_ok();
+                .err();
             let mut missing = None;
             let mut offline = false;
             for (i, mut a) in verifying {
@@ -766,120 +879,122 @@ impl Client {
                 };
                 current.push(Material { resource, version });
             }
-            let _ =
-                view.update(cx, |this, cx| {
-                    if this.address != address {
-                        return;
-                    }
-                    let dirty = current.iter().any(|m| {
-                        m.resource
-                            .tab(this)
-                            .is_some_and(|t| t.has_unsaved_changes(cx) || t.is_saving(cx))
-                    });
-                    let Some(s) = this.research.plan.as_mut().filter(|p| p.key == key) else {
-                        return;
-                    };
-                    s.busy = false;
-                    cx.notify();
-                    let mut next = s.plan.clone();
-                    let pins = this
-                        .research
-                        .pins
-                        .layout
-                        .groups
-                        .iter()
-                        .find(|g| g.id == s.store.group);
-                    s.observed = current.clone();
-                    let mut summary = true;
-                    if let (Page::Goal(items), Check::Goal) = (&s.page, check) {
-                        if dirty || items.len() != current.len() {
-                            s.error = Some(if dirty {
-                                "research-source-dirty"
-                            } else {
-                                "research-source-unavailable"
-                            });
-                            return;
-                        }
-                        next.set_goal(s.value(0, cx), current);
-                    } else if next.materials.iter().any(|m| {
-                        !pins.is_some_and(|g| g.cards.contains(&m.resource.clone().into()))
-                    }) || current.iter().zip(&next.materials).any(|(a, b)| a != b)
-                    {
-                        next.mark_stale();
-                    } else if dirty || current.len() != next.materials.len() {
-                        s.running = false;
+            let _ = view.update(cx, |this, cx| {
+                if this.address != address {
+                    return;
+                }
+                let dirty = current.iter().any(|m| {
+                    m.resource
+                        .tab(this)
+                        .is_some_and(|t| t.has_unsaved_changes(cx) || t.is_saving(cx))
+                });
+                let Some(s) = this.research.plan.as_mut().filter(|p| p.key == key) else {
+                    return;
+                };
+                s.busy = false;
+                cx.notify();
+                let mut next = s.plan.clone();
+                let pins = this
+                    .research
+                    .pins
+                    .layout
+                    .groups
+                    .iter()
+                    .find(|g| g.id == s.store.group);
+                s.observed = current.clone();
+                let mut summary = true;
+                if let (Page::Goal(items), Check::Goal) = (&s.page, check) {
+                    if dirty || items.len() != current.len() {
                         s.error = Some(if dirty {
                             "research-source-dirty"
                         } else {
                             "research-source-unavailable"
                         });
                         return;
+                    }
+                    next.set_goal(s.value(0, cx), current);
+                } else if next
+                    .materials
+                    .iter()
+                    .any(|m| !pins.is_some_and(|g| g.cards.contains(&m.resource.clone().into())))
+                    || current.iter().zip(&next.materials).any(|(a, b)| a != b)
+                {
+                    next.mark_stale();
+                } else if dirty || current.len() != next.materials.len() {
+                    s.running = false;
+                    s.error = Some(if dirty {
+                        "research-source-dirty"
                     } else {
-                        if !passages_ok {
-                            s.running = false;
-                            s.error = Some("book-search-error");
-                            return;
-                        }
-                        if offline {
-                            s.running = false;
-                            s.error = Some("run-disconnected");
-                            return;
-                        }
-                        if let Some(i) = missing {
-                            s.running = false;
-                            next.return_to_planning();
-                            let _ = next.reopen(i);
-                            if s.save(next) {
-                                s.page = Page::Summary;
-                                s.invalidate_reads();
-                                s.error = Some("run-missing");
-                            }
-                            return;
-                        }
-                        let result = match check {
-                            Check::Dispatch | Check::Continue | Check::Retry(_) => {
-                                this.release_steps(check, cx);
-                                return;
-                            }
-                            Check::Adopt(i) => {
-                                this.adopt_step(i, cx);
-                                return;
-                            }
-                            Check::Submit(i)
-                                if next.steps[i].attempt.is_some()
-                                    || next.steps[i].section.is_some() =>
-                            {
-                                let evidence = next.steps[i].proof().unwrap_or_default();
-                                next.submit(i, evidence)
-                            }
-                            Check::Approve => next.approve(),
-                            Check::Submit(i) => next.submit(i, s.value(0, cx)),
-                            Check::Review(i, accept) => next.review(i, s.value(0, cx), accept),
-                            _ => {
-                                summary = false;
-                                Ok(())
-                            }
-                        };
-                        if result.is_err() {
-                            s.error = Some("plan-invalid");
-                            return;
-                        }
-                    }
-                    if next != s.plan && !s.save(next) {
+                        "research-source-unavailable"
+                    });
+                    return;
+                } else {
+                    if let Some(error) = passage_error {
+                        s.running = false;
+                        s.error =
+                            Some(textbook::passage_error(&error).unwrap_or("book-search-error"));
                         return;
                     }
-                    if s.plan.stale && matches!(check, Check::Submit(_) | Check::Review(..)) {
-                        // Preserve an in-progress review or evidence for copying.
-                        s.error = Some("plan-changed-help");
+                    if offline {
+                        s.running = false;
+                        s.error = Some("run-disconnected");
                         return;
                     }
-                    if summary {
-                        s.inputs.clear();
-                        s.page = Page::Summary;
-                        s.invalidate_reads();
-                        s.scroll.set_offset(Default::default());
+                    if let Some(i) = missing {
+                        s.running = false;
+                        next.return_to_planning();
+                        let _ = next.reopen(i);
+                        if s.save(next) {
+                            s.page = Page::Summary;
+                            s.invalidate_reads();
+                            s.error = Some("run-missing");
+                        }
+                        return;
                     }
-                });
+                    let result = match check {
+                        Check::Dispatch | Check::Continue | Check::Retry(_) => {
+                            this.release_steps(check, cx);
+                            return;
+                        }
+                        Check::Adopt(i) => {
+                            this.adopt_step(i, cx);
+                            return;
+                        }
+                        Check::Submit(i)
+                            if next.steps[i].attempt.is_some()
+                                || next.steps[i].section.is_some() =>
+                        {
+                            let evidence = next.steps[i].proof().unwrap_or_default();
+                            next.submit(i, evidence)
+                        }
+                        Check::Approve => next.approve(),
+                        Check::Submit(i) => next.submit(i, s.value(0, cx)),
+                        Check::Review(i, accept) => next.review(i, s.value(0, cx), accept),
+                        _ => {
+                            summary = false;
+                            Ok(())
+                        }
+                    };
+                    if result.is_err() {
+                        s.error = Some("plan-invalid");
+                        return;
+                    }
+                }
+                if next != s.plan && !s.save(next) {
+                    return;
+                }
+                if s.plan.stale && matches!(check, Check::Submit(_) | Check::Review(..)) {
+                    // Preserve an in-progress review or evidence for copying.
+                    s.error = Some("plan-changed-help");
+                    return;
+                }
+                if summary {
+                    s.inputs.clear();
+                    s.page = Page::Summary;
+                    s.invalidate_reads();
+                    s.scroll.set_offset(Default::default());
+                }
+            });
         })
         .detach();
     }

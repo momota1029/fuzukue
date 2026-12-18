@@ -85,6 +85,15 @@ impl Server {
                     Err(response) => response,
                 }
             }
+            Request::ReadPdfBatch { document_id, revision, first, last } => {
+                self.writing_query(&document_id, "pdf_pages", |workspace, relative_path| {
+                    AgentCall::ReadPdfBatch {
+                        workspace, relative_path, revision: revision.clone(), first, last,
+                    }
+                }).await.map(|pages| Response::PdfBatch {
+                    document_id, revision, first, pages,
+                }).unwrap_or_else(|error| error)
+            }
             Request::ReadFileChunk { document_id, offset } => {
                 match self.read_file_chunk(&document_id, offset).await {
                     Ok(chunk) => Response::FileChunk { document_id, chunk },
@@ -384,6 +393,8 @@ impl Server {
                 return error("unsupported_capability", "This Toryo has not implemented the requested writing capability");
             }
             match cause.downcast_ref::<RemoteError>().map(RemoteError::kind) {
+                Some("DocumentTooLarge") => file_too_large(),
+                Some("DocumentRevisionChanged") => error("revision_changed", "The document changed during the read"),
                 Some("NotImplemented") => error("not_implemented", "Writing query not implemented on this Toryo"),
                 Some("NotFound") => error("not_found", "The requested document or location is missing"),
                 Some("Forbidden" | "OutsideWorkspace") => error("forbidden", "Toryo denied access to the document"),

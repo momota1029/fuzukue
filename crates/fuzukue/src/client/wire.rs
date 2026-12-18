@@ -111,7 +111,7 @@ impl Connection {
             negotiation::CONVERSATION_ALERTS,
             negotiation::CHAT_TITLE_UPDATES,
             negotiation::THREAD_HISTORY_PAGES,
-            negotiation::FILE_STREAM,
+            negotiation::FILE_STREAM, negotiation::PDF_BATCH,
             negotiation::CREATE_FILE_PROTOCOL,
             negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
             negotiation::DESK_REPLY_PREVIEW,

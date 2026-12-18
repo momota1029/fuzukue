@@ -49,6 +49,7 @@ pub const TAB_WORK_EVENTS: &str = "tab_work_events";
 pub const DESK_PAPERS: &str = "desk_papers";
 /// The host can select a per-directory policy for a particular worker mode.
 pub const DIRECTORY_MODE: &str = "directory_mode";
+pub const PDF_BATCH: &str = "pdf_batch_v1";
 pub const FILE_STREAM: &str = "file_stream";
 /// Additive on the Dev relay, independent of the Workbench protocol number.
 pub const CREATE_FILE_PROTOCOL: &str = "create_file_v1";

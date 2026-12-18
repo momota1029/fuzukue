@@ -949,6 +949,13 @@ impl Desk {
         self.plan.as_ref().is_some_and(|s| s.polling)
     }
 
+    pub(crate) fn book_pages(&self) -> Vec<(usize, u32)> {
+        let Some(plan::Page::Draft(_, hits)) = self.plan.as_ref().map(|s| &s.page) else {
+            return vec![];
+        };
+        hits.iter().filter_map(|p| Some((p.source, p.pdf.as_ref()?.page.get()))).collect()
+    }
+
     pub(crate) fn draft_hit(&self, source: usize, line: usize) -> Option<usize> {
         let plan::Page::Draft(_, hits) = &self.plan.as_ref()?.page else { return None };
         hits.iter().position(|p| p.source == source && p.line == line)

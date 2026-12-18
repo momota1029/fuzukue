@@ -49,6 +49,9 @@ pub enum AgentCall {
         fast: bool,
     },
     PreflightDocuments { workspace: crate::WorkspaceId, #[serde(default)] offset: usize },
+    ReadPdfBatch {
+        workspace: crate::WorkspaceId, relative_path: String, revision: String, first: u32, last: u32,
+    },
     ReadPdfPages {
         workspace: crate::WorkspaceId, relative_path: String, first_page: u32, last_page: u32,
     },
@@ -308,6 +311,9 @@ pub(super) async fn serve(
         AgentCall::PreflightDocuments { workspace, offset } => session
             .call(move |core, actor| core.preflight_documents(actor, &workspace, offset))
             .await.map(Response::DocumentPreflight),
+        AgentCall::ReadPdfBatch { workspace, relative_path, revision, first, last } => session
+            .read_pdf_batch(workspace, relative_path, revision, first, last)
+            .await.map(Response::PdfPages),
         AgentCall::ReadPdfPages { workspace, relative_path, first_page, last_page } => session
             .read_pdf_pages(workspace, relative_path, first_page, last_page)
             .await.map(Response::PdfPages),
