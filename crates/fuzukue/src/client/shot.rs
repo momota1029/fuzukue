@@ -106,6 +106,8 @@ pub(super) fn run(
                 } else if let Ok(path) = std::env::var("FUZUKUE_SHOT_DESK_PATH") {
                     if path == "home" {
                         runner.verify_desk_home(address, cx).await
+                    } else if path == "book" {
+                        runner.verify_book_group(address, cx).await
                     } else {
                         runner.verify_research_day(address, &path, cx).await
                     }

@@ -634,6 +634,8 @@ impl Client {
                 args.set("title", label);
                 let close = self.locale.format("fuzukue-client-close-tab", &args);
                 tabs.child(h_flex().w_full().flex_none().gap(crate::sizes::TARGET_GAP).pr(TOUCH_TARGET / 2.)
+                    .drag_over::<crate::research::DeskDrag>(|s, _, _, cx| s.bg(cx.theme().sidebar_accent).border_b_2().border_color(cx.theme().ring))
+                    .on_drop(cx.listener(|this, drag: &crate::research::DeskDrag, w, cx| this.drop_on_desk(drag, w, cx)))
                     .when(selected, |row| row.bg(theme.sidebar_accent))
                     .when(!selected, |row| row.hover(move |style| style.bg(fg.opacity(0.06))))
                     .child(sidebar_tab_button("research-tab".to_owned(), fg, cx)

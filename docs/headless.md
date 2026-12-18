@@ -29,6 +29,10 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリ、mm-CLT の資料、書籍の原稿を使います。4 回の起動で、Rust と TeX の未保存の編集、ピンの順序と解除、参照先の消失、メモとスライドへの復帰を検査します。Rust、Markdown の仕様書、Lean の証明、別フォルダーにある同名のテスト記録と研究ノートを行き来し、各ファイルの行位置、ノートの閲覧位置、TeX のカーソル、PDF のページとスクロール位置を照合します。Rust を開いている間に PDF を 2 回差し替え、履歴が変わらず、再度開いた PDF に旧版の位置が適用されないことも検査します。書籍では、別々のフォルダーにある同名の章を編集し、参考 PDF を開いても未保存の原稿が残ること、両方を保存して閉じた後、再起動して各章の 5 行目と 9 行目、PDF の 2 ページ目に戻れることを検査します。`desk-empty`、`desk-home`、`desk-projects`、`desk-book` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-rebuilt-pdf.png`、`desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
 
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-groups <出力先>` は、架空の資料だけを使い、空の机で Yulang と mm-CLT を作ります。ファイル一覧からの配置、2 会話の進捗と成果、グループ切り替え、タッチとキーボードでの移動を検査します。新着前後の `desk-active` と `desk-updated`、再起動前後の `desk-day` と `desk-return` を比較します。各組にライトとダークがあり、1280 px は両方、420 px は `-narrow` が Yulang、`-narrow-research` が mm-CLT です。ソース、Lean、仕様書、テスト、原稿、別のノート、PDF の再開位置と、問い、成果、グループ解散後のメモを検査します。英語版は `FUZUKUE_HARNESS_LANG=en` を指定します。
+
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-book <出力先>` は、他のシナリオとは別の空の机で、架空の本の目次案、同名の章原稿 2 件、共通の参考 PDF と観測記録、未送信の問いを一つのグループに並べます。全ファイルを閉じて再起動し、グループの順序、第 2 章の 9 行目、PDF の 2 ページ目（130%）、第 1 章の 5 行目、目次案と記録の位置、問いの本文を照合します。会話は作りません。`book-day` と `book-return` のライト・ダーク（1280 px と 420 px）、および `-outline`、`-first`、`-second`、`-reference`、`-readings` の各画像を比較します。英語版は `FUZUKUE_HARNESS_LANG=en` を指定します。
+
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-proof <出力先>` で証明中の式 (10) から、`--research-desk-explore` で原稿のない調査から研究机を検証します。送信確認、切断と復帰、別の仕事の完了、参照先、翌朝の再起動、執筆の再開、版の変更を比較できます。[研究机の試用手順](research-desk.md#phase-6) に英日両方の撮影方法と検証範囲をまとめました。
 
 `bash scripts/test-manuscript-handoff.sh <出力先>` は関連するテストに続いて、原稿コメントと上の 2 経路を日本語と英語で撮影します。各言語の `editor/comment-unsaved-light.png` は未保存の引用を許可する前、`editor/comment-consent-narrow-dark.png` は許可した後、`editor/comment-send-light.png` は保存版からの送信確認です。`proof/proof-preview-light.png`、`proof/proof-offline-light.png`、`proof/proof-return-light.png` で、原稿からの送信、受け付け直後の切断、翌朝の同じ式と結果を比較できます。各段階に通常幅と 420 px、ライトとダークがあります。

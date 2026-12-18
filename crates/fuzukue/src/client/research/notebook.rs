@@ -171,6 +171,7 @@ impl Client {
             input.read(cx).focus_handle(cx).focus(window, cx);
         }
         book.error = None;
+        self.research.home_scroll.set_offset(Default::default());
         book.editor = Some(NoteEditor {
             id: note.id,
             chat: note.bound,
@@ -196,7 +197,12 @@ impl Client {
         }
         let id = editor.id.clone();
         if discard || book.note().is_some_and(|n| n.text.trim().is_empty()) {
-            book.remove(&id);
+            if book.remove(&id) {
+                let card = Card::Note { id };
+                if self.research.pins.layout.find(&card).is_some() {
+                    self.edit_desk(Change::Remove(card), window, cx);
+                }
+            }
         } else if book.persist() {
             book.editor = None;
         }
@@ -239,6 +245,9 @@ impl Client {
             }
             Ok(id) => {
                 board.archived = false;
+                if self.research.pins.layout.find(&Card::Note { id: id.clone() }).is_some() {
+                    self.edit_desk(Change::Bind(id.clone(), thread.to_owned()), window, cx);
+                }
                 self.research.thread = Some(thread.to_owned());
                 self.show_questions(false, window, cx);
                 self.remember_question(thread, &id, None, None);

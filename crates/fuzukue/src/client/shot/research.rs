@@ -377,6 +377,7 @@ impl Runner {
         address: SocketAddr,
         project: &str,
         paper: bool,
+        grouped: bool,
         cx: &mut AsyncApp,
     ) -> Result<String> {
         use super::{wire, Request, Response};
@@ -384,23 +385,29 @@ impl Runner {
         use fuzukue_server_protocol::DocumentLocator;
         use std::io::Write as _;
 
-        let (ext, passage) = if paper {
-            ("tex", r"Lemma 3. $V_n \leq 2/n$.")
-        } else {
-            ("md", "Resolve the nearest binding in nested scopes.")
-        };
-        let name = format!("{project}.{ext}");
         let root = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?);
-        std::fs::File::create_new(root.join(&name))?.write_all(passage.as_bytes())?;
-        let file = DocumentFile::resolve(
-            address,
-            DocumentLocator {
-                toryo_id: "fixture-toryo".into(),
-                root_id: "documents".into(),
-                relative_path: name,
-            },
-        )
-        .await?;
+        let (file, selection) = if grouped {
+            // Use the exact Files entry the user pinned, including the original root.
+            self.group_source(cx, &root, paper)?
+        } else {
+            let (ext, passage) = if paper {
+                ("tex", r"Lemma 3. $V_n \leq 2/n$.")
+            } else {
+                ("md", "Resolve the nearest binding in nested scopes.")
+            };
+            let name = format!("{project}.{ext}");
+            std::fs::File::create_new(root.join(&name))?.write_all(passage.as_bytes())?;
+            let file = DocumentFile::resolve(
+                address,
+                DocumentLocator {
+                    toryo_id: "fixture-toryo".into(),
+                    root_id: "documents".into(),
+                    relative_path: name,
+                },
+            )
+            .await?;
+            (file, 0..passage.len())
+        };
         let source = file.id.clone();
         ensure!(matches!(
             wire::command(
@@ -420,7 +427,7 @@ impl Runner {
             let sheet = v.research.sheet.as_ref().unwrap().upgrade().unwrap();
             let editor = sheet.read(cx).text().unwrap();
             editor.update(cx, |input, cx| {
-                input.set_selected_range_with_direction(0..passage.len(), true, cx)
+                input.set_selected_range_with_direction(selection, true, cx)
             });
         })?;
         self.click(cx, "source-text")?;
@@ -469,6 +476,14 @@ impl Runner {
         };
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
+        let groups = std::env::var("FUZUKUE_SHOT_GROUPS").ok();
+        if let Some(stage) = groups.as_deref() {
+            self.wait_visible(cx, "desk-heading").await?;
+            if stage == "return" {
+                return self.return_to_groups(address, cx).await;
+            }
+            self.start_groups(cx).await?;
+        }
         self.click(cx, "desk-questions")?;
         self.wait(cx, "empty board", |v| !v.fetching && v.tabs_available())
             .await?;
@@ -509,8 +524,14 @@ impl Runner {
                 })?;
                 if round == 0 {
                     sources.push(
-                        self.verification_source(address, projects[i], i == 1, cx)
-                            .await?,
+                        self.verification_source(
+                            address,
+                            projects[i],
+                            i == 1,
+                            groups.is_some(),
+                            cx,
+                        )
+                        .await?,
                     );
                 }
                 self.click(cx, "research-save")?;
@@ -535,6 +556,15 @@ impl Runner {
                     originals.push(id);
                 }
             }
+            if groups.is_some() && round == 0 {
+                self.click(cx, "desk-back")?;
+                self.wait(cx, "two active questions before follow-ups", |v| {
+                    v.research.overview_ready() && v.research.overview_rows().len() == 2
+                })
+                .await?;
+                self.pin_working_questions(cx, &chats).await?;
+                self.click(cx, "desk-questions")?;
+            }
         }
         self.click(cx, "desk-back")?;
         self.wait(cx, "two concurrent checks and two results", |v| {
@@ -554,6 +584,9 @@ impl Runner {
                 })
         })
         .await?;
+        if groups.is_some() {
+            return self.arrange_groups(cx, &chats).await;
+        }
         for (width, suffix) in [(1280., ""), (420., "-narrow")] {
             self.resize_scenario(cx, width, 960.).await?;
             for (theme, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {

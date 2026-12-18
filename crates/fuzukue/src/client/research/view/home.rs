@@ -3,6 +3,8 @@ use crate::{document_browser::DocumentBrowser, files_tab::Pane};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 const FILE: &[u8] = include_bytes!("../../../../assets/icons/file-text.svg");
+const CHAT: &[u8] = include_bytes!("../../../../assets/icons/message-square.svg");
+const CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
 const MEMO: &[u8] = include_bytes!("../../../../assets/icons/file-pen-line.svg");
 const FOLDER: &[u8] = include_bytes!("../../../../assets/icons/folder.svg");
 const PIN: &[u8] = include_bytes!("../../../../assets/icons/pin.svg");
@@ -215,14 +217,23 @@ impl Row {
                 if same_context {
                     hint.push_str(&format!(" #{ordinal}"));
                 } else if narrow
-                    && same_name
                     && !contexts[i].is_empty()
                     && matches!(row.item, Resource::File { .. })
                 {
-                    // The filename already includes the extension. Reserve the
-                    // limited space beside the line number for the folder that
-                    // distinguishes this file, even across different sections.
-                    return contexts[i].clone();
+                    // Preserve the distinguishing folder for collisions. Otherwise
+                    // keep the immediate parent and leave space for the location.
+                    if same_name {
+                        return contexts[i].clone();
+                    }
+                    let parent = if row.context_depth > 1 {
+                        &row.parents[0]
+                    } else {
+                        &contexts[i]
+                    };
+                    if hint.graphemes(true).count() + parent.graphemes(true).count() > 15 {
+                        return contexts[i].clone();
+                    }
+                    return format!("{hint}  ·  {parent}");
                 }
                 if !contexts[i].is_empty() {
                     hint.push_str("  ·  ");
@@ -235,9 +246,12 @@ impl Row {
 }
 
 impl Client {
-    pub(super) fn research_home(&self, narrow: bool, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn research_home(&self, width: gpui_kit::Pixels, cx: &Context<Self>) -> AnyElement {
         let l = self.locale;
         let pins = &self.research.pins;
+        let narrow = width < px(520.);
+        // Leave each column space for a filename, location and two touch targets.
+        let paired = width >= px(864.) && pins.layout.groups.len() >= 2;
         let history = &self.research.history;
         // One label namespace across all four sections. Pins win, then live
         // tabs (including restored tabs with no recorded user activity).
@@ -274,7 +288,7 @@ impl Client {
                 .cloned()
                 .map(|item| Row::new(self, item, cx)),
         );
-        sections.push(("pin", "desk-resources", pinned_start..rows.len()));
+
         let mut hints = Row::hints(&rows, narrow);
         for (i, row) in rows.iter_mut().enumerate() {
             let Some(entry) = history
@@ -284,8 +298,10 @@ impl Client {
             else {
                 continue;
             };
-            row.location = last_location(self, entry, narrow, cx);
-            if i >= pinned_start || (i < work && narrow && row.location.is_some()) {
+            row.location = last_location(self, entry, narrow || (paired && i >= pinned_start), cx);
+            let closed_memo = row.status.is_none() && matches!(row.item, Resource::Memo { .. });
+            if (i >= pinned_start && !closed_memo) || (i < work && narrow && row.location.is_some())
+            {
                 continue;
             }
             if i < work {
@@ -352,14 +368,27 @@ impl Client {
             .child(actions);
         let mut panel = v_flex()
             .w_full()
-            .max_w(px(816.))
+            .max_w(px(if paired { 1104. } else { 816. }))
             .mx_auto()
             .flex_none()
             .px(px(if narrow { 16. } else { 32. }))
             .py(px(if narrow { 20. } else { 40. }))
             .gap_6()
-            .child(header)
-            .child(self.home_overview(narrow,cx));
+            .child(header);
+        let organized = !pins.layout.groups.is_empty() && self.research.notebook.editor.is_none();
+        let pins_section = || {
+            self.pinned_section(
+                &rows[pinned_start..],
+                &hints[pinned_start..],
+                narrow,
+                paired,
+                cx,
+            )
+        };
+        if organized {
+            panel = panel.child(pins_section());
+        }
+        panel = panel.child(self.home_overview(narrow, cx));
         if pins.disk_error {
             panel = panel.child(
                 div()
@@ -380,8 +409,15 @@ impl Client {
             .iter()
             .find(|(g, _, _)| matches!(*g, "reading" | "writing"))
             .map_or("pin", |s| s.0);
+        let clear_button = || {
+            touch_button("desk-clear-history")
+                .ghost()
+                .text_color(muted)
+                .label(l.text("desk-clear-history"))
+                .tooltip(l.text("desk-clear-hint"))
+                .on_click(cx.listener(|this, _, _, cx| this.forget_recent(None, cx)))
+        };
         for (group, title, range) in sections {
-            let pinned = group == "pin";
             let mut heading = h_flex()
                 .w_full()
                 .justify_between()
@@ -394,31 +430,7 @@ impl Client {
                         .text_lg()
                         .child(l.text(title)),
                 );
-            if pinned {
-                heading = heading.child(
-                    touch_button("desk-add")
-                        .ghost()
-                        .text_color(accent)
-                        .icon(IconName::Plus)
-                        .label(l.text("desk-add"))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            let client = cx.weak_entity();
-                            DocumentBrowser::open_picker(
-                                this.address,
-                                this.locale,
-                                "desk-add",
-                                w,
-                                cx,
-                                Some(client.clone()),
-                                move |file, w, cx| {
-                                    let _ = client.update(cx, |this, cx| {
-                                        this.set_desk_pin(Resource::File { file }, true, w, cx)
-                                    });
-                                },
-                            );
-                        })),
-                );
-            } else if group == "work" {
+            if group == "work" {
                 heading = heading.child(
                     touch_button("desk-files")
                         .ghost()
@@ -429,15 +441,7 @@ impl Client {
                 );
             }
             let clear = group == clear_at && !history.items.is_empty();
-            let clear_button = || {
-                touch_button("desk-clear-history")
-                    .ghost()
-                    .text_color(muted)
-                    .label(l.text("desk-clear-history"))
-                    .tooltip(l.text("desk-clear-hint"))
-                    .on_click(cx.listener(|this, _, _, cx| this.forget_recent(None, cx)))
-            };
-            if clear && !pinned {
+            if clear {
                 heading = heading.child(clear_button());
             }
             let mut list = v_flex()
@@ -447,11 +451,7 @@ impl Client {
                 .border_color(cx.theme().border)
                 .bg(accent.opacity(if cx.theme().is_dark() { 0.035 } else { 0.022 }));
             if range.is_empty() {
-                let key = if pinned {
-                    "desk-empty-pins"
-                } else {
-                    "desk-empty-work"
-                };
+                let key = "desk-empty-work";
                 list = list
                     .p_4()
                     .gap_3()
@@ -463,7 +463,7 @@ impl Client {
                             .text_color(muted)
                             .child(l.text(key)),
                     )
-                    .when(!pinned, |list| {
+                    .map(|list| {
                         list.child(
                             h_flex()
                                 .w_full()
@@ -492,29 +492,414 @@ impl Client {
             for (index, i) in range.enumerate() {
                 list = list.child(self.desk_row(&rows[i], &hints[i], index, group, cx));
             }
-            panel = panel.child(v_flex().w_full().gap_2().child(heading).child(list).when(
-                pinned,
-                |section| {
-                    section
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .whitespace_normal()
-                                .line_height(relative(1.55))
-                                .child(l.text("desk-local")),
-                        )
-                        .when(clear, |s| s.child(clear_button()))
-                },
-            ));
+            panel = panel.child(v_flex().w_full().gap_2().child(heading).child(list));
         }
+        if !organized {
+            panel = panel.child(pins_section());
+        }
+        if clear_at == "pin" && !history.items.is_empty() {
+            panel = panel.child(h_flex().child(clear_button()));
+        }
+        let scroll = self.research.home_scroll.clone();
         v_flex()
             .size_full()
             .min_h_0()
             .id("desk-home")
-            .overflow_y_scrollbar()
-            .id("desk-home")
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .vertical_scrollbar(&scroll)
+            .on_drag_move::<Drag>(move |event, w, _| {
+                let y = event.event.position.y;
+                let area = event.bounds;
+                if !area.contains(&event.event.position) {
+                    return;
+                }
+                let dy = if y < area.top() + px(44.) {
+                    px(18.)
+                } else if y > area.bottom() - px(44.) {
+                    px(-18.)
+                } else {
+                    return;
+                };
+                let mut offset = scroll.offset();
+                offset.y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+                scroll.set_offset(offset);
+                w.refresh();
+            })
+            .on_drop(cx.listener(|this, drag: &Drag, w, cx| this.drop_on_desk(drag, w, cx)))
             .child(panel)
+            .into_any_element()
+    }
+
+    fn pinned_section(
+        &self,
+        rows: &[Row],
+        hints: &[String],
+        narrow: bool,
+        paired: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let l = self.locale;
+        let accent = ink(cx);
+        let muted = cx.theme().muted_foreground;
+        let layout = &self.research.pins.layout;
+        let add = touch_button("desk-add")
+            .ghost()
+            .text_color(accent)
+            .icon(IconName::Plus)
+            .accessibility_label(l.text("desk-add"))
+            .tooltip(l.text("desk-add"))
+            .when(!narrow, |b| b.label(l.text("desk-add")))
+            .on_click(cx.listener(|this, _, w, cx| {
+                let client = cx.weak_entity();
+                DocumentBrowser::open_picker(
+                    this.address,
+                    this.locale,
+                    "desk-add",
+                    w,
+                    cx,
+                    Some(client.clone()),
+                    move |file, w, cx| {
+                        let _ = client.update(cx, |this, cx| {
+                            this.set_desk_pin(Resource::File { file }, true, w, cx)
+                        });
+                    },
+                );
+            }));
+        let heading = h_flex()
+            .w_full()
+            .justify_between()
+            .gap_1()
+            .flex_wrap()
+            .child(
+                div()
+                    .id("desk-resources")
+                    .font_semibold()
+                    .text_lg()
+                    .child(l.text("desk-resources")),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        touch_button("desk-new-group")
+                            .ghost()
+                            .text_color(accent)
+                            .label(l.text("desk-new-group"))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.name_group(None, String::new(), w, cx)
+                            })),
+                    )
+                    .child(add),
+            );
+        let mut section = v_flex()
+            .w_full()
+            .gap_2()
+            .child(self.drop_slot(heading, "", None, cx));
+        let switch = !paired && layout.groups.len() > 1;
+        let focus = self
+            .research
+            .compact_group
+            .as_deref()
+            .filter(|id| switch && layout.groups.iter().any(|group| group.id == *id));
+        if switch {
+            section = section.child(self.group_switcher(focus, cx));
+        }
+        let mut resource_index = 0;
+        let mut pin = 0;
+        let chats = self.desk_chats();
+        let mut left: Option<AnyElement> = None;
+        for (i, (group, cards)) in layout.sections().enumerate() {
+            // Keep the same card and document indices as in the full layout.
+            if !group.is_empty() && focus.is_some_and(|selected| selected != group) {
+                pin += cards.len();
+                resource_index += cards
+                    .iter()
+                    .filter(|card| matches!(card, Card::Resource { .. }))
+                    .count();
+                continue;
+            }
+            let mut list = v_flex()
+                .w_full()
+                .border_1()
+                .rounded_lg()
+                .border_color(cx.theme().border)
+                .bg(accent.opacity(if cx.theme().is_dark() { 0.035 } else { 0.022 }));
+            if !group.is_empty() {
+                list = list.child(self.group_header(i, cx));
+            } else if !layout.groups.is_empty() {
+                list = list.child(
+                    self.drop_slot(
+                        h_flex()
+                            .id("desk-loose-header")
+                            .w_full()
+                            .px_2()
+                            .min_h(px(44.))
+                            .text_sm()
+                            .text_color(muted)
+                            .child(l.text("desk-loose")),
+                        group,
+                        None,
+                        cx,
+                    ),
+                );
+            }
+            if cards.is_empty() && layout.groups.is_empty() {
+                list = list.child(
+                    div()
+                        .p_4()
+                        .whitespace_normal()
+                        .line_height(relative(1.55))
+                        .text_sm()
+                        .text_color(muted)
+                        .child(l.text("desk-empty-pins")),
+                );
+            }
+            for (j, card) in cards.iter().enumerate() {
+                let content = if matches!(card, Card::Resource { .. }) {
+                    let index = resource_index;
+                    resource_index += 1;
+                    self.desk_row(&rows[index], &hints[index], index, "pin", cx)
+                } else {
+                    self.link_pin(card, &chats, pin, narrow || paired, cx)
+                };
+                let row = div()
+                    .w_full()
+                    .id(format!("desk-slot-{pin}"))
+                    .when(j > 0 || !layout.groups.is_empty(), |s| {
+                        s.border_t_1().border_color(cx.theme().border)
+                    })
+                    .child(content);
+                list = list.child(self.drop_slot(row, group, Some(card), cx));
+                pin += 1;
+            }
+            let block = self.drop_slot(list, group, None, cx);
+            if let Some(first) = left.take() {
+                section = section.child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(first))
+                        .child(div().flex_1().min_w_0().child(block)),
+                );
+            } else if paired && i + 1 < layout.groups.len() {
+                left = Some(block);
+            } else {
+                section = section.child(block);
+            }
+        }
+        section
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .line_height(relative(1.55))
+                    .child(l.text("desk-local")),
+            )
+            .into_any_element()
+    }
+
+    fn link_pin(
+        &self,
+        card: &Card,
+        chats: &std::collections::BTreeMap<String, String>,
+        index: usize,
+        narrow: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let l = self.locale;
+        let desk = &self.research;
+        let mut available = true;
+        let (title, detail, icon) = match card {
+            Card::Resource { .. } => unreachable!(),
+            Card::Note { id } => {
+                let note = desk.notebook.data.notes.iter().find(|n| n.id == *id);
+                available = note.is_some() && desk.notebook.editor.is_none();
+                (
+                    note.map(|n| n.text.clone())
+                        .unwrap_or_else(|| l.text("editor-comment-unavailable").into()),
+                    l.text("desk-local-note").to_owned(),
+                    MEMO,
+                )
+            }
+            Card::Question { thread, id } | Card::Result { thread, id, .. } => {
+                let row = desk
+                    .overview
+                    .rows
+                    .iter()
+                    .find(|r| &r.thread_id == thread && &r.question_id == id);
+                let chat = chats
+                    .get(thread)
+                    .map(String::as_str)
+                    .unwrap_or(l.text("desk-untitled"));
+                let chat = overview::compact_label(chat, if narrow { 16 } else { 52 });
+                let draft = desk
+                    .boards
+                    .get(thread)
+                    .and_then(|b| b.local.draft.as_ref())
+                    .filter(|d| &d.id == id);
+                let text = row
+                    .map(|r| r.text.clone())
+                    .or_else(|| draft.map(|d| d.text.clone()))
+                    .unwrap_or_else(|| l.text("editor-comment-unavailable").into());
+                if let Card::Result { cursor, result, .. } = card {
+                    // The latest summary may belong to a different worker. Label the
+                    // exact link by its source and distinguish siblings on one post.
+                    let mut siblings = desk
+                        .pins
+                        .layout
+                        .sections()
+                        .flat_map(|(_, cards)| cards)
+                        .filter_map(|c| match c {
+                            Card::Result {
+                                thread: chat,
+                                cursor: at,
+                                result,
+                                ..
+                            } if chat == thread && at == cursor => Some(result),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    let mut handoff = format!("#{cursor}");
+                    if siblings.len() > 1 {
+                        siblings.sort();
+                        let n = siblings.partition_point(|r| *r < result) + 1;
+                        handoff.push_str(&format!(" · {n}/{}", siblings.len()));
+                    }
+                    (
+                        text,
+                        format!("{} {handoff}  ·  {chat}", l.text("research-short-result")),
+                        CHECK,
+                    )
+                } else {
+                    let status = l.text(match row {
+                        None if draft.is_some() => "research-resume-draft",
+                        None => "desk-questions",
+                        Some(_) if desk.overview.status() != Connection::Ready => {
+                            "research-previous"
+                        }
+                        Some(row) if row.activity.running > 0 => "desk-running",
+                        Some(row) if row.activity.waiting > 0 => "desk-waiting",
+                        Some(row) if row.activity.latest == 0 => "research-saved",
+                        Some(row) => State::worker(&row.activity.status).label(),
+                    });
+                    let title = if row.is_some_and(|r| r.unseen) {
+                        format!("•  {text}")
+                    } else {
+                        text
+                    };
+                    (title, format!("{status}  ·  {chat}"), CHAT)
+                }
+            }
+        };
+        let label = match card {
+            Card::Result { result, .. } => format!("{title} · {detail} · {result}"),
+            _ => format!("{title} · {detail}"),
+        };
+        let open = card.clone();
+        let remove = card.clone();
+        h_flex()
+            .id(format!("desk-link-row-{index}"))
+            .w_full()
+            .min_w_0()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .on_drag(Drag::new(self, card.clone(), title.clone()), Drag::preview)
+            .child(
+                touch_button(format!("desk-link-{index}"))
+                    .ghost()
+                    .h(px(58.))
+                    .flex_1()
+                    .min_w_0()
+                    .justify_start()
+                    .disabled(!available || !self.tabs_available())
+                    .tooltip(label.clone())
+                    .accessibility_label(label.clone())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                Icon::default()
+                                    .data(icon)
+                                    .with_size(px(20.))
+                                    .text_color(ink(cx))
+                                    .flex_none(),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_left()
+                                    .line_height(px(if narrow { 18. } else { 21. }))
+                                    .child(
+                                        div()
+                                            .font_semibold()
+                                            .when(narrow, |s| {
+                                                s.text_sm()
+                                                    .whitespace_normal()
+                                                    .line_clamp(2)
+                                                    .text_ellipsis()
+                                            })
+                                            .when(!narrow, |s| s.truncate())
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(detail),
+                                    ),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if w.has_marked_text(cx) {
+                            return;
+                        }
+                        match &open {
+                            Card::Note { id } => {
+                                this.edit_note(Some(id), w, cx);
+                            }
+                            Card::Question { thread, id } => {
+                                this.open_linked_question(thread, id, w, cx)
+                            }
+                            Card::Result {
+                                thread,
+                                id,
+                                cursor,
+                                result,
+                            } => {
+                                this.research.thread = Some(thread.clone());
+                                this.remember_question(thread, id, None, None);
+                                this.open_research_link(
+                                    thread,
+                                    *cursor,
+                                    Some(result.clone()),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            Card::Resource { .. } => unreachable!(),
+                        }
+                    })),
+            )
+            .child(self.move_menu(format!("desk-move-link-{index}"), &label, card.clone(), cx))
+            .child(
+                touch_button(format!("desk-unpin-{index}"))
+                    .ghost()
+                    .flex_none()
+                    .icon(Icon::default().data(REMOVE))
+                    .tooltip(l.text("desk-remove"))
+                    .accessibility_label(format!("{} · {label}", l.text("desk-remove")))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.edit_desk(Change::Remove(remove.clone()), w, cx);
+                    })),
+            )
             .into_any_element()
     }
 
@@ -589,7 +974,13 @@ impl Client {
             format!("{action}-{index}")
         };
         let dismiss = item.clone();
+        let card = Card::from(item.clone());
         let line = h_flex()
+            .id(format!("desk-row-{group}-{index}"))
+            .on_drag(
+                Drag::new(self, card.clone(), row.title.clone()),
+                Drag::preview,
+            )
             .w_full()
             .min_w_0()
             .px_2()
@@ -631,6 +1022,9 @@ impl Client {
                         cx.listener(move |this, _, w, cx| this.open_resource(open.clone(), w, cx)),
                     ),
             )
+            .when(pinned || !pins.layout.groups.is_empty(), |line| {
+                line.child(self.move_menu(format!("desk-move-{group}-{index}"), &label, card, cx))
+            })
             .child(
                 touch_button(action_id)
                     .ghost()
@@ -657,7 +1051,7 @@ impl Client {
             });
         v_flex()
             .w_full()
-            .when(index > 0, |r| {
+            .when(!pinned && index > 0, |r| {
                 r.border_t_1().border_color(cx.theme().border)
             })
             .child(line)
@@ -716,6 +1110,25 @@ mod tests {
                 "Markdown  ·  notebook",
                 "TeX  ·  paper",
                 "PDF  ·  paper",
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_rows_leave_room_for_the_folder_and_last_line() {
+        let rows = [
+            file("project/proofs/Example.lean", 2),
+            file("project/spec/Guide.md", 2),
+            file("project/tests/cases.rs", 2),
+            file("reading notes/Ideas.md", 1),
+        ];
+        assert_eq!(
+            Row::hints(&rows, true),
+            [
+                "Lean  ·  proofs",
+                "Markdown  ·  spec",
+                "Rust  ·  tests",
+                "reading notes"
             ]
         );
     }

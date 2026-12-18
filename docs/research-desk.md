@@ -1,6 +1,53 @@
 # Research desk
 
-## Personal desk · Stage 3 of 4
+## 研究机の使い方
+
+［＋］→［研究机を開く］で始めます。会話がまだなくても、原稿を開いたり、メモを書いたり、資料を並べたりできます。サイドバーの［研究机］は最後に見ていた画面に戻ります。［問い］や［昨日の続き］からは左上の矢印でホームに戻れます。
+
+### いつもの資料と最近の作業
+
+- **ピン**は自分で残す目印です。ファイル一覧の文書やフォルダーをサイドバーの［研究机］にドラッグします。一覧と研究机を並べているときは机の行にも直接置けます。ファイル一覧や文書タブの［⋯］→［研究机に置く］でも追加できます。タブ自体の固定とは別の操作です。
+- **作業中**には開いている文書とメモが並びます。**最近書いたもの**と**最近読んだもの**は、この端末での編集や閲覧に合わせて入れ替わります。同じ資料はピン、作業中、最近の順に一か所だけに表示します。履歴から外すと再開位置も消えます。ピンや原本には影響しません。
+- 何度も使うものだけをピンにすると、翌日も同じ順序で探せます。開いたままの未保存の編集は、そのタブに残ります。終了前には原稿を保存してください。研究机の再開位置には本文を保存しません。
+
+### 名前を付けて並べる
+
+1. ［グループを作る］で「第3章の推敲」などの名前を入力し、［決定］または Enter で確定します。グループがあるとピンがホームの上に並びます。
+2. 作業中や最近の資料、端末内の問い、会話をまたぐ問いをグループ名に重ねると末尾に置けます。行に重ねるとその直前に入ります。成果だけを残すには［結果］をドラッグします。過去の成果は［詳細］の各成果の横から選べます。問いと成果は別の目印で、それぞれ元の会話に戻ります。成果の行には元の問いと送信番号が表示されます。後から別の成果が届いても、置いた成果の行き先は変わりません。
+3. タッチ操作では行の［⋯］から移動先や［上へ移動］［下へ移動］を選びます。キーボードでは Tab／Shift+Tab でボタンへ移り、Enter で開き、上下キーで選んで Enter で決定します。Esc で閉じます。
+4. グループ名の横の［⋯］で名前や順序を変更できます。［解散してピンを残す］は中身をその順で［グループなし］の末尾に移します。［−］で外すのは目印だけです。文書、フォルダー、メモ、問い、会話、成果は削除されません。
+
+### ファイル一覧から Yulang と mm-CLT を並べる
+
+名前は入力例です。初回は空の机から始まります。
+
+1. ［研究机］の［グループを作る］で「Yulang」と「mm-CLT」を作ります。［作業中］の［ファイル］から、普段使っている接続先のファイル一覧を開きます。
+2. **Yulang** には開発フォルダー、ソース、Lean の証明、仕様書、テストを選びます。各行をサイドバーの［研究机］にドラッグするか、行の［⋯］→［研究机に置く］を使います。机に戻り、［グループなし］の各行の［⋯］から「Yulang」を選びます。フォルダーの中のファイルも個別に置けます。
+3. **mm-CLT** には原稿、別の場所にある研究ノート、参照 PDF を同じ手順で置きます。ファイルを移動したり、同じフォルダーにまとめたりする必要はありません。
+4. ［会話をまたぐ問い］から、開発の問いは「Yulang」、論文の問いは「mm-CLT」へ移します。残したい成果は［結果］も置きます。［ピンなし］はまだ置いていない問いの数です。グループは送信先を決めません。送るときに会話を選び、プレビューで確認します。
+5. 広い画面では左右の資料を直接開けます。狭い画面では上のグループ名で切り替え、［すべて］で一覧に戻ります。翌日は［＋］→［研究机を開く］で、前日の順番のまま行やページ、元の問いに戻れます。
+
+ピンを置くだけではチャットに送信されません。名前や保存場所は端末に残るため、画面を共有するときは実際のファイル名や問いが映らないようにします。
+
+### 本を書くときの例
+
+架空の「海辺の観察ガイド」を例に、章をまたいで書き進める手順を紹介します。
+
+1. 研究机で本の名前のグループを作ります。［ファイル］から目次案、各章の原稿、共通の参考 PDF と観測記録をピンにし、行の［⋯］から同じグループに移します。参考資料は元の場所のまま、どの章からも同じピンで開けます。
+2. 目次案を先頭に置き、章を執筆順に並べます。同じ `Chapter.md` でも、行の下の `Part 01 / Drafts` と `Part 02 / Drafts` で見分けられます。
+3. 第1章を書きかけのままタブを残し、研究机から参考 PDF の例を読み、第2章に比較方法を書きます。第2章を保存してから第1章のピンを開くと、書きかけの原稿に戻れます。終了前に第1章も保存します。
+4. 「朝と夕方の潮位をどう比べる？」は［新しい問い］→［ここに残す］で端末に保存し、行の［⋯］から本のグループに置けます。会話の作成も送信も不要です。
+5. 翌日は本のグループから第2章、参考 PDF、第1章の順に開いても、それぞれの続きに戻れます。例では第2章の9行目、PDFの2ページ目、第1章の5行目です。ファイルの版が変わった場合は古い位置を使いません。
+
+### 問いを送るときと、翌日の戻り方
+
+［新しい問い］で書いた内容は［ここに残す］で端末に置けます。会話の絞り込みは表示用です。送るときは問いを開いて会話を選ぶか、［新しいチャット］を作り、［この会話で続ける］でその会話の下書きに移します。移した後は別の会話に切り替えても宛先は変わりません。似た名前は番号と ⓘ で見分けます。問いを保存し、送信前のプレビューで宛先と実際に送る本文を確認します。最後の送信操作までチャットに投稿されません。原稿から直接聞くときは引用範囲も確認します。
+
+翌日は、ピンか最近の行から原稿や PDF を開きます。アクセス権と版が一致すれば、記録のある行やページに戻ります。版が変わっていたら新しい版を通常どおり開きます。考えていたことから戻るには［昨日の続き］で会話を選び、下書き、残った疑問、最後に読んだ箇所やその後の報告をたどります。［進行中・待ち］や［成果］では置き場所にかかわらず会話を横断して確認できます。開くだけで確認済みになったり、再送されたりすることはありません。
+
+## Personal desk · Stage 4 of 4
+
+Use **New group** to name a group. On a wide desk two groups appear side by side. In a single column select a name above the groups to focus on its pins or **All** to restore the list. A group name there also accepts drops. This view leaves the chat filters and send destination alone. Drag a row onto a group heading to append it or onto another row to insert above it. Drag **Result** separately to pin that exact artifact. Drag a Files entry to the desk tab or to a visible group. The **⋯** controls offer destinations and ordering using touch or Tab, Enter and the arrow keys. The group menu supports renaming, changing order and **Dissolve and keep pins**. Dissolving appends the shortcuts to Ungrouped in order. Unpinning removes just the shortcut. When you pin a question, the unfiltered Questions list becomes **Unpinned** and counts only the remaining questions. A result pin shows its source question and handoff number. Results from the same handoff are numbered separately. Hover to check the full result ID. Active, Results and explicit filters still cover the full overview.
 
 **＋ → Open research desk** (研究机を開く) opens the document home, including on a profile with no chats, questions or files. The sidebar returns to the desk view you left. Use the back arrow in Questions or Resume to return home. Links from a manuscript or a result retain their question and destination. The usual application startup tab is unchanged.
 
@@ -62,7 +109,7 @@ The following examples use invented files from the Linux scenario. A new desk st
 
 - **Yulang development** — Pin a repository folder from Files, then add the Rust resolver, a Markdown specification, a Lean proof and the test notes. The folder opens in Files. The nearest pinned folder gives short labels such as `Yulang / src` and `Yulang / spec`. Each file keeps its own caret in source view. After closing the resolver, use Recently edited to return to the exact line. A pinned specification keeps its place in the pin list.
 - **mm-CLT research** — Switch to a TeX manuscript, its PDF and a separate notebook. The manuscript caret, the notebook line and the PDF page, scroll and zoom are independent. Switch back to the proof while leaving the manuscript open. Its unsaved draft remains in the editor.
-- **Book writing** — Open two chapters from different folders, even if both are called `Chapter.md`. Leave the first draft open while checking a reference PDF and saving the second chapter. Return to the first draft and save it before quitting. After restart, use the folder and line in **Recently edited** to pick up either chapter. The PDF keeps its own reading position. Pin a frequently used reference if you want it to stay on the desk.
+- **Book writing** — Create a group with the book's title. From Files, pin an outline, the chapter drafts and shared references such as a PDF and field notes. Put a question in the group with **Keep here** and its **⋯** menu. Leave the first draft open while checking the reference and saving the second chapter. Return to the first draft and save it before quitting. After restart, the parent folders and line numbers distinguish two drafts called `Chapter.md`. Open either chapter from its pin, or from **Recently edited** if it is unpinned and closed. The PDF keeps its own reading position.
 
 Source rows can show the last line and PDF rows the last page. These one-based hints come from the local record. A closed row describes the last visit and says nothing about the current edition. The desk hides the hint for an unsaved buffer or a known version mismatch. Opening checks access and the edition again.
 
@@ -72,7 +119,7 @@ Rows show the file type and a short folder label. For matching names across the 
 
 ### Storage and access
 
-The [local pin list](../crates/fuzukue/src/client/research/pins.rs) is a plaintext ordered array under the client profile at `research-desk/pins-<endpoint hash>.json`. It contains document IDs and locators, folder roots and paths, or memo IDs. Paths and filenames can be sensitive. Memo headings come from open editors only. The desk stores no file or memo bodies, credentials, grants, or conversation data in this list. Each change locks, rereads and atomically replaces the list. A failed write is reported and unreadable data is preserved.
+The [local pin list](../crates/fuzukue/src/client/research/pins.rs) is a plaintext layout under the client profile at `research-desk/pins-<endpoint hash>.json`. The original ordered array loads as ungrouped pins. An edit saves named groups with stable IDs, ordered cards and a separate ordered list of ungrouped cards. Resource pins contain document IDs and locators, folder roots and paths, or memo IDs. A local question uses its notebook ID. An assigned question uses its chat and question IDs. An artifact additionally records its exact handoff cursor and result ID. Paths and filenames can be sensitive. Memo headings come from open editors only. Group names are private user text. The layout contains no file or memo bodies, quotations, question text, result contents, credentials or grants. Each change locks, rereads and atomically replaces the list. A failed write is reported and unreadable data is preserved.
 
 Adding the same item again keeps its place. Scope is the endpoint, profile, Toryo host, root and resource kind. Files match by stable document ID or scoped path, folders by scoped path, and memos by their own ID. The resource sections use only local shortcuts, local history and open tabs. Pinning and unpinning never scan directories, send a list of pins, create chats or post to a model.
 
@@ -80,7 +127,7 @@ The separate [recent list](../crates/fuzukue/src/client/research/recent.rs) is p
 
 Opening a document checks the server ID and locator, then requests the first revision event through the ordinary file grant. Failed checks leave the shortcut available for retry or removal. A changed binding requires selecting the current file again. A folder must still belong to a listed root. Files checks the requested location on navigation and shows its usual unavailable state if it cannot list it. Opening a memo requires a matching server memo. Browsing and opening use the existing connection to the selected endpoint.
 
-Stage 4 covers groups and validation. The six phases below describe the integrated question and manuscript features this redesign builds on.
+The six phases below describe the question and manuscript features this redesign builds on.
 
 ### Synthetic check
 
@@ -90,14 +137,20 @@ RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fu
 bash scripts/shot.sh tests/shots/files-reading.json "$out/files"
 for lang in ja en; do
   FUZUKUE_HARNESS_LANG="$lang" bash scripts/shot.sh --research-desk-home "$out/$lang"
+  FUZUKUE_HARNESS_LANG="$lang" bash scripts/shot.sh --research-desk-groups "$out/$lang/groups"
+  FUZUKUE_HARNESS_LANG="$lang" bash scripts/shot.sh --research-desk-book "$out/$lang/book"
 done
 ```
+
+The [groups scenario](../crates/fuzukue/src/client/shot/desk_home/groups.rs) starts with an empty desk and creates two user-named groups. It pins files from Files, attaches passages from the same specification and manuscript to two synthetic chats, and compares the full layout before and after both workers finish. Compare `desk-active` with `desk-updated`, then `desk-day` with `desk-return` after a fresh process. Use the suffixes `-light.png` and `-dark.png` for both groups at 1280 px. Insert `-narrow` for Yulang or `-narrow-research` for mm-CLT at 420 px. The runner checks both groups' geometry, keyboard and touch placement, the two original questions, and the exact result. It alternates between seven closed documents, checking each saved caret and the PDF viewport. Compare `groups-page-day.png` with `groups-page.png` for page two at 170%. It reopens the memo, checks both transcripts and fetches the artifact again after dissolving its group and removing the shortcut. The [handoff suite](../scripts/test-manuscript-handoff.sh) runs both earlier research-day paths and the manuscript checks in both languages.
 
 The [scenario](../crates/fuzukue/src/client/shot/desk_home.rs) uses four launches against one disposable loopback fixture. It creates an invented Yulang repository and an mm-CLT example using the [synthetic TeX and compiled PDF pair](../tests/fixtures/reading-companion/synthetic/note). The examples exist only in the test. The scenario opens the repository, Rust, Lean, a Markdown specification, test notes and a separate research notebook with the same filename, then verifies that the PDF renders. It checks zero-chat entry, pin actions, a closed memo and reading suggestion, dismissal, preserving unsaved Rust and TeX edits, missing files, pin order and removal. Across restarts it checks the manuscript, memo and Beamer carets, a scrolled second PDF page and a changed Markdown file. A second window clears the history while pins and tabs remain. The focused tests cover concurrent writes and isolation across profiles, endpoints, roots and same-name paths. The Files scenario checks returning to a saved annotation and a second slide and reopening slides with a text companion from the desk.
 
 The first restart checks the rendered notebook scroll. The next switches from the closed Rust source (line 4) to the PDF (page 2, 170% zoom), the closed spec (line 5), the research and test notebooks (lines 6 and 3), the Lean proof (line 7) and the TeX example. While Rust is active the fixture replaces the watched PDF twice, first with a one-page draft and then with a two-page rebuild. The test compares the complete history before and after each change. It checks that a new auxiliary file and unrelated PDF stay out of suggestions, then reopens the rebuilt PDF from Recently read at page one and returns to the same proof line.
 
-The [book example](../crates/fuzukue/src/client/shot/desk_home/book.rs) edits two files called `Chapter.md`, both under `Drafts` in different parts of a field guide. It checks that the first draft survives a visit to a reference PDF and a save in the other chapter. It saves the first draft, removes the temporary pins and closes both chapters. On the fourth launch it opens the chapters from Recently edited in reverse order, checking the exact UTF-8 carets on lines 9 and 5 and returning to page 2 of the reference at the saved scroll position and 160% zoom between them. All four launches check that the chat list remains empty.
+The standalone `--research-desk-book` check creates a fresh synthetic profile. The author pins the outline, two identically named draft files, a PDF and tide readings from a shared folder, and an unsent question in a single named group. Both chapters are saved and all five documents are closed before restarting. Compare `book-day` and `book-return` with the suffixes `-light.png`, `-dark.png`, `-narrow-light.png` and `-narrow-dark.png`. The `-outline`, `-first`, `-second`, `-reference` and `-readings` pairs show the restored passage in each document. This check exercises the same desk actions as the other projects.
+
+The [recent-work book example](../crates/fuzukue/src/client/shot/desk_home/book.rs) in `--research-desk-home` edits two files called `Chapter.md`, both under `Drafts` in different parts of a field guide. It checks that the first draft survives a visit to a reference PDF and a save in the other chapter. It saves the first draft, removes the temporary pins and closes both chapters. On the fourth launch it opens the chapters from Recently edited in reverse order, checking the exact UTF-8 carets on lines 9 and 5 and returning to page 2 of the reference at the saved scroll position and 160% zoom between them. All four launches check that the chat list remains empty.
 
 Compare `desk-empty`, `desk-home`, `desk-projects` and `desk-book` with suffixes `-light.png`, `-dark.png`, `-narrow-light.png`, `-narrow-dark.png` at 1280 and 420 px. Inspect `desk-repo.png`, `desk-rust.png`, `desk-lean.png` and `desk-pdf.png` for the openers, `desk-rebuilt-pdf.png` for the new edition, `desk-folder-menu.png` and `desk-tab-menu.png` for the two menus and `desk-missing.png` for a failed read. See [headless setup](headless.md) for dependencies.
 

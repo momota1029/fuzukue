@@ -1,4 +1,6 @@
 mod home;
+mod organize;
+pub(crate) use organize::Drag;
 mod overview;
 mod resume;
 
@@ -81,7 +83,7 @@ impl Client {
         let accent = ink(cx);
         let narrow = width < px(520.);
         if !self.research.questions {
-            return self.research_home(narrow, cx);
+            return self.research_home(width, cx);
         }
         let thread = self.research.thread.as_deref().unwrap_or("");
         let board = self.research.board();
@@ -593,6 +595,10 @@ impl Client {
                         })))
                     })
                     .child(div().flex_1())
+                    .when(expanded, |row| row.child(self.move_menu(
+                        format!("research-move-{id}"), &q.content.text,
+                        Card::Question { thread: thread.to_owned(), id: id.clone() }, cx,
+                    )))
                     .children(direct_result.filter(|_| !expanded).map(|(cursor, result)| {
                         let chat = thread.to_owned();
                         touch_button(format!("research-latest-{id}"))
@@ -850,7 +856,10 @@ impl Client {
             .children(handoff.results.iter().enumerate().map(|(index, (event, result))| {
                 let chat = thread.to_owned();
                 let result = result.clone();
-                touch_button(format!("{origin}-result-{id}-{event}"))
+                let card = Card::Result { thread: chat.clone(), id: id.to_owned(), cursor, result: result.clone() };
+                h_flex().id(format!("{origin}-artifact-{id}-{event}"))
+                    .on_drag(Drag::new(self, card.clone(), l.text("research-short-result").into()), Drag::preview)
+                    .child(touch_button(format!("{origin}-result-{id}-{event}"))
                     .outline()
                     .label(if handoff.results.len() > 1 {
                         format!("{}  {}", l.text("research-result"), index + 1)
@@ -861,7 +870,8 @@ impl Client {
                     .disabled(!self.tabs_available())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_research_link(&chat, cursor, Some(result.clone()), window, cx)
-                    }))
+                    })))
+                    .child(self.move_menu(format!("{origin}-move-{id}-{event}"), l.text("research-short-result"), card, cx))
             }))
             .into_any_element()
     }

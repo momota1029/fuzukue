@@ -2,6 +2,8 @@ mod local;
 mod overview;
 mod notebook;
 mod pins;
+mod layout;
+use layout::{Card, Change};
 pub(crate) mod recent;
 pub(crate) use pins::Resource;
 mod model;
@@ -11,6 +13,7 @@ pub(crate) mod sources;
 mod tests;
 pub(super) mod transport;
 mod view;
+pub(crate) use view::Drag as DeskDrag;
 
 use crate::{client_state_dir, composing, Client, RightArea};
 use fuzukue_server_protocol::{
@@ -38,6 +41,9 @@ pub(super) struct Desk {
     pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
     resume: resume::Resume,
     pins: pins::Pins,
+    home_scroll: gpui_kit::ScrollHandle,
+    // A view preference for single-column desks. It never filters chat activity.
+    compact_group: Option<String>,
     history: recent::History,
     questions: bool,
     overview: overview::Overview,
@@ -912,6 +918,10 @@ impl Desk {
 
     pub fn recent(&self) -> &[recent::Entry] {
         &self.history.items
+    }
+
+    pub fn layout_snapshot(&self) -> serde_json::Value {
+        serde_json::to_value(&self.pins.layout).unwrap()
     }
 
     pub fn resources(&self) -> &[Resource] {

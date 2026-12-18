@@ -666,6 +666,7 @@ impl FilesTab {
         let target = folder.clone();
         h_flex()
             .id(pane.id(&format!("folder-{id}")))
+            .on_drag(crate::research::DeskDrag::file(self.address, resource.clone(), name.clone()), crate::research::DeskDrag::preview)
             .w_full()
             .flex_none()
             .when_some(target, |row, target| {

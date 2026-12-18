@@ -7,7 +7,7 @@ usage() {
     echo "       scripts/shot.sh --all [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
-    echo "       scripts/shot.sh --research-desk-{home,proof,explore} [out-dir]" >&2
+    echo "       scripts/shot.sh --research-desk-{home,groups,book,proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -42,7 +42,12 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
-    --research-desk-home|--research-desk-proof|--research-desk-explore)
+    --research-desk-groups)
+        stem=fuzukue-client
+        export FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_SHOT_GROUPS=day
+        export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
+        ;;
+    --research-desk-home|--research-desk-book|--research-desk-proof|--research-desk-explore)
         desk_path=${1#--research-desk-}
         stem=fuzukue-client
         ;;
@@ -300,7 +305,7 @@ elif [[ $mode == fuzukue-client ]]; then
             mkdir -p "$run/document"
         fi
         fixture_documents=$run/document
-    elif [[ -n $desk_path ]]; then
+    elif [[ -n $desk_path || ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
         mkdir "$run/document"
         fixture_documents=$run/document
     elif [[ -z $attachment_address ]]; then
@@ -343,7 +348,7 @@ The north ridge survey is complete.
     fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
-        if [[ $desk_path == home ]]; then
+        if [[ $desk_path == home || ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
             # A disposable nested repository. The client never probes for .git.
             git -C "$fixture_documents" init --quiet --template= Yulang
         fi
@@ -481,7 +486,11 @@ PY
     else
         "${capture[@]}"
     fi
-    if [[ $desk_path == home ]]; then
+    if [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
+        FUZUKUE_SHOT_GROUPS=return "${capture[@]}"
+    elif [[ $desk_path == book ]]; then
+        FUZUKUE_SHOT_DESK_MORNING=1 "${capture[@]}"
+    elif [[ $desk_path == home ]]; then
         FUZUKUE_SHOT_HOME_RESTART=1 "${capture[@]}"
         FUZUKUE_SHOT_HOME_RESTART=2 "${capture[@]}"
         FUZUKUE_SHOT_HOME_RESTART=3 "${capture[@]}"
@@ -515,7 +524,21 @@ PY
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ $desk_path == home ]]; then
+if [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
+    for stage in active updated day return; do
+        for variant in light dark narrow-light narrow-dark narrow-research-light narrow-research-dark; do
+            file="$out/desk-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ $desk_path == book ]]; then
+    for stage in day return; do
+        for variant in light dark narrow-light narrow-dark outline first second reference readings; do
+            file="$out/book-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ $desk_path == home ]]; then
     for stage in empty home projects book; do
         for variant in light dark narrow-light narrow-dark; do
             file="$out/desk-$stage-$variant.png"

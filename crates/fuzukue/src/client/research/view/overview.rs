@@ -371,27 +371,47 @@ impl Client {
         {
             for (i, note) in book.data.notes.iter().enumerate() {
                 let id = note.id.clone();
+                let card = Card::Note { id: id.clone() };
+                if self.research.pins.layout.find(&card).is_some() {
+                    continue;
+                }
                 panel = panel.child(
-                    touch_button(format!("note-{i}"))
-                        .ghost()
+                    h_flex()
                         .w_full()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child(l.text("desk-local-note")),
-                                )
-                                .child(
-                                    div().flex_1().min_w_0().truncate().child(note.text.clone()),
-                                ),
+                        .min_w_0()
+                        .id(format!("note-row-{i}"))
+                        .on_drag(
+                            Drag::new(self, card.clone(), note.text.clone()),
+                            Drag::preview,
                         )
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.edit_note(Some(&id), w, cx)),
-                        ),
+                        .child(
+                            touch_button(format!("note-{i}"))
+                                .ghost()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(muted)
+                                                .child(l.text("desk-local-note")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(note.text.clone()),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.edit_note(Some(&id), w, cx)
+                                })),
+                        )
+                        .child(self.move_menu(format!("note-move-{i}"), &note.text, card, cx)),
                 );
             }
         }
@@ -462,12 +482,21 @@ impl Client {
         } else {
             row.text.clone()
         };
-        let mut line = h_flex()
+        let card = Card::Question {
+            thread: thread.clone(),
+            id: id.clone(),
+        };
+        let line = h_flex()
+            .id(format!("overview-row-{i}"))
+            .on_drag(
+                Drag::new(self, card.clone(), row.text.clone()),
+                Drag::preview,
+            )
             .w_full()
             .min_w_0()
             .gap_1()
             .px_2()
-            .h(px(86.))
+            .h(px(90.))
             .flex_none()
             .when(i > 0, |r| r.border_t_1().border_color(cx.theme().border))
             .child(
@@ -518,10 +547,11 @@ impl Client {
                     })),
             );
         let mut actions = v_flex().flex_none();
+        let mut question_actions = h_flex().justify_end();
         if a.evidence > 0 {
             let chat = row.thread_id.clone();
             let key = row.question_id.clone();
-            actions = actions.child(
+            question_actions = question_actions.child(
                 touch_button(format!("overview-evidence-{i}"))
                     .ghost()
                     .text_color(ink(cx))
@@ -532,32 +562,61 @@ impl Client {
                     })),
             );
         }
+        actions = actions.child(question_actions.child(self.move_menu(
+            format!("overview-move-{i}"),
+            &row.text,
+            card,
+            cx,
+        )));
         if let Some((cursor, result)) = a.last_result.clone() {
             let chat = row.thread_id.clone();
             let id = row.question_id.clone();
+            let target = Card::Result {
+                thread: chat.clone(),
+                id: id.clone(),
+                cursor,
+                result: result.clone(),
+            };
             actions = actions.child(
-                touch_button(format!("overview-result-{i}"))
-                    .ghost()
-                    .text_color(ink(cx))
-                    .label(l.text("research-short-result"))
-                    .tooltip(l.text("research-result"))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.research.active
-                            && !this.research.questions
-                            && this.tabs_available()
-                            && !w.has_marked_text(cx)
-                        {
-                            this.research.thread = Some(chat.clone());
-                            this.remember_question(&chat, &id, None, None);
-                            this.open_research_link(&chat, cursor, Some(result.clone()), w, cx);
-                        }
-                    })),
+                h_flex()
+                    .id(format!("overview-artifact-{i}"))
+                    .on_drag(
+                        Drag::new(self, target.clone(), l.text("research-short-result").into()),
+                        Drag::preview,
+                    )
+                    .child(
+                        touch_button(format!("overview-result-{i}"))
+                            .ghost()
+                            .text_color(ink(cx))
+                            .label(l.text("research-short-result"))
+                            .tooltip(l.text("research-result"))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                if this.research.active
+                                    && !this.research.questions
+                                    && this.tabs_available()
+                                    && !w.has_marked_text(cx)
+                                {
+                                    this.research.thread = Some(chat.clone());
+                                    this.remember_question(&chat, &id, None, None);
+                                    this.open_research_link(
+                                        &chat,
+                                        cursor,
+                                        Some(result.clone()),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(self.move_menu(
+                        format!("overview-move-result-{i}"),
+                        l.text("research-short-result"),
+                        target,
+                        cx,
+                    )),
             );
         }
-        if a.evidence > 0 || a.last_result.is_some() {
-            line = line.child(actions);
-        }
-        line.into_any_element()
+        line.child(actions).into_any_element()
     }
 
     pub(super) fn home_overview(&self, narrow: bool, cx: &Context<Self>) -> AnyElement {
@@ -638,9 +697,28 @@ impl Client {
             return panel.into_any_element();
         }
         if !o.rows.is_empty() || o.chat.is_some() || o.paper.is_some() {
+            // Keep the activity and result filters complete even after placement.
+            let automatic = |row: &OverviewRow| {
+                o.chat.is_some()
+                    || o.paper.is_some()
+                    || self
+                        .research
+                        .pins
+                        .layout
+                        .find(&Card::Question {
+                            thread: row.thread_id.clone(),
+                            id: row.question_id.clone(),
+                        })
+                        .is_none()
+            };
             let mut counts = [0usize; 3];
+            let mut has_pinned = false;
             for row in o.rows.iter().filter(|r| o.matches_filters(r)) {
-                counts[0] += usize::from(!row.archived);
+                if !row.archived {
+                    let unpinned = automatic(row);
+                    counts[0] += usize::from(unpinned);
+                    has_pinned |= !unpinned;
+                }
                 counts[1] += usize::from(Overview::active(row));
                 counts[2] += usize::from(Overview::has_results(row));
             }
@@ -653,7 +731,14 @@ impl Client {
             };
             let mut modes = h_flex().w_full().min_w_0().gap_1();
             for (i, (key, label)) in [
-                ("overview-all", "desk-questions"),
+                (
+                    "overview-all",
+                    if has_pinned {
+                        "desk-unpinned"
+                    } else {
+                        "desk-questions"
+                    },
+                ),
                 ("overview-active", "desk-active"),
                 ("overview-results", "desk-results"),
             ]
@@ -713,7 +798,11 @@ impl Client {
                         .and_then(|id| self.identity_label("paper", id, cx)),
                 );
             const PAGE: usize = 4;
-            let rows: Vec<_> = o.rows.iter().filter(|r| o.visible(r)).collect();
+            let rows: Vec<_> = o
+                .rows
+                .iter()
+                .filter(|r| o.visible(r) && (mode != 0 || automatic(r)))
+                .collect();
             let last = rows.len().saturating_sub(1) / PAGE;
             let page = o.page.min(last);
             let mut list = v_flex()
@@ -739,7 +828,12 @@ impl Client {
                         .p_3()
                         .text_sm()
                         .text_color(muted)
-                        .child(l.text("desk-none")),
+                        .whitespace_normal()
+                        .child(l.text(if mode == 0 && has_pinned {
+                            "desk-all-pinned"
+                        } else {
+                            "desk-none"
+                        })),
                 );
             }
             panel = panel.child(list);

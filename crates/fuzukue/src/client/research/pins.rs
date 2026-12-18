@@ -1,4 +1,5 @@
 //! Local shortcuts only. A stored address never authorizes a read.
+use super::layout::Layout;
 use super::*;
 use crate::{
     document_browser::document_roots_with_legacy, document_content::DocumentFile, tabs::Tab, wire,
@@ -177,17 +178,17 @@ fn path(profile: &Path, address: SocketAddr) -> PathBuf {
         .join(format!("pins-{endpoint:x}.json"))
 }
 
-fn read(path: &Path) -> anyhow::Result<Vec<Resource>> {
+fn read(path: &Path) -> anyhow::Result<Layout> {
     match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Ok(bytes) => Layout::decode(&bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Layout::default()),
         Err(e) => Err(e.into()),
     }
 }
 
 // Merge against the latest order under the same kind of lock as Resume.
 // Malformed data stays untouched and a failed write never changes the UI list.
-fn change(path: &Path, resource: Resource, add: bool) -> anyhow::Result<Vec<Resource>> {
+fn change(path: &Path, edit: Change) -> anyhow::Result<Layout> {
     fs::create_dir_all(path.parent().unwrap())?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -196,25 +197,18 @@ fn change(path: &Path, resource: Resource, add: bool) -> anyhow::Result<Vec<Reso
         .write(true)
         .open(path.with_extension("lock"))?;
     lock.try_lock()?;
-    let mut items = read(path)?;
-    if add {
-        let index = items
-            .iter()
-            .position(|r| r.same(&resource))
-            .unwrap_or(items.len());
-        items.retain(|r| !r.same(&resource));
-        items.insert(index, resource);
-    } else {
-        items.retain(|r| !r.same(&resource));
-    }
-    crate::preferences::save(path, &items)?;
-    Ok(items)
+    let mut layout = read(path)?;
+    layout.apply(edit)?;
+    crate::preferences::save(path, &layout)?;
+    Ok(layout)
 }
 
 pub(super) struct PinAdded;
 
 #[derive(Default)]
 pub(super) struct Pins {
+    pub layout: Layout,
+    // Derived in the same order as the Home rows, for file and tab matching.
     pub items: Vec<Resource>,
     pub disk_error: bool,
     pub unavailable: Option<Resource>,
@@ -227,7 +221,12 @@ impl Pins {
         self.unavailable = None;
         let items = read(&path(&client_state_dir(), address));
         self.disk_error = items.is_err();
-        self.items = items.unwrap_or_default();
+        self.install(items.unwrap_or_default());
+    }
+
+    fn install(&mut self, layout: Layout) {
+        self.items = layout.resources();
+        self.layout = layout;
     }
 }
 
@@ -239,22 +238,45 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let card = Card::from(resource);
+        self.edit_desk(
+            if add {
+                Change::Pin(card)
+            } else {
+                Change::Remove(card)
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn edit_desk(
+        &mut self,
+        edit: Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let added = matches!(edit, Change::Pin(_) | Change::Place { .. });
         let pins = &mut self.research.pins;
-        match change(
-            &path(&client_state_dir(), self.address),
-            resource.clone(),
-            add,
-        ) {
-            Ok(items) => {
-                pins.items = items;
+        let clear = match &edit {
+            Change::Remove(Card::Resource { resource })
+            | Change::Pin(Card::Resource { resource }) => Some(resource.clone()),
+            _ => None,
+        };
+        cx.notify();
+        match change(&path(&client_state_dir(), self.address), edit) {
+            Ok(layout) => {
+                pins.install(layout);
                 pins.disk_error = false;
-                if pins.opening.as_ref().is_some_and(|r| r.same(&resource)) {
-                    pins.opening = None;
+                if let Some(resource) = clear {
+                    if pins.opening.as_ref().is_some_and(|r| r.same(&resource)) {
+                        pins.opening = None;
+                    }
+                    if pins.unavailable.as_ref().is_some_and(|r| r.same(&resource)) {
+                        pins.unavailable = None;
+                    }
                 }
-                if pins.unavailable.as_ref().is_some_and(|r| r.same(&resource)) {
-                    pins.unavailable = None;
-                }
-                if add && (!self.research.active || self.research.questions) {
+                if added && (!self.research.active || self.research.questions) {
                     window.push_notification(
                         Notification::success(self.locale.text("desk-added"))
                             .placement(gpui_kit::Anchor::BottomCenter)
@@ -262,6 +284,7 @@ impl Client {
                         cx,
                     );
                 }
+                true
             }
             Err(_) => {
                 pins.disk_error = true;
@@ -269,9 +292,9 @@ impl Client {
                     Notification::warning(self.locale.text("desk-disk")).id::<Pins>(),
                     cx,
                 );
+                false
             }
         }
-        cx.notify();
     }
 
     pub(super) fn open_resource(
@@ -404,11 +427,15 @@ mod tests {
         };
         let items = [manuscript.clone(), memo.clone(), folder.clone()];
         for resource in items.iter().chain(items.iter().rev()) {
-            change(&storage, resource.clone(), true)?;
+            change(&storage, Change::Pin(resource.clone().into()))?;
         }
-        assert!(read(&storage)? == items);
-        assert!(read(&path(&dir.path().join("other"), address))?.is_empty());
-        assert!(read(&path(dir.path(), "127.0.0.1:1235".parse()?))?.is_empty());
+        assert!(read(&storage)?.resources() == items);
+        assert!(read(&path(&dir.path().join("other"), address))?
+            .resources()
+            .is_empty());
+        assert!(read(&path(dir.path(), "127.0.0.1:1235".parse()?))?
+            .resources()
+            .is_empty());
         let payload = fs::read_to_string(&storage)?;
         for field in [
             "text",
@@ -420,10 +447,10 @@ mod tests {
         ] {
             assert!(!payload.contains(&format!("\"{field}\"")));
         }
-        change(&storage, memo.clone(), false)?;
-        assert!(read(&storage)? == [manuscript.clone(), folder.clone()]);
-        change(&storage, memo.clone(), true)?;
-        assert!(read(&storage)? == [manuscript, folder, memo]);
+        change(&storage, Change::Remove(memo.clone().into()))?;
+        assert!(read(&storage)?.resources() == [manuscript.clone(), folder.clone()]);
+        change(&storage, Change::Pin(memo.clone().into()))?;
+        assert!(read(&storage)?.resources() == [manuscript, folder, memo]);
         Ok(())
     }
 
@@ -543,9 +570,116 @@ mod tests {
         let storage = dir.path().join("pins.json");
         fs::write(&storage, "bad json")?;
         for add in [true, false] {
-            assert!(change(&storage, Resource::Memo { id: "m".into() }, add).is_err());
+            let card = Resource::Memo { id: "m".into() }.into();
+            assert!(change(
+                &storage,
+                if add {
+                    Change::Pin(card)
+                } else {
+                    Change::Remove(card)
+                }
+            )
+            .is_err());
             assert_eq!(fs::read_to_string(&storage)?, "bad json");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_pins_and_mixed_groups_survive_reorder_restart_and_dissolve() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let storage = path(dir.path(), "127.0.0.1:9".parse()?);
+        fs::create_dir_all(storage.parent().unwrap())?;
+        let a = file("a", "host", "project", "report.tex");
+        let b = file("b", "host", "project", "report.pdf");
+        let old = vec![a.clone(), b.clone()];
+        fs::write(&storage, serde_json::to_vec(&old)?)?;
+        assert!(read(&storage)?.resources() == old);
+        let first = change(&storage, Change::Name(None, "  Draft  ".into()))?.groups[0]
+            .id
+            .clone();
+        let second = change(&storage, Change::Name(None, "Sources".into()))?.groups[1]
+            .id
+            .clone();
+        let place = |card, before| {
+            change(
+                &storage,
+                Change::Place {
+                    card,
+                    group: first.clone(),
+                    before,
+                },
+            )
+        };
+        let result = |chat: &str, cursor| Card::Result {
+            thread: chat.into(),
+            id: "q".into(),
+            cursor,
+            result: "shared".into(),
+        };
+        let q = Card::Question {
+            thread: "one".into(),
+            id: "q".into(),
+        };
+        place(a.clone().into(), None)?;
+        place(q.clone(), None)?;
+        place(result("one", 4), Some(q.clone()))?;
+        place(result("one", 5), None)?;
+        place(result("two", 4), None)?;
+        place(q.clone(), Some(result("one", 4)))?;
+        change(&storage, Change::Step(q.clone(), false))?;
+        change(&storage, Change::Reorder(first.clone(), true))?;
+        change(
+            &storage,
+            Change::Name(Some(first.clone()), "Research".into()),
+        )?;
+        change(&storage, Change::Pin(a.clone().into()))?;
+        let expected = vec![
+            q.clone(),
+            a.clone().into(),
+            result("one", 4),
+            result("one", 5),
+            result("two", 4),
+        ];
+        let saved = read(&storage)?;
+        assert!(saved.groups[0].id == second && saved.groups[1].name == "Research");
+        assert!(saved.groups[1].cards == expected);
+        assert!(saved.loose == [b.clone().into()]);
+        assert!(place(q.clone(), Some(result("missing", 4))).is_err());
+        assert!(read(&storage)? == saved);
+        change(&storage, Change::Dissolve(first.clone()))?;
+        // A stale window cannot resurrect the group or drop another window's pins.
+        assert!(place(q.clone(), None).is_err());
+        let restored = read(&storage)?;
+        assert!(restored.loose[1..] == expected);
+        assert!(restored.resources() == [b, a]);
+        assert!(restored.groups.len() == 1 && restored.groups[0].id == second);
+        let without = change(&storage, Change::Remove(result("one", 4)))?;
+        assert!(without.find(&result("two", 4)).is_some());
+        assert!(without.find(&result("one", 5)).is_some());
+        assert!(without.find(&q).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn private_note_becomes_a_scoped_question_in_the_same_slot() -> anyhow::Result<()> {
+        let mut layout = Layout::default();
+        assert!(layout.apply(Change::Name(None, "   ".into())).is_err());
+        layout.apply(Change::Name(None, "Research".into()))?;
+        layout.apply(Change::Place {
+            card: Card::Note { id: "note".into() },
+            group: layout.groups[0].id.clone(),
+            before: None,
+        })?;
+        layout.apply(Change::Bind("note".into(), "chat".into()))?;
+        assert!(
+            layout.groups[0].cards
+                == [Card::Question {
+                    thread: "chat".into(),
+                    id: "note".into()
+                }]
+        );
+        assert!(layout.loose.is_empty());
         Ok(())
     }
 }

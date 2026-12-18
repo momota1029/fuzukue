@@ -1,5 +1,6 @@
 //! Four launches on one disposable profile and loopback endpoint, with no chat.
 mod book;
+mod groups;
 
 use super::*;
 use crate::{
@@ -14,6 +15,7 @@ const REPO: &str = "Yulang";
 const SOURCE: &str = "Yulang/src/resolve.rs";
 const PROOF: &str = "Yulang/proofs/Resolve.lean";
 const SPEC: &str = "Yulang/spec/Scopes.md";
+const SUITE: &str = "Yulang/tests/resolver_tests.rs";
 const TESTS: &str = "Yulang/tests/Notes.md";
 const NOTES: &str = "mm-CLT notes/Notes.md";
 const PAPER: &str = "mm-CLT/Means.tex";
@@ -36,6 +38,7 @@ fn stopping_line(path: &str) -> usize {
         PROOF => 7,
         SPEC => 5,
         TESTS => 3,
+        SUITE => 5,
         NOTES => 6,
         _ => unreachable!(),
     }
@@ -122,7 +125,7 @@ impl Runner {
             self.click(cx, "desk-back")?;
             self.desk_memo(cx).await?;
             prepare_projects(&dir)?;
-            self.pin_projects(cx).await?;
+            self.pin_projects(cx, false).await?;
             ensure!(
                 self.update(cx, |v, _, _| {
                     let items = v.research.recent();
@@ -410,8 +413,18 @@ impl Runner {
         path: &str,
         set: bool,
     ) -> Result<()> {
-        let text = fs::read_to_string(dir.join(path))?;
-        let line = stopping_line(path);
+        self.check_source_line(cx, &dir.join(path), stopping_line(path), set)
+            .await
+    }
+
+    async fn check_source_line(
+        &self,
+        cx: &mut AsyncApp,
+        file: &Path,
+        line: usize,
+        set: bool,
+    ) -> Result<()> {
+        let text = fs::read_to_string(file)?;
         let expected = text
             .split_inclusive('\n')
             .take(line)
@@ -419,14 +432,14 @@ impl Runner {
             .sum::<usize>()
             - 1;
         if set {
-            if path.ends_with(".md") {
+            if file.extension().is_some_and(|ext| ext == "md") {
                 self.click(cx, "toggle-document-source")?;
             }
             self.end_of_source_line(cx, line).await?;
         }
         self.wait_editor(
             cx,
-            &format!("{path} line {line} at byte {expected}"),
+            &format!("{} line {line} at byte {expected}", file.display()),
             |v, cx| {
                 v.shot_source_input().is_some_and(|s| {
                     let input = s.read(cx);
@@ -654,17 +667,28 @@ impl Runner {
         Ok(())
     }
 
-    async fn pin_projects(&self, cx: &mut AsyncApp) -> Result<()> {
+    async fn pin_projects(&self, cx: &mut AsyncApp, groups: bool) -> Result<()> {
         self.click(cx, "desk-files")?;
         self.wait_visible(cx, "files-main-root-0").await?;
         self.click(cx, "files-main-root-0")?;
-        self.desk_pin_file(cx, REPO).await?;
+        if groups {
+            self.drag_file(cx, REPO, 1).await?;
+        } else {
+            self.desk_pin_file(cx, REPO).await?;
+        }
         self.desk_enter_folder(cx, REPO).await?;
         for (folder, name) in [
             ("src", "resolve.rs"),
             ("proofs", "Resolve.lean"),
             ("spec", "Scopes.md"),
-            ("tests", "Notes.md"),
+            (
+                "tests",
+                if groups {
+                    "resolver_tests.rs"
+                } else {
+                    "Notes.md"
+                },
+            ),
         ] {
             self.desk_enter_folder(cx, folder).await?;
             self.desk_pin_file(cx, name).await?;
@@ -676,7 +700,11 @@ impl Runner {
         self.desk_pin_file(cx, "Notes.md").await?;
         self.click(cx, "files-main-back")?;
         self.desk_enter_folder(cx, "mm-CLT").await?;
-        self.desk_pin_file(cx, "Means.pdf").await?;
+        if groups {
+            self.drag_file(cx, "Means.pdf", 7).await?;
+        } else {
+            self.desk_pin_file(cx, "Means.pdf").await?;
+        }
         self.desk_pin_file(cx, "Means.tex").await?;
         self.click(cx, "research-tab")
     }
@@ -689,6 +717,12 @@ impl Runner {
 
     async fn desk_open(&self, cx: &mut AsyncApp, index: usize) -> Result<()> {
         let id = format!("desk-open-pin-{index}");
+        // Editing a local question refreshes chat choices. Pin buttons remain
+        // disabled until the refresh finishes, even on a desk with no chats.
+        self.wait(cx, "desk pin enabled", |v| {
+            v.research.active && v.tabs_available()
+        })
+        .await?;
         self.scroll_area_to(cx, "desk-home", &[&id])?;
         self.click(cx, &id)?;
         self.wait(cx, &id, |v| !v.research.active && v.tabs_available())
