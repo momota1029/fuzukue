@@ -122,7 +122,11 @@ pub fn context(
         .text_color(cx.theme().muted_foreground).child(detail), cx)
 }
 
-pub fn feedback<T: 'static>(message: String, success: bool, w: &mut Window, cx: &mut App) {
+pub fn notice<T: 'static>(message: String, success: bool) -> Notification {
     let notice = if success { Notification::success(message) } else { Notification::warning(message) };
-    w.push_notification(notice.placement(Anchor::BottomCenter).id::<T>(), cx);
+    notice.placement(Anchor::BottomCenter).id::<T>()
+}
+
+pub fn feedback<T: 'static>(message: String, success: bool, w: &mut Window, cx: &mut App) {
+    w.push_notification(notice::<T>(message, success), cx);
 }

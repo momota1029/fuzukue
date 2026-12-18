@@ -18,7 +18,7 @@ use gpui_kit::{
     },
     canvas, div,
     prelude::*,
-    px, AnyElement, Context, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window,
+    px, relative, AnyElement, Context, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Window,
 };
 
 use super::Client;
@@ -453,16 +453,29 @@ impl Client {
         cx.notify();
     }
 
+    pub(super) fn right_pane_widths(&self, area: RightArea, window: &Window) -> (Pixels, Pixels) {
+        let available = window.viewport_size().width - self.sidebar.width(window);
+        // Saving a folder opens References alongside the current work. Keep room
+        // for the composer and its actions, or use the full width below them.
+        let maximum = if area == RightArea::References {
+            let frame = gpui_kit::component::window_paddings(window);
+            available - frame.left - frame.right - px(320.)
+        } else {
+            (available - px(240.)).max(available * 0.45)
+        }.min(px(MAX_WIDTH));
+        let stacked = area == RightArea::References && maximum < px(MIN_WIDTH);
+        let width = if stacked { px(0.) } else { px(self.right_pane.preferred).min(maximum) };
+        (width, maximum)
+    }
+
     pub(super) fn right_area_content(
         &mut self,
-        sidebar_width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(Pixels, AnyElement)> {
         let area = self.right_area?;
-        let available = window.viewport_size().width - sidebar_width;
-        let maximum = (available - px(240.)).max(available * 0.45).min(px(MAX_WIDTH));
-        let width = px(self.right_pane.preferred).min(maximum);
+        let (width, maximum) = self.right_pane_widths(area, window);
+        let stacked = width == px(0.);
         let background = cx.theme().background;
         let panel = match area {
             RightArea::Progress => self.render_work_pane(window, cx).into_any_element(),
@@ -477,17 +490,17 @@ impl Client {
                 .id("right-area-content")
                 .relative()
                 .flex_none()
-                .w(width)
-                .h_full()
                 .min_h_0()
                 .bg(background)
-                .pl(HANDLE_WIDTH)
+                .when_else(stacked,
+                    |pane| pane.w_full().h(relative(0.44)).border_t_1().border_color(cx.theme().border),
+                    |pane| pane.w(width).h_full().pl(HANDLE_WIDTH))
                 .children((!matches!(area, RightArea::Progress | RightArea::Files)).then(|| {
                     h_flex().justify_end()
                         .child(self.close_right_area_button("right-pane-close", cx))
                 }))
                 .child(div().flex_1().min_h_0().child(panel))
-                .child(self.right_pane_divider(width, maximum, cx))
+                .when(!stacked, |pane| pane.child(self.right_pane_divider(width, maximum, cx)))
                 .into_any_element(),
         ))
     }
@@ -521,7 +534,7 @@ impl Client {
             .flex_1().min_h_0()
             .overflow_y_scrollbar().id("reference-materials-content")
             .gap_2().p_3().pt_2()
-            .child(h_flex().justify_between().gap(crate::sizes::TARGET_GAP)
+            .child(h_flex().flex_wrap().justify_between().gap(crate::sizes::TARGET_GAP)
                 .child(div().text_xs().text_color(muted).child(locale.text("fuzukue-client-reference-folders")))
                 .child(touch_button("reference-add-folder")
                     .ghost()

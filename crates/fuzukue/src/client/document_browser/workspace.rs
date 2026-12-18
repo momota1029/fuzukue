@@ -145,7 +145,16 @@ impl Client {
                         ("workspace-folder-error", false)
                     }
                 };
-                desk_ui::feedback::<ReferenceFolder>(this.locale.format(key, &args), success, w, cx);
+                let mut notice = desk_ui::notice::<ReferenceFolder>(this.locale.format(key, &args), success);
+                // Keep the receipt off the draft and Send button beside References.
+                if this.right_area == Some(RightArea::References) {
+                    let (width, _) = this.right_pane_widths(RightArea::References, w);
+                    if width > px(0.) {
+                        notice = notice.placement(gpui_kit::Anchor::BottomRight)
+                            .max_w(width - px(32.)).ml_auto();
+                    }
+                }
+                w.push_notification(notice, cx);
                 cx.notify();
             });
         }).detach();

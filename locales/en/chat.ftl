@@ -29,7 +29,6 @@ chat-write-a-message = Write a message
 chat-sending = Sending
 chat-answer = Answer
 chat-get-result = Get result
-chat-create-thread-prompt = Create a thread to start chatting.
 chat-approve = Approve
 chat-decline = Decline
 chat-answering-worker = Answering worker

@@ -1788,7 +1788,10 @@ impl Render for Client {
         self.sidebar.update_viewport(window);
         let sidebar_visible = self.sidebar.visible();
         let sidebar_width = self.sidebar.width(window);
-        let right_area = self.right_area_content(sidebar_width, window, cx);
+        let (right_area, below) = match self.right_area_content(window, cx) {
+            Some((width, panel)) if width == px(0.) => (None, Some(panel)),
+            side => (side, None),
+        };
         let frame = gpui_kit::component::window_paddings(window);
         let document_inset = sidebar_width + frame.left + frame.right
             + right_area.as_ref().map_or(px(0.), |(width, _)| *width);
@@ -1866,7 +1869,7 @@ impl Render for Client {
                                     this.record_active_tab_use(cx);
                                 }))
                                 .child(content),
-                        ),
+                        ).children(below),
                     )
                     .children(right_area.map(|(_, panel)| panel))
                     .children(sidebar_line),

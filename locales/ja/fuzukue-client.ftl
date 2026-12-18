@@ -256,7 +256,6 @@ fuzukue-client-model-role-light = 軽い作業
 fuzukue-client-model-role-heavy = 重い作業
 fuzukue-client-model-role-consult = 相談役
 fuzukue-client-model-role-bulk = 大量の作業
-fuzukue-client-server-address = サーバーアドレス
 fuzukue-client-theme = 外観
 fuzukue-client-theme-light = ライト
 fuzukue-client-theme-dark = ダーク

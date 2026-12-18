@@ -117,7 +117,8 @@ impl Runner {
         draft(cx)?;
         let first = references(address).await?;
         ensure!(first.len() == 1 && first[0].path == format!("{root}/Notes"));
-        self.entry_shots(cx, "saved", &[]).await?;
+        self.entry_shots(cx, "saved", &["chat-files", "chat-desk", "reference-add-folder",
+            "reference-folder-0", "right-pane-close"]).await?;
 
         // The References button opens the same flow. Re-select through the tree.
         self.wait_visible(cx, "reference-add-folder").await?;

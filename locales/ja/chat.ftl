@@ -20,7 +20,6 @@ chat-write-a-message = メッセージを書く
 chat-sending = 送信中
 chat-answer = 回答
 chat-get-result = 結果を受け取る
-chat-create-thread-prompt = スレッドを作成してチャットを始める
 chat-approve = 承認
 chat-decline = 却下
 chat-answering-worker = 作業役に回答中
