@@ -8,6 +8,7 @@ use gpui_kit::{px, size, AppContext as _, AsyncApp, Focusable as _};
 
 use super::{posted_messages, Runner};
 use crate::appearance::{select, Appearance};
+use crate::sizes::TOUCH_TARGET;
 
 pub(super) async fn resize_window(
     handle: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp, width: f32, height: f32,
@@ -83,6 +84,10 @@ impl Runner {
             })
         };
         draft(cx, REQUEST)?;
+        self.capture_composer_button(cx, "composer-send-wide.png")?;
+        self.resize_scenario(cx, 420., 860.).await?;
+        self.capture_composer_button(cx, "composer-send-narrow.png")?;
+        self.resize_scenario(cx, 1360., 860.).await?;
         self.click(cx, "send")?;
         self.wait_visible(cx, "decline").await?;
         ensure!(posted_messages(address, &id).await? == [REQUEST]);
@@ -123,6 +128,9 @@ impl Runner {
             v.transcript.as_ref().is_some_and(|t| t.active && t.pending.is_some())
                 && v.drafts[&id].post.is_none()
         }).await?;
+        self.capture_composer_button(cx, "composer-stop-wide.png")?;
+        self.resize_scenario(cx, 420., 860.).await?;
+        self.capture_composer_button(cx, "composer-stop-narrow.png")?;
         self.key(cx, "ctrl-enter")?;
         draft(cx, "An unsent answer")?;
         cx.update_window(self.handle, |_, window, cx| {
@@ -155,6 +163,20 @@ impl Runner {
                 !t.active && t.lines.iter().any(|line| line.text == "Cancelled")
             })
         }).await
+    }
+
+    fn capture_composer_button(&self, cx: &mut AsyncApp, file: &str) -> Result<()> {
+        cx.update_window(self.handle, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let bounds = window.shot_element_bounds("send").context("Missing composer button")?;
+            ensure!(
+                bounds.size == size(TOUCH_TARGET, TOUCH_TARGET),
+                "Expected a square composer touch target in {file}, got {:?}",
+                bounds.size
+            );
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.capture(cx, file)
     }
 
     async fn verify_chat_sidebar(&self, cx: &mut AsyncApp) -> Result<()> {

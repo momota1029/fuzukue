@@ -1625,7 +1625,6 @@ impl Client {
                     .icon(if stopping { IconName::Square } else { IconName::ArrowUp })
                     .tooltip(label)
                     .accessibility_label(label)
-                    .when(width >= px(560.), |button| button.label(label))
                     .when_else(stopping, |button| button.outline(), |button| button.primary())
                     .disabled(send_disabled)
                     .when(send_disabled, |button| button.bg(send_tint))

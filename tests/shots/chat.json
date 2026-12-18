@@ -1,6 +1,10 @@
 {
-  "comment": "承認拒否後の下書きと明暗両方の表示、入力欄からの回答と停止",
+  "comment": "承認拒否後の下書きと明暗両方の表示、通常幅と狭い幅での送信・停止ボタン",
   "steps": [
+    {"action": "screenshot", "suite": "chat", "name": "composer-send-wide"},
+    {"action": "screenshot", "suite": "chat", "name": "composer-send-narrow"},
+    {"action": "screenshot", "suite": "chat", "name": "composer-stop-wide"},
+    {"action": "screenshot", "suite": "chat", "name": "composer-stop-narrow"},
     {"action": "screenshot", "suite": "chat", "name": "chat-light"},
     {"action": "screenshot", "suite": "chat", "name": "chat-dark"},
     {"action": "screenshot", "suite": "chat", "name": "chat-approval-resolved"}
