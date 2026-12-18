@@ -10,7 +10,12 @@ use gpui_kit::{
     AnyElement, Context, Entity, Focusable as _, Subscription, Window,
 };
 
-use super::{tabs::tab_command, unexpected, Client};
+use super::{tabs::tab_command, unexpected, Client, research::{recent::{lookup_position, Place, Spot}, Resource}};
+use sha2::{Digest, Sha256};
+
+fn edition(memo: &Memo) -> String {
+    format!("{}-{:x}", memo.revision, Sha256::digest(memo.text.as_bytes()))
+}
 
 pub(super) struct MemoEditor {
     pub(super) input: Entity<TextareaState>,
@@ -23,16 +28,25 @@ pub(super) struct MemoEditor {
 
 impl MemoEditor {
     pub(super) fn new(
+        address: std::net::SocketAddr,
         opening: EditorTab,
         saved: Memo,
         locale: Locale,
         window: &mut Window,
         cx: &mut Context<Client>,
     ) -> Self {
+        let resource = Resource::Memo { id: saved.id.clone() };
+        let position = lookup_position(address, &resource, &edition(&saved));
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .placeholder(locale.text("fuzukue-client-memo-content"));
             state.set_value(saved.text.clone(), window, cx);
+            if let Some(Spot::Text { caret, offset, .. }) = position {
+                if state.value().is_char_boundary(caret) {
+                    state.move_caret_to(caret, false, cx);
+                    state.set_scroll_offset(offset.point(), cx);
+                }
+            }
             state
         });
         let subscription = cx.subscribe_in(&input, window, move |client, _, event, window, cx| {
@@ -54,6 +68,14 @@ impl MemoEditor {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(super) fn saved_text(&self) -> &str {
         &self.saved.text
+    }
+
+    pub(super) fn desk_place(&self, cx: &Context<Client>) -> Place {
+        let state = self.input.read(cx);
+        Place {
+            version: edition(&self.saved),
+            spot: Spot::Text { caret: state.cursor(), offset: state.scroll_offset().into(), line: None },
+        }
     }
 
     pub(super) fn dirty(&self, cx: &Context<Client>) -> bool {
@@ -108,6 +130,7 @@ impl Client {
         let Some(index) = self.tab_index(target) else {
             return;
         };
+        self.desk_editor_changed(index, cx);
         let tab = &mut self.tabs[index];
         let Some(editor) = tab.memo.as_mut() else {
             return;

@@ -364,6 +364,21 @@ impl SudaRe {
         &self.scroll
     }
 
+    /// Restore a collapsed caret and viewport in a newly opened, verified
+    /// projection. This does not request focus or create an undo entry.
+    pub fn restore_position(&mut self, byte: usize, offset: gpui_kit::Point<Pixels>, cx: &mut Context<Self>) {
+        let visible = self.visible();
+        if self.is_composing() || self.press.is_some() || self.open_formula.is_some()
+            || !(visible.start..=visible.end).contains(&byte) || !self.source().is_char_boundary(byte)
+        {
+            return;
+        }
+        self.set_head(SourcePoint::new(byte, Affinity::After), false, cx);
+        self.reveal_caret = false;
+        self.scroll.set_offset(offset);
+        cx.notify();
+    }
+
     /// Restore a manuscript position after the host rebuilt the projection.
     /// Reuse only a selection in an unchanged prefix or suffix, without
     /// carrying over composition, pending gestures or edits from the old map.

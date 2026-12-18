@@ -7,6 +7,7 @@ const MEMO: &[u8] = include_bytes!("../../../../assets/icons/file-pen-line.svg")
 const FOLDER: &[u8] = include_bytes!("../../../../assets/icons/folder.svg");
 const PIN: &[u8] = include_bytes!("../../../../assets/icons/pin.svg");
 const REMOVE: &[u8] = include_bytes!("../../../../assets/icons/minus.svg");
+const DISMISS: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
 const BOOK: &[u8] = include_bytes!("../../../../assets/icons/book-open.svg");
 
 struct Row {
@@ -16,7 +17,57 @@ struct Row {
     parents: Vec<String>,
     context_depth: usize,
     status: Option<&'static str>,
+    location: Option<String>,
     icon: &'static [u8],
+}
+
+// Saved metadata only. Never load a preview to fill a label, and suppress
+// the old hint as soon as an open editor sees a different edition.
+fn last_location(
+    client: &Client,
+    entry: &recent::Entry,
+    narrow: bool,
+    cx: &Context<Client>,
+) -> Option<String> {
+    use recent::Spot;
+    let place = entry.place.as_ref()?;
+    if client.research.pins.unavailable.as_ref() == Some(&entry.resource) {
+        return None;
+    }
+    if let Some(tab) = entry.resource.tab(client) {
+        if tab.has_unsaved_changes(cx)
+            || tab.is_saving(cx)
+            || tab.viewer.as_ref()?.read(cx).desk_revision()? != place.version
+        {
+            return None;
+        }
+    }
+    let (key, number) = match &place.spot {
+        Spot::Text { line: Some(n), .. } => (
+            if narrow {
+                "desk-line-short"
+            } else {
+                "desk-last-line"
+            },
+            *n,
+        ),
+        Spot::Pdf { anchor }
+        | Spot::Reader {
+            anchor: Some(anchor),
+            ..
+        } => (
+            if narrow {
+                "desk-page-short"
+            } else {
+                "desk-last-page"
+            },
+            anchor.position().page + 1,
+        ),
+        _ => return None,
+    };
+    let mut args = fuzukue_i18n::FluentArgs::new();
+    args.set("number", number);
+    Some(client.locale.format(key, &args))
 }
 
 // Use the editor's filename-only classification. Building a row must not read the file.
@@ -94,6 +145,7 @@ impl Row {
             parents,
             context_depth,
             status,
+            location: None,
             icon,
         }
     }
@@ -139,26 +191,38 @@ impl Row {
 
     // Number remaining collisions across work and pins without exposing host
     // or root IDs. A label is never used to identify the item being opened.
-    fn hints(rows: &[Self]) -> Vec<String> {
+    fn hints(rows: &[Self], narrow: bool) -> Vec<String> {
         let contexts: Vec<_> = rows.iter().map(|row| row.context(rows)).collect();
         rows.iter()
             .enumerate()
             .map(|(i, row)| {
                 let mut hint = row.kind.clone();
                 let mut ordinal = 1;
-                let mut duplicate = false;
+                let mut same_name = false;
+                let mut same_context = false;
                 for (j, other) in rows.iter().enumerate() {
                     if i != j
                         && row.title.eq_ignore_ascii_case(&other.title)
                         && row.kind == other.kind
-                        && contexts[i] == contexts[j]
                     {
-                        duplicate = true;
-                        ordinal += usize::from(j < i);
+                        same_name = true;
+                        if contexts[i] == contexts[j] {
+                            same_context = true;
+                            ordinal += usize::from(j < i);
+                        }
                     }
                 }
-                if duplicate {
+                if same_context {
                     hint.push_str(&format!(" #{ordinal}"));
+                } else if narrow
+                    && same_name
+                    && !contexts[i].is_empty()
+                    && matches!(row.item, Resource::File { .. })
+                {
+                    // The filename already includes the extension. Reserve the
+                    // limited space beside the line number for the folder that
+                    // distinguishes this file, even across different sections.
+                    return contexts[i].clone();
                 }
                 if !contexts[i].is_empty() {
                     hint.push_str("  ·  ");
@@ -174,21 +238,78 @@ impl Client {
     pub(super) fn research_home(&self, narrow: bool, cx: &Context<Self>) -> AnyElement {
         let l = self.locale;
         let pins = &self.research.pins;
-        let mut rows: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(Resource::from_tab)
-            .filter(|item| !pins.items.iter().any(|pin| pin.same(item)))
-            .map(|item| Row::new(self, item, cx))
-            .collect();
+        let history = &self.research.history;
+        // One label namespace across all four sections. Pins win, then live
+        // tabs (including restored tabs with no recorded user activity).
+        let mut rows: Vec<Row> = Vec::new();
+        for item in self.tabs.iter().filter_map(Resource::from_tab) {
+            if !pins.items.iter().any(|p| p.same(&item)) && !rows.iter().any(|r| r.item.same(&item))
+            {
+                rows.push(Row::new(self, item, cx));
+            }
+        }
         let work = rows.len();
+        let mut sections = vec![("work", "desk-work", 0..work)];
+        for (writing, group, title) in [
+            (true, "writing", "desk-writing"),
+            (false, "reading", "desk-reading"),
+        ] {
+            let start = rows.len();
+            for entry in history.items.iter().filter(|e| e.writing == writing) {
+                let item = &entry.resource;
+                if !pins.items.iter().any(|p| p.same(item))
+                    && !rows.iter().any(|r| r.item.same(item))
+                {
+                    rows.push(Row::new(self, item.clone(), cx));
+                }
+            }
+            if rows.len() > start {
+                sections.push((group, title, start..rows.len()));
+            }
+        }
+        let pinned_start = rows.len();
         rows.extend(
             pins.items
                 .iter()
                 .cloned()
                 .map(|item| Row::new(self, item, cx)),
         );
-        let hints = Row::hints(&rows);
+        sections.push(("pin", "desk-resources", pinned_start..rows.len()));
+        let mut hints = Row::hints(&rows, narrow);
+        for (i, row) in rows.iter_mut().enumerate() {
+            let Some(entry) = history
+                .items
+                .iter()
+                .find(|entry| entry.resource == row.item)
+            else {
+                continue;
+            };
+            row.location = last_location(self, entry, narrow, cx);
+            if i >= pinned_start || (i < work && narrow && row.location.is_some()) {
+                continue;
+            }
+            if i < work {
+                let activity = l.text(if entry.writing {
+                    "desk-writing"
+                } else {
+                    "desk-reading"
+                });
+                hints[i].push_str(&format!("  ·  {activity}"));
+                continue;
+            }
+            if let Some(time) = chrono::DateTime::from_timestamp(entry.visited, 0) {
+                let stamp = time
+                    .with_timezone(&chrono::Local)
+                    .format("%m/%d %H:%M")
+                    .to_string();
+                // A closed memo's heading is part of its private body.
+                if matches!(row.item, Resource::Memo { .. }) && hints[i] == row.kind {
+                    hints[i] = stamp;
+                } else if !narrow || matches!(row.item, Resource::Memo { .. }) {
+                    hints[i].push_str(&format!("  ·  {stamp}"));
+                }
+            }
+        }
         let muted = cx.theme().muted_foreground;
         let accent = ink(cx);
         let actions = h_flex()
@@ -246,12 +367,20 @@ impl Client {
                     .child(l.text("desk-disk")),
             );
         }
-        for (pinned, range) in [(false, 0..work), (true, work..rows.len())] {
-            let title = if pinned {
-                "desk-resources"
-            } else {
-                "desk-work"
-            };
+        if history.disk_error {
+            panel = panel.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(l.text("desk-history-error")),
+            );
+        }
+        let clear_at = sections
+            .iter()
+            .find(|(g, _, _)| matches!(*g, "reading" | "writing"))
+            .map_or("pin", |s| s.0);
+        for (group, title, range) in sections {
+            let pinned = group == "pin";
             let mut heading = h_flex()
                 .w_full()
                 .justify_between()
@@ -288,7 +417,7 @@ impl Client {
                             );
                         })),
                 );
-            } else {
+            } else if group == "work" {
                 heading = heading.child(
                     touch_button("desk-files")
                         .ghost()
@@ -297,6 +426,18 @@ impl Client {
                         .label(l.text("fuzukue-client-files"))
                         .on_click(cx.listener(|this, _, w, cx| this.open_files(Pane::Main, w, cx))),
                 );
+            }
+            let clear = group == clear_at && !history.items.is_empty();
+            let clear_button = || {
+                touch_button("desk-clear-history")
+                    .ghost()
+                    .text_color(muted)
+                    .label(l.text("desk-clear-history"))
+                    .tooltip(l.text("desk-clear-hint"))
+                    .on_click(cx.listener(|this, _, _, cx| this.forget_recent(None, cx)))
+            };
+            if clear && !pinned {
+                heading = heading.child(clear_button());
             }
             let mut list = v_flex()
                 .w_full()
@@ -348,19 +489,21 @@ impl Client {
                     });
             }
             for (index, i) in range.enumerate() {
-                list = list.child(self.desk_row(&rows[i], &hints[i], index, pinned, cx));
+                list = list.child(self.desk_row(&rows[i], &hints[i], index, group, cx));
             }
             panel = panel.child(v_flex().w_full().gap_2().child(heading).child(list).when(
                 pinned,
                 |section| {
-                    section.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .whitespace_normal()
-                            .line_height(relative(1.55))
-                            .child(l.text("desk-local")),
-                    )
+                    section
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .whitespace_normal()
+                                .line_height(relative(1.55))
+                                .child(l.text("desk-local")),
+                        )
+                        .when(clear, |s| s.child(clear_button()))
                 },
             ));
         }
@@ -379,7 +522,7 @@ impl Client {
         row: &Row,
         hint: &str,
         index: usize,
-        pinned: bool,
+        group: &'static str,
         cx: &Context<Self>,
     ) -> AnyElement {
         let l = self.locale;
@@ -394,6 +537,18 @@ impl Client {
             row.status
         };
         let mut label = format!("{} · {hint}", row.title);
+        // Truncate the folder context before the line or page number.
+        let mut detail = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().min_w_0().truncate().child(hint.to_owned()));
+        if let Some(location) = &row.location {
+            label.push_str(&format!(" · {location}"));
+            detail = detail.child(div().flex_none().child(format!("· {location}")));
+        }
         let mut heading = h_flex().w_full().min_w_0().gap_2().child(
             div()
                 .min_w_0()
@@ -406,11 +561,19 @@ impl Client {
             label.push_str(&format!(" · {text}"));
             heading = heading.child(div().flex_none().text_xs().text_color(accent).child(text));
         }
-        let (group, action, icon) = if pinned {
-            ("pin", "desk-remove", REMOVE)
+        let pinned = group == "pin";
+        let recent = matches!(group, "writing" | "reading");
+        let (action, icon) = if pinned {
+            ("desk-remove", REMOVE)
         } else {
-            ("work", "desk-add", PIN)
+            ("desk-add", PIN)
         };
+        let action_id = if recent {
+            format!("{action}-{group}-{index}")
+        } else {
+            format!("{action}-{index}")
+        };
+        let dismiss = item.clone();
         let line = h_flex()
             .w_full()
             .min_w_0()
@@ -446,13 +609,7 @@ impl Client {
                                     .text_left()
                                     .line_height(px(21.))
                                     .child(heading)
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(hint.to_owned()),
-                                    ),
+                                    .child(detail),
                             ),
                     )
                     .on_click(
@@ -460,7 +617,7 @@ impl Client {
                     ),
             )
             .child(
-                touch_button(format!("{action}-{index}"))
+                touch_button(action_id)
                     .ghost()
                     .flex_none()
                     .icon(Icon::default().data(icon))
@@ -469,7 +626,20 @@ impl Client {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.set_desk_pin(item.clone(), !pinned, w, cx)
                     })),
-            );
+            )
+            .when(recent, |line| {
+                line.child(
+                    touch_button(format!("desk-dismiss-{group}-{index}"))
+                        .ghost()
+                        .flex_none()
+                        .icon(Icon::default().data(DISMISS))
+                        .tooltip(l.text("desk-dismiss"))
+                        .accessibility_label(format!("{} · {label}", l.text("desk-dismiss")))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.forget_recent(Some(&dismiss), cx)
+                        })),
+                )
+            });
         v_flex()
             .w_full()
             .when(index > 0, |r| {
@@ -517,6 +687,7 @@ mod tests {
             parents: parts.into_iter().rev().map(|(part, _)| part).collect(),
             context_depth,
             status: None,
+            location: None,
             icon: FILE,
         }
     }
@@ -533,7 +704,7 @@ mod tests {
             file("paper/Means.PDF", 1),
         ];
         assert_eq!(
-            Row::hints(&rows),
+            Row::hints(&rows, false),
             [
                 "Rust  ·  project / src",
                 "Lean  ·  project / proofs",
@@ -552,10 +723,34 @@ mod tests {
             file("example-compiler-workspace/spec/Notes.md", 2),
             file("example-compiler-workspace/tests/Notes.md", 2),
         ];
-        let hints = Row::hints(&rows);
+        let hints = Row::hints(&rows, false);
         assert!(hints[0].ends_with(" / spec"));
         assert!(hints[1].ends_with(" / tests"));
         assert!(hints.iter().all(|h| h.contains('…')));
+    }
+
+    #[test]
+    fn narrow_rows_keep_the_distinguishing_folder_when_chapters_change_order() {
+        let mut rows = [
+            file("book/Part 01/Drafts/Chapter.md", 3),
+            file("book/Part 02/Drafts/Chapter.md", 3),
+        ];
+        assert_eq!(
+            Row::hints(&rows, false),
+            [
+                "Markdown  ·  Part 01 / Drafts",
+                "Markdown  ·  Part 02 / Drafts"
+            ]
+        );
+        assert_eq!(
+            Row::hints(&rows, true),
+            ["Part 01 / Drafts", "Part 02 / Drafts"]
+        );
+        rows.reverse();
+        assert_eq!(
+            Row::hints(&rows, true),
+            ["Part 02 / Drafts", "Part 01 / Drafts"]
+        );
     }
 
     #[test]
@@ -565,10 +760,15 @@ mod tests {
             file("repo/beta/crate/src/lib.rs", 4),
         ];
         assert_eq!(
-            Row::hints(&rows),
+            Row::hints(&rows, false),
             ["Rust  ·  alpha / … / src", "Rust  ·  beta / … / src",]
         );
         let rows = [file("src/lib.rs", 1), file("src/lib.rs", 1)];
-        assert_eq!(Row::hints(&rows), ["Rust #1  ·  src", "Rust #2  ·  src"]);
+        for narrow in [false, true] {
+            assert_eq!(
+                Row::hints(&rows, narrow),
+                ["Rust #1  ·  src", "Rust #2  ·  src"]
+            );
+        }
     }
 }

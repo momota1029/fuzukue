@@ -718,6 +718,9 @@ impl Viewer {
             },
             loading,
         });
+        if editable && self.remote.as_mut().is_some_and(|r| std::mem::take(&mut r.resume_manuscript)) {
+            self.restore_desk_position(cx);
+        }
         cx.notify();
     }
 
@@ -1321,8 +1324,13 @@ impl Viewer {
     // A projection may mask a preamble or expand multiple files. Include
     // the exact backing bytes and identities in this device-local check.
     pub(crate) fn comment_fingerprint(&self, cx: &App) -> Option<String> {
+        self.comment_manuscript(cx)?;
+        self.projection_fingerprint(cx)
+    }
+
+    pub(super) fn projection_fingerprint(&self, cx: &App) -> Option<String> {
         use sha2::{Digest, Sha256};
-        let view = self.comment_manuscript(cx)?;
+        let view = self.manuscript_input()?.read(cx);
         let mut hash = Sha256::new();
         let mut add = |value: &str| {
             hash.update((value.len() as u64).to_le_bytes());

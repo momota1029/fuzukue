@@ -257,6 +257,7 @@ impl Runner {
                 },
                 pinned: false,
                 viewer: None,
+                activity: Default::default(),
                 last_activity: None,
                 document: None,
                 memo: None,

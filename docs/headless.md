@@ -27,7 +27,7 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ## 個別の検証を直接実行する
 
-`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリと mm-CLT の資料を使います。Rust・Lean のソース、Markdown の仕様書、テスト記録と別フォルダーの同名の研究ノート、TeX 原稿とその PDF、スライド、メモを開きます。3 回の起動で Rust と TeX の未保存の編集の維持、並び順、参照先が消えた場合、机から外した後の状態を検査します。`desk-empty` と `desk-home` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリ、mm-CLT の資料、書籍の原稿を使います。4 回の起動で、Rust と TeX の未保存の編集、ピンの順序と解除、参照先の消失、メモとスライドへの復帰を検査します。Rust、Markdown の仕様書、Lean の証明、別フォルダーにある同名のテスト記録と研究ノートを行き来し、各ファイルの行位置、ノートの閲覧位置、TeX のカーソル、PDF のページとスクロール位置を照合します。Rust を開いている間に PDF を 2 回差し替え、履歴が変わらず、再度開いた PDF に旧版の位置が適用されないことも検査します。書籍では、別々のフォルダーにある同名の章を編集し、参考 PDF を開いても未保存の原稿が残ること、両方を保存して閉じた後、再起動して各章の 5 行目と 9 行目、PDF の 2 ページ目に戻れることを検査します。`desk-empty`、`desk-home`、`desk-projects`、`desk-book` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-rebuilt-pdf.png`、`desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-proof <出力先>` で証明中の式 (10) から、`--research-desk-explore` で原稿のない調査から研究机を検証します。送信確認、切断と復帰、別の仕事の完了、参照先、翌朝の再起動、執筆の再開、版の変更を比較できます。[研究机の試用手順](research-desk.md#phase-6) に英日両方の撮影方法と検証範囲をまとめました。
 

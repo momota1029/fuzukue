@@ -39,6 +39,7 @@ pub(super) struct Tab {
     pub(super) opening: EditorTab,
     pub(super) pinned: bool,
     pub(super) viewer: Option<Entity<Viewer>>,
+    pub(super) activity: crate::research::recent::Activity,
     pub(super) last_activity: Option<std::time::Instant>,
     pub(super) document: Option<Document>,
     pub(super) memo: Option<MemoEditor>,
@@ -169,6 +170,9 @@ impl Client {
                         return true;
                     }
                 }
+                if available && !this.main_menu_open && !this.sidebar_search.visible {
+                    this.desk_interaction(cx);
+                }
                 this.record_active_tab_use(cx);
                 false
             }).unwrap_or(false);
@@ -280,6 +284,7 @@ impl Client {
                             if let Some(index) = this.tabs.iter().position(|tab| tab.opening == opening) {
                                 this.tabs[index].last_activity = Some(Instant::now());
                                 this.focus_tab_with_page(index, page, window, cx);
+                                this.desk_visit(index, cx);
                             }
                         }
                         Ok((Response::Error { code, .. }, _)) if code == "tab_closed" || code == "invalid_request" => {
@@ -355,6 +360,7 @@ impl Client {
         self.tab_busy = true;
         self.document_error = None;
         if let TabAction::Close(tab) = &action {
+            self.flush_desk_position(cx);
             self.closing_tab = Some(tab.clone());
             if !self.local_tab_active() && self
                 .active_tab
@@ -567,6 +573,10 @@ impl Client {
                         Some((document_id, thread, question)),
                     _ => None,
                 };
+                let visit = focus.clone().filter(|_| matches!(action,
+                    TabAction::Open(_) | TabAction::OpenDocument { pin: false, .. }
+                    | TabAction::OpenChatDocument { .. } | TabAction::OpenQuestion { .. }
+                    | TabAction::Startup(Some(_)) | TabAction::CreateMemo | TabAction::Restore));
                 match snapshot {
                     Ok(snapshot) => this.apply_tab_snapshot(
                         snapshot, migrations.unwrap_or_default(), focus, first_page, window, cx,
@@ -574,6 +584,9 @@ impl Client {
                     Err(err) => this.document_error = Some(err.to_string()),
                 }
                 if this.document_error.is_none() {
+                    if let Some(index) = visit.as_ref().and_then(|target| this.tab_index(target)) {
+                        this.desk_visit(index, cx);
+                    }
                     if let Some((document, thread, question)) = passage {
                         this.reveal_question_when_ready(document, thread, question, window, cx);
                     }
@@ -605,6 +618,9 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if focus.is_some() {
+            self.flush_desk_position(cx);
+        }
         let previous = self
             .active_tab
             .map(|index| self.tabs[index].opening.clone());
@@ -624,6 +640,7 @@ impl Client {
                     opening,
                     pinned,
                     viewer: None,
+                    activity: Default::default(),
                     last_activity: None,
                     document: None,
                     memo: None,
@@ -666,6 +683,9 @@ impl Client {
                                         }
                                     }
                                 }
+                                if let Some(index) = this.tabs.iter().position(|t| t.viewer.as_ref() == Some(&viewer)) {
+                                    this.desk_editor_changed(index, cx);
+                                }
                                 this.report_tab_drafts();
                                 cx.notify();
                             }).detach();
@@ -679,7 +699,7 @@ impl Client {
                     Ok(TabContent::Document(document)) => tab.document = Some(document),
                     Ok(TabContent::Memo(memo)) => {
                         if !tab.memo.as_ref().is_some_and(|editor| editor.saving || editor.dirty(cx)) {
-                            tab.memo = Some(MemoEditor::new(tab.opening.clone(), memo, self.locale, window, cx));
+                            tab.memo = Some(MemoEditor::new(self.address, tab.opening.clone(), memo, self.locale, window, cx));
                             tab.error = None;
                         }
                     }
@@ -740,6 +760,7 @@ impl Client {
         let tab = &self.tabs[index];
         if self.active_tab == Some(index) || self.tab_has_draft(tab, cx) {
             self.focus_tab(index, window, cx);
+            self.desk_visit(index, cx);
             self.record_active_tab_use(cx);
         } else if tab.viewer.is_some() || tab.memo.is_some()
             || matches!(tab.opening.target, EditorTabTarget::Conversation { .. })
@@ -759,6 +780,9 @@ impl Client {
         &mut self, index: usize, page: Option<fuzukue_server_protocol::ThreadPage>,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        if self.active_tab != Some(index) {
+            self.flush_desk_position(cx);
+        }
         self.research.reveal = None;
         self.research.active = false;
         self.files_panes.active = None;
@@ -860,6 +884,7 @@ impl Client {
     }
 
     pub(super) fn window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_desk_position(cx);
         if self.research.writing() || self.tabs.iter().any(|tab| tab.is_saving(cx) || self.comments_sending(tab)) {
             return false;
         }

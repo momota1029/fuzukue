@@ -67,6 +67,7 @@ impl Runner {
                         opening: tab.clone(),
                         pinned: false,
                         viewer: None,
+                        activity: Default::default(),
                         last_activity: None,
                         document: None,
                         memo: None,

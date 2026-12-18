@@ -115,8 +115,8 @@ impl Resource {
     }
 
     // Only a deliberate Open reaches the existing read route. GetDocument alone
-    // can still succeed after access is revoked. Discard the probe immediately.
-    async fn check(&self, address: SocketAddr) -> bool {
+    // can still succeed after access is revoked. Keep only the revision.
+    async fn check(&self, address: SocketAddr) -> Option<String> {
         match self {
             Self::File { file } => {
                 let document_id = file.id.clone();
@@ -126,7 +126,7 @@ impl Resource {
                 if !matches!(wire::command(address, &request).await,
                     Ok(Response::Document { document }) if document.id == file.id && document.locator == file.locator)
                 {
-                    return false;
+                    return None;
                 }
                 // An empty revision can never match a digest. The first event
                 // rechecks access without fetching a second copy of the file.
@@ -135,22 +135,36 @@ impl Resource {
                     document_id,
                     revision: String::new(),
                 };
-                matches!(wire::command(address, &request).await,
-                    Ok(Response::FileChanged { document_id, revision: Some(revision) })
-                    if document_id == file.id && !revision.is_empty())
+                match wire::command(address, &request).await {
+                    Ok(Response::FileChanged {
+                        document_id,
+                        revision: Some(revision),
+                    }) if document_id == file.id && !revision.is_empty() => Some(revision),
+                    _ => None,
+                }
             }
-            Self::Folder { root, .. } => {
-                document_roots_with_legacy(address)
-                    .await
-                    .is_ok_and(|roots| {
-                        roots
-                            .iter()
-                            .any(|r| r.toryo_id == root.toryo_id && r.root_id == root.root_id)
-                    })
-            }
+            Self::Folder { root, .. } => document_roots_with_legacy(address)
+                .await
+                .is_ok_and(|roots| {
+                    roots
+                        .iter()
+                        .any(|r| r.toryo_id == root.toryo_id && r.root_id == root.root_id)
+                })
+                .then(String::new),
             Self::Memo { id } => {
-                matches!(wire::command(address, &Request::GetMemo { memo_id: id.clone() }).await,
-                Ok(Response::Memo { memo }) if memo.id == *id)
+                match wire::command(
+                    address,
+                    &Request::GetMemo {
+                        memo_id: id.clone(),
+                    },
+                )
+                .await
+                {
+                    Ok(Response::Memo { memo }) if memo.id == *id => {
+                        Some(memo.revision.to_string())
+                    }
+                    _ => None,
+                }
             }
         }
     }
@@ -277,16 +291,48 @@ impl Client {
         self.research.pins.unavailable = None;
         cx.notify();
         cx.spawn_in(window, async move |view, cx| {
-            let allowed = resource.check(address).await
+            let revision = resource.check(address).await;
+            let allowed = revision.is_some()
                 && match &editor {
                     // A second ID for the same path must have its own current grant.
                     Some(other) if other != &resource => {
                         other.same(&resource)
                             && other.target() != resource.target()
-                            && other.check(address).await
+                            && other.check(address).await.is_some()
                     }
                     _ => true,
                 };
+            let resume = if allowed && editor.is_none() {
+                revision.as_deref().and_then(|rev| {
+                    view.update_in(cx, |this, _, _| {
+                        if this.local_selection_version != selection
+                            || this.address != address
+                            || this.research.pins.opening.as_ref() != Some(&resource)
+                        {
+                            return None;
+                        }
+                        this.research.history.reader_position(&resource, rev)
+                    })
+                    .ok()
+                    .flatten()
+                })
+            } else {
+                None
+            };
+            let study = match (&resource, &resume) {
+                (
+                    Resource::File { file },
+                    Some(recent::Spot::Reader {
+                        study: Some(study), ..
+                    }),
+                ) if crate::files_tab::is_study_sibling(file, study) => {
+                    let item = Resource::File {
+                        file: study.clone(),
+                    };
+                    item.check(address).await.map(|_| study.clone())
+                }
+                _ => None,
+            };
             let _ = view.update_in(cx, |this, window, cx| {
                 if this.local_selection_version != selection
                     || this.address != address
@@ -310,6 +356,10 @@ impl Client {
                 }
                 if let Resource::Folder { root, path } = resource {
                     this.open_folder_overview(root, path, window, cx);
+                } else if resume.is_some() {
+                    if let Resource::File { file } = resource {
+                        this.open_desk_reader(file, study, window, cx);
+                    }
                 } else if let Some(target) = editor.as_ref().unwrap_or(&resource).target() {
                     // open_tab selects an existing editor, including a dirty one.
                     this.open_tab(target, window, cx);
@@ -481,9 +531,9 @@ mod tests {
                 .unwrap();
             }
         });
-        assert!(smol::block_on(item.check(address)));
-        assert!(!smol::block_on(item.check(address)));
-        assert!(!smol::block_on(item.check(address)));
+        assert_eq!(smol::block_on(item.check(address)), Some("f".repeat(64)));
+        assert!(smol::block_on(item.check(address)).is_none());
+        assert!(smol::block_on(item.check(address)).is_none());
         peer.join().unwrap();
     }
 

@@ -10,6 +10,7 @@ use gpui_kit::{component::input::{Editor, EditorState}, img, ObjectFit, RenderIm
 
 use super::*;
 mod conflict;
+mod position;
 use conflict::Conflict;
 use crate::document_content::{recovery_notice, write_document, Content, DocumentFile, Media, TextAccess};
 
@@ -20,6 +21,7 @@ pub(super) struct Remote {
     pub(super) writing: WritingCapabilities,
     pub(super) pdf_revision: Option<PdfRevision>,
     pub(super) revision: Option<String>,
+    pub(super) resume_manuscript: bool,
     read_task: Option<Task<()>>,
     save_task: Option<Task<()>>,
     read_notice: Option<String>,
@@ -102,6 +104,7 @@ impl Viewer {
             writing: WritingCapabilities::default(),
             pdf_revision: None,
             revision: None,
+            resume_manuscript: false,
             read_task: None,
             save_task: None,
             read_notice: None,
@@ -260,6 +263,8 @@ impl Viewer {
                 return;
             }
         };
+        let first_read = remote.revision.is_none() && self.workspace.is_some()
+            && remote.fragment.is_none() && !dirty && !self.rename_pending;
         remote.read_notice = None;
         if let Content::Pdf { pdf_revision, .. } = &content {
             // A rebuilt sidecar can change without changing the PDF bytes.
@@ -374,6 +379,9 @@ impl Viewer {
         } else if let Content::Image { revision, data } = content {
             remote.revision = Some(revision);
             remote.image = Some(data);
+        }
+        if first_read {
+            self.restore_desk_position(cx);
         }
         cx.notify();
     }

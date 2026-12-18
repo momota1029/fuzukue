@@ -484,6 +484,7 @@ PY
     if [[ $desk_path == home ]]; then
         FUZUKUE_SHOT_HOME_RESTART=1 "${capture[@]}"
         FUZUKUE_SHOT_HOME_RESTART=2 "${capture[@]}"
+        FUZUKUE_SHOT_HOME_RESTART=3 "${capture[@]}"
     elif [[ -n $desk_path ]]; then
         if [[ $desk_path == proof ]]; then
             # Restart with the editor post still unacknowledged and list
@@ -515,7 +516,7 @@ PY
     fi
 )
 if [[ $desk_path == home ]]; then
-    for stage in empty home; do
+    for stage in empty home projects book; do
         for variant in light dark narrow-light narrow-dark; do
             file="$out/desk-$stage-$variant.png"
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }

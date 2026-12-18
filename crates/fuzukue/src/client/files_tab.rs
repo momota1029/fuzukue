@@ -130,6 +130,21 @@ impl Client {
         }
     }
 
+    pub(crate) fn open_desk_reader(&mut self, file: DocumentFile, study: Option<DocumentFile>, window: &mut Window, cx: &mut Context<Self>) {
+        // Reuse a live reader, including any uncommitted annotation or slide.
+        if let Some(tab) = self.files_panes.tabs.iter().find(|tab| {
+            matches!(&tab.read(cx).preview, Some((f, Preview::Reader(_))) if f.file.as_ref() == Some(&file))
+        }) {
+            self.activate_files(tab.entity_id(), window, cx);
+            return;
+        }
+        if let Some(tab) = self.show_files(Pane::Main, None, window, cx) {
+            let name = file.locator.relative_path.rsplit('/').next().unwrap_or_default().to_owned();
+            let preview = PreviewFile { name, file: Some(file), size: None, study };
+            tab.update(cx, |tab, cx| tab.open_preview(preview, window, cx));
+        }
+    }
+
     pub(super) fn open_folder_overview(
         &mut self,
         root: DocumentRoot,
@@ -206,6 +221,7 @@ impl Client {
             return;
         };
         let focus = tab.read(cx).focus.clone();
+        self.flush_desk_position(cx);
         self.activating = None;
         self.research.active = false;
         self.files_panes.active = Some(id);
@@ -614,7 +630,20 @@ impl FilesTab {
         self.preview_task = Some(cx.spawn_in(window, async move |view, cx| {
             let state = preview.read(address, locale, renderer).await;
             let _ = view.update_in(cx, |this, window, cx| {
-                if let Some((_, preview)) = &mut this.preview {
+                let pane = this.pane;
+                let id = cx.entity_id();
+                if let Some((request, preview)) = &mut this.preview {
+                    // A refresh or superseded/background preview is not a visit.
+                    let item = request.file.clone().map(|file| crate::research::Resource::File { file });
+                    let mut activity = crate::research::recent::Activity::default();
+                    let tracked = item.as_ref().filter(|item| remember && state.is_ok() && this.client.update(cx, |client, _| {
+                        let visible = match pane {
+                            Pane::Main => client.files_panes.active == Some(id),
+                            Pane::Right => client.right_area == Some(RightArea::Files),
+                        };
+                        if visible { client.desk_reader_visit(&mut activity, item, false); }
+                        visible
+                    }).unwrap_or(false));
                     if let Some(document_id) = recent.filter(|_| state.is_ok()) {
                         cx.spawn(async move |_, _| {
                             let request = fuzukue_server_protocol::Request::RecordDocumentPreview {
@@ -625,9 +654,29 @@ impl FilesTab {
                         .detach();
                     }
                     *preview = match state {
-                        Ok(Loaded::Reading(input)) => Preview::Reader(
-                            cx.new(|cx| reader::Reader::new(input, locale, window, cx)),
-                        ),
+                        Ok(Loaded::Reading(input)) => {
+                            let position = tracked.and_then(|item| {
+                                crate::research::recent::lookup_position(address, item, &input.source.sha256)
+                            });
+                            let reader = cx.new(|cx| reader::Reader::new(input, locale, position, window, cx));
+                            if let Some(item) = item {
+                                cx.subscribe(&reader, move |this, reader, event: &reader::Moved, cx| {
+                                    if !matches!(&this.preview, Some((_, Preview::Reader(current))) if current == &reader) {
+                                        return;
+                                    }
+                                    let place = reader.read(cx).desk_place(cx);
+                                    let _ = this.client.update(cx, |client, _| {
+                                        if event.edited {
+                                            client.desk_reader_visit(&mut activity, &item, true);
+                                        }
+                                        if let Some(place) = place {
+                                            client.desk_reader_position(&mut activity, &item, place);
+                                        }
+                                    });
+                                }).detach();
+                            }
+                            Preview::Reader(reader)
+                        }
                         Ok(Loaded::Standard(preview)) => preview,
                         Err(preview) => preview,
                     };
@@ -679,17 +728,27 @@ impl FilesTab {
 
 // Pair only known siblings from the same listing. File contents cannot
 // request another path or introduce a network location.
-fn study_sibling(rows: &[Row], file: &DocumentFile) -> Option<DocumentFile> {
-    if matches!(file.media(), Media::Image(_)) {
-        return None;
-    }
+fn study_paths(file: &DocumentFile) -> [String; 2] {
     let path = &file.locator.relative_path;
     let stem = path
         .rsplit_once('.')
         .filter(|(_, ext)| !ext.contains('/'))
         .map_or(path.as_str(), |(stem, _)| stem);
     [format!("{path}.study.json"), format!("{stem}.study.json")]
-        .iter()
+}
+
+pub(crate) fn is_study_sibling(file: &DocumentFile, study: &DocumentFile) -> bool {
+    file.locator.toryo_id == study.locator.toryo_id && file.locator.root_id == study.locator.root_id
+        && file.id != study.id && file.locator.relative_path != study.locator.relative_path
+        && study_paths(file).contains(&study.locator.relative_path)
+}
+
+fn study_sibling(rows: &[Row], file: &DocumentFile) -> Option<DocumentFile> {
+    if matches!(file.media(), Media::Image(_)) {
+        return None;
+    }
+    let path = &file.locator.relative_path;
+    study_paths(file).iter()
         .find_map(|candidate| {
             let row = rows.iter().find(|row| {
                 &row.key.path == candidate && candidate != path && row.kind != EntryKind::Folder
@@ -750,7 +809,7 @@ impl PreviewFile {
                 revision, bytes, ..
             } => (revision, reader::Original::Pdf(bytes)),
         };
-        let study = if let Some(study) = self.study {
+        let study = if let Some(study) = &self.study {
             Some(match study.read(address, locale, renderer).await {
                 Ok(Content::Text(snapshot, _)) => {
                     let revision = revision.clone();
@@ -763,6 +822,7 @@ impl PreviewFile {
             None
         };
         Ok(Loaded::Reading(reader::Input {
+            companion: self.study,
             source: crate::reading::Source {
                 locator: file.locator,
                 sha256: revision,
@@ -828,6 +888,17 @@ fn reading_uses_only_the_matching_listed_sibling() {
     assert_eq!(chosen.id, "exact");
     assert_eq!(chosen.locator.root_id, source.locator.root_id);
     assert_eq!(chosen.locator.toryo_id, source.locator.toryo_id);
+    assert!(is_study_sibling(&source, &chosen));
+    for field in ["toryo", "root", "path", "id"] {
+        let mut changed = chosen.clone();
+        match field {
+            "toryo" => changed.locator.toryo_id = "other".into(),
+            "root" => changed.locator.root_id = "other".into(),
+            "path" => changed.locator.relative_path = "elsewhere/notes.study.json".into(),
+            _ => changed.id = source.id.clone(),
+        }
+        assert!(!is_study_sibling(&source, &changed));
+    }
 }
 
 impl FilesTab {

@@ -742,6 +742,7 @@ impl Runner {
         open(cx)?;
         let restored = format!("pdf-hl-0-{}-0", mark.id);
         self.wait_visible(cx, &restored).await?;
+        self.wait_visible(cx, "reading-selected").await.context("restored local annotation")?;
         self.wait_visible(cx, "pdf-page-image-0").await?;
         self.click(cx, &restored)?;
         self.wait_visible(cx, "reading-selected").await?;
@@ -787,6 +788,11 @@ impl Runner {
         self.click(cx, "slides-export")?;
         self.wait_visible(cx, "slides-excluded").await?;
         self.assert_visible(cx, "slides-page-image", false)?;
+        self.click(cx, "files-main-preview-close")?;
+        self.wait_visible(cx, "files-main-row-main.pdf").await?;
+        open(cx)?;
+        self.wait_visible(cx, "slides-paper").await.context("restored local deck")?;
+        self.wait_visible(cx, "slides-page-image").await.context("restored second slide")?;
         self.click(cx, "slides-back")?;
         self.wait_visible(cx, "reading-selected").await?;
 
@@ -810,7 +816,14 @@ impl Runner {
         self.wait_visible(cx, "slides-translation").await?;
         self.click(cx, "slides-translation")?;
         self.wait_visible(cx, "slides-change").await?;
-        self.capture(cx, "files-slides-narrow.png")
+        self.capture(cx, "files-slides-narrow.png")?;
+        self.click(cx, "files-main-preview-close")?;
+        self.update(cx, |client, w, cx| client.open_research(true, w, cx))?;
+        self.scroll_area_to(cx, "desk-home", &["desk-open-writing-0"])?;
+        self.click(cx, "desk-open-writing-0")?;
+        self.wait_visible(cx, "slides-paper").await.context("desk reopened private slides")?;
+        self.click(cx, "slides-back")?;
+        self.wait_visible(cx, "reading-paragraph-1").await.context("desk restored the companion note")
     }
 
     fn capture_font_settings(&self, cx: &mut AsyncApp) -> Result<()> {

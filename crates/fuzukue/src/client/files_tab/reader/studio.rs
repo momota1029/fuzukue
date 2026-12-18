@@ -78,19 +78,45 @@ impl Reader {
         } else {
             let reader = cx.weak_entity();
             let deck = Deck::load(&client_state_dir(), &self.source).ok();
-            self.studio = Some(cx.new(|_| Studio {
+            let resume = self.slide.filter(|&(revision, index)| {
+                deck.as_ref()
+                    .is_some_and(|d| d.revision == revision && index < d.slides.len())
+            });
+            let mut revision = deck.as_ref().map(|d| d.revision);
+            let studio = cx.new(|_| Studio {
                 reader,
                 deck,
                 choices,
                 locale: self.locale,
-                screen: Screen::Import,
-                current: 0,
+                screen: if resume.is_some() {
+                    Screen::Edit
+                } else {
+                    Screen::Import
+                },
+                current: resume.map_or(0, |(_, i)| i),
                 selected: 0,
                 history: Vec::new(),
                 draft: None,
                 notice: None,
                 busy: false,
-            }));
+            });
+            cx.observe(&studio, move |this, studio, cx| {
+                let studio = studio.read(cx);
+                let Some(deck) = &studio.deck else { return };
+                let next =
+                    (studio.current < deck.slides.len()).then_some((deck.revision, studio.current));
+                let edited = revision.replace(deck.revision) != Some(deck.revision);
+                if edited || this.slide != next {
+                    this.slide = next;
+                    cx.emit(super::Moved { edited });
+                }
+            })
+            .detach();
+            self.studio = Some(studio);
+            if self.slide.take().is_some() && resume.is_none() {
+                return;
+            }
+            self.slide = resume;
         }
         self.showing_studio = true;
         cx.notify();

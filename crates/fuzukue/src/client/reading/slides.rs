@@ -271,7 +271,7 @@ impl Slide {
 pub struct Deck {
     version: u8,
     pub source: Source,
-    revision: u64,
+    pub(crate) revision: u64,
     pub slides: Vec<Slide>,
     // Retain unsupported commands verbatim here only. Never execute them.
     pub manuscript: Option<Arc<str>>,

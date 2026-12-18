@@ -235,6 +235,8 @@ impl Client {
                 } else if let Some(thread) = this.selected.clone() {
                     this.refresh_linked_questions(thread, cx);
                 }
+            } else {
+                this.desk_window_blur(cx);
             }
         }).detach();
         let locale = client_locale();
@@ -1782,7 +1784,11 @@ impl Render for Client {
                                 .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                                     this.record_active_tab_use(cx);
                                 }))
-                                .on_scroll(cx.listener(|this, _, _, cx| this.record_active_tab_use(cx)))
+                                .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.desk_interaction(cx)))
+                                .on_scroll(cx.listener(|this, _, _, cx| {
+                                    this.desk_interaction(cx);
+                                    this.record_active_tab_use(cx);
+                                }))
                                 .child(content),
                         ),
                     )

@@ -1,5 +1,6 @@
 mod local;
 mod pins;
+pub(crate) mod recent;
 pub(crate) use pins::Resource;
 mod model;
 mod resume;
@@ -35,6 +36,7 @@ pub(super) struct Desk {
     pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
     resume: resume::Resume,
     pins: pins::Pins,
+    history: recent::History,
     questions: bool,
     pub reveal: Option<Subscription>,
     pub open: bool,
@@ -234,6 +236,7 @@ impl Client {
             .or_else(|| self.research.thread.clone())
             .or_else(|| self.selected.clone())
             .or_else(|| self.threads.first().map(|t| t.id.clone()));
+        self.flush_desk_position(cx);
         self.activating = None;
         self.files_panes.active = None;
         self.sidebar_search.visible = false;
@@ -267,6 +270,7 @@ impl Client {
         self.research.resume.active = false;
         self.research.poll = None;
         self.research.pins.reload(self.address);
+        self.research.history.reload(self.address);
         self.tab_focus.focus(window, cx);
         cx.notify();
     }
@@ -332,7 +336,14 @@ impl Client {
     }
 
     pub(super) fn refresh_research(&mut self, cx: &mut Context<Self>) {
-        if !self.research.questions { return; }
+        if !self.research.questions {
+            if self.research.active && self.research.pins.opening.is_none() {
+                self.research.history.reload(self.address);
+                self.research.pins.reload(self.address);
+                cx.notify();
+            }
+            return;
+        }
         let Some(thread) = self.research.thread.clone() else {
             return;
         };
@@ -847,6 +858,10 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub fn recent(&self) -> &[recent::Entry] {
+        &self.history.items
+    }
+
     pub fn resources(&self) -> &[Resource] {
         &self.pins.items
     }

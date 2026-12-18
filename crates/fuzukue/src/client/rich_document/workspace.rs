@@ -292,6 +292,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         if let Some(remote) = self.remote.as_mut().filter(|remote| remote.file.id == document_id) {
+            remote.resume_manuscript = false;
             remote.file.locator = locator.clone();
             self.path = locator.relative_path.clone().into();
             self.rename_pending = false;
@@ -414,6 +415,9 @@ impl Viewer {
     fn switch_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving() || !self.is_editable_text() || window.has_marked_text(cx) || self.tex_composing(cx) {
             return;
+        }
+        if let Some(remote) = &mut self.remote {
+            remote.resume_manuscript = false;
         }
         let workspace = self.workspace.as_mut().unwrap();
         if let Some(input) = workspace.source.take() {

@@ -4,6 +4,13 @@ mod studio;
 mod view;
 
 use std::{ops::Range, rc::Rc};
+use crate::research::recent::{Place, Spot};
+
+pub(super) struct Moved {
+    pub edited: bool,
+}
+
+impl gpui_kit::EventEmitter<Moved> for Reader {}
 
 use fuzukue_i18n::Locale;
 use gpui_kit::{
@@ -25,6 +32,7 @@ pub(super) enum Original {
 
 pub(super) struct Input {
     pub source: Source,
+    pub companion: Option<crate::document_content::DocumentFile>,
     pub original: Original,
     pub study: Option<anyhow::Result<Study>>,
 }
@@ -42,8 +50,11 @@ struct Draft {
 pub(super) struct Reader {
     locale: Locale,
     source: Source,
+    companion: Option<crate::document_content::DocumentFile>,
     studio: Option<Entity<studio::Studio>>,
     showing_studio: bool,
+    slide: Option<(u64, usize)>,
+    save_position: Option<gpui_kit::Task<()>>,
     document: Document,
     study: Study,
     invalid_study: bool,
@@ -122,17 +133,26 @@ impl Reader {
     pub(super) fn new(
         input: Input,
         locale: Locale,
+        position: Option<Spot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let Input {
             source,
+            companion,
             original,
             study,
         } = input;
         let mut invalid_study = matches!(study, Some(Err(_)));
         let mut study = study.and_then(Result::ok).unwrap_or_default();
         let book = Notebook::load(&client_state_dir(), &source).ok();
+        let (anchor, note, slide) = match position {
+            Some(Spot::Pdf { anchor }) => (Some(anchor), None, None),
+            Some(Spot::Reader { anchor, note, slide, .. }) => (anchor, note, slide),
+            _ => (None, None, None),
+        };
+        let selected = note.and_then(|id| book.as_ref()?.entries.iter().find(|e| e.id == id))
+            .map(|e| e.anchor.clone());
         let document = match original {
             Original::Text(text) => {
                 let ranges = study.text_ranges(&text).unwrap_or_else(|_| {
@@ -163,7 +183,11 @@ impl Reader {
                     );
                     pdf.set_fixed_locale(locale, cx);
                     pdf.set_external_links_enabled(false, cx);
-                    pdf.fit_width(cx);
+                    if let Some(anchor) = anchor {
+                        pdf.restore_reading_position(anchor.position(), cx);
+                    } else {
+                        pdf.fit_width(cx);
+                    }
                     pdf.set_highlights(highlights(book.as_ref()), cx);
                     pdf.set_highlight_palette(
                         COLORS.map(|c| (c.label(locale).into(), c.fill())).to_vec(),
@@ -232,6 +256,10 @@ impl Reader {
                     }
                     PdfEvent::ReadingPositionChanged => {
                         if let Some(position) = pdf.read(cx).reading_position() {
+                            this.save_position = Some(cx.spawn(async move |reader, cx| {
+                                smol::Timer::after(std::time::Duration::from_millis(250)).await;
+                                let _ = reader.update(cx, |_, cx| cx.emit(Moved { edited: false }));
+                            }));
                             if position.page + 1 != this.page {
                                 this.follow(position.page + 1, None, cx);
                             }
@@ -273,15 +301,19 @@ impl Reader {
                 Document::Pdf(pdf)
             }
         };
-        let active = study
-            .on_page(None, 1, None)
+        let page = anchor.map_or(1, |a| a.position().page + 1);
+        let paragraph = selected.as_ref().and_then(|note| study.0.iter().position(|p| &p.anchor() == note));
+        let active = paragraph.or_else(|| study.on_page(None, page, None))
             .or_else(|| (!study.0.is_empty()).then_some(0));
         let panel = invalid_study
             || active.is_some()
             || book.as_ref().is_none_or(|b| !b.entries.is_empty());
-        Self {
+        let mut reader = Self {
             locale,
             source,
+            companion,
+            slide,
+            save_position: None,
             showing_studio: false,
             studio: None,
             document,
@@ -290,16 +322,40 @@ impl Reader {
             book,
             save_failed: false,
             draft: None,
-            page: 1,
+            page,
             active,
-            selected: None,
+            selected,
             term: None,
             original_scroll: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
             panel,
             width: 0.,
             font: FontChoice::default(),
+        };
+        if let Some(index) = paragraph {
+            reader.original_scroll.scroll_to_top_of_item(index);
         }
+        if slide.is_some() {
+            reader.toggle_slides(cx);
+        }
+        reader
+    }
+
+    pub(super) fn desk_place(&self, cx: &gpui_kit::App) -> Option<Place> {
+        let anchor = match &self.document {
+            Document::Pdf(pdf) => pdf.read(cx).reading_position().map(Into::into),
+            _ => None,
+        };
+        let note = self.book.as_ref().and_then(|book| {
+            self.selected.as_ref().and_then(|a| book.find(a))
+                .or_else(|| book.find(&self.study.0.get(self.active?)?.anchor()))
+        }).map(|entry| entry.id);
+        let slide = self.slide.filter(|_| self.showing_studio);
+        if anchor.is_none() && note.is_none() && slide.is_none() { return None; }
+        Some(Place {
+            version: self.source.sha256.clone(),
+            spot: Spot::Reader { study: self.companion.clone(), anchor, note, slide },
+        })
     }
 
     pub(super) fn layout(&mut self, width: f32, font: FontChoice) {
@@ -348,6 +404,7 @@ impl Reader {
         self.panel = true;
         self.follow(anchor.page(), None, cx);
         self.selected = Some(anchor);
+        cx.emit(Moved { edited: false });
         self.panel_scroll = ScrollHandle::new();
         cx.notify();
     }
@@ -376,6 +433,7 @@ impl Reader {
             .edit(&client_state_dir(), anchor.clone(), change)
             .is_err();
         if !self.save_failed {
+            cx.emit(Moved { edited: true });
             if deleted && self.selected.as_ref() == Some(&anchor) {
                 self.selected = None;
             }
