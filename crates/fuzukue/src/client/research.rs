@@ -238,6 +238,22 @@ fn new_id() -> String {
 }
 
 impl Client {
+    // A section being written or reviewed is a destination in its own right.
+    // An ordinary visit to the desk still leaves the previous pair intact.
+    pub(super) fn leave_research(&mut self, window: &Window, cx: &Context<Self>) {
+        if !std::mem::take(&mut self.research.active) || self.research.questions {
+            return;
+        }
+        if let Some(s) = self.research.plan.as_mut().filter(|s| {
+            matches!(s.page, plan::Page::Draft(..) | plan::Page::Review(_))
+        }) {
+            s.return_input = s.inputs.iter()
+                .position(|input| input.read(cx).focus_handle(cx).is_focused(window))
+                .unwrap_or(0);
+            self.work_history.visit(crate::navigation::Place::Desk);
+        }
+    }
+
     pub(super) fn local_tab_active(&self) -> bool {
         self.research.active || self.files_panes.active.is_some()
     }
@@ -246,6 +262,7 @@ impl Client {
         if self.close_request.is_some() {
             return;
         }
+        self.work_history.forget(&crate::navigation::Place::Desk);
         let thread = self
             .selected
             .clone()
@@ -281,6 +298,12 @@ impl Client {
             if let Some(session) = self.research.plan.as_ref().filter(|s| matches!(s.page, plan::Page::Summary) && !s.busy) {
                 let group = session.store.group.clone();
                 self.open_plan(&group, window, cx);
+            } else if let Some(s) = self.research.plan.as_ref().filter(|s| {
+                !s.busy && matches!(s.page, plan::Page::Draft(..) | plan::Page::Review(_))
+            }) {
+                if let Some(input) = s.inputs.get(s.return_input) {
+                    input.read(cx).focus_handle(cx).focus(window, cx);
+                }
             }
         }
     }
@@ -341,6 +364,7 @@ impl Client {
     }
 
     pub(super) fn close_research(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work_history.forget(&crate::navigation::Place::Desk);
         self.research.open = false;
         self.research.poll = None;
         if std::mem::take(&mut self.research.active) {
@@ -906,6 +930,15 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub(crate) fn polling_steps(&self) -> bool {
+        self.plan.as_ref().is_some_and(|s| s.polling)
+    }
+
+    pub(crate) fn draft_hit(&self, source: usize, line: usize) -> Option<usize> {
+        let plan::Page::Draft(_, hits) = &self.plan.as_ref()?.page else { return None };
+        hits.iter().position(|p| p.source == source && p.line == line)
+    }
+
     pub(crate) fn plan_input(&self, index: usize) -> Option<Entity<TextareaState>> {
         self.plan.as_ref()?.inputs.get(index).cloned()
     }

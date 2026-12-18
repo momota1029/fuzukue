@@ -3,6 +3,15 @@
 use super::*;
 use fuzukue_server_protocol::{Thread, WorkerEvidence, WorkerReport};
 
+fn verification_report(paper: bool, ja: bool) -> (&'static str, &'static str) {
+    match (paper, ja) {
+        (false, true) => ("名前解決の全 18 ケースを確認。", "resolver-suite"),
+        (false, false) => ("All 18 resolver cases passed.", "resolver-suite"),
+        (true, true) => ("補題 3 の分散の上界を確認。", "lemma-3-bound"),
+        (true, false) => ("Verified the variance bound in Lemma 3.", "lemma-3-bound"),
+    }
+}
+
 impl FixtureEditorTabs {
     pub fn seed_chat_todo(&self, thread: &str) -> Result<()> {
         let (title, spec) = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
@@ -32,6 +41,21 @@ impl FixtureEditorTabs {
         // The first request in the second process advances the pending worker.
         // The fixture serializes requests while holding the thread snapshot lock.
         let mut changed = None;
+        if let Some(root) = std::env::var_os("FUZUKUE_SHOT_NAVIGATION_CONTROL") {
+            // In the navigation exercise the two readers finish while the
+            // client is in a document. No extra chat post should be needed.
+            let checks = Path::new(&root).join("finish-checks");
+            if checks.exists() && matches!(action, ResearchAction::Get { .. }) {
+                if let Some(job) = db.active_workers()?.into_iter().find(|j| j.thread_id == thread_id) {
+                    let spec: Value = serde_json::from_str(&job.spec)?;
+                    let paper = spec["instruction"].as_str().context("Missing question")?.contains("mm-CLT");
+                    let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
+                    let (summary, check) = verification_report(paper, ja);
+                    self.finish_research_worker(&job, summary, Some(check))?;
+                    changed = db.get(&thread_id)?;
+                }
+            }
+        }
         if let Some(root) = std::env::var_os("FUZUKUE_SHOT_DESK_CONTROL") {
             let finish = Path::new(&root).join("finish-plan");
             if finish.exists() && matches!(action, ResearchAction::Get {..}) {
@@ -206,12 +230,7 @@ impl FixtureEditorTabs {
         if parallel && cursor != 1 {
             let job = db.active_workers()?.into_iter().find(|j| j.thread_id == thread)
                 .context("Missing original verification worker")?;
-            let (summary, check) = match (paper, ja) {
-                (false, true) => ("名前解決のテスト 18 件がすべて成功。", "resolver-suite"),
-                (false, false) => ("All 18 resolver tests passed.", "resolver-suite"),
-                (true, true) => ("補題 3 の分散の上界を確認。", "lemma-3-bound"),
-                (true, false) => ("Verified the variance bound in Lemma 3.", "lemma-3-bound"),
-            };
+            let (summary, check) = verification_report(paper, ja);
             self.finish_research_worker(&job, summary, Some(check))?;
         }
         if cursor == 1 || parallel {

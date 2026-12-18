@@ -172,6 +172,10 @@ fuzukue-client-document-rename-unconfirmed = Toryo がファイルの場所を�
 fuzukue-client-document-rename-retry = 名前の変更を再試行
 
 fuzukue-client-outcome-succeeded = ワーカーの結果: 成功
+chat-report-file = ファイル
+chat-report-test = テスト
+chat-report-more = 根拠をすべて表示
+chat-report-less = 根拠を折りたたむ
 fuzukue-client-outcome-failed = ワーカーの結果: 失敗
 fuzukue-client-outcome-no-change = ワーカーの結果: 変更なし
 fuzukue-client-outcome-cancelled = ワーカーの結果: キャンセル

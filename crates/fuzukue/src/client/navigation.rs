@@ -43,8 +43,8 @@ pub(super) enum Place {
     Desk,
 }
 
-// Most recent last. Only committed selections enter this list. Home has its
-// own button, so visiting the desk doesn't break an A/B pair.
+// Most recent last. Visiting Home never breaks an A/B pair. A desk editor
+// participates only until the user returns to its live section or review.
 #[derive(Default)]
 pub(super) struct WorkHistory(Vec<Place>);
 
@@ -177,9 +177,13 @@ impl Client {
             return Some(tab.read(cx).sidebar_title());
         }
         let tab = &self.tabs[self.active_tab?];
+        Some(self.contextual_tab_label(tab, cx))
+    }
+
+    pub(super) fn contextual_tab_label(&self, tab: &Tab, cx: &Context<Self>) -> String {
         let title = self.tab_label(tab, cx);
         let Some(doc) = &tab.document else {
-            return Some(title);
+            return title;
         };
         let path = &doc.locator.relative_path;
         let shared = self
@@ -195,9 +199,9 @@ impl Client {
             })
             .max();
         if let Some(parent) = shared.and_then(|n| path.rsplit(['/', '\\']).nth(n)) {
-            return Some(format!("{parent} · {title}"));
+            return format!("{parent} · {title}");
         }
-        Some(title)
+        title
     }
 
     pub(super) fn workspace_controls(
@@ -222,7 +226,8 @@ impl Client {
                 .iter()
                 .find(|t| t.entity_id() == *id)
                 .map(|t| t.read(cx).sidebar_title()),
-            _ => None,
+            Some(Place::Desk) => Some(self.locale.text("research-title").to_owned()),
+            None => None,
         };
         let count = self.tabs.len() + self.files_panes.tabs.len() + usize::from(self.research.open);
         let control = |id, icon, label: Option<&'static str>, hint: String| {
@@ -638,6 +643,21 @@ mod tests {
         assert_eq!(left.previous(Some(&source)), Some(&tests));
         assert_eq!(right.previous(Some(&pdf)), Some(&paper));
         assert!(WorkHistory::default().previous(None).is_none());
+    }
+
+    #[test]
+    fn returning_to_an_editor_consumes_its_temporary_desk_destination() {
+        let mut history = WorkHistory::default();
+        let chapter = document("chapter", 1);
+        let source = document("source", 2);
+        history.visit(chapter.clone());
+        history.visit(source.clone());
+        history.visit(Place::Desk);
+        history.visit(source.clone());
+        assert_eq!(history.previous(Some(&source)), Some(&Place::Desk));
+        history.forget(&Place::Desk);
+        assert_eq!(history.previous(Some(&Place::Desk)), Some(&source));
+        assert_eq!(history.previous(Some(&source)), Some(&chapter));
     }
 
     #[test]

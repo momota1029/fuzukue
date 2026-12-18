@@ -3,7 +3,10 @@ use super::super::{posted_messages, sidebar_resize::mouse_drag};
 use super::*;
 use serde_json::Value;
 
-const LEMMA: &str = r"Lemma 3. $V_n \leq 2/n$.";
+const LEMMA: &str = r"Lemma 3. $V_n \leq 2/n$.
+Proof. Let $X_1,\ldots,X_n$ be independent with variance at most 2.
+For the variance of their mean, independence gives
+$V_n = n^{-2} \sum_{i=1}^n \mathrm{Var}(X_i) \leq 2/n$.";
 
 // Page two has only a short example near the top.
 pub(super) const EXAMPLE: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {

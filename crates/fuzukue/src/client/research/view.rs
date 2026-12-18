@@ -230,18 +230,15 @@ impl Client {
         if let Some(board) = board {
             let connection = board.status();
             let status = match connection {
-                Connection::Ready => "research-checked",
+                Connection::Ready => "research-current-status",
                 Connection::Stale => "research-stale",
                 Connection::Disconnected => "research-disconnected",
                 Connection::Unsupported => "research-unsupported",
                 Connection::Unknown => "research-unknown",
             };
             let mut stamp = l.text(status).to_owned();
-            if let Some((_, time)) = &board.checked {
-                if connection != Connection::Ready {
-                    stamp.push_str(&format!(" · {}", l.text("research-checked")));
-                }
-                stamp.push_str(&format!(" {time}"));
+            if let Some((_, time)) = board.checked.as_ref().filter(|_| connection != Connection::Ready) {
+                stamp.push_str(&format!(" · {} {time}", l.text("research-checked")));
             }
             let count = board
                 .entries
@@ -687,9 +684,14 @@ impl Client {
                     h.text
                 )));
             }
+            let finished = matches!(h.state(), State::Complete | State::Failed | State::Cancelled);
             let start = if expanded {
+                if finished && !h.milestones.is_empty() {
+                    card = card.child(div().text_xs().text_color(muted)
+                        .child(l.text("research-past-progress")));
+                }
                 0
-            } else if matches!(h.state(), State::Complete | State::Failed) && !h.brief().is_empty() {
+            } else if finished {
                 h.milestones.len()
             } else {
                 h.milestones.len().saturating_sub(1)

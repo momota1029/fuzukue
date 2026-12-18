@@ -20,6 +20,7 @@ use fuzukue_server_protocol::{
 #[serde(tag = "op", rename_all = "snake_case")]
 enum CaptureRequest {
     FixtureExpireEditorTab { tab: fuzukue_server_protocol::EditorTab },
+    FixtureFinishDevelopment { thread_id: String },
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -609,6 +610,16 @@ fn client(
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     while reader.read_line(&mut line)? != 0 {
+        if let Ok(CaptureRequest::FixtureFinishDevelopment { thread_id }) = serde_json::from_str(&line) {
+            let language = std::env::var("FUZUKUE_SHOT_DEVELOPMENT").map_err(io::Error::other)?;
+            let mut s = state.lock().unwrap();
+            let thread = tabs.development_finish(&language, &thread_id).map_err(io::Error::other)?;
+            let current = s.threads.iter_mut().find(|t| t.id == thread_id)
+                .ok_or_else(|| io::Error::other("Missing development thread"))?;
+            *current = thread.clone();
+            persist(&path, &s)?;
+            return send(&mut stream, &R::Thread { thread });
+        }
         if let Ok(CaptureRequest::FixtureExpireEditorTab { tab }) = serde_json::from_str(&line) {
             send(&mut stream, &tabs.expire_for_capture(tab).map_err(io::Error::other)?)?;
             line.clear();
@@ -684,6 +695,19 @@ fn client(
         if let Q::WatchEditorTabOpenWork { tab, thread_id } = &q {
             if !tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
                 return send(&mut stream, &error("tab_closed", "The editor view is no longer available"));
+            }
+            if std::env::var_os("FUZUKUE_SHOT_DEVELOPMENT").is_some() {
+                let mut previous = None;
+                while tabs.has_thread(tab, thread_id).map_err(io::Error::other)? {
+                    let work = tabs.open_work_fixture(thread_id.clone()).map_err(io::Error::other)?;
+                    let encoded = serde_json::to_string(&work)?;
+                    if previous.as_ref() != Some(&encoded) {
+                        send(&mut stream, &work)?;
+                        previous = Some(encoded);
+                    }
+                    if subscriber_closed(&mut stream, Duration::from_millis(100))? { break; }
+                }
+                return Ok(());
             }
             send(&mut stream, &R::OpenWork {
                 thread_id: thread_id.clone(),
@@ -774,7 +798,16 @@ fn client(
         let drop_receipt = matches!(&q, Q::ResearchDesk {
             action: fuzukue_server_protocol::research_desk::ResearchAction::Post { .. }, ..
         }) && next.threads.iter().all(|t| t.events.is_empty());
-        let response = if let Q::ResearchOverview { after, through } = q {
+        let response = if let (Ok(language), Q::PostMessage { thread_id, client_request_id, text, .. }) =
+            (std::env::var("FUZUKUE_SHOT_DEVELOPMENT"), &q)
+        {
+            let (response, thread) = tabs.development_post(&language, thread_id, client_request_id, text)
+                .map_err(io::Error::other)?;
+            if let Some(current) = next.threads.iter_mut().find(|t| &t.id == thread_id) {
+                *current = thread;
+            }
+            response
+        } else if let Q::ResearchOverview { after, through } = q {
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_none() {
                 error("unsupported_capability", "Research fixture disabled")
             } else {

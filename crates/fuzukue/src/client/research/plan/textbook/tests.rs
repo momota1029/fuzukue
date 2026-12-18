@@ -72,6 +72,41 @@ fn select_only_bounded_saved_lines_in_stable_order() -> Result<()> {
 }
 
 #[test]
+fn cite_can_attach_two_distinct_markers_to_a_claim_or_quote_on_a_new_line() {
+    let p = unit_plan();
+    let mut search = Search::new(&p.steps[0], "Gauge");
+    search.scan(1, &p.materials[0], "Gauge = 1 m\nGauge = 3 m\n", &[]);
+    let hits = search.finish();
+    let mut draft = String::from("Rise = 2 m");
+    assert!(hits[0].cite(&mut draft));
+    assert!(hits[1].cite(&mut draft));
+    assert!(!hits[0].cite(&mut draft));
+    assert_eq!(draft, format!("Rise = 2 m {} {}", hits[0].tag, hits[1].tag));
+    draft.push('\n');
+    hits[0].cite(&mut draft);
+    assert!(draft.ends_with(&format!("\nGauge = 1 m {}\n", hits[0].tag)));
+}
+
+#[test]
+fn comparison_checks_both_source_lines_even_when_the_last_marker_is_valid() {
+    let p = unit_plan();
+    let mut search = Search::new(&p.steps[0], "Gauge");
+    search.scan(1, &p.materials[0], "Gauge = 1 m\nGauge = 3 m\n", &[]);
+    let hits = search.finish();
+    let draft = format!("Rise = 2 m {} {}", hits[0].tag, hits[1].tag);
+    let findings = p.findings(0, &draft, &hits);
+    let mut prompts = findings.iter().filter(|f| f.message == "book-verify");
+    let prompt = prompts.next().unwrap();
+    assert!(hits.iter().all(|p| prompt.detail.contains(&p.tag)));
+    assert!(prompts.next().is_none());
+    assert!(!findings.iter().any(|f| f.message == "book-bad-cite"));
+    let changed = p.findings(0, &draft, &hits[1..]);
+    assert!(changed
+        .iter()
+        .any(|f| f.message == "book-bad-cite" && f.detail.contains(&hits[0].tag)));
+}
+
+#[test]
 fn book_card_ids_and_exact_kyogo_span_are_local_context() -> Result<()> {
     let mut p = unit_plan();
     let sections=fuzukue_cards::course::parse_book_sections("sections:\n - key: tide\n   title: Gauge\n   items: [def-level, {proof: def-level}, {proof: thm-two}]")?;

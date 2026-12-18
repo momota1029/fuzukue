@@ -12,6 +12,8 @@ pub(in crate::research) struct Session {
     pub page: Page,
     pub inputs: Vec<Entity<TextareaState>>,
     pub busy: bool,
+    pub polling: bool,
+    pub return_input: usize,
     // Permission to release additional queued steps lasts only in this view.
     pub running: bool,
     pub error: Option<&'static str>,
@@ -83,6 +85,13 @@ pub(in crate::research) enum Check {
 }
 
 impl Session {
+    // Callbacks from the previous page or operation no longer own this
+    // session, including the slot for the next passive progress check.
+    pub(super) fn invalidate_reads(&mut self) {
+        self.key = new_id();
+        self.polling = false;
+    }
+
     pub fn editing(&self) -> bool {
         !matches!(
             self.page,
@@ -288,6 +297,8 @@ impl Client {
             key: new_id(),
             inputs: vec![],
             busy: false,
+            polling: false,
+            return_input: 0,
             running: false,
             todos: vec![],
             observed: vec![],
@@ -362,8 +373,9 @@ impl Client {
             self.tab_focus.focus(w, cx);
         }
         s.error = None;
-        s.key = new_id();
+        s.invalidate_reads();
         s.busy = false;
+        s.return_input = 0;
         s.page = page;
         s.scroll.set_offset(Default::default());
         s.todos.clear();
@@ -500,18 +512,16 @@ impl Client {
             Action::Exclude(n) => {
                 if let Page::Draft(_, passages) = &mut s.page {
                     passages.remove(n);
-                    s.key = new_id();
+                    s.invalidate_reads();
                 }
             }
             Action::Cite(n) => {
                 if let Page::Draft(_, passages) = &s.page {
                     if let Some(p) = passages.get(n) {
                         let mut text = s.inputs[0].read(cx).value().to_string();
-                        if text.is_empty() || text.ends_with('\n') {
-                            text.push_str(&p.text);
+                        if p.cite(&mut text) {
+                            s.inputs[0].update(cx, |input, cx| input.replace_all(text, w, cx));
                         }
-                        text.push_str(&format!(" {}\n", p.tag));
-                        s.inputs[0].update(cx, |input, cx| input.replace_all(text, w, cx));
                     }
                 }
             }
@@ -567,7 +577,7 @@ impl Client {
                     step.link = (step.link.as_ref() != Some(&card)).then_some(card);
                     step.todo = None;
                     step.todo_thread = None;
-                    s.key = new_id();
+                    s.invalidate_reads();
                     self.load_plan_todos(cx);
                 }
             }
@@ -821,7 +831,7 @@ impl Client {
                             let _ = next.reopen(i);
                             if s.save(next) {
                                 s.page = Page::Summary;
-                                s.key = new_id();
+                                s.invalidate_reads();
                                 s.error = Some("run-missing");
                             }
                             return;
@@ -866,7 +876,7 @@ impl Client {
                     if summary {
                         s.inputs.clear();
                         s.page = Page::Summary;
-                        s.key = new_id();
+                        s.invalidate_reads();
                         s.scroll.set_offset(Default::default());
                     }
                 });

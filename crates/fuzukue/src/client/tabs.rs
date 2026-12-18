@@ -790,7 +790,7 @@ impl Client {
             self.flush_desk_position(cx);
         }
         self.research.reveal = None;
-        self.research.active = false;
+        self.leave_research(window, cx);
         self.files_panes.active = None;
         self.sidebar_search.visible = false;
         if self.right_area == Some(RightArea::History) {

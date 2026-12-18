@@ -600,6 +600,7 @@ impl Render for Sheet {
                         .min_w_0()
                         .font_semibold()
                         .truncate()
+                        .text_ellipsis_start()
                         .child(path),
                 )
                 .child(

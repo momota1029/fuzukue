@@ -658,14 +658,11 @@ impl Client {
             Connection::Disconnected => "research-disconnected",
             Connection::Unknown if o.read.is_some() => "research-updating",
             Connection::Unknown => "research-unknown",
-            Connection::Ready => "research-checked",
+            Connection::Ready => "research-current-status",
         };
         let mut stamp = l.text(status).to_owned();
-        if let Some((_, at)) = &o.checked {
-            if state != Connection::Ready {
-                stamp.push_str(&format!(" · {}", l.text("research-checked")));
-            }
-            stamp.push_str(&format!(" {at}"));
+        if let Some((_, at)) = o.checked.as_ref().filter(|_| state != Connection::Ready) {
+            stamp.push_str(&format!(" · {} {at}", l.text("research-checked")));
         }
         let mut controls = h_flex().w_full().min_w_0().gap_1().child(
             div()
@@ -684,7 +681,7 @@ impl Client {
                 )
                 .tooltip(l.text("desk-retry-overview"))
                 .accessibility_label(l.text("desk-retry-overview"))
-                .disabled(o.read.is_some())
+                .disabled(o.read.is_some() && state == Connection::Unknown)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh_overview(cx))),
         );
         if o.rows.is_empty()

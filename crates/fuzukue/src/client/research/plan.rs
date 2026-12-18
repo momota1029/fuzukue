@@ -222,9 +222,19 @@ impl Plan {
     }
 
     pub fn next(&self) -> Option<usize> {
+        // Surface decisions and revisions before untouched independent steps.
+        // Within a priority keep the author's order.
         self.steps
             .iter()
-            .position(|step| !step.accepted() && self.ready(step))
+            .enumerate()
+            .filter(|(_, step)| !step.accepted() && self.ready(step))
+            .min_by_key(|(_, step)| match &step.review {
+                Review::Submitted => 0,
+                Review::Returned(_) => 1,
+                _ if !step.text().is_empty() => 2,
+                _ => 3,
+            })
+            .map(|(i, _)| i)
     }
 
     pub fn mark_stale(&mut self) {

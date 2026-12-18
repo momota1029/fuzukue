@@ -29,6 +29,8 @@ research-restore = 机に戻す
 research-open-chat = 会話を開く
 research-result = 結果を開く
 research-checked = 最終確認
+research-current-status = 最新の状態
+research-past-progress = これまでの経過
 research-previous = 前回の状態
 research-disconnected = 接続が切れています
 research-stale = 最新の状態を未確認
@@ -318,8 +320,9 @@ book-check = 各主張を出典の版と照合し、概念の導入順と記法�
 book-draft = 節の下書き
 book-json = 章と節の構成案（JSON）
 book-edit = 下書きを編集
+book-revise = 差し戻しを直す
 book-save-draft = 下書きと出典を保存
-book-format = 主張は 1 行に 1 件、末尾に引用記号を付けます。仮説は ? で始め、定義は「名前 = 値」で書きます。
+book-format = 主張は 1 行に 1 件。改行前なら複数の出典を引用できます。仮説は ? で始め、定義は「名前 = 値」で書きます。
 book-query = 追加の検索語
 book-search = 該当箇所を探す
 book-search-help = 計画の保存済み資料から最大 6 行を選び、一覧を置き換えます。不要な行は保存前に除外できます。引用すると末尾に記号が、空行なら本文と記号が入ります。

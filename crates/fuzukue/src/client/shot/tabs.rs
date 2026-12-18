@@ -438,6 +438,7 @@ impl Runner {
         let restarted = Runner {
             handle: handle.into(),
             view,
+            actions: Default::default(),
             output: self.output.clone(),
         };
         self.update(cx, |_, window, _| window.remove_window())?;
@@ -588,7 +589,7 @@ impl Runner {
                 cx.new(|cx| Client::new(address, None, window, cx))
             })
         })?;
-        Ok(Self { handle: handle.into(), view, output: self.output.clone() })
+        Ok(Self { handle: handle.into(), view, actions: Default::default(), output: self.output.clone() })
     }
 
     async fn select_memo(&self, opening: &EditorTab, cx: &mut AsyncApp) -> Result<()> {
@@ -938,7 +939,7 @@ impl Runner {
                 cx.new(|cx| Client::new(address, None, window, cx))
             })
         })?;
-        let restarted = Runner { handle: handle.into(), view, output: self.output.clone() };
+        let restarted = Runner { handle: handle.into(), view, actions: Default::default(), output: self.output.clone() };
         restarted.wait(cx, "pinned memo loaded by a new client", |view| {
             !view.fetching && !view.tab_busy && view.tabs.len() == count
                 && view.tabs.get(index).is_some_and(|tab| tab.opening == opening && tab.pinned)
@@ -1098,6 +1099,7 @@ impl Runner {
         let restarted = Runner {
             handle: handle.into(),
             view,
+            actions: Default::default(),
             output: self.output.clone(),
         };
         self.update(cx, |_, window, _| window.remove_window())?;

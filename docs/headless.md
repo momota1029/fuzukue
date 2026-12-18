@@ -27,9 +27,15 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ## 個別の検証を直接実行する
 
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --development-chat <出力先>` は通常の開発チャットだけを使います。英語版は `en` を指定し、別の出力先を使います。架空の名前解決の例で、修正前に失敗し修正後に成功するテストを実行してから、窓口と作業役の応答を再現します。出力した `resolver-before.log`、`resolver.log`、`resolve.rs` と、各幅の `chat-ready`、`chat-discussion`、`chat-result`、`chat-continued` を照合できます。意図の判断と委任の選択は台本です。[検査の範囲](thread-todos-acceptance.md)も参照してください。
+
 `bash scripts/test-workspace-navigation.sh <出力先>` でタブ、机、ファイル一覧、翻訳の回帰テストと英日両方の撮影を実行します。撮影だけなら `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --workspace-navigation <出力先>` を使います。英語版は `en` を指定します。別々の出力先を使ってください。
 
-架空の Yulang と mm-CLT で確認作業を二つ進めながら、ソースとテスト、TeX と PDF、同名の章原稿を切り替えます。`nav-before`、`nav-persistent`、`nav-hidden`、`nav-switcher`、`nav-home`、再起動後の `nav-cold` は 1280 px と 420 px（`-narrow`）で撮影します。`nav-persistent` では 1080 px、980 px、870 px で検索ボタンとウィンドウの移動領域も確認します。`nav-left.png` と `nav-right.png` は同時に開いた二つのウィンドウです。寸法は `navigation.tsv` に出力します。[比較条件と結果](workspace-navigation.md)も参照してください。
+撮影後、同じ一時ディレクトリの架空の Yulang プロジェクトで `cargo test --offline` を実行します。名前解決のテスト 1 本で深さ 0〜17 の 18 通りを確かめます。画面上の作業報告には固定データを使い、テストはそれとは別に実行します。
+
+架空の Yulang と mm-CLT で確認作業を二つ進めながら、仕様書・ソース・テスト、TeX と PDF、同名の章原稿を切り替えます。`nav-before`、`nav-persistent`、`nav-hidden`、`nav-switcher`、`nav-home`、再起動後の `nav-cold` は 1280 px と 420 px（`-narrow`）で撮影します。`nav-persistent` では 1080 px、980 px、870 px で検索ボタンとウィンドウの移動領域も確認します。`nav-left.png` と `nav-right.png` は同時に開いた二つのウィンドウです。
+
+同じ `--workspace-navigation` で、依存関係のある教科書の 2 節を書きます。第 2 節を編集中に Ctrl+Tab で未保存の章へ移り、2 件の報告を受けてから入力に戻ります。`nav-writing`、`nav-evidence-{0,1}`、`nav-source-{0,1}` で下書き、根拠、保存版の選択範囲を照合します。章を保存してクライアントを終了し、同じ一時サーバーとプロファイルで新しいプロセスを起動します。`nav-revise` で差し戻し理由、`nav-corrected` で修正文と 2 件の引用、`nav-finished` で 2 節の合格を確認します。各画面に通常幅と `-narrow` があります。寸法は `navigation.tsv`、操作数と復帰を検査した件数は `routes.tsv`、完了時のフォーカスとダイアログの検査結果は `interruptions.tsv` に出力します。[比較条件と結果](workspace-navigation.md)も参照してください。
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリ、mm-CLT の資料、書籍の原稿を使います。4 回の起動で、Rust と TeX の未保存の編集、ピンの順序と解除、参照先の消失、メモとスライドへの復帰を検査します。Rust、Markdown の仕様書、Lean の証明、別フォルダーにある同名のテスト記録と研究ノートを行き来し、各ファイルの行位置、ノートの閲覧位置、TeX のカーソル、PDF のページとスクロール位置を照合します。Rust を開いている間に PDF を 2 回差し替え、履歴が変わらず、再度開いた PDF に旧版の位置が適用されないことも検査します。書籍では、別々のフォルダーにある同名の章を編集し、参考 PDF を開いても未保存の原稿が残ること、両方を保存して閉じた後、再起動して各章の 5 行目と 9 行目、PDF の 2 ページ目に戻れることを検査します。`desk-empty`、`desk-home`、`desk-projects`、`desk-book` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-rebuilt-pdf.png`、`desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
 
@@ -44,6 +50,8 @@ scripts/shot.sh --all /tmp/lab-shots
 再開の検査後にだけ、専用サーバーの架空の会話で計画案を依頼します。`plan-request.png` と `plan-send.png` で宛先と本文を確認します。送信前は投稿 0 件、応答消失から復帰した後は 1 件です。固定の返信を編集し、`plan-reply.png` で取り込み前の案を確認します。実際の AI には接続しません。続けて［会話の TODO から］で既存の項目を選び、題名と仕様を引き継いだ工程を追加します。元の TODO と投稿数が変わらないことも検査します。選択画面は `plan-todo.png`（1280 px）と `plan-todo-narrow.png`（420 px）、編集画面は `plan-todo-edit.png` と `plan-todo-edit-narrow.png` です。最後に架空の観測記録を変更し、`plan-changed.png` で承認と合格が取り消されたことを確認します。
 
 同じ `--research-desk-plan` で、承認後の［工程を依頼］からメモへの採用まで検証します。`plan-dispatch.png`、`plan-dispatch-narrow.png` で会話、作業先、引用行と実際の依頼文を比較します。最初の受付応答を失っても2件だけが並行して進み、3件目は一時停止後に中止されます。`plan-progress.png`、`plan-workers.png`、`plan-result.png`、`plan-result-narrow.png`、`plan-adopted.png` で進捗、照合した成果、差分、採用を確認します。架空の会話と資料、実際の受付トランザクション、固定の作業報告を使い、外部 AI には接続しません。
+
+`plan-progress.png` と `plan-idle.png` は、進捗が変わらないときの自動照合の前後です。照合中にも操作できること、計画の版と［工程を中止］［送信を再開］の位置が変わらないことを検査します。
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-proof <出力先>` で証明中の式 (10) から、`--research-desk-explore` で原稿のない調査から研究机を検証します。送信確認、切断と復帰、別の仕事の完了、参照先、翌朝の再起動、執筆の再開、版の変更を比較できます。[研究机の試用手順](research-desk.md#phase-6) に英日両方の撮影方法と検証範囲をまとめました。
 

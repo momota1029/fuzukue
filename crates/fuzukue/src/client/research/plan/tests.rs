@@ -72,6 +72,24 @@ fn submission_is_not_acceptance_and_revisions_propagate_only_to_dependents() -> 
 }
 
 #[test]
+fn resume_prefers_pending_review_and_then_the_returned_draft() -> Result<()> {
+    let mut plan = sample();
+    plan.approve()?;
+    plan.submit(3, "cover v1".into())?;
+    assert_eq!(plan.next(), Some(3));
+    plan.review(3, "revise units".into(), false)?;
+    assert_eq!(plan.next(), Some(3));
+    plan.submit(0, "tide gauge".into())?;
+    assert_eq!(plan.next(), Some(0));
+    plan.review(0, "checked".into(), true)?;
+    assert_eq!(plan.next(), Some(3));
+    plan.submit(3, "cover v2".into())?;
+    plan.review(3, "units fixed".into(), true)?;
+    assert_eq!(plan.next(), Some(1));
+    Ok(())
+}
+
+#[test]
 fn editions_revoke_review_and_cannot_be_approved_until_rebased() -> Result<()> {
     let mut p = sample();
     let mut source = Material {

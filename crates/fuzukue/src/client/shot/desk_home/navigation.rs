@@ -1,18 +1,20 @@
-//! Same six destinations and live editors for each route. The two workers are
+//! Same seven destinations and live editors for each route. The two workers are
 //! the loopback peer's outstanding verification questions, never a provider.
+mod day;
 use super::book::{BOOK, FIRST, SECOND};
 use super::*;
 use crate::shot::{restart::new_memo, tabs::open_tabs};
 use gpui_kit::{component::WindowExt as _, point, size, Bounds, WindowBounds};
 use std::io::Write;
 
-const CASES: [(usize, &str); 6] = [
+const CASES: [(usize, &str); 7] = [
     (1, "resolve.rs"),
     (4, "resolver_tests.rs"),
     (5, "Means.tex"),
     (7, "Means.pdf"),
     (9, "Part 01"),
     (10, "Part 02"),
+    (3, "Scopes.md"),
 ];
 
 impl Runner {
@@ -128,7 +130,8 @@ impl Runner {
         })
         .await?;
         let input = self.update(cx, |v, _, _| v.drafts[chat].input.clone())?;
-        let preedit = include_str!("../../../../../../tests/shots/fixtures/desk-preedit.txt").trim();
+        let preedit =
+            include_str!("../../../../../../tests/shots/fixtures/desk-preedit.txt").trim();
         self.update(cx, |_, w, cx| {
             input.update(cx, |state, cx| {
                 state.replace_and_mark_text_in_range(None, preedit, Some(1..1), w, cx);
@@ -180,23 +183,25 @@ impl Runner {
         self.navigation_chat(cx, &chats[0]).await?;
         self.wait_visible(cx, "desk-heading").await?;
         Self::prepare_chapters(&dir)?;
+        fs::write(dir.join(BOOK).join(book::READINGS), book::READINGS_TEXT)?;
         self.scroll_area_to(cx, "desk-home", &["desk-files"])?;
         self.click(cx, "desk-files")?;
         self.wait_visible(cx, "files-main-root-0").await?;
         self.click(cx, "files-main-root-0")?;
         self.desk_enter_folder(cx, BOOK).await?;
         self.pin_chapters(cx).await?;
+        self.desk_pin_file(cx, book::READINGS).await?;
         let files = self.update(cx, |v, _, _| v.files_panes.active)?;
         self.click(cx, "workspace-home")?;
         self.key(cx, "ctrl-tab")?;
         ensure!(files.is_some() && self.update(cx, |v, _, _| v.files_panes.active == files)?);
         self.click(cx, "workspace-home")?;
         self.create_desk_group(cx, BOOK, 2).await?;
-        for i in [9, 10] {
+        for i in [9, 10, 11] {
             self.choose_move(cx, &format!("desk-move-pin-{i}"), "desk-to-2")
                 .await?;
         }
-        for (pin, _) in &CASES[..4] {
+        for (pin, _) in CASES[6..].iter().chain(&CASES[..4]) {
             self.desk_open(cx, *pin).await?;
             if *pin == 7 {
                 self.check_pdf_anchor(cx, groups::EXAMPLE).await?;
@@ -221,6 +226,7 @@ impl Runner {
         })
         .await?;
         let order = open_tabs(address).await?;
+        fs::write(self.output.join("routes.tsv"), "route\tactions\tretained\n")?;
         fs::write(
             self.output.join("nav-order.json"),
             serde_json::to_vec(&order)?,
@@ -236,6 +242,7 @@ impl Runner {
             dir.join(PDF),
             FIRST.path(&dir),
             SECOND.path(&dir),
+            dir.join(SPEC),
         ];
         let indices = paths
             .iter()
@@ -289,22 +296,20 @@ impl Runner {
                 self.key(cx, "ctrl-tab")?;
                 self.wait_work(cx, indices[5]).await?;
             }
-            let mut actions = 0;
-            for (case, &(pin, query)) in CASES.iter().enumerate() {
+            let start = self.actions.get();
+            for case in [6, 0, 1, 2, 3, 4, 5] {
+                let (pin, query) = CASES[case];
                 let index = indices[case];
                 match route {
                     "sidebar" => {
                         self.click(cx, &format!("tab-{index}"))?;
-                        actions += 1;
                     }
                     "switcher" => {
                         self.choose_work(cx, query).await?;
-                        actions += 3;
                     }
                     _ => {
                         self.click(cx, "workspace-home")?;
                         self.desk_open(cx, pin).await?;
-                        actions += 2;
                     }
                 }
                 self.wait_work(cx, index).await?;
@@ -316,6 +321,7 @@ impl Runner {
                     2 => self.check_paper_caret(cx).await?,
                     3 => self.check_pdf_anchor(cx, groups::EXAMPLE).await?,
                     4 => self.check_chapter(cx, &dir, &FIRST, true).await?,
+                    6 => self.check_project_line(cx, &dir, SPEC, false).await?,
                     _ => self.check_chapter(cx, &dir, &SECOND, true).await?,
                 }
                 ensure!(
@@ -328,9 +334,7 @@ impl Runner {
                 );
             }
             ensure!(open_tabs(address).await? == order);
-            eprintln!(
-                "navigation {route}: {actions} commands plus scrolling, 6/6 contexts retained"
-            );
+            self.log_route(route, start, CASES.len())?;
         }
         self.click(cx, "workspace-home")?;
         self.wait(cx, "both fixture workers still running", |v| {
@@ -351,6 +355,7 @@ impl Runner {
         self.wait_work(cx, indices[4]).await?;
         self.check_chapter(cx, &dir, &FIRST, true).await?;
         self.check_window_pair(cx, address, &indices).await?;
+        self.finish_during_edit(cx, address, chats, &dir).await?;
         // Save explicitly for the second process. No draft is discarded to
         // obtain a clean launch and no work history is serialized.
         for (i, chapter) in [(4, &FIRST), (5, &SECOND)] {
@@ -386,6 +391,7 @@ impl Runner {
         let right = Runner {
             handle: handle.into(),
             view,
+            actions: Default::default(),
             output: self.output.clone(),
         };
         right
@@ -424,6 +430,8 @@ impl Runner {
             && !v.sidebar.visible()
             && v.tabs.iter().map(|t| &t.opening).eq(order.iter()))?);
         self.navigation_shots(cx, "cold").await?;
+        // Measure the very first task before opening any other desk card.
+        self.morning_review(cx, address).await?;
         self.click(cx, "workspace-home")?;
         self.wait_visible(cx, "desk-heading").await?;
         ensure!(self.desk_layout(cx)?["groups"][2]["name"] == BOOK);

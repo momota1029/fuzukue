@@ -61,7 +61,7 @@ fn prepare_projects(dir: &Path) -> Result<()> {
     for (path, text) in [
         (
             "Yulang/Cargo.toml",
-            "[package]\nname = \"scope-example\"\nversion = \"0.1.0\"\n[lib]\npath = \"src/resolve.rs\"\n",
+            "[package]\nname = \"scope-example\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"src/resolve.rs\"\n",
         ),
         (
             SOURCE,
@@ -341,6 +341,7 @@ impl Runner {
             let second = Runner {
                 handle: handle.into(),
                 view,
+                actions: Default::default(),
                 output: self.output.clone(),
             };
             second

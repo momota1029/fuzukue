@@ -40,6 +40,7 @@ mod document_edits;
 mod operator;
 mod research;
 mod fixture_research;
+mod fixture_development;
 pub(crate) mod paper;
 #[cfg(windows)]
 mod native;

@@ -1,0 +1,26 @@
+{
+  "ja": {
+    "title": "潮位を読む",
+    "brief": ["中学 1 年生", "朝夕の潮位の差を説明する", "長さ", "h = 潮位", "観測から始める"],
+    "sections": [
+      ["第 1 章 · 朝の記録", "朝の潮位を読む", "単位と出典がある", "長さ", "潮位"],
+      ["第 2 章 · 夕方との比較", "夕方の潮位と比べる", "変化量と根拠がある", "潮位", "変化量"]
+    ],
+    "mistake": "夕方までに 3 m 上がった。",
+    "reason": "夕方の値と変化量を区別して、朝の値を引く。",
+    "correction": "朝から夕方までの変化量は 3 m − 1 m = 2 m。",
+    "checked": ["記録の 3 行目と一致", "同じ量水標の 3、4 行目で差を再計算"]
+  },
+  "en": {
+    "title": "Reading the tide",
+    "brief": ["First-year students", "Explain the change in level", "Length", "h = water level", "Start with observations"],
+    "sections": [
+      ["Chapter 1 · Dawn", "Read the gauge", "Give units and a source", "Length", "Tides"],
+      ["Chapter 2 · Evening", "Compare the levels", "Explain the change with evidence", "Tides", "Change"]
+    ],
+    "mistake": "The tide rose by 3 m.",
+    "reason": "Distinguish the evening level from the rise. Subtract the dawn reading.",
+    "correction": "The rise from dawn to evening was 3 m − 1 m = 2 m.",
+    "checked": ["Matches line 3 of the log", "Recomputed from lines 3 and 4 at the same gauge"]
+  }
+}

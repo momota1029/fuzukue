@@ -172,6 +172,10 @@ fuzukue-client-document-rename-unconfirmed = Toryo could not confirm the file’
 fuzukue-client-document-rename-retry = Retry rename
 
 fuzukue-client-outcome-succeeded = Worker outcome: Succeeded
+chat-report-file = File
+chat-report-test = Test
+chat-report-more = Show all evidence
+chat-report-less = Collapse evidence
 fuzukue-client-outcome-failed = Worker outcome: Failed
 fuzukue-client-outcome-no-change = Worker outcome: No change
 fuzukue-client-outcome-cancelled = Worker outcome: Cancelled

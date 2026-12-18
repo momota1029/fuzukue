@@ -384,6 +384,21 @@ impl Client {
                                     .child(step.title.clone()),
                             )
                             .child(hint(format!("{} · {}", b.audience, b.goals)))
+                            .when_some(
+                                match &step.review {
+                                    Review::Returned(note) => Some(note),
+                                    _ => None,
+                                },
+                                |panel, note| {
+                                    panel.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(accent)
+                                            .whitespace_normal()
+                                            .child(format!("{} · {note}", l.text("plan-returned"))),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .text_sm()
@@ -1021,16 +1036,14 @@ impl Client {
                 if plan.stale {
                     banner = banner.child(hint(l.text("plan-changed-help").into()));
                 }
-                if let Some(i) = next.filter(|_| plan.approved) {
+                let mut bar = row();
+                if let Some(i) = next.filter(|_| plan.approved && !plan.pending()) {
                     banner = banner.child(div().whitespace_normal().child(format!(
                         "{}  #{}   {}",
                         l.text("plan-next"),
                         i + 1,
                         plan.steps[i].title
                     )));
-                }
-                let mut bar = row();
-                if let Some(i) = next.filter(|_| plan.approved && !plan.pending()) {
                     let page = if plan.steps[i].review == Review::Submitted {
                         Page::Review(i)
                     } else if let Some(unit) = &plan.steps[i].section {
@@ -1049,7 +1062,21 @@ impl Client {
                     } else {
                         Page::Submit(i)
                     };
-                    bar = bar.child(button("plan-resume", Action::Show(page), true));
+                    let label = match &page {
+                        Page::Review(_) => "plan-review",
+                        Page::Draft(..) if matches!(plan.steps[i].review, Review::Returned(_)) => {
+                            "book-revise"
+                        }
+                        Page::Draft(..) => "book-edit",
+                        Page::Artifact(_) => "run-result",
+                        _ => "plan-resume",
+                    };
+                    bar = bar.child(btn(
+                        "plan-resume".into(),
+                        l.text(label).into(),
+                        Action::Show(page),
+                        true,
+                    ));
                 }
                 if !plan.pending()
                     && (0..plan.steps.len())

@@ -5,6 +5,7 @@ mod chat_links;
 mod chat_markdown;
 mod compaction;
 mod followups;
+mod development;
 mod research;
 mod research_day;
 mod desk_home;
@@ -91,6 +92,7 @@ pub(super) fn run(
                 let runner = Runner {
                     handle: handle.into(),
                     view,
+                    actions: Default::default(),
                     output,
                 };
                 let result = if let Ok(suite) = std::env::var("FUZUKUE_SHOT_SCENARIO") {
@@ -103,6 +105,8 @@ pub(super) fn run(
                     runner.verify_dev_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
+                } else if let Ok(lang) = std::env::var("FUZUKUE_SHOT_DEVELOPMENT") {
+                    runner.verify_development_chat(address, &lang, cx).await
                 } else if let Ok(path) = std::env::var("FUZUKUE_SHOT_DESK_PATH") {
                     if path == "home" {
                         runner.verify_desk_home(address, cx).await
@@ -168,6 +172,8 @@ pub(super) fn run(
 }
 
 struct Runner {
+    // Count user input only. Waits, scroll positioning, captures and resizes are excluded.
+    actions: std::cell::Cell<usize>,
     handle: AnyWindowHandle,
     view: Entity<Client>,
     output: PathBuf,
@@ -2137,10 +2143,12 @@ impl Runner {
     }
 
     fn click(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        self.actions.set(self.actions.get() + 1);
         click(cx, self.handle, id)
     }
 
     fn tap(&self, cx: &mut AsyncApp, id: &str) -> Result<()> {
+        self.actions.set(self.actions.get() + 1);
         use gpui_kit::{TouchEvent, TouchId, TouchPhase};
 
         cx.update_window(self.handle, |_, window, cx| {
@@ -2173,6 +2181,7 @@ impl Runner {
     }
 
     fn key(&self, cx: &mut AsyncApp, key: &str) -> Result<()> {
+        self.actions.set(self.actions.get() + 1);
         let stroke = Keystroke::parse_with_os(key, OperatingSystem::Linux)
             .map_err(|err| anyhow::anyhow!("{err}"))?;
         cx.update_window(self.handle, |_, window, cx| {

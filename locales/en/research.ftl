@@ -29,6 +29,8 @@ research-restore = Restore
 research-open-chat = Open chat
 research-result = Open result
 research-checked = Last checked
+research-current-status = Up to date
+research-past-progress = Earlier progress
 research-previous = Last known
 research-disconnected = Disconnected
 research-stale = Out of date
@@ -318,8 +320,9 @@ book-check = Check every claim against the stated edition, the order of concepts
 book-draft = Section draft
 book-json = Section outline · JSON
 book-edit = Edit draft
+book-revise = Revise draft
 book-save-draft = Save draft and sources
-book-format = One claim per line. End with its citation marker. Start a hypothesis with ?. Write definitions as name = value.
+book-format = One claim per line. Cite one or more sources before pressing Enter. Start a hypothesis with ?. Write definitions as name = value.
 book-query = Extra search terms
 book-search = Find passages
 book-search-help = Search replaces the list with up to six matching lines from saved plan texts. Exclude unwanted lines before saving. Cite appends a marker, or the quote and marker on an empty line.

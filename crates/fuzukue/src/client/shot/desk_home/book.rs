@@ -209,9 +209,9 @@ impl Runner {
 // A separate empty profile uses just the normal Files, question and group actions.
 const OUTLINE: &str = "Outline.md";
 const SHARED: &str = "Shared sources";
-const READINGS: &str = "Tide readings.md";
+pub(super) const READINGS: &str = "Tide readings.md";
 const OUTLINE_TEXT: &str = "# Shoreline field guide\n\n1. Tides — observe the gauge.\n2. The notebook — compare the readings.\n\nAppendix: equipment.\n";
-const READINGS_TEXT: &str =
+pub(super) const READINGS_TEXT: &str =
     "# Shore measurements\n\nDawn: 1 m\nEvening: 3 m\n\nBoth observations use the same gauge.\n";
 const EXAMPLE_PAGE: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {
     y: 0.04,
@@ -779,6 +779,21 @@ impl Runner {
         press(cx, "run-pause")?;
         self.wait_visible(cx, "run-continue").await?;
         self.capture(cx, "plan-progress.png")?;
+        // Exercise a passive check while the pointer could be over Stop.
+        // Both buttons must stay usable and in place throughout the read.
+        let controls = |cx: &mut AsyncApp| {
+            self.update(cx, |v, w, _| {
+                (v.research.plan_snapshot(), w.shot_element_bounds("run-stop-1"),
+                 w.shot_element_bounds("run-continue"))
+            })
+        };
+        let before = controls(cx)?;
+        ensure!(before.0.is_some() && before.1.is_some() && before.2.is_some());
+        self.update(cx, |v, _, cx| v.poll_plan_jobs(cx))?;
+        ensure!(self.update(cx, |v, _, _| v.research.polling_steps())? && controls(cx)? == before);
+        self.wait(cx, "idle progress check", |v| !v.research.polling_steps()).await?;
+        self.capture(cx, "plan-idle.png")?;
+        ensure!(controls(cx)? == before, "passive poll moved controls or rewrote the plan");
         fs::write(
             PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("finish-plan"),
             "",

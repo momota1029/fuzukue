@@ -9,6 +9,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --research-desk-{home,groups,book,plan,proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --workspace-navigation [out-dir]" >&2
+    echo "       scripts/shot.sh --development-chat [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -43,6 +44,11 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
+    --development-chat)
+        stem=fuzukue-client
+        export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
+        export FUZUKUE_SHOT_DEVELOPMENT="$FUZUKUE_HARNESS_LANG"
+        ;;
     --research-desk-groups|--workspace-navigation)
         stem=fuzukue-client
         if [[ $1 == --workspace-navigation ]]; then export FUZUKUE_SHOT_NAVIGATION=1; fi
@@ -161,6 +167,9 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
+if [[ ${FUZUKUE_SHOT_NAVIGATION:-} == 1 ]]; then
+    export FUZUKUE_SHOT_NAVIGATION_CONTROL="$run"
+fi
 if [[ -n $desk_path ]]; then
     export FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_DESK_PATH="$desk_path"
     export FUZUKUE_SHOT_DESK_CONTROL="$run"
@@ -178,6 +187,30 @@ elif [[ $stem == fuzukue-client && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/ta
     out=$(mktemp -d "$CARGO_TARGET_DIR/client-shots.XXXXXXXX")
 fi
 if [[ $check_deps == false ]]; then mkdir -p "$out"; fi
+if [[ -n ${FUZUKUE_SHOT_DEVELOPMENT:-} ]]; then
+    # Prepare a checked, offline worker result for deterministic delivery
+    # while the user is typing. Never execute anything from a chat message.
+    sample="$run/Yulang"
+    mkdir -p "$sample/src"
+    cp "$root/tests/shots/fixtures/inner_wins.rs" "$sample/"
+    cat > "$sample/before.rs" <<'RUST'
+pub fn lookup(names: &[&str], key: &str) -> Option<usize> {
+    names.iter().position(|name| *name == key)
+}
+RUST
+    cp "$sample/before.rs" "$sample/src/resolve.rs"
+    rustc --edition 2021 --test "$sample/inner_wins.rs" -o "$sample/test"
+    if "$sample/test" > "$out/resolver-before.log" 2>&1; then
+        echo 'Expected the synthetic shadowing regression to fail before the fix' >&2
+        exit 1
+    fi
+    grep -F 'test inner_wins ... FAILED' "$out/resolver-before.log" >&2
+    sed 's/\.position(/.rposition(/' "$sample/before.rs" > "$sample/src/resolve.rs"
+    rustc --edition 2021 --test "$sample/inner_wins.rs" -o "$sample/test"
+    "$sample/test" > "$out/resolver.log" 2>&1
+    grep -F 'test inner_wins ... ok' "$out/resolver.log" >&2
+    cp "$sample/src/resolve.rs" "$out/resolve.rs"
+fi
 chmod 700 "$run/runtime"
 copy_fixture() {
     local source=$1 destination_root=$2 destination link
@@ -530,8 +563,20 @@ PY
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ ${FUZUKUE_SHOT_NAVIGATION:-} == 1 ]]; then
-    for stage in before persistent hidden switcher home cold; do
+if [[ -n ${FUZUKUE_SHOT_DEVELOPMENT:-} ]]; then
+    for stage in ready discussion result continued; do
+        for suffix in '' -narrow; do
+            file="$out/chat-$stage$suffix.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ ${FUZUKUE_SHOT_NAVIGATION:-} == 1 ]]; then
+    # The worker report is scripted. Independently exercise the 18 cases
+    # against the exact disposable files the two client processes opened.
+    CARGO_BUILD_BUILD_DIR="$run/scope-target" cargo test --offline \
+        --manifest-path "$run/document/Yulang/Cargo.toml" --target-dir "$run/scope-target" \
+        --test resolver_tests >&2
+    for stage in before persistent hidden switcher home cold writing evidence-0 evidence-1 source-0 source-1 revise corrected finished; do
         for suffix in '' -narrow; do
             file="$out/nav-$stage$suffix.png"
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }

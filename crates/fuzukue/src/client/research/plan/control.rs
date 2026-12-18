@@ -43,7 +43,7 @@ impl Client {
                 match batch {
                     Ok(batch) => {
                         s.page = Page::Dispatch(batch);
-                        s.key = new_id();
+                        s.invalidate_reads();
                         s.scroll.set_offset(Default::default());
                     }
                     Err(_) => s.error = Some("run-prepare-error"),
@@ -103,7 +103,6 @@ impl Client {
         s.page = Page::Summary;
         s.inputs.clear();
         s.scroll.set_offset(Default::default());
-        s.key = new_id();
         self.update_steps(wave, true, cx);
     }
 
@@ -126,11 +125,11 @@ impl Client {
         }
     }
 
-    pub(in crate::research) fn poll_plan_jobs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn poll_plan_jobs(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.research.plan.as_ref() else {
             return;
         };
-        if s.busy || !matches!(s.page, Page::Summary) || !s.plan.pending() {
+        if s.busy || s.polling || !matches!(s.page, Page::Summary) || !s.plan.pending() {
             return;
         }
         let active: Vec<_> = s
@@ -148,10 +147,19 @@ impl Client {
 
     fn update_steps(&mut self, attempts: Vec<Attempt>, send: bool, cx: &mut Context<Self>) {
         let s = self.research.plan.as_mut().unwrap();
-        let key = s.key.clone();
         let address = self.address;
-        s.busy = true;
-        cx.notify();
+        let revision = s.plan.revision;
+        if send {
+            // Stop and Continue can now race an older read. Retire its
+            // callback and release its slot even if the page stays open.
+            s.invalidate_reads();
+            s.busy = true;
+            cx.notify();
+        } else {
+            // A passive read must not move the controls or disable Stop.
+            s.polling = true;
+        }
+        let key = s.key.clone();
         cx.spawn(async move |view, cx| {
             let mut updates = Vec::new();
             let mut interrupted = false;
@@ -180,9 +188,20 @@ impl Client {
                 let Some(s) = this.research.plan.as_mut().filter(|s| s.key == key) else {
                     return;
                 };
-                s.busy = false;
-                s.error = None;
-                cx.notify();
+                if send {
+                    s.busy = false;
+                    cx.notify();
+                } else {
+                    s.polling = false;
+                    // A stop, retry or a new edition check supersedes this read.
+                    if s.busy || s.plan.revision != revision {
+                        return;
+                    }
+                }
+                let previous = (s.error, s.running);
+                if s.error == Some("run-disconnected") {
+                    s.error = None;
+                }
                 let mut next = s.plan.clone();
                 for mut a in updates {
                     let Some(step) = next.steps.iter_mut().find(|item| item.id == a.step) else {
@@ -214,17 +233,22 @@ impl Client {
                 if !next.approved {
                     next.return_to_planning();
                 }
-                if next != s.plan && !s.save(next) {
-                    s.running = false;
-                    return;
+                if next != s.plan {
+                    cx.notify();
+                    if !s.save(next) {
+                        s.running = false;
+                        return;
+                    }
                 }
                 if interrupted {
                     s.running = false;
                     s.error = Some("run-disconnected");
-                    return;
                 }
                 if !s.plan.queued() {
                     s.running = false;
+                }
+                if previous != (s.error, s.running) {
+                    cx.notify();
                 }
                 if s.running
                     && this.research.active

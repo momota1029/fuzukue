@@ -2,6 +2,20 @@
 
 ## 研究机の使い方
 
+### まず一つの仕事に戻る
+
+**開発はいつものチャットから。** Yulang なら「内側の x を選ぶよう直して、回帰テストも動かして」と話します。窓口が[その会話の TODO](thread-todos.md#開発の会話から進める)を更新し、任せた範囲から着手できる 1 件を選びます。作業中も同じ会話でひと息つけます。変更内容とテストの報告もここに届きます。研究机や作業計画を開く必要はありません。
+
+1. Ctrl+Shift+H で机を開き、［ファイル］から原稿とよく見る資料を［研究机に置く］で並べます。開発なら仕様・実装・テスト、証明なら原稿・ノート・参照 PDF が一組です。普段の会話と TODO だけで開発を続ける場合は、計画を作らずに使えます。
+2. 節の下書きやレビューを書きながら、Ctrl+Tab で直前の資料へ移り、もう一度押すと入力欄に戻れます。並行作業の結果は手を止めたいときにピンの問いから開き、報告の根拠と保存版の引用箇所を照らし合わせます。
+3. 終了前に原稿は保存し、節は［下書きと出典を保存］を押します。翌日はグループの［作業計画］から［レビュー］や［差し戻しを直す］を選びます。理由を見ながら直し、保存して再びレビューに回します。合格しても原本は変わりません。
+
+| 操作 | どこに残るか・会話が必要なとき |
+|---|---|
+| ピン、グループ、再開位置、［ここに残す］、計画・節の保存と判定 | この端末の接続先別の記録です。会話は不要です。ファイルやメモ自体の保存先は元の接続先です。 |
+| 会話を選んで［問いを保存］ | 接続先のその会話に、問い、未解決点、資料の参照情報（文書 ID・版・位置など）が保存されます。この段階ではチャットに投稿されません。 |
+| 質問の送信、AI への依頼 | 会話が必要です。送信前に宛先、本文、抜粋、作業先を確認します。節の依頼には執筆方針、下書き、前提の要約も含まれます。作業役は設定先のプロジェクトも読めます。送った内容は会話や作業履歴に残ります。 |
+
 画面上部の［研究机］（Ctrl+Shift+H）でホームを開きます。［＋］→［研究机を開く］も使えます。会話がまだなくても、原稿を開いたり、メモを書いたり、資料を並べたりできます。縦タブの［研究机］は最後に見ていた画面に戻ります。［問い］や［昨日の続き］からは左上の矢印でもホームに戻れます。
 
 ［前の作業］（Ctrl+Tab）を押すと、机から直前の原稿などに戻ります。ソースとテストを続けて開いたら、同じキーで二つを往復できます。履歴はウィンドウごとに独立していて、再起動すると空になります。翌日は机のグループか［タブ］から作業を選びます。
@@ -27,7 +41,7 @@
 
 1. グループ名の横で［作業計画］を開きます。「海辺の観察ガイド・潮位の章」のように作りたいものを書き、グループのファイルやメモから使う資料を選んで［この端末に保存］を押します。会話は不要です。フォルダーを丸ごと読むことはありません。
 2. ［工程を追加］で工程名、作るもの、合格の条件を記入します。たとえば「朝夕の記録を比べる」「潮位の比較表」「各行に日付と単位がある」です。次の工程で［先に終える工程］から比較表の工程を選びます。依存順を保てる範囲で矢印で並べ替えられます。ピン留めした問いや成果、その会話の TODO も選べます。［会話の TODO から］では、問いを作らずに会話と未完了の TODO を選べます。題名と仕様が工程名と合格の条件に入ります。作るものを補い、条件を整えて保存します。元の TODO は変わりません。保存後は工程の TODO 番号から元の会話に戻れます。
-3. ［計画を承認］で作業を始めます。承認だけで会話への投稿や作業の実行は起きません。［成果を記録］して［レビューに回す］と、合格の条件と実際の成果を照らし合わせられます。［レビュー］に判断の根拠を書き、合格か差し戻しを選びます。合格すると後続の工程に進めます。翌日は同じグループの［作業計画］→［工程を開く］で再開します。
+3. ［計画を承認］で作業を始めます。承認だけで会話への投稿や作業の実行は起きません。［成果を記録］して［レビューに回す］と、合格の条件と実際の成果を照らし合わせられます。［レビュー］に判断の根拠を書き、合格か差し戻しを選びます。合格すると後続の工程に進めます。先頭の案内は着手できる工程のうち、レビュー待ち、差し戻し、本文のある工程の順に優先し、同じ状態なら計画の順を保ちます。
 4. 工程を変更すると、その工程と依存する後続工程の合格が取り消されます。計画を編集したら再度承認します。資料の版が変わったら［目標と資料］で選択を見直して保存します。目標と資料は全工程で共通なので、変更時はすべての成果を再確認します。以前の成果欄は書き直せます。
 
 **AI に計画案を頼む場合**は、［AI に案を頼む］で依頼文と資料名を確認して会話を選び、通常の問いとして編集・保存します。送信前のプレビューで内容と宛先を確認します。原本の本文や未選択の資料は自動で含めません。返信後、同じ計画で［更新］→［返信を編集］、または［案を取り込む］で JSON 配列を貼り付けます。［工程をプレビュー］から戻って修正できます。［下書きに追加］した工程は手入力と同じように編集できます。追加と承認は別の操作です。
@@ -41,6 +55,8 @@
 3. ［下書きを編集］で検索語を追加し、［該当箇所を探す］で保存版を検索します。明示した語、カード ID、題名、目標、概念、関連する kyogo の箇所から候補を選びます。不要な行を除外し、［引用］で本文末に記号を付け、［下書きと出典を保存］を押します。行頭に `?` を付けた仮説は事実と分けて表示します。定義は `名前 = 値` と書くと照合できます。
 4. 手で書く場合も［計画を承認］してからレビューに回します。作業役に頼む場合は［下書きを依頼］から会話と作業先を確認します。抜粋に加え、執筆方針、下書き、合格した前提の目標・概念・冒頭を送ります。作業役は設定先のプロジェクトも読めます。機外に出せない資料は送らないでください。
 5. 構成案の合格後、［節の取り込みを確認］で JSON を編集し、追加して再承認します。本文は節ごとに編集・保存してからレビューします。出典の欠落、版の相違、前提の不足、同一の記述や値の矛盾を確認します。変更時は表示された依存先まで合格が取り消され、以前の下書きは残ります。証拠の強さや意味の一致は人が判定します。
+
+二つの数値を比較するときは、文を書いて改行する前に両方の行で［引用］を押します。文末の記号をそれぞれ保存した候補と照合します。原文の言い換えや計算結果については、表示された行に戻って確かめます。
 
 [合成データでの比較手順](textbook-comparison.md)では、章をまたぐ 3 節を題材に検査と採点の仕組みを試せます。
 
@@ -84,13 +100,15 @@
 
 ## Work plans
 
+When a section or review is open, Ctrl+Tab switches to your last document and back to the same input. Save your draft and sources before exiting. On return, open the group's work plan. The first action prioritizes pending reviews, requested revisions and existing drafts in that order. **Revise draft** keeps the reviewer's reason beside the text. A normal visit to the desk leaves your previous pair of tabs intact.
+
 For development work such as Yulang, start in ordinary chat. The desk records concrete requests as [thread TODOs](thread-todos.md), refines the same items as the discussion develops and picks one ready, authorized task to verify. It is instructed to leave brainstorming and break conversations free of automatic dispatch. A work plan is optional.
 
 Open **Work plan** on a named group, describe the intended artifact, select pinned files or memos and save. A plan can start on an empty desk without a conversation. Use **Add step** for a title, expected output, testable criteria and any earlier prerequisites. The arrows move adjacent independent steps. A step can reference a pinned local question, a chat question or an exact result. For a chat link the editor also offers existing TODOs from that conversation. The plan keeps the ID and opens the linked work. It never creates or completes a TODO.
 
 Use **From chat TODO** to select a conversation and one of its open TODOs without pinning a question. The step starts with the title and specification. Supply the expected output, adjust the acceptance criteria and save. The link stores the conversation and TODO ID and opens the original conversation. The editable text is a local copy. Later changes to the TODO do not update the copy. Selecting an item sends no message, changes no TODO state and grants no permission to start a job.
 
-**Approve plan** enables recording work. **Submit for review** stores the actual output or evidence. Review the submission against the criteria and record a reason to accept it or request changes. A worker finishing or a chat reply arriving cannot accept a step. This is a separate human decision on the local device. The app does not authenticate a second reviewer. Reopen the group and choose **Resume step** to continue at the first eligible step, including pending reviews.
+**Approve plan** enables recording work. **Submit for review** stores the actual output or evidence. Review the submission against the criteria and record a reason to accept it or request changes. A worker finishing or a chat reply arriving cannot accept a step. This is a separate human decision on the local device. The app does not authenticate a second reviewer. Reopen the group's plan and use **Review** for a pending submission or **Revise draft** for a returned section.
 
 **Ask AI for a draft** shows the exact proposed request. It includes the goal, selected file basenames or memo numbers, and saved versions. No source bodies are attached. Choose an existing chat, edit and save its question, then use the normal message preview and send controls. A busy draft stays intact. The question board negotiates support with the peer and reconciles an uncertain send by request ID. An older server without research questions cannot receive this handoff. Manual plans need no new protocol capability.
 
@@ -113,7 +131,9 @@ Use **Plan chapters** for an outline or **Add section** to start directly. With 
 
 **Edit draft** opens the section and its saved sources. **Find passages** ranks saved UTF-8 lines by extra search terms, title, goal, concepts, card IDs and linked kyogo spans. Results replace the working list when matches are found. Inspect and exclude lines before saving. The search processes one document at a time, including view-only ranges up to 4 MiB. It skips PDFs, images and lines over 640 bytes. The shortlist holds up to six lines and 3 KiB of text. A linked pinned question or result can supply device-local kyogo metadata for a unique overlapping span of that exact file revision. Edition differences and unknown labels require human review. No bibliography lookup grants access.
 
-Write one claim per line. **Cite** appends the marker for the exact source, edition, one-based line and text, inserting the quotation as well on an empty line. Start a hypothesis with `?`. Use `name = value` for definitions and notation. The review flags missing or outdated markers, wording requiring verification, hypotheses, missing concepts, identical claims and conflicting assignments. These are literal checks against selected lines and accepted dependencies. They cannot establish entailment or detect arbitrary contradictions. Record your decision in **Review**. New material editions clear the selected passages. Select and cite them again.
+Write one claim per line. **Cite** appends a marker for the exact source, edition, one-based line and text. For a comparison, click **Cite** on both sources before pressing Enter. On an empty line the button inserts a quotation with its marker. Start a hypothesis with `?`. Use `name = value` for definitions and notation.
+
+Review checks each trailing marker and flags missing or outdated references, wording requiring verification, hypotheses, missing concepts, identical claims and conflicting assignments. These are literal checks against selected lines and accepted dependencies. They cannot establish entailment or detect arbitrary contradictions. Record your decision in **Review**. New material editions clear the selected passages. Select and cite them again.
 
 Save a manual draft locally or use **Delegate draft** after approval. A book request contains the saved brief, current text, selected quotations with edition and line, and accepted prerequisites with their goals, concepts, draft hashes and opening text (480 characters for the most recent, 100 each for earlier steps). Oversized requests stop at preview. Read-only workers can also read their configured project. Human edits and the worker receipt remain distinct. Submitting binds the draft and its sources to a digest. Edits reopen the listed downstream steps and preserve their text. The book deck stays untouched. See the [offline comparison](textbook-comparison.md) for reproducible harness checks.
 

@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     canvas, div, fill,
     prelude::*,
-    px, relative, Anchor, AnyElement, Context, CursorStyle, ElementId, Entity, Focusable as _, HitboxBehavior,
+    px, Anchor, AnyElement, Context, CursorStyle, ElementId, Entity, Focusable as _, HitboxBehavior,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyleRefinement,
     TouchDragEvent, TouchPhase, Window,
 };
@@ -362,7 +362,8 @@ fn tab_menu_item(id: &'static str, label: &'static str, name: &str) -> Button {
 }
 
 fn tab_content(
-    index: impl std::fmt::Display, label: String, data: &'static [u8], foreground: gpui_kit::Hsla,
+    index: impl std::fmt::Display, label: String, detail: Option<String>,
+    data: &'static [u8], foreground: gpui_kit::Hsla,
 ) -> impl IntoElement {
     h_flex()
         .id(format!("tab-content-{index}"))
@@ -377,13 +378,15 @@ fn tab_content(
                     .text_color(foreground.opacity(0.7))),
         )
         .child(
-            div().id(format!("tab-title-{index}"))
+            v_flex()
                 .flex_1()
                 .min_w_0()
-                .line_height(relative(1.5))
-                .truncate()
+                .line_height(px(19.))
                 .text_left()
-                .child(label),
+                .child(div().id(format!("tab-title-{index}")).truncate().child(label))
+                .when_some(detail, |col, hint| col.child(
+                    div().truncate().text_xs().text_color(foreground.opacity(0.8)).child(hint)
+                )),
         )
 }
 
@@ -604,6 +607,12 @@ impl Client {
         let chats = (self.research.open && self.tabs.iter().any(|tab| {
             matches!(tab.opening.target, EditorTabTarget::Conversation { .. })
         })).then(|| self.desk_chats());
+        // Resolve ambiguous filenames once without changing row heights or order.
+        let mut names = std::collections::HashSet::new();
+        let duplicates: std::collections::HashSet<_> = self.tabs.iter()
+            .filter_map(|t| t.document.as_ref().map(|d| d.display_name.as_str()))
+            .filter(|&name| !names.insert(name))
+            .collect();
         v_flex()
             .id("open-tabs")
             .w(width)
@@ -619,6 +628,10 @@ impl Client {
                     let label = match &tab.opening.target {
                         EditorTabTarget::Conversation { thread_id } => {
                             chats.as_ref().and_then(|labels| labels.get(thread_id)).cloned()
+                        }
+                        EditorTabTarget::Document { .. } if tab.document.as_ref()
+                            .is_some_and(|d| duplicates.contains(d.display_name.as_str())) => {
+                            Some(self.contextual_tab_label(tab, cx))
                         }
                         _ => None,
                     };
@@ -686,10 +699,21 @@ impl Client {
                 .on_click(cx.listener(move |this, _, window, cx| this.close_files(id, window, cx))))
     }
 
-    fn sidebar_tab(&self, index: usize, tab: &Tab, chat: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_tab(&self, index: usize, tab: &Tab, title: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let opening = tab.opening.clone();
         let target = opening.target.clone();
-        let label = chat.unwrap_or_else(|| self.tab_label(tab, cx));
+        let label = title.unwrap_or_else(|| self.tab_label(tab, cx));
+        // At the default width even "Means.tex" and "Means.pdf" clip
+        // to the same prefix. Keep the extension visible on a second line.
+        let detail = tab.document.as_ref().and_then(|doc| {
+            let (_, ext) = doc.display_name.rsplit_once('.')?;
+            let parent = doc.locator.relative_path.rsplit(['/', '\\']).nth(1);
+            Some(match parent.filter(|p| !p.is_empty() && label == doc.display_name) {
+                Some(folder) => format!("{ext} · {folder}"),
+                None if label != doc.display_name => doc.display_name.clone(),
+                _ => ext.to_owned(),
+            })
+        });
         let tooltip = tab.document.as_ref().map_or_else(
             || label.clone(),
             |document| document.locator.relative_path.clone(),
@@ -807,7 +831,7 @@ impl Client {
                 sidebar_tab_button(format!("tab-{index}"), foreground, cx)
                     .accessibility_label(label.clone())
                     .tooltip(tooltip)
-                    .child(tab_content(index, label, icon_for(&target), foreground))
+                    .child(tab_content(index, label, detail, icon_for(&target), foreground))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(index) = this.tab_index(&target) {
                             this.activate_tab(index, window, cx);

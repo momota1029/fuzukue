@@ -56,6 +56,24 @@ fn marker(m: &Material, line: usize, text: &str) -> String {
     format!("[{}]", &hash[..12])
 }
 
+impl Passage {
+    pub(super) fn cite(&self, draft: &mut String) -> bool {
+        // A quotation fills its own line. Leave a hand-written claim open
+        // for another source, e.g. when comparing two measurements.
+        let line = draft.rsplit('\n').next().unwrap_or_default();
+        if line.is_empty() {
+            draft.push_str(&self.text);
+            draft.push_str(&format!(" {}\n", self.tag));
+        } else if claim(line).1.contains(&self.tag.as_str()) {
+            return false;
+        } else {
+            draft.push(' ');
+            draft.push_str(&self.tag);
+        }
+        true
+    }
+}
+
 impl Step {
     pub fn text(&self) -> &str {
         self.section
@@ -585,7 +603,7 @@ impl Client {
                             s.scroll.set_offset(Default::default());
                         }
                         s.page = page;
-                        s.key = new_id();
+                        s.invalidate_reads();
                     }
                 } else {
                     s.error = Some("book-search-error");
@@ -619,12 +637,24 @@ fn assignment(line: &str) -> Option<(&str, &str)> {
         .filter(|(k, v)| !k.is_empty() && !v.is_empty())
 }
 
-fn claim(line: &str) -> (&str, Option<&str>) {
-    let line = line.trim();
-    match line.rfind('[').filter(|_| line.ends_with(']')) {
-        Some(at) => (line[..at].trim_end(), Some(&line[at..])),
-        None => (line, None),
+// A comparison may cite two measurements. Keep the last bracketed
+// reference even when malformed so review can flag it. Earlier markers
+// must have the format emitted by marker(), leaving ordinary math intact.
+fn claim(line: &str) -> (&str, Vec<&str>) {
+    let mut body = line.trim();
+    let mut tags = Vec::new();
+    while let Some(at) = body.rfind('[').filter(|_| body.ends_with(']')) {
+        let tag = &body[at..];
+        if !tags.is_empty()
+            && (tag.len() != 14 || !tag[1..13].bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            break;
+        }
+        tags.push(tag);
+        body = body[..at].trim_end();
     }
+    tags.reverse();
+    (body, tags)
 }
 
 impl Plan {
@@ -675,10 +705,10 @@ impl Plan {
             return out;
         }
         for (n, line) in text.lines().enumerate() {
-            let (body, tag) = claim(line);
             if line.trim().is_empty() {
                 continue;
             }
+            let (body, tags) = claim(line);
             let at = format!("L{} · {}", n + 1, body.chars().take(58).collect::<String>());
             if body.starts_with('?') {
                 flag("book-hypothesis", at);
@@ -687,20 +717,23 @@ impl Plan {
             if let Some(prev) = seen.insert(body, i + 1) {
                 flag("book-duplicate", format!("{at} · #{prev}"));
             }
-            let support = passages.iter().find(|p| Some(p.tag.as_str()) == tag);
-            match support {
-                None => flag(
-                    if tag.is_some() {
-                        "book-bad-cite"
-                    } else {
-                        "book-unsupported"
-                    },
-                    at.clone(),
-                ),
-                Some(p) if body != p.text.trim() => {
-                    flag("book-verify", format!("{at} · {}", p.tag))
+            if tags.is_empty() {
+                flag("book-unsupported", at.clone());
+            }
+            let mut support = Vec::new();
+            let mut verify = Vec::new();
+            for tag in tags {
+                if let Some(p) = passages.iter().find(|p| p.tag == tag) {
+                    support.push(p);
+                    if body != p.text.trim() {
+                        verify.push(tag);
+                    }
+                } else {
+                    flag("book-bad-cite", format!("{at} · {tag}"));
                 }
-                _ => {}
+            }
+            if !verify.is_empty() {
+                flag("book-verify", format!("{at} · {}", verify.join(" ")));
             }
             if let Some((key, value)) = assignment(body) {
                 for (k, v) in terms(&b.notation).filter_map(assignment) {
@@ -709,7 +742,8 @@ impl Plan {
                     }
                 }
                 let source = support
-                    .and_then(|p| assignment(&p.text))
+                    .iter()
+                    .filter_map(|p| assignment(&p.text))
                     .filter(|(k, _)| *k == key)
                     .map(|(_, v)| v);
                 if let Some(other) = facts

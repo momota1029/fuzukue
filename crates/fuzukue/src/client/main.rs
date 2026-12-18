@@ -1351,6 +1351,35 @@ impl Client {
                     let color = if line.role == Role::Error { danger } else { muted };
                     let mut row = div().text_sm().text_color(color).child(text)
                         .children(self.worker_controls(index, cx));
+                    if let Some(report) = transcript.report_evidence.get(&index) {
+                        let visible = if report.expanded { report.labels.len() } else { 2 };
+                        let mut references = v_flex().id(format!("chat-evidence-{index}"))
+                            .w_full().min_w_0().mt_1().pl_2().border_l_2().border_color(theme.border)
+                            .children(report.labels.iter().take(visible).map(|label| {
+                                div().whitespace_normal().child(label.clone())
+                            }));
+                        if report.labels.len() > 2 {
+                            references = references.child(
+                                touch_button(format!("chat-evidence-toggle-{index}"))
+                                    .ghost()
+                                    .label(self.locale.text(if report.expanded {
+                                        "chat-report-less"
+                                    } else {
+                                        "chat-report-more"
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(report) = this.transcript.as_mut()
+                                            .and_then(|t| t.report_evidence.get_mut(&index))
+                                        {
+                                            report.expanded = !report.expanded;
+                                            this.scroll.remeasure_items(index..index + 1);
+                                            cx.notify();
+                                        }
+                                    })),
+                            );
+                        }
+                        row = row.child(references);
+                    }
                     if let (Some(thread_id), Some(result_id)) =
                         (self.selected.clone(), line.result_id.clone())
                     {

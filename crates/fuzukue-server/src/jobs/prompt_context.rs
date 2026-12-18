@@ -3,7 +3,7 @@ use crate::store::Store;
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 
-pub(super) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> Result<()> {
+pub(crate) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> Result<()> {
     if let Some(title) = store.manual_thread_title(thread)? {
         input["thread_title"] = Value::String(title);
     }

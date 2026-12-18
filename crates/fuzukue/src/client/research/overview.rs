@@ -191,6 +191,7 @@ impl Client {
                     }
                     let visible = this.research.active && !this.research.questions;
                     let overview = &mut this.research.overview;
+                    let before = (overview.status(), overview.cursor);
                     match page.and_then(|page| overview.page(page)) {
                         Ok(true) if visible => {
                             after = overview.after();
@@ -201,7 +202,12 @@ impl Client {
                         Err(status) => overview.failed(status),
                     }
                     overview.read = None;
-                    if visible {
+                    // Empty sweeps still refresh the freshness deadline. Do not
+                    // repaint the desk (or a section editor) for a heartbeat.
+                    if visible
+                        && (before != (overview.status(), overview.cursor)
+                            || before.0 == Connection::Unknown)
+                    {
                         cx.notify();
                     }
                     false
@@ -211,7 +217,9 @@ impl Client {
                 }
             }
         }));
-        cx.notify();
+        if overview.status() != Connection::Ready {
+            cx.notify();
+        }
     }
 }
 
@@ -284,6 +292,23 @@ mod tests {
         paper.activity = serde_json::from_str(r#"{"outcome":"legacy"}"#).unwrap();
         assert_eq!(paper.activity.evidence, 0);
         assert!(Overview::has_results(&paper));
+    }
+
+    #[test]
+    fn empty_sweep_refreshes_freshness_without_changing_slots_or_filters() {
+        let mut o = Overview::default();
+        o.page(page(vec![row(1, "a", "one")], 1, false)).unwrap();
+        o.active_only = true;
+        o.chat = Some("a".to_owned());
+        o.checked.as_mut().unwrap().0 -= Duration::from_secs(14);
+        let checked = o.checked.as_ref().unwrap().0;
+        let before = (o.status(), o.cursor);
+        o.page(page(vec![], 1, false)).unwrap();
+        assert_eq!(before, (o.status(), o.cursor));
+        assert!(o.checked.as_ref().unwrap().0 > checked);
+        assert_eq!(o.rows[0].thread_id, "a");
+        assert_eq!(o.chat.as_deref(), Some("a"));
+        assert!(o.active_only);
     }
 
     #[test]

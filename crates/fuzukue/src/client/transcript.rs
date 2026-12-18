@@ -28,6 +28,12 @@ pub(crate) struct WorkerPrompt {
     pub(crate) approval_choices: Option<Vec<bool>>,
 }
 
+// Plain references from a worker. Only ResultLinked supplies a result action.
+pub(super) struct ReportEvidence {
+    pub labels: Vec<String>,
+    pub expanded: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Transcript {
     pub(super) job_progress: HashMap<String, JobProgress>,
@@ -51,6 +57,7 @@ pub(crate) struct Transcript {
     pub(super) hidden_replies: HashSet<usize>,
     worker_jobs: HashMap<String, usize>,
     pub(crate) worker_prompts: HashMap<usize, WorkerPrompt>,
+    pub(super) report_evidence: HashMap<usize, ReportEvidence>,
     pub(crate) document_candidates: HashMap<usize, DocumentCreation>,
     pub(super) generated_documents: Vec<fuzukue_server_protocol::Document>,
     pub(crate) document_edits: HashMap<usize, DocumentEditReference>,
@@ -328,7 +335,7 @@ impl Transcript {
                     Some(WorkerReport::Milestone { job_id, message, step, total, .. }) => {
                         self.job_progress.entry(job_id).or_default().milestone(Some(message), step, total);
                     }
-                    Some(WorkerReport::Outcome { outcome, summary, .. }) => {
+                    Some(WorkerReport::Outcome { outcome, summary, evidence, reason, .. }) => {
                         let key = match outcome.as_str() {
                             "succeeded" => "fuzukue-client-outcome-succeeded",
                             "failed" => "fuzukue-client-outcome-failed",
@@ -339,11 +346,30 @@ impl Transcript {
                             _ => "fuzukue-client-outcome-unknown",
                         };
                         let label = self.locale().text(key);
-                        let line = if summary.is_empty() {
+                        let mut line = if summary.is_empty() {
                             label.to_owned()
                         } else {
                             format!("{label} · {summary}")
                         };
+                        if let Some(detail) = reason.filter(|s| !s.trim().is_empty() && *s != summary) {
+                            line.push_str(&format!("\n{detail}"));
+                        }
+                        let locale = self.locale();
+                        let labels: Vec<_> = evidence.into_iter().filter(|e| !e.id.trim().is_empty())
+                            .map(|e| {
+                                let kind = match e.kind.as_str() {
+                                    "file" => locale.text("chat-report-file"),
+                                    "test" => locale.text("chat-report-test"),
+                                    "test_log" => locale.text("desk-test-log"),
+                                    "check" => locale.text("desk-check"),
+                                    "" => locale.text("desk-evidence"),
+                                    other => other,
+                                };
+                                format!("{kind} · {}", e.id)
+                            }).collect();
+                        if !labels.is_empty() {
+                            self.report_evidence.insert(self.lines.len(), ReportEvidence { labels, expanded: false });
+                        }
                         self.push(Role::Status, line);
                     }
                     Some(WorkerReport::Activity { job_id, tool, tool_id, completed, total_steps, completed_steps }) => {
@@ -723,6 +749,43 @@ fn worker_milestones_update_job_progress() {
         assert_eq!(job.milestone.as_deref(), Some("Checking"));
         assert_eq!(job.estimate, expected);
         assert!(transcript.lines.is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn outcome_references_stay_on_their_own_row_mid_reply_and_on_replay() {
+    use fuzukue_server_protocol::WorkerEvidence;
+    for locale in [Locale::supported("en").unwrap(), Locale::JAPANESE] {
+        let mut t = Transcript { locale: Some(locale), ..Default::default() };
+        let delta = |cursor, text: &str| Event {
+            cursor, body: EventBody::ReplyDelta { text: text.into(), document_edit: None },
+        };
+        t.apply(delta(1, "Still "));
+        let event = Event { cursor: 2, body: EventBody::Progress {
+            text: "legacy".into(),
+            worker_report: Some(WorkerReport::Outcome {
+                job_id: "scope".into(), outcome: "succeeded".into(), summary: "Scoped".into(),
+                reason: Some("Local only".into()),
+                evidence: [("file", "src/resolve.rs"), ("test", "inner_wins"), ("ref", "opaque://a"), ("test", " ")]
+                    .into_iter().map(|(kind, id)| WorkerEvidence { kind: kind.into(), id: id.into() }).collect(),
+            }),
+        }};
+        t.apply(event.clone());
+        t.apply(delta(3, "discussing."));
+        t.apply(event);
+        assert_eq!(t.lines.len(), 2);
+        assert_eq!(t.lines[0].text, "Still discussing.");
+        assert!(t.lines[1].text.ends_with("Local only"));
+        assert!(t.lines[1].result_id.is_none());
+        assert_eq!(t.report_evidence.len(), 1);
+        let report = &t.report_evidence[&1];
+        assert!(!report.expanded);
+        assert_eq!(report.labels, [
+            format!("{} · src/resolve.rs", locale.text("chat-report-file")),
+            format!("{} · inner_wins", locale.text("chat-report-test")),
+            "ref · opaque://a".to_owned(),
+        ]);
     }
 }
 

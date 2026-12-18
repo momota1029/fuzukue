@@ -223,7 +223,7 @@ impl Client {
         let focus = tab.read(cx).focus.clone();
         self.flush_desk_position(cx);
         self.activating = None;
-        self.research.active = false;
+        self.leave_research(window, cx);
         self.files_panes.active = Some(id);
         self.work_history.visit(crate::navigation::Place::Files(id));
         self.local_selection_version += 1;

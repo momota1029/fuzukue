@@ -1,0 +1,36 @@
+{
+  "en": {
+    "title": "Yulang · name lookup",
+    "turns": [
+      ["Save a docs example for later. Hold the diagnostics change until we decide the wording.", "Both saved here. The diagnostic is waiting for a decision."],
+      ["Maybe a diagram would help someday?", "It could show which binding wins. Just an idea for now."],
+      ["Also record the lookup bug. Don't start yet.", "Added the lookup bug to this chat."],
+      ["It's the inner x shadowing the outer x. Fix only that and run a regression.", "I'll check the innermost binding and its regression."],
+      ["Let's take a break. I finally got the example down to two lines!", "Two lines that isolate shadowing. That's a good reduction."],
+      ["I'm still on a break. Let's just talk.", "Of course. The remaining items can wait."]
+    ],
+    "later": "Add a documentation example",
+    "waiting": "Improve the diagnostic",
+    "task": "Fix name lookup",
+    "spec": "Select the innermost x and run inner_wins.",
+    "summary": "Name lookup now selects the innermost binding.",
+    "report": "inner_wins failed before the fix and passed afterwards. The other two items are still on hold."
+  },
+  "ja": {
+    "title": "Yulang · 名前解決",
+    "turns": [
+      ["説明書の例は後で。診断の修正は文言が決まるまで保留にして。", "どちらもこの会話に残したよ。診断は文言の決定待ちだねぇ。"],
+      ["いつか図もあると分かりやすいかなぁ。", "どの束縛を使うか図で追えそうだねぇ。今はアイデアのままにしておくよ。"],
+      ["名前解決のバグも記録して。まだ着手しないでね。", "名前解決の件もこの会話に残したよ。"],
+      ["内側の x が外側の x を隠す場合だよ。そこだけ直して回帰テストも動かして。", "内側の束縛を選ぶ修正と、その回帰テストを進めるねぇ。"],
+      ["ちょっとひと息。やっと例を 2 行に絞れたよ。", "同じ名前の束縛が重なるところを、たった 2 行で切り出せたんだねぇ。"],
+      ["もう少し休憩。今は話すだけにしよう。", "うん、残りの作業はそのままにしておくねぇ。"]
+    ],
+    "later": "説明書に例を追加",
+    "waiting": "診断文を修正",
+    "task": "名前解決を修正",
+    "spec": "内側の x を選び、inner_wins で回帰を確認。",
+    "summary": "一番内側の束縛を選ぶように修正。",
+    "report": "修正前に失敗した inner_wins が修正後は通ったよ。残りの 2 件は保留のままだよ。"
+  }
+}

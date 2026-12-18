@@ -37,7 +37,7 @@ impl Metrics {
         let s = step.section.as_ref().unwrap();
         let (body, citation) = claim(step.text());
         self.factual_errors += usize::from(body != FACTS[i]);
-        self.citation_errors += usize::from(citation != Some(expected.tag.as_str()));
+        self.citation_errors += usize::from(citation != [expected.tag.as_str()]);
         for item in plan.findings(i, step.text(), &s.passages) {
             match item.message {
                 "book-missing" => self.sequencing_errors += 1,

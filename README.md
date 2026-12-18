@@ -10,6 +10,8 @@ Follow the [Dev setup guide](docs/bootstrap-dev.md) for macOS, Linux or Windows 
 
 ## Research tools
 
+Open the [research desk](docs/research-desk.md#work-plans) with Ctrl+Shift+H. Group code and tests, a proof and its sources, or chapters of a book. You can write and review drafts without starting a chat.
+
 Build the server with `cargo build --locked -p fuzukue-server`. On Linux, WSL or macOS, run the following from the checkout. Use a new directory name for the skill export.
 
 ```sh
