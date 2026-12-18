@@ -766,6 +766,7 @@ impl Server {
         let mut writing = negotiation::WritingCapabilities::default();
         let mut thread_history_pages = false;
         let mut research_desk = false;
+        let mut plan_dispatch = false;
         let mut overview = false;
         let mut file_stream = false;
         let mut create_file = false;
@@ -821,6 +822,9 @@ impl Server {
                 Ok(Request::ResearchDesk { .. }) if !research_desk => {
                     send(&mut output, error("unsupported_capability", "Negotiate research_desk_v1 first")).await?;
                 }
+                Ok(Request::ResearchDesk { ref action, .. }) if action.needs_plan_dispatch() && !plan_dispatch => {
+                    send(&mut output, error("unsupported_capability", "Negotiate plan_dispatch_v1 first")).await?;
+                }
                 Ok(Request::ResearchDesk { action: ResearchAction::Save { .. }, .. })
                     if frame.len() > MAX_SAVE_BYTES => {
                     send(&mut output, error("invalid_request", "Question save exceeds 16 KiB")).await?;
@@ -865,7 +869,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
-                        negotiation::RESEARCH_DESK,
+                        negotiation::RESEARCH_DESK, negotiation::PLAN_DISPATCH,
                         negotiation::RESEARCH_OVERVIEW,
                         negotiation::FILE_STREAM,
                         negotiation::CREATE_FILE_PROTOCOL,
@@ -892,6 +896,7 @@ impl Server {
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     overview = ack.supports(negotiation::RESEARCH_OVERVIEW);
                     research_desk = ack.supports(negotiation::RESEARCH_DESK);
+                    plan_dispatch = ack.supports(negotiation::PLAN_DISPATCH);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     desk_papers = ack.supports(negotiation::DESK_PAPERS);

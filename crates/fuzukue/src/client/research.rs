@@ -329,6 +329,7 @@ impl Client {
                         } else if this.research.overview.connection != Connection::Unsupported {
                             this.refresh_overview(cx);
                         }
+                        if !this.research.questions { this.poll_plan_jobs(cx); }
                     }
                 })
                 .is_err()

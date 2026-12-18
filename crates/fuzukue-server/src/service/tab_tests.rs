@@ -341,6 +341,31 @@ async fn sidebar_memo_lifecycle() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn plan_adoption_retry_across_restart_cannot_overwrite_a_user_edit() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let create = json!({"op":"create_memo", "client_request_id":"adopt-plan-0123456789abcdef0123456789abcdef"});
+    let tab = rpc(&server, create.clone()).await?["tab"].clone();
+    let save = json!({"op":"save_memo", "tab":tab, "expected_revision":0, "text":"Draft"});
+    assert_eq!(rpc(&server, save.clone()).await?["memo"]["revision"], 1);
+    drop(server);
+
+    // Both receipts were lost. The same request returns the same opening.
+    let server = Arc::new(fixture(home.path())?);
+    assert_eq!(rpc(&server, create.clone()).await?["tab"], tab);
+    assert_eq!(rpc(&server, save.clone()).await?["memo"]["revision"], 1);
+    let edited = rpc(&server, json!({
+        "op":"save_memo", "tab":tab, "expected_revision":1, "text":"My revision"
+    })).await?["memo"].clone();
+    assert_eq!(edited["revision"], 2);
+    assert_eq!(rpc(&server, create).await?["tab"], tab);
+    assert_eq!(rpc(&server, save).await?["code"], "conflict");
+    let items = rpc(&server, json!({"op":"list_sidebar_items"})).await?;
+    assert_eq!(items["memos"], json!([edited]));
+    Ok(())
+}
+
 fn age_memo(server: &Server, id: &str) -> Result<()> {
     server.store.write(|tx| {
         tx.execute("UPDATE editor_tabs SET last_used_at = 1 WHERE memo_id = ?1", [id])?;

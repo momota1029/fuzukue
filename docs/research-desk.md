@@ -34,6 +34,16 @@
 
 計画は一つのグループに一つです。保存前に［戻る］で編集を離れると入力内容は残りません。グループ名を変えても計画は残ります。グループを解散すると、その計画は机から開けなくなります。同じ名前で作り直しても引き継ぎません。
 
+### 承認した工程を作業役に依頼する
+
+1. ［工程を依頼］で先行工程が合格済みの工程を1〜4件選び、会話と作業役を指定します。作業役はサーバーの既定の Toryo プロジェクトを読めます。会話の権限が広くても、工程の提案ではファイルの変更、ネットワーク、公開は許可しません。
+2. 資料を引用する場合だけ行番号を入力します。例えば「3-4」で保存版の3行目と4行目を各工程に渡します。空欄なら本文は送りません。ピンや TODO から送信先や許可を推測しません。未保存の編集や版の変更があれば原稿と計画を見直します。
+3. ［依頼内容を確認］で会話、作業先、引用、目標、成果物、合格の条件、権限、上限と各依頼文を確認します。［この内容で依頼］で初めて会話に記録し、作業役に渡します。同時に最大2件、会話の上限が低い場合はその範囲で進めます。［送信を一時停止］は未送信分だけを保留します。［工程を中止］は選んだ1件だけが対象です。計画を開き直すと未送信分は［送信を再開］まで待機します。
+4. ［会話で進捗を見る］から元の問いや作業中の確認事項を開けます。切断後は計画の一覧を開くと受付を再照合します。受付未確認のときは同じ依頼 ID で再試行できます。失敗や中止が確定した工程をやり直すときは、もう一度内容を確認して依頼します。
+5. ［下書きを確認］で引用と提案の差分と根拠を読み、［レビューに回す］から判断と理由を記録します。根拠が欠けていたり一致しない場合は計画の見直しに戻ります。合格だけでは原稿もメモも変わりません。［新しいメモに採用］で初めて編集用のメモができます。取り込みの再試行でも編集済みのメモは上書きしません。
+
+依頼文と引用、作業履歴、確認した下書きは端末の計画ファイルに平文で保存されます。送信した内容は会話と作業履歴にも残ります。依頼履歴がある計画を編集するには、この機能に対応したクライアントが必要です。
+
 ### ファイル一覧から Yulang と mm-CLT を並べる
 
 名前は入力例です。初回は空の机から始まります。
@@ -85,11 +95,29 @@ After the reply, refresh the plan and choose **Edit chat reply** for the latest 
 
 Use one-based indices within the proposed array. Only these four fields are accepted. Preview validates the whole array, assigns fresh local IDs and leaves the saved plan untouched. Back returns to the edited JSON. **Add as draft** appends the steps and clears plan approval. Edit the steps to connect them to existing work before approving. A plan holds up to 64 steps, with 8 KiB per text field and 64 KiB per import.
 
+### Delegate approved steps
+
+Choose **Delegate steps** on an approved plan. Select one to four ready steps, a chat and one worker role. Dispatch a dependent step separately after accepting its prerequisites. TODO and question links remain navigation aids. Dispatch does not modify TODOs or grant folder access.
+
+Leave a material blank to omit its contents. A single line number or an inclusive range such as **3-4** quotes up to 100 lines of saved UTF-8 text from a file or memo. Line endings are preserved. Folders, PDFs and unsaved text cannot be quoted this way. **Preview dispatch** shows the excerpts, exact instructions, chat ID, project, role, model setting, permissions and limits. The worker receives numbered excerpts, goal, title, requested output, criteria and request metadata. Source labels and versions are local. The same excerpts go to each step. Nothing is posted until **Send these instructions**.
+
+Check the destination carefully. The worker can read the default project snapshot independently of these quotations. The proposal has a read-only grant even in an edit-enabled chat, no network grant, no implicit memory, attachments, publication, test configuration or integration. Ordinary jobs keep their existing permissions, TODO behavior and integration checks. Automatic model selection stays automatic. Each instruction can be up to 12 KiB and each draft up to 8 KiB.
+
+The client reserves the batch locally before sending. It admits up to two jobs at once subject to the chat limit and normal scheduler. **Pause queue** holds unsent steps. **Cancel step** targets one reservation or worker. Failures and lost connections pause further releases. Reopening a plan leaves the queue paused. **Resume queue** checks editions and dependencies before releasing more work. While the summary is visible the client checks active jobs every five seconds. Use **Chat activity** for prompts and the originating handoff. An uncertain submission can be retried with the original ID. Confirmed failure, cancellation or a request for changes requires another preview and explicit dispatch.
+
+**Inspect draft** compares the quoted lines with the proposal. Check the criteria yourself. A matching digest establishes provenance. It cannot establish whether a claim is true. **Submit for review** and **Accept** are separate actions. After acceptance, **Adopt into new memo** creates a memo with the complete proposal via an idempotent tab request and a revision-zero save. Retrying uses the same opening. A changed or closed memo blocks the save. No manuscript or project file is overwritten.
+
+### Dispatch protocol and recovery
+
+Both peers must negotiate `research_desk_v1` and `plan_dispatch_v1`. Older peers retain manual plans. No unsupported request falls back to plain chat. `PlanDestination` resolves the existing default route and chat role settings. `DispatchStep` checks the destination and atomically records a research question, message, worker origin and closed desk turn. Replays must match the original scope and instruction. The ordinary worker queue runs the job. Its terminal event does not initiate another desk turn. `CancelStep` remembers a stop even if it arrives before dispatch.
+
+The client checks the exact request and handoff, local worker status, outcome and result link, then fetches the scoped `GetResult` receipt. It compares the remote job, workspace, read-only request, successful exit, unchanged project, outcome summary and `brief_sha256` evidence. It repeats verification on submission, acceptance and adoption, and checks accepted predecessors before dispatch. A missing or inconsistent result invalidates approval and cancels unsent reservations. Admitted jobs remain available for inspection or cancellation. Revisit the plan and evidence before authorizing more work.
+
 ### Storage and revisions
 
 Each group has one [plan](../crates/fuzukue/src/client/research/plan.rs) in plaintext under the client profile at `research-desk/plan-<hash>.json`. The key covers endpoint and stable group ID. Plan text, evidence, decisions and source addresses may be sensitive. Saving locks the pin layout, checks group membership and the last saved plan revision, and atomically replaces the plan. Concurrent edits fail without overwriting the other window. Copy pending edits before reloading. Only saved changes survive closing. Renaming a group preserves its plan. Dissolving the group leaves the local file detached. Reusing the name creates a different group. Older clients can still read and edit the unchanged pin format.
 
-The desk checks saved editions when opening or refreshing the plan, saving materials, approving, submitting and reviewing. An unavailable or dirty source blocks verification. A detected change of edition or removal from the group invalidates approval and all reviews. Check **Goal & materials**, remove missing pins if needed, and save again. Editing a step invalidates that step and its transitive dependents. Independent acceptances survive. Earlier output stays visible for revision. The plan does not run jobs or monitor files in the background.
+The desk checks saved editions when opening or refreshing the plan, saving materials, approving, submitting and reviewing. An unavailable or dirty source blocks verification. A detected change of edition or removal from the group invalidates approval and all reviews. Check **Goal & materials**, remove missing pins if needed, and save again. Editing a step invalidates that step and its transitive dependents. Independent acceptances survive. Earlier output stays visible for revision. A plan can keep the latest attempt per step, including the reserved instruction, excerpts, identifiers, progress and verified draft in plaintext. Plans that contain attempts require a client that understands this field. Sent instructions also remain in the destination chat and job history. Already admitted jobs run on the server independently of the client. The client checks files at action boundaries.
 
 ## Personal desk · Stage 4 of 4
 

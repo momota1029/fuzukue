@@ -41,6 +41,8 @@ scripts/shot.sh --all /tmp/lab-shots
 
 再開の検査後にだけ、専用サーバーの架空の会話で計画案を依頼します。`plan-request.png` と `plan-send.png` で宛先と本文を確認します。送信前は投稿 0 件、応答消失から復帰した後は 1 件です。固定の返信を編集し、`plan-reply.png` で取り込み前の案を確認します。実際の AI には接続しません。続けて［会話の TODO から］で既存の項目を選び、題名と仕様を引き継いだ工程を追加します。元の TODO と投稿数が変わらないことも検査します。選択画面は `plan-todo.png`（1280 px）と `plan-todo-narrow.png`（420 px）、編集画面は `plan-todo-edit.png` と `plan-todo-edit-narrow.png` です。最後に架空の観測記録を変更し、`plan-changed.png` で承認と合格が取り消されたことを確認します。
 
+同じ `--research-desk-plan` で、承認後の［工程を依頼］からメモへの採用まで検証します。`plan-dispatch.png`、`plan-dispatch-narrow.png` で会話、作業先、引用行と実際の依頼文を比較します。最初の受付応答を失っても2件だけが並行して進み、3件目は一時停止後に中止されます。`plan-progress.png`、`plan-workers.png`、`plan-result.png`、`plan-result-narrow.png`、`plan-adopted.png` で進捗、照合した成果、差分、採用を確認します。架空の会話と資料、実際の受付トランザクション、固定の作業報告を使い、外部 AI には接続しません。
+
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-proof <出力先>` で証明中の式 (10) から、`--research-desk-explore` で原稿のない調査から研究机を検証します。送信確認、切断と復帰、別の仕事の完了、参照先、翌朝の再起動、執筆の再開、版の変更を比較できます。[研究机の試用手順](research-desk.md#phase-6) に英日両方の撮影方法と検証範囲をまとめました。
 
 `bash scripts/test-manuscript-handoff.sh <出力先>` は関連するテストに続いて、原稿コメントと上の 2 経路を日本語と英語で撮影します。各言語の `editor/comment-unsaved-light.png` は未保存の引用を許可する前、`editor/comment-consent-narrow-dark.png` は許可した後、`editor/comment-send-light.png` は保存版からの送信確認です。`proof/proof-preview-light.png`、`proof/proof-offline-light.png`、`proof/proof-return-light.png` で、原稿からの送信、受け付け直後の切断、翌朝の同じ式と結果を比較できます。各段階に通常幅と 420 px、ライトとダークがあります。

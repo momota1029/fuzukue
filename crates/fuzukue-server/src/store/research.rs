@@ -1,12 +1,18 @@
 //! Question metadata belongs to the user. Only the producer of an event can
 //! associate it with a handoff, in the same transaction as the event itself.
 mod overview;
+mod dispatch;
 use super::*;
 use fuzukue_server_protocol::research_desk::{QuestionContent, ResearchEvent, ResearchQuestion};
 
 pub(super) fn init(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS research_questions (
+        "CREATE TABLE IF NOT EXISTS research_plan_stops (
+            thread_id TEXT NOT NULL REFERENCES threads(id),
+            request_id TEXT NOT NULL,
+            PRIMARY KEY (thread_id, request_id)
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS research_questions (
             thread_id TEXT NOT NULL REFERENCES threads(id),
             question_id TEXT NOT NULL,
             revision INTEGER NOT NULL,

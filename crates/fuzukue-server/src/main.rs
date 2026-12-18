@@ -173,6 +173,28 @@ fn handle(s: &mut State, q: Q) -> R {
                 t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
             );
             if linked && (result_id == "fixture-result" || std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some()) {
+                if let Some(t) = s.threads.iter().find(|t| t.id == thread_id) {
+                    for event in &t.events {
+                        if let E::Progress { worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
+                            job_id, summary, evidence, outcome, ..
+                        }), .. } = &event.body {
+                            if job_id != &result_id || !evidence.iter().any(|e| e.kind == "brief_sha256") {
+                                continue;
+                            }
+                            let digest = &evidence[0].id;
+                            let instruction = t.events.iter().find_map(|e| match &e.body {
+                                E::UserMessage { text, .. } if text.ends_with(digest) => Some(text),
+                                _ => None,
+                            });
+                            return R::Result { result: serde_json::json!({
+                                "requested":{"workspace":"guide", "permissions":{"mode":"ReadOnly","allow_network":false},
+                                    "instruction":serde_json::json!({"command":instruction}).to_string()},
+                                "outcome":"no_change", "job":{"job":digest, "end":{"Exit":0},
+                                    "worker_reports":{"outcome":{"outcome":outcome,"summary":summary,"evidence":evidence}}}
+                            }) };
+                        }
+                    }
+                }
                 let content = if std::env::var_os("FUZUKUE_SHOT_DESK_PATH").is_some()
                     || std::env::var("FUZUKUE_SHOT_RESEARCH").as_deref() == Ok("parallel") {
                     s.threads.iter().find(|t| t.id == thread_id).and_then(|t|
@@ -287,6 +309,7 @@ fn handle(s: &mut State, q: Q) -> R {
             }
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some() {
                 local.capabilities.push(negotiation::RESEARCH_DESK.to_owned());
+                local.capabilities.push(negotiation::PLAN_DISPATCH.to_owned());
                 local.capabilities.push(negotiation::RESEARCH_OVERVIEW.to_owned());
             }
             match local.negotiate(&offer) {
@@ -744,6 +767,10 @@ fn client(
         }
         // Drop the first handoff receipt after committing its worker. The
         // capture must recover it by reading the linked user message alone.
+        static LOST_PLAN_RECEIPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let drop_plan_receipt = matches!(&q, Q::ResearchDesk {
+            action: fuzukue_server_protocol::research_desk::ResearchAction::DispatchStep { .. }, ..
+        }) && !LOST_PLAN_RECEIPT.swap(true, std::sync::atomic::Ordering::Relaxed);
         let drop_receipt = matches!(&q, Q::ResearchDesk {
             action: fuzukue_server_protocol::research_desk::ResearchAction::Post { .. }, ..
         }) && next.threads.iter().all(|t| t.events.is_empty());
@@ -817,6 +844,9 @@ fn client(
             && matches!(response, R::ResearchQuestionSaved { .. })
             && !LOST_SAVE.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
+            return Ok(());
+        }
+        if drop_plan_receipt && matches!(response, R::Accepted { .. }) {
             return Ok(());
         }
         if drop_receipt && matches!(response, R::Accepted { .. }) {

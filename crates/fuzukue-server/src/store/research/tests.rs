@@ -316,3 +316,55 @@ fn overview_upgrades_existing_links_and_tracks_renames_without_reposting() -> Re
     assert_eq!(db.events_after(&thread, 0)?.len(), 3);
     Ok(())
 }
+
+#[test]
+fn plan_admission_reconnect_partial_failure_and_cancel_are_scoped() -> Result<()> {
+    use fuzukue_server_protocol::research_desk::{PlanDispatch, PlanDestination};
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("db");
+    let db = Store::open(&path)?;
+    let thread = db.create("Synthetic coast")?.id;
+    let dest = PlanDestination {
+        workspace: "shore".into(), project: "guide".into(), host: "fixture".into(),
+        role: Default::default(), selection: ConversationModelSelection {
+            model: "fixture".into(), automatic: false, fast: Default::default(), backend: None, effort: None,
+        },
+        permission: db.plan_permission(&thread)?, limit: 2,
+    };
+    let step = |n: usize| PlanDispatch {
+        request_id: format!("plan-{n:032x}"), instruction: format!("Table {n}"), destination: dest.clone(),
+    };
+    let a = step(1);
+    let other = Store::open(&path)?;
+    let replies = race(&db, &other, |db, _| db.dispatch_step(&thread, &a))?;
+    assert!(replies.contains(&Admission::New(1)) && replies.contains(&Admission::Replay(1)));
+    let mut changed = a.clone();
+    changed.destination.project = "other".into();
+    assert_eq!(db.dispatch_step(&thread, &changed)?, Admission::Conflict);
+    assert!(db.active_turn(&thread)?.is_none());
+    assert!(matches!(db.dispatch_step(&thread, &step(2))?, Admission::New(_)));
+    assert!(db.dispatch_step(&thread, &step(3)).is_err());
+    assert!(db.get_question(&thread, &step(3).request_id, 0)?.is_none());
+    drop(db);
+    let db = Store::open(&path)?;
+    assert_eq!(db.dispatch_step(&thread, &a)?, Admission::Replay(1));
+    let jobs = db.active_workers()?;
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(db.cancel_step(&thread, &a.request_id)?, 1);
+    assert_eq!(db.cancel_step(&thread, &a.request_id)?, 1);
+    assert_eq!(db.dispatch_step(&thread, &a)?, Admission::Conflict);
+    assert_eq!(db.cancel_step(&thread, &step(3).request_id)?, 0);
+    assert_eq!(db.dispatch_step(&thread, &step(3))?, Admission::Conflict);
+    for job in jobs {
+        assert_eq!(db.worker_cancelled(&job.id)?, job.origin == 1);
+        let spec: crate::jobs::Delegate = serde_json::from_str(&job.spec)?;
+        let spec = serde_json::to_value(spec)?;
+        assert!(spec["generation"].is_null() && spec["closes"].is_null());
+        assert!(spec["proposal"].is_object());
+        db.finish_worker(&job, "failed", "No evidence", None, None, None)?;
+    }
+    assert!(!db.admit_external_events()?);
+    db.set_permission_mode(&thread, PermissionMode::Plan)?;
+    assert_eq!(db.dispatch_step(&thread, &step(4))?, Admission::Conflict);
+    Ok(())
+}

@@ -1,4 +1,10 @@
 use super::*;
+use fuzukue_server_protocol::{WorkRole, research_desk::PlanDestination};
+
+fn valid_step_id(id: &str) -> bool {
+    id.strip_prefix("plan-").is_some_and(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 
 fn valid_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
@@ -8,12 +14,29 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Server {
+    fn plan_destination(&self, thread: &str, role: WorkRole) -> Result<PlanDestination> {
+        let route = self.settings.workspace(None)?;
+        anyhow::ensure!(!route.project_workspace.is_empty(), "No default project");
+        Ok(PlanDestination {
+            workspace: route.name().to_owned(),
+            host: route.host,
+            project: route.project_workspace,
+            role,
+            selection: self.resolve_role_model(thread, role.into())?,
+            permission: self.store.plan_permission(thread)?,
+            limit: self.settings.chat_defaults().max_active_jobs_per_thread,
+        })
+    }
+
     pub(super) fn research_desk(
         &self,
         thread_id: String,
         action: ResearchAction,
     ) -> Result<Response> {
         let id = match &action {
+            ResearchAction::PlanDestination { .. } => None,
+            ResearchAction::CancelStep { request_id } => Some(request_id.as_str()),
+            ResearchAction::DispatchStep { dispatch } => Some(dispatch.request_id.as_str()),
             ResearchAction::List { after } => after.as_deref(),
             ResearchAction::Save { question_id, .. }
             | ResearchAction::Post { question_id, .. }
@@ -23,6 +46,35 @@ impl Server {
             return Ok(error("invalid_request", "Invalid research question ID"));
         }
         Ok(match action {
+            ResearchAction::PlanDestination { role } => match self.plan_destination(&thread_id, role) {
+                Ok(destination) => Response::PlanDestination { thread_id, destination },
+                Err(_) => error("unavailable", "No project worker for this chat"),
+            },
+            ResearchAction::DispatchStep { dispatch } => {
+                if !valid_step_id(&dispatch.request_id) || dispatch.instruction.trim().is_empty()
+                    || dispatch.instruction.len() > 12 * 1024 || dispatch.instruction.contains('\0')
+                    || self.plan_destination(&thread_id, dispatch.destination.role).ok().as_ref() != Some(&dispatch.destination)
+                {
+                    return Ok(error("conflict", "Check the reviewed worker destination and instruction"));
+                }
+                match self.store.dispatch_step(&thread_id, &dispatch) {
+                    Ok(Admission::New(cursor) | Admission::Replay(cursor)) => {
+                        self.announce_changes();
+                        Response::Accepted { thread_id, cursor }
+                    }
+                    Ok(Admission::Busy) => error("busy", "The chat is busy"),
+                    Ok(_) => error("conflict", "Check the plan request and destination"),
+                    Err(_) => error("unavailable", "Could not queue this step within the current job limit"),
+                }
+            }
+            ResearchAction::CancelStep { request_id } => {
+                if !valid_step_id(&request_id) {
+                    return Ok(error("invalid_request", "Invalid step request"));
+                }
+                let cursor = self.store.cancel_step(&thread_id, &request_id)?;
+                self.announce_changes();
+                Response::Accepted { thread_id, cursor }
+            }
             ResearchAction::List { after } => {
                 match self
                     .store

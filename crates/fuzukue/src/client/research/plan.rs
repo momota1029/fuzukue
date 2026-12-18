@@ -1,5 +1,5 @@
-//! One local work plan per stable desk group. Only the existing question
-//! workflow can send anything. A plan never owns a job, TODO or document.
+//! One local plan per stable desk group. Approval and dispatch are separate.
+//! Attempts reference server-owned jobs and never own TODOs or source files.
 use super::{new_id, pins, Card, Resource};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod control;
+mod run;
+pub(super) use run::*;
 mod editor;
 pub(super) use editor::*;
 #[cfg(test)]
@@ -62,6 +65,8 @@ pub(super) struct Step {
     pub todo: Option<i64>,
     pub evidence: String,
     pub review: Review,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<Attempt>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +93,7 @@ impl Step {
             todo: None,
             evidence: String::new(),
             review: Review::Open,
+            attempt: None,
         }
     }
 
@@ -104,6 +110,10 @@ impl Step {
     }
 
     fn invalidate(&mut self) {
+        // Keep an uncertain or running ID reachable for reconciliation and stop.
+        if !self.attempt.as_ref().is_some_and(|a| a.phase.active()) {
+            self.attempt = None;
+        }
         if !self.evidence.is_empty() {
             self.review = Review::Outdated;
         }
@@ -146,6 +156,31 @@ impl Plan {
             }
             if let Some(id) = step.todo {
                 ensure!(id > 0 && step.thread().is_some_and(valid));
+            }
+            if let Some(a) = &step.attempt {
+                ensure!(
+                    a.step == step.id
+                        && a.revision > 0
+                        && a.revision <= self.revision
+                        && valid(&a.thread)
+                        && a.dispatch.instruction.len() <= 12 * 1024
+                );
+                let brief = a.brief().ok_or_else(|| anyhow::anyhow!("Invalid brief"))?;
+                ensure!(
+                    brief["goal"] == self.artifact
+                        && brief["step"] == step.title
+                        && brief["output"] == step.output
+                        && brief["criteria"] == step.criteria
+                );
+                ensure!((a.phase == Phase::Complete) == a.artifact.is_some());
+                if let Some(output) = &a.artifact {
+                    ensure!(valid(&output.body) && digest(&output.body) == output.digest);
+                    ensure!(a.job.is_some() && a.cursor.is_some());
+                }
+                if step.review != Review::Open {
+                    ensure!(a.evidence().as_ref() == Some(&step.evidence));
+                }
+                ensure!(a.memo.is_none() || step.accepted());
             }
             match &step.review {
                 Review::Open => ensure!(step.evidence.is_empty()),
@@ -198,6 +233,7 @@ impl Plan {
             step.id = old.id.clone();
             step.evidence = old.evidence.clone();
             step.review = old.review.clone();
+            step.attempt = old.attempt.clone();
             if old == &step {
                 return Ok(());
             }
@@ -251,6 +287,9 @@ impl Plan {
             .ok_or_else(|| anyhow::anyhow!("unknown step"))?;
         ensure!(valid(&evidence) && self.approved && self.ready(step));
         ensure!(!step.accepted() && step.review != Review::Submitted);
+        if let Some(a) = &step.attempt {
+            ensure!(a.phase == Phase::Complete && a.evidence().as_ref() == Some(&evidence));
+        }
         self.steps[index].evidence = evidence;
         self.steps[index].review = Review::Submitted;
         Ok(())

@@ -3,12 +3,16 @@ use serde_json::json;
 use std::{fs, os::unix::fs::PermissionsExt};
 
 fn fake_server(home: &Path, reply: &str) -> Result<Server> {
+    fake_server_with_config(home, reply, "", r#"echo '{"type":"authenticated"}'"#)
+}
+
+fn fake_server_with_config(home: &Path, reply: &str, config: &str, greeting: &str) -> Result<Server> {
     let mut server = fixture(home)?;
     let bridge = home.join("bridge");
     let key = home.join("owner");
     fs::write(&key, "fixture")?;
     fs::write(&bridge, format!(r#"#!/bin/sh
-echo '{{"type":"authenticated"}}'
+{greeting}
 IFS= read -r request || exit 1
 case "$request" in
     *'"op":"cancel"'*) echo cancel >> "$2" ;;
@@ -20,7 +24,7 @@ esac
     fs::set_permissions(&bridge, fs::Permissions::from_mode(0o700))?;
     let socket = home.join("calls");
     server.settings = toml::from_str(&format!(
-        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'developer'\nbridge = {bridge:?}\nsocket = {socket:?}\nowner_key_file = {key:?}\nproject_workspace = 'fixture'\nproject_model = 'fixture'\n"
+        "port = 0\n[models]\nfront = 'fixture'\n[toryo]\nhost = 'developer'\nbridge = {bridge:?}\nsocket = {socket:?}\nowner_key_file = {key:?}\nproject_workspace = 'fixture'\nproject_model = 'fixture'\n{config}\n"
     ))?;
     Ok(server)
 }
@@ -460,5 +464,136 @@ esac"#);
         assert!(!server.store.get(&job.thread_id)?.unwrap().events.iter().any(|event|
             matches!(event.body, EventBody::ResultLinked { .. })));
     }
+    Ok(())
+}
+
+// Exercise both entry points against exactly the same writable project.
+// The bridge records the request without contacting a model or running a command.
+fn writable_project(home: &Path) -> Result<Server> {
+    use fuzukue_server_protocol::negotiation::{Hello, INTEGRATION_PREFLIGHT};
+    let offer = Hello::local(&[INTEGRATION_PREFLIGHT]);
+    let ack = offer.negotiate(&offer).unwrap();
+    let greeting = format!(
+        "printf '%s\\n' '{}'\nIFS= read -r hello || exit 1\nprintf '%s\\n' '{}'",
+        json!({"type":"authenticated","hello":offer}),
+        json!({"type":"hello_ack","value":ack}),
+    );
+    fake_server_with_config(home, r#"
+case "$request" in
+    *'"op":"observe_workspace"'*) echo '{"type":"version","value":{"id":"base","base_commit":"unchanged"}}' ;;
+    *'"op":"integration_preflight"'*)
+        echo preflight >> "$2"
+        echo '{"type":"integration_preflight","value":null}' ;;
+    *'"op":"submit"'*|*'"op":"develop"'*)
+        printf '%s\n' "$request" >> "$2.submissions"
+        echo '{"type":"accepted","value":{"accepted":{"id":"coast-remote"}}}' ;;
+    *'"op":"events"'*) echo '{"type":"end"}' ;;
+    *'"op":"status"'*) echo '{"type":"agent_status","value":{}}' ;;
+    *'"op":"result"'*) echo '{"type":"agent_result","value":{"job":{"job":"coast-remote","changed":false,"end":{"Exit":0},"worker_reports":{"outcome":{"outcome":"no_change","summary":"Tide table","evidence":[{"kind":"brief_sha256","id":"test"}]}}},"outcome":"no_change"}}' ;;
+    *) exit 4 ;;
+esac"#, r#"
+writable = true
+allow_network = true
+test = { argv = ["synthetic-check"], timeout_ms = 1000 }
+"#, &greeting)
+}
+
+#[tokio::test]
+async fn ordinary_chat_delegates_one_thread_todo_with_its_project_permissions() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = writable_project(home.path())?;
+    let store = &server.store;
+    let thread = store.create_with_permission("Development", PermissionMode::AcceptEdits)?.id;
+    let call = |name, args| jobs::tools::call(&server, &thread, name, args, None);
+    let finish_turn = || -> Result<()> {
+        let turn = store.active_turn(&thread)?.context("Missing chat turn")?;
+        store.checkpoint(&turn, None, None, &[EventBody::TurnFinished { outcome: "completed".into() }])
+    };
+
+    store.admit(&thread, "record", "Keep the example and docs tasks for later.")?;
+    let example = call("todo_add", json!({"text":"Check the example"}))?["id"].clone();
+    let docs = call("todo_add", json!({"text":"Check the docs"}))?["id"].clone();
+    finish_turn()?;
+    store.admit(&thread, "discuss", "Could the table format change someday?")?;
+    finish_turn()?;
+    assert!(store.active_workers()?.is_empty());
+
+    let request = "Go ahead with the checks. Use the tide table for the example.";
+    store.admit(&thread, "work", request)?;
+    call("todo_set_spec", json!({"id":example,"spec":"Verify the tide table","waiting":false}))?;
+    let delegated = call("delegate", json!({"instruction":"Verify the tide table","closes":[example]}))?;
+    finish_turn()?;
+    let jobs = store.active_workers()?;
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(delegated["job_id"], job.id);
+    assert!(serde_json::from_str::<Value>(&job.spec)?.get("proposal").is_none());
+    assert_eq!(store.todo_list(&thread, false)?[0].state, "doing");
+    tokio::time::timeout(Duration::from_secs(10), jobs::run_worker(&server, job, watch::channel(false).1)).await??;
+
+    let recorded: Value = serde_json::from_str(&fs::read_to_string(home.path().join("calls.submissions"))?)?;
+    let job_call = &recorded["call"];
+    assert_eq!(job_call["op"], "develop");
+    assert_eq!(job_call["test"]["argv"], json!(["synthetic-check"]));
+    assert_eq!(job_call["input"]["permissions"], json!({"mode":"Writable","allow_network":true}));
+    let message: Value = serde_json::from_str(job_call["input"]["instruction"].as_str().unwrap())?;
+    assert_eq!(message["original_request"], request);
+    assert_eq!(message["command"], "Verify the tide table");
+    assert!(fs::read_to_string(home.path().join("calls"))?.contains("preflight"));
+    assert!(store.list_questions(&thread, "")?.unwrap().0.is_empty());
+    let open = call("todo_list", json!({}))?;
+    assert_eq!(open.as_array().unwrap().len(), 1);
+    assert_eq!(open[0]["id"], docs);
+    assert_eq!(open[0]["state"], "todo");
+    assert!(store.admit_external_events()?);
+    let event: Value = serde_json::from_str(&store.active_turn(&thread)?.unwrap().text)?;
+    assert_eq!(event["completed_todo_ids"], json!([example]));
+    assert!(store.active_workers()?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_dispatch_reaches_real_worker_and_result_path_without_grants_or_follow_on_turns() -> Result<()> {
+    use fuzukue_server_protocol::research_desk::PlanDispatch;
+    let home = tempfile::tempdir()?;
+    let server = writable_project(home.path())?;
+    let thread = server.store.create("Synthetic readings")?.id;
+    server.store.set_permission_mode(&thread, PermissionMode::AllowAll)?;
+    let action = |action| server.dispatch(Request::ResearchDesk {thread_id:thread.clone(),action});
+    let Response::PlanDestination { destination,.. } = action(ResearchAction::PlanDestination {
+        role: fuzukue_server_protocol::WorkRole::Heavy,
+    })? else { anyhow::bail!("Missing route") };
+    let dispatch = PlanDispatch {
+        request_id: format!("plan-{}", "1".repeat(32)), destination,
+        instruction:"Use only the two selected lines".into(),
+    };
+    assert!(server.store.active_workers()?.is_empty());
+    let mut changed = dispatch.clone();
+    changed.destination.project = "another project".into();
+    assert!(matches!(action(ResearchAction::DispatchStep {dispatch:changed})?,Response::Error{..}));
+    let mut accepted = None;
+    for _ in 0..2 {
+        let response = action(ResearchAction::DispatchStep { dispatch: dispatch.clone() })?;
+        let Response::Accepted {cursor,..} = response else { anyhow::bail!("Unexpected receipt {response:?}") };
+        assert_eq!(*accepted.get_or_insert(cursor),cursor);
+    }
+    let jobs = server.store.active_workers()?;
+    assert_eq!(jobs.len(),1);
+    let job = &jobs[0];
+    tokio::time::timeout(Duration::from_secs(10),jobs::run_worker(&server,job,watch::channel(false).1)).await??;
+    let request: Value = serde_json::from_str(&fs::read_to_string(home.path().join("calls.submissions"))?)?;
+    assert_eq!(request["call"]["op"], "submit");
+    assert!(request["call"].get("test").is_none());
+    assert!(!fs::read_to_string(home.path().join("calls"))?.contains("preflight"));
+    let input = &request["call"]["input"];
+    assert_eq!(input["permissions"],json!({"mode":"ReadOnly","allow_network":false}));
+    assert!(input["attachments"].is_null());
+    assert_eq!(serde_json::from_str::<Value>(input["instruction"].as_str().unwrap())?,
+        json!({"command": dispatch.instruction}));
+    assert_eq!(server.store.result_link(&thread,&job.id)?,Some(("developer".into(),"coast-remote".into())));
+    assert!(!server.store.admit_external_events()?);
+    let (_,events,_) = server.store.get_question(&thread,&dispatch.request_id,0)?.unwrap();
+    assert!(events.iter().any(|e|e.job_id.as_ref()==Some(&job.id) &&
+        matches!(&e.event.body,EventBody::WorkerStatus{status,..} if status=="completed")));
     Ok(())
 }

@@ -8,6 +8,11 @@ pub const MAX_SAVE_BYTES: usize = crate::source_reference::MAX_SOURCE_REFERENCE_
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResearchAction {
+    /// Resolve the existing worker route without posting or granting access.
+    PlanDestination { role: crate::WorkRole },
+    /// Always one read-only worker with no attachments or publication.
+    DispatchStep { dispatch: PlanDispatch },
+    CancelStep { request_id: String },
     List {
         after: Option<String>,
     },
@@ -108,4 +113,30 @@ pub struct Activity {
     pub evidence: usize,
     pub results: usize,
     pub last_result: Option<(u64, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanDestination {
+    pub workspace: String,
+    pub host: String,
+    pub project: String,
+    pub role: crate::WorkRole,
+    pub selection: crate::ConversationModelSelection,
+    pub permission: crate::PermissionMode,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanDispatch {
+    pub request_id: String,
+    pub destination: PlanDestination,
+    pub instruction: String,
+}
+
+impl ResearchAction {
+    pub fn needs_plan_dispatch(&self) -> bool {
+        matches!(self, Self::PlanDestination { .. } | Self::DispatchStep { .. } | Self::CancelStep { .. })
+    }
 }

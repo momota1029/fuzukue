@@ -1,5 +1,5 @@
 use fuzukue_server_protocol::{
-    negotiation::{Hello, LEGACY, RESEARCH_DESK},
+    negotiation::{Hello, LEGACY, PLAN_DISPATCH, RESEARCH_DESK},
     research_desk::ResearchAction,
     Request,
 };
@@ -76,5 +76,41 @@ fn handoff_never_falls_back_to_a_plain_post() {
             .unwrap()
             .remove(required);
         assert!(serde_json::from_value::<Request>(incomplete).is_err());
+    }
+}
+
+#[test]
+fn plan_actions_require_opt_in_and_reject_supplied_authority() {
+    let desk = Hello::local(&[RESEARCH_DESK]);
+    let capable = Hello::local(&[RESEARCH_DESK, PLAN_DISPATCH]);
+    assert!(!capable.negotiate(&desk).unwrap().supports(PLAN_DISPATCH));
+    assert!(capable.negotiate(&capable).unwrap().supports(PLAN_DISPATCH));
+    let dispatch = json!({
+        "kind":"dispatch_step",
+        "dispatch":{"request_id":"plan-example", "instruction":"Write a draft",
+            "destination":{"workspace":"desk","host":"local","project":"sample","role":"light",
+            "selection":{"model":"synthetic"},"permission":"confirm","limit":2}}
+    });
+    for frame in [
+        dispatch.clone(),
+        json!({"kind":"plan_destination","role":"light"}),
+        json!({"kind":"cancel_step","request_id":"plan-example"}),
+    ] {
+        let action: ResearchAction = serde_json::from_value(frame.clone()).unwrap();
+        assert!(action.needs_plan_dispatch());
+        assert_eq!(serde_json::to_value(action).unwrap(), frame);
+    }
+    for path in ["", "/dispatch", "/dispatch/destination"] {
+        for key in [
+            "grant",
+            "attachment_ids",
+            "allow_network",
+            "integration",
+            "working_directory",
+        ] {
+            let mut frame = dispatch.clone();
+            frame.pointer_mut(path).unwrap()[key] = json!(true);
+            assert!(serde_json::from_value::<ResearchAction>(frame).is_err());
+        }
     }
 }

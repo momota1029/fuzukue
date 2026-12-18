@@ -1,5 +1,6 @@
 use super::*;
-use crate::research::plan::{Action, Check, Page, Review, Session, Step};
+use crate::research::plan::{Action, Check, Page, Phase, Review, Selection, Session, Step};
+use fuzukue_server_protocol::WorkRole;
 
 fn source_label(resource: &Resource, memo: &str) -> String {
     match resource {
@@ -155,7 +156,7 @@ impl Client {
                 ("plan-criteria", &step.criteria),
                 ("plan-evidence", &step.evidence),
             ] {
-                if !value.is_empty() {
+                if !value.is_empty() && !(key == "plan-evidence" && step.attempt.is_some()) {
                     details = details.child(div().child(format!("{}  ·  {value}", l.text(key))));
                 }
             }
@@ -226,6 +227,258 @@ impl Client {
             );
         }
         match &s.page {
+            Page::Configure(selection) => {
+                panel = panel.child(hint(l.text("run-selection").into()));
+                for (i, step) in plan
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| plan.can_send(*i))
+                {
+                    panel = panel.child(choice(
+                        format!("run-step-{i}"),
+                        format!("#{}  {}", i + 1, step.title),
+                        selection.steps.contains(&i),
+                        Action::PickStep(i),
+                    ));
+                }
+                panel = panel.child(div().font_semibold().child(l.text("desk-choose")));
+                if self.threads.is_empty() && !self.fetching {
+                    panel = panel.child(hint(l.text("plan-no-chat").into()));
+                }
+                for (i, (thread, title)) in self.research_choices().into_iter().enumerate() {
+                    panel = panel.child(
+                        choice(
+                            format!("run-chat-{i}"),
+                            title,
+                            selection.thread == thread,
+                            Action::PickChat(thread.clone()),
+                        )
+                        .tooltip(thread),
+                    );
+                }
+                let mut roles = row();
+                for (role, name) in [
+                    (WorkRole::Light, "run-light"),
+                    (WorkRole::Heavy, "run-heavy"),
+                    (WorkRole::Bulk, "run-bulk"),
+                ] {
+                    roles =
+                        roles.child(button(name, Action::PickRole(role), role == selection.role));
+                }
+                panel = panel
+                    .child(div().font_semibold().child(l.text("run-role")))
+                    .child(roles);
+                if !plan.materials.is_empty() {
+                    panel = panel.child(hint(l.text("run-lines-help").into()));
+                    for (i, m) in plan.materials.iter().enumerate() {
+                        panel = panel.child(
+                            box_()
+                                .child(div().text_sm().whitespace_normal().child(format!(
+                                    "#{}  {}",
+                                    i + 1,
+                                    source_label(&m.resource, l.text("desk-memo"))
+                                )))
+                                .child(field(i, "run-range")),
+                        );
+                    }
+                }
+                panel = panel.child(row().child(
+                    button("run-preview", Action::Prepare, true).disabled(
+                        s.busy
+                            || self.fetching
+                            || selection.thread.is_empty()
+                            || selection.steps.is_empty(),
+                    ),
+                ));
+            }
+            Page::Dispatch(batch) => {
+                if let Some((_, a)) = batch.first() {
+                    let d = &a.dispatch.destination;
+                    let role = match d.role {
+                        WorkRole::Light => "run-light",
+                        WorkRole::Heavy => "run-heavy",
+                        WorkRole::Bulk => "run-bulk",
+                    };
+                    let model = if d.selection.automatic {
+                        l.text("run-auto")
+                    } else {
+                        &d.selection.model
+                    };
+                    panel = panel.child(
+                        box_()
+                            .bg(accent.opacity(0.045))
+                            .child(
+                                div()
+                                    .font_semibold()
+                                    .text_color(accent)
+                                    .child(l.text("run-destination")),
+                            )
+                            .child(div().text_sm().whitespace_normal().child(format!(
+                                "{} · {}",
+                                self.research_destination(&a.thread),
+                                a.thread
+                            )))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(format!("{} · {} / {}", d.host, d.workspace, d.project)),
+                            )
+                            .child(hint(format!(
+                                "{} · {} · {} {} · {} {}",
+                                l.text(role),
+                                model,
+                                l.text("run-chat-mode"),
+                                crate::permission_label(&l, d.permission),
+                                l.text("run-parallel"),
+                                d.limit.min(2)
+                            )))
+                            .child(hint(l.text("run-scope").into())),
+                    );
+                    if let Some(brief) = a.brief() {
+                        for quote in brief["excerpts"].as_array().into_iter().flatten() {
+                            let n = quote["source"].as_u64().unwrap_or_default() as usize;
+                            if let Some(m) = n.checked_sub(1).and_then(|i| plan.materials.get(i)) {
+                                let name = source_label(&m.resource, l.text("desk-memo"));
+                                let range = quote["lines"].as_str().unwrap_or_default();
+                                let version = m.version.chars().take(12).collect::<String>();
+                                panel = panel.child(
+                                    box_()
+                                        .child(
+                                            div()
+                                                .font_semibold()
+                                                .text_sm()
+                                                .whitespace_normal()
+                                                .child(format!(
+                                                    "#{n}  {name}  ·  {} {range}  ·  {version}",
+                                                    l.text("run-lines")
+                                                )),
+                                        )
+                                        .child(div().whitespace_normal().child(
+                                            quote["text"].as_str().unwrap_or_default().to_owned(),
+                                        )),
+                                );
+                            }
+                        }
+                    }
+                    for (i, attempt) in batch {
+                        panel = panel.child(
+                            box_()
+                                .child(div().font_semibold().child(format!(
+                                    "#{}  {}",
+                                    i + 1,
+                                    l.text("run-exact")
+                                )))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .whitespace_normal()
+                                        .child(attempt.dispatch.instruction.clone()),
+                                ),
+                        );
+                    }
+                    panel = panel.child(row().child(button(
+                        "run-dispatch",
+                        Action::Check(Check::Dispatch),
+                        true,
+                    )));
+                }
+            }
+            Page::Artifact(i) => {
+                let step = &plan.steps[*i];
+                if let Some(a) = &step.attempt {
+                    if let Some(output) = &a.artifact {
+                        panel = panel.child(box_().child(desc(step, &plan.steps)));
+                        let reference = a
+                            .brief()
+                            .and_then(|b| {
+                                b["excerpts"].as_array().map(|items| {
+                                    items
+                                        .iter()
+                                        .filter_map(|q| q["text"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                })
+                            })
+                            .unwrap_or_default();
+                        let mut changes =
+                            box_().child(div().font_semibold().text_color(accent).child(l.text(
+                                if reference.is_empty() {
+                                    "run-diff"
+                                } else {
+                                    "run-compare"
+                                },
+                            )));
+                        let diff = similar::TextDiff::from_lines(&reference, &output.body);
+                        for change in diff.iter_all_changes() {
+                            let (sign, color) = match change.tag() {
+                                similar::ChangeTag::Delete => ("−", cx.theme().danger),
+                                similar::ChangeTag::Insert => ("+", accent),
+                                similar::ChangeTag::Equal => (" ", muted),
+                            };
+                            changes =
+                                changes.child(div().text_color(color).whitespace_normal().child(
+                                    format!("{sign}  {}", change.value().trim_end_matches('\n')),
+                                ));
+                        }
+                        panel = panel.child(changes);
+                        if !reference.is_empty() {
+                            panel = panel.child(
+                                box_()
+                                    .bg(accent.opacity(0.045))
+                                    .child(
+                                        div()
+                                            .font_semibold()
+                                            .text_color(accent)
+                                            .child(l.text("run-draft")),
+                                    )
+                                    .child(div().whitespace_normal().child(output.body.clone())),
+                            );
+                        }
+                        panel = panel.child(hint(l.text("run-proof-help").into()));
+                        let mut actions = row();
+                        if let Some(id) = &a.memo {
+                            actions = actions.child(button(
+                                "run-open",
+                                Action::Visit(Resource::Memo { id: id.clone() }.into()),
+                                true,
+                            ));
+                        } else if plan.approved && !plan.pending() {
+                            actions = if step.accepted() {
+                                actions.child(button(
+                                    "run-adopt",
+                                    Action::Check(Check::Adopt(*i)),
+                                    true,
+                                ))
+                            } else if step.review == Review::Submitted {
+                                actions.child(button(
+                                    "plan-review",
+                                    Action::Show(Page::Review(*i)),
+                                    true,
+                                ))
+                            } else {
+                                actions.child(button(
+                                    "plan-submit",
+                                    Action::Check(Check::Submit(*i)),
+                                    true,
+                                ))
+                            };
+                        }
+                        panel = panel.child(actions).child(
+                            box_()
+                                .child(div().font_semibold().text_sm().child(l.text("run-receipt")))
+                                .child(hint(self.research_destination(&a.thread)))
+                                .child(hint(a.evidence().unwrap_or_default()))
+                                .child(hint(format!(
+                                    "{}  {}",
+                                    l.text("run-remote"),
+                                    output.remote
+                                ))),
+                        );
+                    }
+                }
+            }
             Page::Goal(chosen) => {
                 panel = panel
                     .child(field(0, "plan-artifact"))
@@ -339,6 +592,15 @@ impl Client {
             }
             Page::Submit(i) | Page::Review(i) => {
                 panel = panel.child(box_().child(desc(&plan.steps[*i], &plan.steps)));
+                if let Some(a) = &plan.steps[*i].attempt {
+                    if let Some(artifact) = &a.artifact {
+                        panel = panel.child(
+                            box_()
+                                .child(div().font_semibold().child(l.text("run-draft")))
+                                .child(div().whitespace_normal().child(artifact.body.clone())),
+                        );
+                    }
+                }
                 if matches!(s.page, Page::Review(_)) {
                     panel = panel.child(field(0, "plan-verdict")).child(
                         row()
@@ -474,21 +736,85 @@ impl Client {
                     )));
                 }
                 let mut bar = row();
-                if let Some(i) = next.filter(|_| plan.approved) {
+                if let Some(i) = next.filter(|_| plan.approved && !plan.pending()) {
                     let page = if plan.steps[i].review == Review::Submitted {
                         Page::Review(i)
+                    } else if plan.steps[i]
+                        .attempt
+                        .as_ref()
+                        .is_some_and(|a| a.phase == Phase::Complete)
+                    {
+                        Page::Artifact(i)
+                    } else if plan.steps[i].attempt.is_some() {
+                        Page::Configure(Selection {
+                            steps: vec![i],
+                            ..Default::default()
+                        })
                     } else {
                         Page::Submit(i)
                     };
                     bar = bar.child(button("plan-resume", Action::Show(page), true));
                 }
-                if !plan.approved && !plan.stale && !plan.steps.is_empty() {
+                if !plan.pending() && (0..plan.steps.len()).any(|i| plan.can_send(i)) {
+                    bar = bar.child(button(
+                        "run-configure",
+                        Action::Show(Page::Configure(Selection::default())),
+                        true,
+                    ));
+                }
+                if !plan.pending() && !plan.approved && !plan.stale && !plan.steps.is_empty() {
                     bar = bar.child(button("plan-approve", Action::Check(Check::Approve), true));
                 }
                 bar = bar
                     .child(button("plan-edit-goal", Action::Show(s.goal()), plan.stale))
                     .child(button("plan-refresh", Action::Reload, false));
                 banner = banner.child(bar);
+                if plan.pending() {
+                    banner = banner.child(hint(l.text("run-in-flight").into()));
+                    if plan.approved && plan.queued() {
+                        banner = banner.child(row().child(if s.running {
+                            button("run-pause", Action::Pause, false)
+                        } else {
+                            button("run-continue", Action::Check(Check::Continue), true)
+                        }));
+                    }
+                }
+                for (i, step) in plan.steps.iter().enumerate() {
+                    let Some(a) = &step.attempt else { continue };
+                    let mut status =
+                        box_().child(div().font_semibold().text_sm().whitespace_normal().child(
+                            format!("#{}  {}  ·  {}", i + 1, step.title, l.text(a.phase.label())),
+                        ));
+                    if !a.progress.is_empty() {
+                        status = status.child(hint(a.progress.clone()));
+                    }
+                    let mut actions = row();
+                    let ctl = |key: &'static str, action, primary| {
+                        btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
+                    };
+                    if a.phase == Phase::Complete {
+                        actions =
+                            actions.child(ctl("run-result", Action::Show(Page::Artifact(i)), true));
+                    }
+                    if a.phase == Phase::Sending && plan.approved {
+                        actions =
+                            actions.child(ctl("run-retry", Action::Check(Check::Retry(i)), true));
+                    }
+                    if a.phase.active() || a.phase == Phase::Queued {
+                        actions = actions.child(ctl("run-stop", Action::Stop(i), false));
+                    }
+                    if a.cursor.is_some() {
+                        actions = actions.child(ctl(
+                            "run-activity",
+                            Action::Visit(Card::Question {
+                                thread: a.thread.clone(),
+                                id: a.dispatch.request_id.clone(),
+                            }),
+                            false,
+                        ));
+                    }
+                    banner = banner.child(status.child(actions));
+                }
                 for (i, m) in plan.materials.iter().enumerate() {
                     let name = source_label(&m.resource, l.text("desk-memo"));
                     let key = s.key.clone();
@@ -628,7 +954,12 @@ impl Client {
                     let item = |key: &'static str, action, primary| {
                         btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
                     };
-                    if plan.approved && ready && !step.accepted() {
+                    if plan.approved
+                        && !plan.pending()
+                        && ready
+                        && !step.accepted()
+                        && (step.attempt.is_none() || step.review == Review::Submitted)
+                    {
                         controls = controls.child(if step.review == Review::Submitted {
                             item("plan-review", Action::Show(Page::Review(i)), true)
                         } else {

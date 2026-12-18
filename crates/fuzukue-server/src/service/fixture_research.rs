@@ -33,6 +33,21 @@ impl FixtureEditorTabs {
         // The fixture serializes requests while holding the thread snapshot lock.
         let mut changed = None;
         if let Some(root) = std::env::var_os("FUZUKUE_SHOT_DESK_CONTROL") {
+            let finish = Path::new(&root).join("finish-plan");
+            if finish.exists() && matches!(action, ResearchAction::Get {..}) {
+                for job in db.active_workers()?.into_iter().filter(|j| j.thread_id == thread_id) {
+                    let summary = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
+                        "同じ量水標で測った潮位は、朝の 1 m から夕方の 3 m へと 2 m 上がった。"
+                    } else {
+                        "At the same gauge the tide rose by 2 m, from 1 m at dawn to 3 m in the evening."
+                    };
+                    let spec: Value = serde_json::from_str(&job.spec)?;
+                    let digest = spec["instruction"].as_str().and_then(|s|s.lines().last()).context("Missing brief digest")?;
+                    self.finish_research_worker(&job, summary, Some(digest))?;
+                }
+                changed = db.get(&thread_id)?;
+                std::fs::remove_file(finish)?;
+            }
             let morning = Path::new(&root).join("morning");
             if morning.exists() {
                 let job = db
@@ -54,6 +69,47 @@ impl FixtureEditorTabs {
             }
         }
         let response = match action {
+            ResearchAction::PlanDestination { role } => Response::PlanDestination {
+                destination: fuzukue_server_protocol::research_desk::PlanDestination {
+                    workspace: "Shoreline".into(), host: "fixture".into(), project: "guide".into(),
+                    role, permission: db.plan_permission(&thread_id)?, limit: 2,
+                    selection: ConversationModelSelection {
+                        automatic: false, fast: Default::default(), backend: None,
+                        model: "fixture-model".into(), effort: None,
+                    },
+                },
+                thread_id,
+            },
+            ResearchAction::CancelStep { request_id } => {
+                let cursor = db.cancel_step(&thread_id, &request_id)?;
+                Response::Accepted { thread_id, cursor }
+            }
+            ResearchAction::DispatchStep { dispatch } => {
+                let cursor = match db.dispatch_step(&thread_id, &dispatch)? {
+                    Admission::New(cursor) => {
+                        let job = db.active_workers()?.into_iter()
+                            .find(|job| job.thread_id == thread_id && job.origin == cursor as i64)
+                            .context("Missing plan worker")?;
+                        let message = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
+                            "朝夕の潮位を照合中"
+                        } else {
+                            "Comparing dawn and evening readings"
+                        };
+                        db.checkpoint_worker(&job, None, &[EventBody::Progress {
+                            text: message.into(),
+                            worker_report: Some(WorkerReport::Milestone {
+                                job_id: job.id.clone(), event_id: "readings".into(), message: message.into(),
+                                step: Some(1), total: Some(2),
+                            }),
+                        }])?;
+                        cursor
+                    }
+                    Admission::Replay(cursor) => cursor,
+                    _ => return Ok((error("conflict", "Step changed"), None)),
+                };
+                changed = db.get(&thread_id)?;
+                Response::Accepted { thread_id, cursor }
+            }
             ResearchAction::List { after } => {
                 let Some((questions, has_more)) =
                     db.list_questions(&thread_id, after.as_deref().unwrap_or(""))?
@@ -318,7 +374,7 @@ impl FixtureEditorTabs {
                     evidence: evidence
                         .into_iter()
                         .map(|id| WorkerEvidence {
-                            kind: "check".into(),
+                            kind: if job.spec.contains("\"proposal\":") { "brief_sha256" } else { "check" }.into(),
                             id: id.into(),
                         })
                         .collect(),

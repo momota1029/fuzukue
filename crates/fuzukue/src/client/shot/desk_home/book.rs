@@ -722,6 +722,137 @@ impl Runner {
             })
         })
         .await?;
+        // Reserve three independent steps only after inspecting the exact
+        // saved lines. No folder, outline, transcript or TODO is attached.
+        let press = |cx: &mut AsyncApp, key: &str| -> Result<()> {
+            self.scroll_area_to(cx, "desk-plan", &[key])?;
+            self.click(cx, key)
+        };
+        press(cx, "run-configure")?;
+        self.wait(cx, "dispatch chat choices", |v| {
+            !v.fetching && v.threads.len() == 1
+        })
+        .await?;
+        press(cx, "run-step-1")?;
+        press(cx, "run-step-2")?;
+        press(cx, "run-step-3")?;
+        press(cx, "run-chat-0")?;
+        let input = self.update(cx, |v, _, _| v.research.plan_input(1).unwrap())?;
+        self.update(cx, |_, w, cx| {
+            input.update(cx, |i, cx| i.replace_all("3-4", w, cx))
+        })?;
+        press(cx, "run-preview")?;
+        self.wait(cx, "dispatch preview", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        ensure!(posted_messages(address, &thread).await?.len() == 1);
+        for (width, suffix) in [(1280., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 960.).await?;
+            self.leave_desk_controls(cx)?;
+            self.capture(cx, &format!("plan-dispatch{suffix}.png"))?;
+        }
+        self.resize_scenario(cx, 1280., 960.).await?;
+        press(cx, "run-dispatch")?;
+        self.wait(cx, "recover lost receipt and show parallel progress", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                [1, 2].into_iter().all(|i: usize| {
+                    p["steps"][i]["attempt"]["phase"] == "working"
+                        && p["steps"][i]["attempt"]["progress"]
+                            .as_str()
+                            .is_some_and(|msg| msg.contains("1/2"))
+                }) && p["steps"][3]["attempt"]["phase"] == "queued"
+            })
+        })
+        .await?;
+        press(cx, "run-pause")?;
+        // Resuming a full queue arms the next wave without duplicating work.
+        press(cx, "run-continue")?;
+        self.wait(cx, "resume while full", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        press(cx, "run-pause")?;
+        self.wait_visible(cx, "run-continue").await?;
+        self.capture(cx, "plan-progress.png")?;
+        fs::write(
+            PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("finish-plan"),
+            "",
+        )?;
+        self.wait(cx, "two verified draft receipts", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                [1, 2].into_iter().all(|i: usize| {
+                    p["steps"][i]["attempt"]["phase"] == "complete"
+                        && p["steps"][i]["review"] == "open"
+                })
+            })
+        })
+        .await?;
+        press(cx, "run-stop-3")?;
+        ensure!(
+            self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap()["steps"]
+                [3]["attempt"]["phase"]
+                == "cancelled")?
+        );
+        let messages = posted_messages(address, &thread).await?;
+        ensure!(
+            messages.len() == 3
+                && messages[1..].iter().all(|text| text.contains("Dawn: 1 m")
+                    && text.contains("Evening: 3 m")
+                    && !text.contains("Both observations")
+                    && !text.contains("Shore measurements")
+                    && !text.contains("Appendix: equipment")
+                    && !text.contains(READINGS))
+        );
+        ensure!(snapshot().await? == todos);
+        self.capture(cx, "plan-workers.png")?;
+        press(cx, "run-result-1")?;
+        self.wait_visible(cx, "plan-submit").await?;
+        // Allow X11 to present the new page even at the current width.
+        smol::Timer::after(std::time::Duration::from_millis(100)).await;
+        for (width, suffix) in [(1280., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 960.).await?;
+            self.leave_desk_controls(cx)?;
+            self.capture(cx, &format!("plan-result{suffix}.png"))?;
+        }
+        self.resize_scenario(cx, 1280., 960.).await?;
+        press(cx, "plan-submit")?;
+        self.wait(cx, "proposal awaiting review", |v| {
+            v.research
+                .plan_snapshot()
+                .is_some_and(|p| p["steps"][1]["review"] == "submitted")
+        })
+        .await?;
+        press(cx, "plan-resume")?;
+        let review = self.update(cx, |v, _, _| v.research.plan_input(0).unwrap())?;
+        self.update(cx, |_, w, cx| {
+            review.update(cx, |i, cx| i.replace_all("1 m / 3 m", w, cx))
+        })?;
+        press(cx, "plan-accept")?;
+        self.wait(cx, "accepted without adoption", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                p["steps"][1]["review"]["accepted"].is_string()
+                    && p["steps"][1]["attempt"]["memo"].is_null()
+            })
+        })
+        .await?;
+        press(cx, "run-result-1")?;
+        press(cx, "run-adopt")?;
+        self.wait_visible(cx, "run-open").await?;
+        let saved = self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap())?;
+        let attempt = &saved["steps"][1]["attempt"];
+        let memo_id = attempt["memo"]
+            .as_str()
+            .context("No editable draft")?
+            .to_owned();
+        let Response::Memo { memo } = wire::command(address, &Request::GetMemo { memo_id }).await?
+        else {
+            anyhow::bail!("Draft missing")
+        };
+        ensure!(memo.text == attempt["artifact"]["body"] && memo.revision == 1);
+        self.capture(cx, "plan-adopted.png")?;
+        press(cx, "research-back")?;
+
         let readings = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
             .join(SHARED)
             .join(READINGS);

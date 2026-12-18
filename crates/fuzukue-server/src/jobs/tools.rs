@@ -295,6 +295,7 @@ pub(crate) fn call(
                 Some(value) => serde_json::from_value::<bool>(value)?,
                 None => true,
             };
+            ensure!(args.get("proposal").is_none(), "Reserved plan field");
             let mut spec: Delegate = serde_json::from_value(args)?;
             spec.role = Some(spec.role.unwrap_or_default());
             check_text(&spec.instruction)?;

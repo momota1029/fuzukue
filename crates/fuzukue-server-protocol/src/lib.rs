@@ -261,7 +261,7 @@ impl ModelRole {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkRole {
     #[default]
@@ -1126,6 +1126,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    PlanDestination { thread_id: String, destination: research_desk::PlanDestination },
     ResearchOverview { page: research_desk::OverviewPage },
     ResearchQuestions {
         thread_id: String,

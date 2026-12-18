@@ -150,6 +150,7 @@ fn same_path(path: &str, pattern: &str) -> bool {
 
 pub(super) fn warn_overlap(tx: &Transaction<'_>, job: &WorkerJob, remote: &Value) -> Result<()> {
     let spec: Value = serde_json::from_str(&job.spec)?;
+    if spec["proposal"].is_object() { return Ok(()); }
     let ours = paths(&spec, remote);
     if ours.is_empty() {
         return Ok(());

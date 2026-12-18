@@ -270,42 +270,7 @@ impl Store {
         model: Option<String>,
     ) -> Result<(String, bool)> {
         self.write(|tx| {
-            let origin = live_origin(tx, thread)?;
-            let encoded_spec = serde_json::to_string(spec)?;
-            if let Some((id, is_draft)) = tx.query_row(
-                "SELECT id, EXISTS(SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id) FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
-                params![thread, origin, workspace, encoded_spec], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
-            ).optional()? {
-                ensure!(is_draft != start, "An identical job was already registered with a different start mode");
-                return Ok((id, false));
-            }
-            if start && spec["closes"].as_array().is_some_and(|ids| !ids.is_empty()) {
-                todos::validate_targets(tx, thread, &encoded_spec, false)?;
-            }
-            orchestration::validate(tx, thread, spec)?;
-            let count: u32 = tx.query_row(
-                "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
-                 AND json_extract(remote, '$.dependency_state') IS NULL",
-                [thread], |row| row.get(0),
-            )?;
-            let dependent = start && spec["after"].as_array().is_some_and(|ids| !ids.is_empty());
-            ensure!(count < limit || dependent, "This thread has reached its limit of {limit} active jobs");
-            let id: String = tx.query_row(
-                "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
-                 VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
-                params![thread, origin, workspace, encoded_spec], |row| row.get(0),
-            )?;
-            if start {
-                orchestration::enqueue(tx, thread, &id, spec)?;
-            } else {
-                tx.execute("INSERT INTO worker_job_drafts(job_id) VALUES (?1)", [&id])?;
-            }
-            append_worker(tx, thread, &id, &EventBody::WorkerStatus {
-                job_id: id.clone(), workspace: workspace.to_owned(), status: if start { "queued" } else { "draft" }.into(),
-                title: spec["instruction"].as_str().and_then(worker_title),
-                model,
-            })?;
-            Ok((id, true))
+            delegate_tx(tx, thread, workspace, spec, limit, start, model)
         })
     }
 
@@ -602,27 +567,7 @@ impl Store {
     pub(crate) fn cancel_worker(&self, thread: &str, id: &str) -> Result<()> {
         self.write(|tx| {
             live_origin(tx, thread)?;
-            let draft = tx.execute("UPDATE worker_jobs SET cancelled = 1, outcome = 'cancelled' WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL)", params![thread, id])?;
-            if draft != 0 {
-                orchestration::refresh(tx, thread)?;
-                let workspace: String = tx.query_row("SELECT workspace FROM worker_jobs WHERE id = ?1", [id], |row| row.get(0))?;
-                append_worker(tx, thread, id, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into(), title: None, model: None })?;
-                return Ok(());
-            }
-            let changed = tx.execute(
-                "UPDATE worker_jobs SET cancelled = 1,
-                    remote = CASE WHEN json_extract(remote, '$.dependency_state') IS NULL THEN remote END
-                 WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
-                params![thread, id],
-            )?;
-            orchestration::refresh(tx, thread)?;
-            if changed == 0 {
-                ensure!(tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND cancelled = 1)",
-                    params![thread, id], |row| row.get::<_, bool>(0),
-                )?, "No active job with that ID in this thread");
-            }
-            Ok(())
+            cancel_tx(tx, thread, id)
         })
     }
 
@@ -732,6 +677,7 @@ impl Store {
                         1
                  FROM worker_prompts p JOIN worker_jobs j ON j.id = p.job_id
                  WHERE p.closed = 0 AND j.outcome IS NULL AND j.cancelled = 0 AND p.opened_at_ms <= ?1
+                   AND json_type(j.spec, '$.proposal') IS NULL
                  ON CONFLICT(thread_id, event_key) DO NOTHING",
                 [now_ms.saturating_sub(10 * 60 * 1000)],
             )?;
@@ -1133,6 +1079,11 @@ fn notify(
     completed_todo_ids: &[i64],
     worker_outcome: Option<&str>,
 ) -> Result<()> {
+    // A bounded proposal has no follow-on front desk turn. Its prompts,
+    // progress, result link and terminal status are still ordinary job events.
+    if serde_json::from_str::<Value>(&job.spec)?["proposal"].is_object() {
+        return Ok(());
+    }
     let mut event = serde_json::to_value(EventBody::WorkerEvent {
         job_id: job.id.clone(),
         status: status.to_owned(),
@@ -2071,5 +2022,70 @@ fn worker_and_event_turn_use_current_permission_selection() -> Result<()> {
     let automatic_turn = db.active_turn(&thread)?.unwrap();
     assert_eq!(automatic_turn.source(), "worker_event");
     assert_eq!(automatic_turn.permission_mode, PermissionMode::Confirm);
+    Ok(())
+}
+
+
+pub(super) fn delegate_tx(tx: &Transaction<'_>, thread: &str, workspace: &str, spec: &Value, limit: u32, start: bool, model: Option<String>) -> Result<(String, bool)> {
+    let origin = live_origin(tx, thread)?;
+    let encoded_spec = serde_json::to_string(spec)?;
+    if let Some((id, is_draft)) = tx.query_row(
+        "SELECT id, EXISTS(SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id) FROM worker_jobs WHERE thread_id = ?1 AND origin = ?2 AND workspace = ?3 AND spec = ?4",
+        params![thread, origin, workspace, encoded_spec], |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
+    ).optional()? {
+        ensure!(is_draft != start, "An identical job was already registered with a different start mode");
+        return Ok((id, false));
+    }
+    if start && spec["closes"].as_array().is_some_and(|ids| !ids.is_empty()) {
+        todos::validate_targets(tx, thread, &encoded_spec, false)?;
+    }
+    orchestration::validate(tx, thread, spec)?;
+    let count: u32 = tx.query_row(
+        "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
+         AND json_extract(remote, '$.dependency_state') IS NULL",
+        [thread], |row| row.get(0),
+    )?;
+    let dependent = start && spec["after"].as_array().is_some_and(|ids| !ids.is_empty());
+    ensure!(count < limit || dependent, "This thread has reached its limit of {limit} active jobs");
+    let id: String = tx.query_row(
+        "INSERT INTO worker_jobs(id, thread_id, origin, workspace, spec)
+         VALUES ('job-' || lower(hex(randomblob(16))), ?1, ?2, ?3, ?4) RETURNING id",
+        params![thread, origin, workspace, encoded_spec], |row| row.get(0),
+    )?;
+    if start {
+        orchestration::enqueue(tx, thread, &id, spec)?;
+    } else {
+        tx.execute("INSERT INTO worker_job_drafts(job_id) VALUES (?1)", [&id])?;
+    }
+    append_worker(tx, thread, &id, &EventBody::WorkerStatus {
+        job_id: id.clone(), workspace: workspace.to_owned(), status: if start { "queued" } else { "draft" }.into(),
+        title: spec["instruction"].as_str().and_then(worker_title),
+        model,
+    })?;
+    Ok((id, true))
+}
+
+
+pub(super) fn cancel_tx(tx: &Transaction<'_>, thread: &str, id: &str) -> Result<()> {
+    let draft = tx.execute("UPDATE worker_jobs SET cancelled = 1, outcome = 'cancelled' WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND EXISTS (SELECT 1 FROM worker_job_drafts d WHERE d.job_id = worker_jobs.id AND d.start_origin IS NULL)", params![thread, id])?;
+    if draft != 0 {
+        orchestration::refresh(tx, thread)?;
+        let workspace: String = tx.query_row("SELECT workspace FROM worker_jobs WHERE id = ?1", [id], |row| row.get(0))?;
+        append_worker(tx, thread, id, &EventBody::WorkerStatus { job_id: id.to_owned(), workspace, status: "cancelled".into(), title: None, model: None })?;
+        return Ok(());
+    }
+    let changed = tx.execute(
+        "UPDATE worker_jobs SET cancelled = 1,
+            remote = CASE WHEN json_extract(remote, '$.dependency_state') IS NULL THEN remote END
+         WHERE thread_id = ?1 AND id = ?2 AND outcome IS NULL AND cancelled = 0",
+        params![thread, id],
+    )?;
+    orchestration::refresh(tx, thread)?;
+    if changed == 0 {
+        ensure!(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_jobs WHERE thread_id = ?1 AND id = ?2 AND cancelled = 1)",
+            params![thread, id], |row| row.get::<_, bool>(0),
+        )?, "No active job with that ID in this thread");
+    }
     Ok(())
 }

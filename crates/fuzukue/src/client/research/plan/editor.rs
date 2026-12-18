@@ -12,6 +12,8 @@ pub(in crate::research) struct Session {
     pub page: Page,
     pub inputs: Vec<Entity<TextareaState>>,
     pub busy: bool,
+    // Permission to release additional queued steps lasts only in this view.
+    pub running: bool,
     pub error: Option<&'static str>,
     pub todos: Vec<TodoOption>,
     pub observed: Vec<Material>,
@@ -21,6 +23,9 @@ pub(in crate::research) struct Session {
 #[derive(Clone)]
 pub(in crate::research) enum Page {
     Summary,
+    Configure(Selection),
+    Dispatch(Vec<(usize, Attempt)>),
+    Artifact(usize),
     Goal(Vec<Resource>),
     Step(usize, Step),
     Delete(usize),
@@ -36,6 +41,12 @@ pub(in crate::research) enum Page {
 #[derive(Clone)]
 pub(in crate::research) enum Action {
     Back,
+    PickStep(usize),
+    PickRole(fuzukue_server_protocol::WorkRole),
+    PickChat(String),
+    Prepare,
+    Pause,
+    Stop(usize),
     Reload,
     Show(Page),
     Toggle(Resource),
@@ -55,6 +66,10 @@ pub(in crate::research) enum Action {
 #[derive(Clone, Copy)]
 pub(in crate::research) enum Check {
     Resume,
+    Dispatch,
+    Continue,
+    Retry(usize),
+    Adopt(usize),
     Goal,
     Approve,
     Submit(usize),
@@ -88,7 +103,7 @@ impl Session {
             .to_owned()
     }
 
-    fn save(&mut self, next: Plan) -> bool {
+    pub(super) fn save(&mut self, next: Plan) -> bool {
         if next.validate().is_err() {
             self.error = Some("plan-invalid");
             return false;
@@ -235,6 +250,7 @@ impl Client {
             key: new_id(),
             inputs: vec![],
             busy: false,
+            running: false,
             todos: vec![],
             observed: vec![],
             error: None,
@@ -253,7 +269,9 @@ impl Client {
 
     fn plan_page(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         let s = self.research.plan.as_mut().unwrap();
+        let empty = String::new();
         let values = match &page {
+            Page::Configure(_) => vec![&empty; s.plan.materials.len()],
             Page::Goal(_) => vec![&s.plan.artifact],
             Page::Step(_, step) => vec![&step.title, &step.output, &step.criteria],
             Page::Submit(i) => vec![&s.plan.steps[*i].evidence],
@@ -282,6 +300,7 @@ impl Client {
                 .push(cx.new(|cx| TextareaState::new(w, cx).auto_grow(2, 7)));
         }
         let focus = match &page {
+            Page::Configure(_) => usize::MAX,
             Page::Step(_, step) if step.todo.is_some() && step.output.is_empty() => 1,
             _ => 0,
         };
@@ -296,7 +315,7 @@ impl Client {
         s.page = page;
         s.scroll.set_offset(Default::default());
         s.todos.clear();
-        if matches!(s.page, Page::Ask | Page::Chats) {
+        if matches!(s.page, Page::Ask | Page::Chats | Page::Configure(_)) {
             self.load_threads(None, w, cx);
         } else {
             self.load_plan_todos(cx);
@@ -396,7 +415,46 @@ impl Client {
             return;
         }
         s.error = None;
+        if s.plan.pending()
+            && !matches!(
+                action,
+                Action::Pause
+                    | Action::Stop(_)
+                    | Action::Reload
+                    | Action::Check(Check::Continue | Check::Retry(_))
+                    | Action::Visit(_)
+                    | Action::VisitChat(_)
+                    | Action::Show(Page::Artifact(_))
+            )
+        {
+            s.error = Some("run-in-flight");
+            return;
+        }
         match action {
+            Action::PickStep(i) => {
+                if let Page::Configure(selection) = &mut s.page {
+                    if selection.steps.contains(&i) {
+                        selection.steps.retain(|n| *n != i);
+                    } else if selection.steps.len() < MAX_BATCH && s.plan.can_send(i) {
+                        selection.steps.push(i);
+                    } else {
+                        s.error = Some("run-limit");
+                    }
+                }
+            }
+            Action::PickRole(role) => {
+                if let Page::Configure(selection) = &mut s.page {
+                    selection.role = role;
+                }
+            }
+            Action::PickChat(thread) => {
+                if let Page::Configure(selection) = &mut s.page {
+                    selection.thread = thread;
+                }
+            }
+            Action::Prepare => self.prepare_batch(cx),
+            Action::Pause => s.running = false,
+            Action::Stop(i) => self.stop_step(i, cx),
             Action::Show(page) => self.plan_page(page, w, cx),
             Action::Reload => {
                 let group = s.store.group.clone();
@@ -475,9 +533,29 @@ impl Client {
         }
     }
 
-    fn check_plan(&mut self, check: Check, cx: &mut Context<Self>) {
+    pub(super) fn check_plan(&mut self, check: Check, cx: &mut Context<Self>) {
         let s = self.research.plan.as_mut().unwrap();
-        if s.plan.stale && matches!(check, Check::Submit(_) | Check::Review(..)) {
+        let targets: Vec<usize> = match (&s.page, check) {
+            (Page::Dispatch(batch), Check::Dispatch) => batch.iter().map(|(i, _)| *i).collect(),
+            (_, Check::Continue) => s
+                .plan
+                .steps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, step)| {
+                    step.attempt
+                        .as_ref()
+                        .is_some_and(|a| a.phase == Phase::Queued)
+                        .then_some(i)
+                })
+                .collect(),
+            (_, Check::Submit(i) | Check::Review(i, true) | Check::Adopt(i) | Check::Retry(i)) => {
+                vec![i]
+            }
+            _ => vec![],
+        };
+        let verifying = s.plan.proofs(&targets);
+        if s.plan.stale && !matches!(check, Check::Resume | Check::Goal) {
             s.error = Some("plan-changed-help");
             return;
         }
@@ -514,6 +592,19 @@ impl Client {
         s.busy = true;
         cx.notify();
         cx.spawn(async move |view, cx| {
+            let mut missing = None;
+            let mut offline = false;
+            for (i, mut a) in verifying {
+                let expected = a.artifact.clone();
+                if a.refresh(address).await.is_err() {
+                    offline = true;
+                    break;
+                }
+                if a.phase != Phase::Complete || expected.is_none() || a.artifact != expected {
+                    missing = Some(i);
+                    break;
+                }
+            }
             let mut current = Vec::new();
             for resource in selected {
                 let Some(version) = resource.check(address).await else {
@@ -562,6 +653,7 @@ impl Client {
                     {
                         next.mark_stale();
                     } else if dirty || current.len() != next.materials.len() {
+                        s.running = false;
                         s.error = Some(if dirty {
                             "research-source-dirty"
                         } else {
@@ -569,7 +661,39 @@ impl Client {
                         });
                         return;
                     } else {
+                        if offline {
+                            s.running = false;
+                            s.error = Some("run-disconnected");
+                            return;
+                        }
+                        if let Some(i) = missing {
+                            s.running = false;
+                            next.return_to_planning();
+                            let _ = next.reopen(i);
+                            if s.save(next) {
+                                s.page = Page::Summary;
+                                s.key = new_id();
+                                s.error = Some("run-missing");
+                            }
+                            return;
+                        }
                         let result = match check {
+                            Check::Dispatch | Check::Continue | Check::Retry(_) => {
+                                this.release_steps(check, cx);
+                                return;
+                            }
+                            Check::Adopt(i) => {
+                                this.adopt_step(i, cx);
+                                return;
+                            }
+                            Check::Submit(i) if next.steps[i].attempt.is_some() => {
+                                let evidence = next.steps[i]
+                                    .attempt
+                                    .as_ref()
+                                    .and_then(Attempt::evidence)
+                                    .unwrap_or_default();
+                                next.submit(i, evidence)
+                            }
                             Check::Approve => next.approve(),
                             Check::Submit(i) => next.submit(i, s.value(0, cx)),
                             Check::Review(i, accept) => next.review(i, s.value(0, cx), accept),
