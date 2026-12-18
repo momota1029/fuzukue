@@ -72,7 +72,13 @@ impl Client {
                             touch_button("resume-draft")
                                 .outline()
                                 .label(l.text("research-resume-draft"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let Some(editor) =
+                                        this.research.board().and_then(|b| b.editor.as_ref())
+                                    else {
+                                        return;
+                                    };
+                                    editor.text.read(cx).focus_handle(cx).focus(window, cx);
                                     this.research.resume.active = false;
                                     cx.notify();
                                 })),
@@ -138,51 +144,71 @@ impl Client {
         let id = &q.question_id;
         let visit = self.research.resume.visit(thread, id);
         let key = id.clone();
-        let mut card =
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .flex_none()
-                .gap_2()
-                .p_4()
-                .rounded_lg()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .w_full()
-                        .flex_wrap()
-                        .child(div().text_sm().text_color(ink(cx)).font_semibold().child(
-                            match visit {
-                                Some(v) => {
-                                    format!("{}  ·  {}", l.text("research-last-visit"), v.stamp(l))
+        let mut card = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .w_full()
+                    .flex_wrap()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .text_color(ink(cx))
+                                    .font_semibold()
+                                    .child(match visit {
+                                        Some(v) => format!(
+                                            "{}  ·  {}",
+                                            l.text("research-last-visit"),
+                                            v.stamp(l)
+                                        ),
+                                        None => l.text("research-in-chat").to_owned(),
+                                    }),
+                            )
+                            .when(q.latest_cursor != 0, |col| {
+                                col.child(div().text_xs().text_color(muted).child(l.text(
+                                    if q.latest_cursor > q.content.reviewed_through {
+                                        "research-unreviewed"
+                                    } else {
+                                        "research-reviewed"
+                                    },
+                                )))
+                            }),
+                    )
+                    .when(q.content.archived, |row| {
+                        row.child(div().text_xs().child(l.text("research-archive")))
+                    })
+                    .child(
+                        touch_button(format!("resume-details-{id}"))
+                            .ghost()
+                            .label(l.text("research-details"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(thread) = this.research.thread.clone() {
+                                    this.open_linked_question(&thread, &key, window, cx);
                                 }
-                                None => l.text("research-in-chat").to_owned(),
-                            },
-                        ))
-                        .when(q.content.archived, |row| {
-                            row.child(div().text_xs().child(l.text("research-archive")))
-                        })
-                        .child(div().flex_1())
-                        .child(
-                            touch_button(format!("resume-details-{id}"))
-                                .ghost()
-                                .label(l.text("research-details"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some(thread) = this.research.thread.clone() {
-                                        this.open_linked_question(&thread, &key, window, cx);
-                                    }
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .font_semibold()
-                        .line_height(relative(1.5))
-                        .whitespace_normal()
-                        .child(q.content.text.clone()),
-                );
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .font_semibold()
+                    .line_height(relative(1.5))
+                    .whitespace_normal()
+                    .child(q.content.text.clone()),
+            );
         if board.local.pending.contains_key(id) {
             card = card.child(
                 div()
@@ -326,6 +352,9 @@ impl Client {
                     );
             if h.text != q.content.text || e.history.posts.len() > 1 {
                 section = section.child(div().whitespace_normal().text_sm().child(h.text.clone()));
+            }
+            if let Some(step) = h.milestones.last().filter(|_| h.state() == State::Running) {
+                section = section.child(div().text_sm().whitespace_normal().child(step.clone()));
             }
             for outcome in &h.outcomes {
                 section = section

@@ -1,7 +1,7 @@
 //! Deterministic replies for the positional Linux capture server only. Use the
 //! real admission transaction and worker origin, with no provider or job runner.
 use super::*;
-use fuzukue_server_protocol::{Thread, WorkerReport};
+use fuzukue_server_protocol::{Thread, WorkerEvidence, WorkerReport};
 
 impl FixtureEditorTabs {
     pub fn research_fixture(
@@ -10,6 +10,30 @@ impl FixtureEditorTabs {
         action: ResearchAction,
     ) -> Result<(Response, Option<Thread>)> {
         let db = &self.store;
+        // The first request in the second process advances the pending worker.
+        // The fixture serializes requests while holding the thread snapshot lock.
+        let mut changed = None;
+        if let Some(root) = std::env::var_os("FUZUKUE_SHOT_DESK_CONTROL") {
+            let morning = Path::new(&root).join("morning");
+            if morning.exists() {
+                let job = db
+                    .active_workers()?
+                    .into_iter()
+                    .find(|j| j.thread_id == thread_id)
+                    .context("Missing overnight worker")?;
+                let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
+                let proof = std::env::var("FUZUKUE_SHOT_DESK_PATH").as_deref() == Ok("proof");
+                let (summary, evidence) = match (proof, ja) {
+                    (true, true) => ("h² で割ると 1 + h → 1。式 (10) の剰余はちょうど 2 次。", "R(h)/h²"),
+                    (true, false) => ("Dividing by h² gives 1 + h → 1. The remainder in (10) has exact order two.", "R(h)/h²"),
+                    (false, true) => ("北側は 4 日、南側は 1 日早く開花。北側の早まりが 3 日大きい。", "N12 / S12"),
+                    (false, false) => ("Flowering advanced four days in the north and one in the south. The advance was three days greater in the north.", "N12 / S12"),
+                };
+                self.finish_research_worker(&job, summary, Some(evidence))?;
+                changed = db.get(&thread_id)?;
+                std::fs::remove_file(morning)?;
+            }
+        }
         let response = match action {
             ResearchAction::List { after } => {
                 let Some((questions, has_more)) =
@@ -24,7 +48,8 @@ impl FixtureEditorTabs {
                 }
             }
             ResearchAction::Get { question_id, after } => {
-                let Some((question, events, has_more)) = db.get_question(&thread_id, &question_id, after)?
+                let Some((question, events, has_more)) =
+                    db.get_question(&thread_id, &question_id, after)?
                 else {
                     return Ok((missing(), None));
                 };
@@ -68,25 +93,29 @@ impl FixtureEditorTabs {
                         c
                     }
                     Admission::Busy => return Ok((error("busy", "Chat is busy"), None)),
-                    Admission::Conflict => return Ok((error("conflict", "Question changed"), None)),
+                    Admission::Conflict => {
+                        return Ok((error("conflict", "Question changed"), None))
+                    }
                     _ => return Ok((missing(), None)),
                 };
                 let thread = db.get(&thread_id)?;
                 return Ok((Response::Accepted { thread_id, cursor }, thread));
             }
         };
-        Ok((response, None))
+        Ok((response, changed))
     }
 
     fn research_reply(&self, thread: &str, cursor: u64) -> Result<()> {
         let db = &self.store;
         let turn = db.active_turn(thread)?.context("Missing synthetic turn")?;
         let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
+        let path = std::env::var("FUZUKUE_SHOT_DESK_PATH").ok();
+        let proof = path.as_deref() == Some("proof");
         if cursor == 1 {
             let (job_id, _) = db.delegate_with_start(
                 thread,
                 "fixture",
-                &serde_json::json!({"instruction":"Compare the survey years"}),
+                &serde_json::json!({"instruction": if proof { "Check the order of (10)" } else { "Compare the survey years" }}),
                 1,
                 true,
                 None,
@@ -96,7 +125,19 @@ impl FixtureEditorTabs {
                 .into_iter()
                 .find(|j| j.id == job_id)
                 .context("Missing synthetic worker")?;
-            let message = if ja {
+            let message = if proof {
+                if ja {
+                    "剰余を h² で割って比較中"
+                } else {
+                    "Comparing the remainder with h²"
+                }
+            } else if path.is_some() {
+                if ja {
+                    "本調査の N12 と S12 を比較中"
+                } else {
+                    "Comparing N12 and S12 in the main survey"
+                }
+            } else if ja {
                 "観測地点を照合し、共通の12地点を抽出"
             } else {
                 "Matched 12 stations across both surveys"
@@ -123,36 +164,48 @@ impl FixtureEditorTabs {
                     outcome: "completed".into(),
                 }],
             )?;
-        } else if let Some(job) = db.active_workers()?.into_iter().find(|j| j.thread_id == thread) {
+        } else if path.is_some() {
+            // Separate handoff in the same chat. Its result must never appear
+            // on the still-running first question.
+            let (id, _) = db.delegate_with_start(
+                thread,
+                "fixture",
+                &serde_json::json!({"instruction":"Check index"}),
+                2,
+                true,
+                None,
+            )?;
+            let job = db
+                .active_workers()?
+                .into_iter()
+                .find(|j| j.id == id)
+                .context("Missing index worker")?;
+            let summary = if ja {
+                "索引の重複は 3 件。"
+            } else {
+                "Three duplicate index entries."
+            };
+            self.finish_research_worker(&job, summary, Some("index-3"))?;
+            db.checkpoint(
+                &turn,
+                None,
+                None,
+                &[EventBody::TurnFinished {
+                    outcome: "completed".into(),
+                }],
+            )?;
+        } else if let Some(job) = db
+            .active_workers()?
+            .into_iter()
+            .find(|j| j.thread_id == thread)
+        {
             // The first worker returns while the second turn is still active.
             let summary = if ja {
                 "北側の開花は前年より平均4日早く、南側ではほぼ変わりません。"
             } else {
                 "Flowering began four days earlier in the north and barely changed in the south."
             };
-            db.checkpoint_worker(
-                &job,
-                Some(r#"{"reported_outcome":"succeeded"}"#),
-                &[EventBody::Progress {
-                    text: summary.into(),
-                    worker_report: Some(WorkerReport::Outcome {
-                        job_id: job.id.clone(),
-                        outcome: "succeeded".into(),
-                        summary: summary.into(),
-                        reason: None,
-                        evidence: vec![],
-                    }),
-                }],
-            )?;
-            db.finish_worker_with_resolution(
-                &job,
-                "completed",
-                summary,
-                Some(("fixture", "remote-id")),
-                None,
-                None,
-                false,
-            )?;
+            self.finish_research_worker(&job, summary, None)?;
             let reason = if ja {
                 "旧版の観測台帳を読み取れませんでした。"
             } else {
@@ -188,6 +241,45 @@ impl FixtureEditorTabs {
                 }],
             )?;
         }
+        Ok(())
+    }
+
+    fn finish_research_worker(
+        &self,
+        job: &crate::store::WorkerJob,
+        summary: &str,
+        evidence: Option<&str>,
+    ) -> Result<()> {
+        let db = &self.store;
+        db.checkpoint_worker(
+            job,
+            Some(r#"{"reported_outcome":"succeeded"}"#),
+            &[EventBody::Progress {
+                text: summary.into(),
+                worker_report: Some(WorkerReport::Outcome {
+                    job_id: job.id.clone(),
+                    outcome: "succeeded".into(),
+                    summary: summary.into(),
+                    reason: None,
+                    evidence: evidence
+                        .into_iter()
+                        .map(|id| WorkerEvidence {
+                            kind: "check".into(),
+                            id: id.into(),
+                        })
+                        .collect(),
+                }),
+            }],
+        )?;
+        db.finish_worker_with_resolution(
+            job,
+            "completed",
+            summary,
+            Some(("fixture", evidence.unwrap_or("remote-id"))),
+            None,
+            None,
+            false,
+        )?;
         Ok(())
     }
 }

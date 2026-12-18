@@ -65,7 +65,7 @@ impl Client {
         };
         let mut detail = v_flex()
             .id(format!("question-inspector-{key}"))
-            .max_h(px(220.))
+            .max_h(px(280.))
             .overflow_y_scroll()
             .gap_1()
             .line_height(px(21.))
@@ -268,6 +268,9 @@ impl Client {
         let l = self.locale;
         let anchor = link.anchor().clone();
         let target = tab.opening.target.clone();
+        let document = tab.document.as_ref()?.id.clone();
+        let thread = thread.to_owned();
+        let question = id.to_owned();
         Some(
             v_flex()
                 .gap_1()
@@ -314,7 +317,9 @@ impl Client {
                                     return;
                                 }
                                 this.focus_tab(index, window, cx);
-                                viewer.update(cx, |v, cx| v.jump_to_question(&anchor, window, cx));
+                                this.reveal_question_when_ready(
+                                    &document, &thread, &question, window, cx,
+                                );
                             })),
                     ),
                 )

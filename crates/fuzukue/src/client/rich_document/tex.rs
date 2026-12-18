@@ -535,6 +535,7 @@ pub(super) struct Preview {
     view: Entity<SudaRe>,
     map: SourceMap,
     action: Option<Bounds<Pixels>>,
+    revealed_question: Option<SourceRange>,
     edits: usize,
     loading: bool,
 }
@@ -679,6 +680,9 @@ impl Viewer {
             cx.subscribe(&view, |_, _, _: &sudare_gpui::MarginRows, cx| cx.notify()).detach();
             cx.subscribe(&view, |this, view, bounds: &sudare_gpui::SelectionBounds, cx| {
                 if let Some(preview) = this.tex_preview.as_mut().filter(|p| p.view == view) {
+                    if preview.revealed_question != Some(view.read(cx).selection().range()) {
+                        preview.revealed_question = None;
+                    }
                     preview.action = bounds.0;
                     cx.notify();
                 }
@@ -706,6 +710,7 @@ impl Viewer {
         self.tex_preview = Some(Preview {
             view,
             action: None,
+            revealed_question: None,
             edits: 0,
             map: SourceMap {
                 segments,
@@ -864,7 +869,7 @@ impl Viewer {
                     .child(div().w(px(5.)).h(px(13.)).rounded_full().bg(theme.heading.opacity(0.7)))
             );
         }
-        let action = self.tex_preview.as_ref().and_then(|p| p.action)
+        let action = self.tex_preview.as_ref().filter(|p| p.revealed_question.is_none()).and_then(|p| p.action)
             .filter(|_| self.comment_manuscript(cx).is_some() && !view.read(cx).is_composing())
             .map(|head| {
                 let viewport = scroll.bounds().size;
@@ -1273,10 +1278,21 @@ impl gpui_kit::EventEmitter<StartComment> for Viewer {}
 impl gpui_kit::EventEmitter<InspectQuestion> for Viewer {}
 
 impl Viewer {
+    fn manuscript_mode(&self) -> bool {
+        self.is_tex() && self.is_editable_text() && self.origin.is_none()
+            && self.workspace.as_ref().is_some_and(|w| w.source_input().is_none())
+    }
+
+    // A restored background tab may already have the saved bytes without
+    // ever having rendered its manuscript. Start the projection on activation.
+    pub(crate) fn prepare_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.manuscript_mode() {
+            self.ensure_manuscript(window, cx);
+        }
+    }
+
     pub(crate) fn comment_manuscript<'a>(&self, cx: &'a App) -> Option<&'a SudaRe> {
-        if !self.is_tex() || !self.is_editable_text() || self.origin.is_some()
-            || self.workspace.as_ref()?.source_input().is_some()
-        {
+        if !self.manuscript_mode() {
             return None;
         }
         let editor = self.manuscript_input()?.read(cx);
@@ -1377,10 +1393,18 @@ impl Viewer {
         anchor.locate(view.source(), || self.comment_spans(anchor.source.range.clone()))
     }
 
-    pub(crate) fn jump_to_question(&self, anchor: &Anchor, window: &mut Window, cx: &mut App) {
+    pub(crate) fn jump_to_question(&mut self, anchor: &Anchor, window: &mut Window, cx: &mut Context<Self>) {
         if anchor.projection.is_some() && anchor.projection == self.comment_fingerprint(cx)
             && self.comment_position(anchor, cx) == Position::Current {
-            self.jump_to_comment(anchor, window, cx);
+            // A return selection already has a question. Keep the floating
+            // Comment button off the next line until the selection changes.
+            let range = SourceRange::new(anchor.source.range.start, anchor.source.range.end);
+            if let Some(preview) = &mut self.tex_preview {
+                if preview.view.update(cx, |view, cx| view.reveal_selection(range, window, cx)) {
+                    preview.revealed_question = Some(range);
+                    cx.notify();
+                }
+            }
         }
     }
 

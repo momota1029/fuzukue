@@ -6,6 +6,7 @@ mod chat_markdown;
 mod compaction;
 mod followups;
 mod research;
+mod research_day;
 mod resume;
 mod sources;
 mod document_rename;
@@ -101,6 +102,8 @@ pub(super) fn run(
                     runner.verify_dev_update(cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_CLIENT_UPDATE").is_some() {
                     runner.verify_client_update(cx).await
+                } else if let Ok(path) = std::env::var("FUZUKUE_SHOT_DESK_PATH") {
+                    runner.verify_research_day(address, &path, cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some() {
                     runner.verify_research(address, cx).await
                 } else if std::env::var_os("FUZUKUE_SHOT_FOLLOWUPS").is_some() {

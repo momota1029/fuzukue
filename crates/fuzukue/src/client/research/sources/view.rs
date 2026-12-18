@@ -98,9 +98,10 @@ impl Client {
         let question = draft.id.clone();
         panel
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
+                v_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_1()
                     .child(
                         touch_button("source-add")
                             .outline()
@@ -120,6 +121,8 @@ impl Client {
                     )
                     .child(
                         div()
+                            .id("source-privacy")
+                            .w_full()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .whitespace_normal()
@@ -218,15 +221,24 @@ impl Client {
                 review,
             };
             let thread = thread.to_owned();
-            let mut label = format!("{}   {}", i + 1, caption(l, source));
-            if last == Some(source) {
-                label = format!("{}  ·  {label}", l.text("research-last-passage"));
-            }
+            let label = format!("{}   {}", i + 1, caption(l, source));
+            let accessible = if last == Some(source) {
+                row = row.child(
+                    div()
+                        .id(format!("resume-last-{id}-{i}"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.text("research-last-passage")),
+                );
+                format!("{}  ·  {label}", l.text("research-last-passage"))
+            } else {
+                label.clone()
+            };
             row = row.child(
                 touch_button(format!("source-{origin}-{id}-{i}"))
                     .outline()
                     .min_w_0()
-                    .accessibility_label(label.clone())
+                    .accessibility_label(accessible)
                     .tooltip(format!(
                         "{} · {} · SHA-256 {}",
                         label,

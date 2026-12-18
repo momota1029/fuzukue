@@ -16,8 +16,8 @@
 | 2. Desk | List, edit, send, review, archive and restore questions. Show failures and retain unsent drafts. |
 | 3. Manuscript | Start from a [selection or comment](manuscript-comments.md). Reopen the pinned text or explain what changed. |
 | 4. References | Follow [existing citation and kyogo links](research-connections.md). Check permissions and editions before showing a passage. Keep Git retention and model disclosure separate. |
-| 5. Resume (here) | Return to the selected question, location, open points and linked results across sessions. Reconcile edits on reconnect. |
-| 6. Validation | Exercise the five criteria with synthetic data, restart, old peers, revoked access and changed editions. Check Linux headless screenshots and Windows interaction. |
+| 5. Resume | Return to the selected question, location, open points and linked results across sessions. Reconcile edits on reconnect. |
+| 6. Validation (here) | Compare two synthetic paths across a Linux restart and changed editions. Check older peers and revoked reads separately. Windows interaction remains a device check. |
 
 ## Phase 1 contract
 
@@ -150,3 +150,54 @@ FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_RESUME=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HAR
 ```
 
 The first process leaves a private draft in one chat and a worker running in another. A synthetic peer advances the worker before the second process opens the desk. Check the 1280 and 420 px light and dark captures, edit open points, follow the exact result and verify the transcript and review cursor. The source variant returns to the second identical TeX passage after restart, removes the synthetic file, then removes the link. The Phase 3 editor scenario also closes the manuscript tab and reopens a reattached selection from Resume. Calendar boundaries use synthetic dates in unit tests. Native Windows rendering, IME and touch still require device checks.
+
+<a id="phase-6"></a>
+
+## Phase 6 · Two ways back to work / 二つの入口から翌朝まで
+
+Run from the repository root with the [Linux headless dependencies](headless.md) and a populated offline Cargo cache. Each path gets a fresh home, document root, profile, SQLite store and loopback server. Only the two launches within that path share state. The [runner](../crates/fuzukue/src/client/shot/research_day.rs) uses [invented questions and documents](../tests/shots/fixtures/research-day.json). No account, live workspace, provider or external worker is needed.
+
+```sh
+set -e
+export RUST_FONTCONFIG_DLOPEN=1 CARGO_NET_OFFLINE=true
+out=$(mktemp -d)
+for lang in ja en; do
+  for path in proof explore; do
+    FUZUKUE_HARNESS_LANG="$lang" bash scripts/shot.sh "--research-desk-$path" "$out/$lang"
+  done
+done
+printf 'Paired captures in %s\n' "$out"
+```
+
+Pair `proof-` and `explore-` by stage within a language. Each has `-light.png`, `-dark.png` (1280 × 960), `-narrow-light.png` and `-narrow-dark.png` (420 × 960). The nine stages are `entry`, `preview`, `offline`, `working`, `index` (scrolled), `source`, `morning`, `return` and `changed`. The proof changes **after** returning to write. Exploration replaces a changed reference **before** continuing the draft. For regressions run the Phase 1 server, Phase 4 protocol and client, and Phase 5 localization checks above, then `RUST_FONTCONFIG_DLOPEN=1 bash scripts/test-desktop.sh` for the full desktop suite.
+
+### Compare the two paths
+
+These counts describe button activations in this script through the first explicit send. Each path also requires one selection and text in two fields. Setup, selecting text, typing, moving focus and scrolling are excluded. The fixture prepares the selection through the editor API and enters text programmatically. The counts give no timing or preference data.
+
+| | Writing a proof | Exploring without a manuscript |
+| --- | --- | --- |
+| Starting point | Clean `proof.tex` in an existing chat. Select the displayed formula (10), R(h) = h² + h³. Ask its exact order as h → 0. | Empty desk, no chat or manuscript tab. A previous Files preview makes `survey.txt` available. Ask which slope advanced more, including both values in the question. |
+| To send | **7** · Comment → Add to desk → Open research desk → Edit → Save question → Preview message → Send to chat. Edit adds the open point about negative h. | **10** · ＋ → Open research desk → New chat → New question → Link a passage → survey.txt → Link selection → Save question → Preview message → Send to chat. Record elevation as an open point. |
+| Focus | Saving the comment to the desk restores focus to the selected formula. Opening the desk and editing moves typing to the question. | Typing starts in the draft. The temporary reader returns focus to the question after linking. No manuscript tab is opened. |
+| Visible source | The local TeX quote and mark accompany the saved byte range. On return the inspector shows the question, reference and result beside the selected formula. | The link shows a byte range and short digest. The reader highlights the **second** identical CRLF survey row under Main survey. The pilot row would give the same text. |
+| Back to work | Return to manuscript, close the inspector, move to the end, write a sentence and save. Revisiting the open tab shows a stale mark, leaves the caret alone and refuses the old saved link even though (10) survived. | A new first line invalidates the old link. Go back, edit, unlink, choose the file and reselect the main row. Save and verify it. Edit → Resume → Continue draft restores typing focus and the question. |
+| Still up to the researcher | Choose the chat, include the formula in the message, decide whether the sign case is settled and whether the old answer applies to the revision. | Find the right file and occurrence, include the needed observations in the message and decide if comparing elevations is justified. Replacing the link leaves the earlier answer in place. |
+
+Both saves leave chat empty. The preview shows the destination and only the question. Open points and reference metadata are saved with the question and excluded from the post. The fixture drops the first receipt **after** admission and interrupts desk list reads. Resume hides unverified records. Refresh recovers the one accepted post without resending. A synthetic peer then asks about duplicate index entries in the same conversation. Its handoff #5 finishes with its own result while #1 still shows step 1/2. The runner checks both the exact saved selection and the transcript before closing.
+
+The second process takes three actions to reach **＋ → Open research desk → Resume**. Four more check the numbered source, go Back, open the linked result and return via the desk tab. Last read, yesterday's visit, the open point, activity since that visit, the report and evidence identify where to resume. The researcher need not remember byte offsets, the date, handoff numbers or result IDs. The test checks distinct artifacts, the original message without attachments, exactly two posts across both launches, a zero review cursor and an unarchived question. Work finished and unreviewed activity can appear together.
+
+### Short dogfood exercise / 短い試用
+
+1. Use only these synthetic examples. Pause at each preview and write down what will reach chat. Compare with the draft and the saved passage.
+2. Look at the offline and working pairs. Identify the evidence that the first send was accepted. Scroll to the index result and check which job actually finished.
+3. Take a break. Start with the morning pair alone. Reconstruct the next action without opening chat, verify the passage and result, then inspect the return and changed pairs. Note any unexpected focus change, hidden evidence or fact you had to recall.
+
+架空の例だけで試します。送信前に、会話へ渡る情報を書き出します。切断後、どの問いが受け付けられたか、先に終わった仕事はどれかを見分けます。少し時間を置いて「昨日の続き」だけを見て、次に何を確かめるか考えます。式 (10) または本調査の行と結果を開き、原稿か下書きへ戻ります。版が変わったときに選び直す箇所、入力先を見失った場面、覚えておく必要があったことを記録します。
+
+### What this leaves open
+
+- A real client restarts against the same running fixture. The script backdates only the isolated visit timestamps to yesterday at 18:40 local time. The first morning desk request completes the scripted worker. Long outages, a server restart and the quality of real answers remain untested.
+- Resume covers the selected chat. The proof needs an existing conversation and an extra edit for the open point. Exploration assumes a recent file. Long answers and the other card can require scrolling. Exact links need a fresh read. Replacing a saved reference and moving a local mark are separate decisions.
+- Older peers and revoked reads have focused client tests. These two UI runs exercise lost receipts and changed editions. Windows rendering, native IME, touch, actual selection gestures and how people prefer to work still require observation.

@@ -769,6 +769,13 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub fn disconnected_with_post(&self, id: &str) -> bool {
+        self.board().is_some_and(|b| {
+            b.connection == Connection::Disconnected && b.read.is_none()
+                && b.local.pending.contains_key(id) && b.writing.is_none()
+        })
+    }
+
     pub fn ready(&self) -> bool {
         self.board()
             .is_some_and(|b| b.ready() && b.read.is_none() && b.local.pending.is_empty())

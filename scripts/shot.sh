@@ -7,6 +7,7 @@ usage() {
     echo "       scripts/shot.sh --all [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
+    echo "       scripts/shot.sh --research-desk-{proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -29,6 +30,7 @@ tabs_fixture=false
 editor_fixture=false
 rename_fixture=false
 restart_fixture=false
+desk_path=
 reader_corpus=
 mode=fuzukue-client
 scenario_args=()
@@ -40,6 +42,10 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
+    --research-desk-proof|--research-desk-explore)
+        desk_path=${1#--research-desk-}
+        stem=fuzukue-client
+        ;;
     --fuzukue-client-attachments)
         [[ $# -ge 2 ]] || usage
         attachment_address=$2
@@ -144,6 +150,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$run"/{bin,cache,config,data,fonts,home,link,runtime,state,tmp}
+if [[ -n $desk_path ]]; then
+    export FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_DESK_PATH="$desk_path"
+    export FUZUKUE_SHOT_DESK_CONTROL="$run"
+    export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
+fi
 # The configured Toryo test discards /tmp at exit. Keep the synthetic client
 # captures in the shared target so the worker can inspect the printed paths.
 if [[ $restart_fixture == true && $# == 0 && ${CARGO_TARGET_DIR:-} == /build/target ]]; then
@@ -288,6 +299,9 @@ elif [[ $mode == fuzukue-client ]]; then
         else
             mkdir -p "$run/document"
         fi
+        fixture_documents=$run/document
+    elif [[ -n $desk_path ]]; then
+        mkdir "$run/document"
         fixture_documents=$run/document
     elif [[ -z $attachment_address ]]; then
         mkdir -p "$run/document/notes/chapter2" "$run/document/notes/chapter10"
@@ -463,14 +477,39 @@ PY
     else
         "${capture[@]}"
     fi
-    if [[ ${FUZUKUE_SHOT_RESUME:-} == 1 && ${FUZUKUE_SHOT_RESEARCH:-} == 1 && $stem == fuzukue-client && -z $attachment_address ]]; then
+    if [[ -n $desk_path ]]; then
+        # Only the isolated visit time changes. Keep the opaque IDs, cursors,
+        # source and server intact between the two real client processes.
+        python3 - "$run" <<'PY'
+import datetime
+import json
+import pathlib
+import sys
+
+index, = pathlib.Path(sys.argv[1]).glob("**/research-desk/resume-*.json")
+visits = json.loads(index.read_text())
+evening = datetime.datetime.now().replace(hour=18, minute=40, second=0) - datetime.timedelta(days=1)
+for visit in visits:
+    visit["time"] = int(evening.timestamp())
+index.write_text(json.dumps(visits))
+PY
+        touch "$run/morning"
+        FUZUKUE_SHOT_DESK_MORNING=1 "${capture[@]}"
+    elif [[ ${FUZUKUE_SHOT_RESUME:-} == 1 && ${FUZUKUE_SHOT_RESEARCH:-} == 1 && $stem == fuzukue-client && -z $attachment_address ]]; then
         FUZUKUE_SHOT_RESUME_RESTART=1 "${capture[@]}"
     fi
     if [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
+if [[ -n $desk_path ]]; then
+    for stage in entry preview offline working index source morning changed return; do
+        for variant in light dark narrow-light narrow-dark; do
+            file="$out/$desk_path-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
     [[ -s $out/profile.tsv && -s $out/memory.tsv ]] || { echo "Missing TeX profile" >&2; exit 1; }
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
     [[ -s $out/math.json && -s $out/math.png ]] || { echo "Missing math audit" >&2; exit 1; }

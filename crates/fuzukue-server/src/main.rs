@@ -173,8 +173,20 @@ fn handle(s: &mut State, q: Q) -> R {
                 t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
             );
             if linked && (result_id == "fixture-result" || std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some()) {
+                let content = if std::env::var_os("FUZUKUE_SHOT_DESK_PATH").is_some() {
+                    s.threads.iter().find(|t| t.id == thread_id).and_then(|t|
+                        t.events.iter().find_map(|e| match &e.body {
+                            E::Progress { worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
+                                job_id, summary, ..
+                            }), .. } if job_id == &result_id => Some(summary.as_str()),
+                            _ => None,
+                        })
+                    )
+                } else {
+                    Some("Fixture result content")
+                };
                 R::Result {
-                    result: serde_json::json!({"content": "Fixture result content"}),
+                    result: serde_json::json!({"content": content}),
                 }
             } else {
                 error("not_found", "Result not found")
@@ -719,6 +731,13 @@ fn client(
         let response = if let Q::ResearchDesk { thread_id, action } = q {
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_none() {
                 error("unsupported_capability", "Research fixture disabled")
+            } else if matches!(action, fuzukue_server_protocol::research_desk::ResearchAction::List { .. })
+                && std::env::var_os("FUZUKUE_SHOT_DESK_CONTROL")
+                    .is_some_and(|root| std::path::Path::new(&root).join("offline").exists())
+            {
+                // Keep dropping refreshes after the lost post receipt until
+                // the headless client has observed the disconnected state.
+                return Ok(());
             } else {
                 let (response, thread) = tabs.research_fixture(thread_id, action).map_err(io::Error::other)?;
                 if let Some(thread) = thread {
@@ -773,6 +792,9 @@ fn client(
             return Ok(());
         }
         if drop_receipt && matches!(response, R::Accepted { .. }) {
+            if let Some(root) = std::env::var_os("FUZUKUE_SHOT_DESK_CONTROL") {
+                std::fs::write(std::path::Path::new(&root).join("offline"), "")?;
+            }
             return Ok(());
         }
         send(&mut stream, &response)?;

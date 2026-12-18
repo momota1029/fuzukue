@@ -393,6 +393,7 @@ impl Client {
             this.inspect_question(&document, &question, window, cx);
             viewer.update(cx, |v, cx| v.jump_to_question(&anchor, window, cx));
         };
+        viewer.update(cx, |v, cx| v.prepare_question(window, cx));
         if viewer.read(cx).comment_manuscript(cx).is_some() {
             reveal(self, viewer, window, cx);
         } else {
