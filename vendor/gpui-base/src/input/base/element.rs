@@ -2741,6 +2741,7 @@ impl<M: InputModeKind> TextElement<M> {
                                 x,
                                 width,
                                 text: Some(shaped),
+                                code: None,
                             });
                             x += width;
                         }
@@ -2750,6 +2751,7 @@ impl<M: InputModeKind> TextElement<M> {
                             x,
                             width,
                             text: None,
+                            code: None,
                         });
                         x += width;
                         offset = local.end;
@@ -2768,6 +2770,7 @@ impl<M: InputModeKind> TextElement<M> {
                             x,
                             width,
                             text: Some(shaped),
+                            code: None,
                         });
                     }
                     lines.push(InputLine::inline(text[range].to_owned().into(), fragments));
@@ -3003,6 +3006,11 @@ impl<M: InputModeKind> TextElement<M> {
         } else {
             state.display_map.font_decorations()
         };
+        let code = if state.masked {
+            &[][..]
+        } else {
+            state.display_map.inline_code()
+        };
 
         for (vi, &buffer_line) in last_layout.visible_buffer_lines.iter().enumerate() {
             let line_text: String = display_text.slice_line(buffer_line).into();
@@ -3045,9 +3053,22 @@ impl<M: InputModeKind> TextElement<M> {
                 let first = source_metrics.partition_point(|(range, _)| range.end <= start);
                 let rest = &source_metrics[first..];
                 let metrics = &rest[..rest.partition_point(|(range, _)| range.start < end)];
-                let shape = |part: Range<usize>, window: &mut Window| {
+                let shape = |part: Range<usize>,
+                             code: Option<&crate::text::InlineCodeStyle>,
+                             window: &mut Window| {
                     let text = sub_line[part.clone()].to_owned().into();
-                    let runs = runs_for_range(&line_runs, 0, &part);
+                    let mut runs = runs_for_range(&line_runs, 0, &part);
+                    if let Some(code) = code {
+                        // Keep the actual source runs, including IME underlines.
+                        for run in &mut runs {
+                            run.font = code.run.font.clone();
+                        }
+                        let mut shaped = window
+                            .text_system()
+                            .shape_line(text, code.size, &runs, None);
+                        expand_tabs(&mut shaped, tab_stop);
+                        return shaped;
+                    }
                     let shaped = window.text_system().shape_line(text, font_size, &runs, None);
                     let mut shaped = scale_decorated_line(shaped, start + part.start, fonts, font_scale);
                     if !metrics.is_empty() {
@@ -3061,33 +3082,48 @@ impl<M: InputModeKind> TextElement<M> {
                 let replacements = metrics.iter().filter(|(range, _)| {
                     !range.is_empty() && start <= range.start && range.end <= end
                 });
-                let mut fragments = Vec::new();
-                let mut offset = 0;
-                let mut x = px(0.);
-                for (range, width) in replacements {
-                    let range = range.start - start..range.end - start;
-                    if offset < range.start {
-                        let part = offset..range.start;
-                        let text = shape(part.clone(), window);
-                        let width = text.width;
-                        fragments.push(InlineFragment { range: part, x, width, text: Some(text) });
-                        x += width;
-                    }
-                    fragments.push(InlineFragment { range: range.clone(), x, width: *width, text: None });
-                    x += *width;
-                    offset = range.end;
-                }
-                let line = if fragments.is_empty() {
-                    InputLine::from(shape(0..sub_line.len(), window))
+                let first = code.partition_point(|(range, _)| range.end <= start);
+                let has_code = code.get(first).is_some_and(|(r, _)| r.start < end);
+                let line = if !has_code && replacements.clone().next().is_none() {
+                    InputLine::from(shape(0..sub_line.len(), None, window))
                 } else {
-                    if offset < sub_line.len() {
-                        let range = offset..sub_line.len();
-                        let text = shape(range.clone(), window);
-                        fragments.push(InlineFragment { range, x, width: text.width, text: Some(text) });
+                    let mut fragments = Vec::new();
+                    let mut offset = 0;
+                    let mut x = px(0.);
+                    let mut push_text = |part, fragments: &mut Vec<InlineFragment>, mut x| {
+                        for (range, code) in
+                            crate::input::source_presentation::code_parts(code, start, part)
+                        {
+                            let text = shape(range.clone(), code.map(Rc::as_ref), window);
+                            let width = code.map_or(text.width, |c| c.width(text.width));
+                            fragments.push(InlineFragment {
+                                range,
+                                x,
+                                width,
+                                text: Some(text),
+                                code: code.cloned(),
+                            });
+                            x += width;
+                        }
+                        x
+                    };
+                    for (range, width) in replacements {
+                        let range = range.start - start..range.end - start;
+                        x = push_text(offset..range.start, &mut fragments, x);
+                        fragments.push(InlineFragment {
+                            range: range.clone(),
+                            x,
+                            width: *width,
+                            text: None,
+                            code: None,
+                        });
+                        x += *width;
+                        offset = range.end;
                     }
+                    push_text(offset..sub_line.len(), &mut fragments, x);
                     InputLine::inline(sub_line, fragments)
                 };
-                line_has_background |= has_background(&line_runs);
+                line_has_background |= has_code || has_background(&line_runs);
                 wrapped_lines.push(line);
             }
 

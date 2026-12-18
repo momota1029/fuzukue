@@ -3365,7 +3365,7 @@ fn ensure_code_highlight_contrast(styles: &mut [(Range<usize>, HighlightStyle)],
 
 /// The highlight a text mark renders with. The link decoration is applied by
 /// the caller, which also has to record the link range.
-fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
+pub(super) fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHighlight {
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);

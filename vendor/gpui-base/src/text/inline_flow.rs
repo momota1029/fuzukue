@@ -387,10 +387,107 @@ struct CodeBox {
 }
 
 impl CodeBox {
+    fn paint(&self, window: &mut Window, cx: &mut App) {
+        let radius = crate::Theme::global(cx).tokens.radius.sm;
+        let mut style = gpui::Style::default();
+        style.corner_radii = gpui::Corners {
+            top_left: radius.into(),
+            top_right: radius.into(),
+            bottom_left: radius.into(),
+            bottom_right: radius.into(),
+        };
+        style.refine(&self.style);
+        style.paint(self.bounds, window, cx, |_, _| {});
+    }
+
     fn offset(self, by: gpui::Point<Pixels>) -> Self {
         Self {
             bounds: Bounds::new(by + self.bounds.origin, self.bounds.size),
             ..self
+        }
+    }
+}
+
+/// TextView's code mark, resolved once for editable source fragments. Keep
+/// the body strut even when a CJK fallback changes the shaped line metrics.
+#[derive(Clone, PartialEq)]
+pub(crate) struct InlineCodeStyle {
+    highlight: InlineHighlight,
+    pub(crate) run: TextRun,
+    pub(crate) size: Pixels,
+    pub(crate) insets: gpui::Edges<Pixels>,
+    body_center: Pixels,
+}
+
+impl InlineCodeStyle {
+    pub(crate) fn resolve(window: &Window, cx: &App) -> Self {
+        use super::{CodeTypography, TextViewDefaults, TextViewStyle, node};
+        let defaults = TextViewDefaults::global(cx);
+        let mut style = defaults
+            .style()
+            .cloned()
+            .unwrap_or_else(|| TextViewStyle::from_theme(&crate::Theme::global(cx)));
+        let body = window.text_style();
+        if defaults.inherit_text_color() {
+            style = style.on_text_color(body.color);
+        }
+        if let Some(typography) = cx.try_global::<CodeTypography>() {
+            style = style.with_code_typography(typography);
+        }
+        let node = node::NodeContext {
+            style: Arc::new(style),
+            ..Default::default()
+        };
+        let highlight = node::mark_highlight(&node::TextMark::default().code(), &node, cx);
+        let rem = window.rem_size();
+        let body_size = body.font_size.to_pixels(rem);
+        let line = window
+            .text_system()
+            .shape_line(" ".into(), body_size, &[body.to_run(1)], None);
+        let size = highlight.font_size(body_size, rem);
+        let run = text_runs(1, &body, &[(0..1, highlight.clone())]).remove(0);
+        Self {
+            run,
+            size,
+            insets: highlight.code_insets(size, rem),
+            body_center: centered_baseline(&line, Pixels::ZERO),
+            highlight,
+        }
+    }
+
+    pub(crate) fn text_highlight(&self) -> gpui::HighlightStyle {
+        gpui::HighlightStyle {
+            background_color: None,
+            ..self.highlight.style
+        }
+    }
+
+    pub(crate) fn width(&self, glyphs: Pixels) -> Pixels {
+        self.insets.left + glyphs + self.insets.right
+    }
+
+    pub(crate) fn baseline_shift(&self, line: &ShapedLine) -> Pixels {
+        self.body_center - centered_baseline(line, Pixels::ZERO)
+    }
+
+    pub(crate) fn paint_box(
+        &self,
+        line: &ShapedLine,
+        pos: gpui::Point<Pixels>,
+        height: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(code) = code_background(
+            line,
+            std::slice::from_ref(&self.run),
+            self.size,
+            &mut [(0..line.len, self.highlight.clone())],
+            size(self.width(line.width), height),
+            height / 2. + self.body_center,
+            window,
+        ) {
+            code.offset(pos).paint(window, cx);
         }
     }
 }
@@ -965,7 +1062,6 @@ impl Element for InlineFlow {
                 state.selection = None;
             }
         }
-        let radius = crate::Theme::global(cx).tokens.radius.sm;
         for FlowPaintItem {
             element,
             background,
@@ -973,15 +1069,7 @@ impl Element for InlineFlow {
         } in prepaint
         {
             if let Some(code) = background {
-                let mut style = gpui::Style::default();
-                style.corner_radii = gpui::Corners {
-                    top_left: radius.into(),
-                    top_right: radius.into(),
-                    bottom_left: radius.into(),
-                    bottom_right: radius.into(),
-                };
-                style.refine(&code.style);
-                style.paint(code.bounds, window, cx, |_, _| {});
+                code.paint(window, cx);
             }
             element.paint(window, cx);
             for (bounds, color) in overlays {

@@ -25,6 +25,7 @@ use crate::input::{
         adjust_decorations, font_decorated_run, make_font_decorations_disjoint, scale_decorated_line,
     },
     layout::{LastLayout, WhitespaceIndicators},
+    source_presentation::{CodeRange, code_parts},
     tab_stops::{expanded_width, tab_stop_width},
 };
 
@@ -362,6 +363,7 @@ pub(crate) struct TextWrapper {
     // Nonempty ranges replace source bytes. Empty ranges are advances
     // between visible neighbors and must disappear at a soft wrap.
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
+    pub(super) inline_code: Rc<Vec<CodeRange>>,
     font_decorations: Rc<Vec<(Range<usize>, Font)>>,
     font_decoration_scale: f32,
     /// Exact native widths avoid reshaping the same prefix when a drag crosses wrap thresholds.
@@ -381,6 +383,7 @@ impl TextWrapper {
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
+            inline_code: Rc::default(),
             font_decorations: Rc::default(),
             font_decoration_scale: 1.0,
             width_measurements: Rc::default(),
@@ -538,7 +541,28 @@ impl TextWrapper {
         true
     }
 
+    pub(super) fn set_inline_code(&mut self, code: Vec<CodeRange>, cx: &mut App) -> bool {
+        if *self.inline_code == code {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.inline_code, Rc::new(code));
+        if self.is_prepared() {
+            let affected: Vec<_> = old
+                .iter()
+                .chain(self.inline_code.iter())
+                .map(|(range, _)| range.clone())
+                .collect();
+            self.rewrap_source_ranges(&affected, cx);
+        }
+        true
+    }
+
     pub(super) fn adjust_font_decorations(&mut self, range: &Range<usize>, inserted_len: usize) {
+        if !self.inline_code.is_empty() {
+            let code = Rc::make_mut(&mut self.inline_code);
+            adjust_decorations(code, range, inserted_len);
+            make_font_decorations_disjoint(code);
+        }
         if !self.font_decorations.is_empty() {
             let fonts = Rc::make_mut(&mut self.font_decorations);
             adjust_decorations(fonts, range, inserted_len);
@@ -587,6 +611,7 @@ impl TextWrapper {
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
         let metrics = self.inline_metrics.clone();
+        let inline_code = self.inline_code.clone();
         let font_decorations = self.font_decorations.clone();
         let font_decoration_scale = self.font_decoration_scale;
         let measurements = self.width_measurements.clone();
@@ -619,7 +644,11 @@ impl TextWrapper {
                     })
                     .peekable();
                 let plain = inline.peek().is_none();
-                if plain || inline.clone().any(|(range, _)| range.is_empty()) {
+                let first_code = inline_code.partition_point(|(r, _)| r.end <= line_start);
+                let has_code = inline_code
+                    .get(first_code)
+                    .is_some_and(|(r, _)| r.start < line_start + line_str.len());
+                if plain || has_code || inline.clone().any(|(range, _)| range.is_empty()) {
                     let measure = |range: Range<usize>, gaps: &[(Range<usize>, Pixels)]| {
                         let origin = range.start;
                         let start = line_start + range.start;
@@ -681,6 +710,28 @@ impl TextWrapper {
                         } else {
                             gaps.iter().fold(width, |w, (_, advance)| w + *advance)
                         }
+                    };
+                    let measure = |range: Range<usize>, gaps: &[(Range<usize>, Pixels)]| {
+                        if !has_code {
+                            return measure(range, gaps);
+                        }
+                        let mut width = px(0.);
+                        for (part, code) in code_parts(&inline_code, line_start, range) {
+                            if let Some(code) = code {
+                                let text = &line_str[part];
+                                let run = gpui::TextRun {
+                                    len: text.len(),
+                                    ..code.run.clone()
+                                };
+                                let line = text_system.layout_line(text, code.size, &[run], None);
+                                width += code.width(expanded_width(&line, text, tab_stop));
+                            } else {
+                                let first = gaps.partition_point(|(r, _)| r.start < part.start);
+                                let last = gaps.partition_point(|(r, _)| r.start < part.end);
+                                width += measure(part, &gaps[first..last]);
+                            }
+                        }
+                        width
                     };
                     if plain {
                         return measured_wrap(line_str, wrap_width, wrapping_indent, |r| {

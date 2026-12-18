@@ -80,7 +80,7 @@ pub(crate) fn markdown_projection(
                         color: None,
                     })
                 }
-                Style::Code => {
+                Style::InlineCode | Style::Code => {
                     style.background_color = Some(theme.muted);
                     fonts.push((range.clone(), code_font.clone()));
                 }
@@ -104,6 +104,7 @@ pub(crate) fn markdown_projection(
         .collect();
     SourceProjection {
         spans,
+        inline_code: Vec::new(),
         inline_gaps: Vec::new(),
         styles,
         links,
