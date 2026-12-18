@@ -8,6 +8,7 @@ usage() {
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --research-desk-{home,groups,book,proof,explore} [out-dir]" >&2
+    echo "       scripts/shot.sh --workspace-navigation [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -42,8 +43,9 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
-    --research-desk-groups)
+    --research-desk-groups|--workspace-navigation)
         stem=fuzukue-client
+        if [[ $1 == --workspace-navigation ]]; then export FUZUKUE_SHOT_NAVIGATION=1; fi
         export FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_SHOT_GROUPS=day
         export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
         ;;
@@ -524,7 +526,14 @@ PY
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
+if [[ ${FUZUKUE_SHOT_NAVIGATION:-} == 1 ]]; then
+    for stage in before persistent hidden switcher home cold; do
+        for suffix in '' -narrow; do
+            file="$out/nav-$stage$suffix.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
     for stage in active updated day return; do
         for variant in light dark narrow-light narrow-dark narrow-research-light narrow-research-dark; do
             file="$out/desk-$stage-$variant.png"

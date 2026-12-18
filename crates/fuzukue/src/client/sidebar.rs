@@ -319,7 +319,7 @@ struct SearchResult {
     path: Option<String>,
 }
 
-fn icon_for(target: &EditorTabTarget) -> &'static [u8] {
+pub(super) fn icon_for(target: &EditorTabTarget) -> &'static [u8] {
     match target {
         EditorTabTarget::Conversation { .. } => CHAT,
         EditorTabTarget::Memo { .. } => PAPER,

@@ -44,6 +44,7 @@ mod fonts;
 mod github;
 mod manuscript_comments;
 mod memo;
+mod navigation;
 mod preferences;
 mod reading;
 mod replay;
@@ -149,6 +150,9 @@ struct Client {
     selected: Option<String>,
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
+    work_history: navigation::WorkHistory,
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    shot_before_navigation: bool,
     files_panes: files_tab::FilesPanes,
     research: research::Desk,
     // A late server tab response must respect newer local tab selections.
@@ -279,6 +283,9 @@ impl Client {
             selected: None,
             tabs: Vec::new(),
             active_tab: None,
+            work_history: Default::default(),
+            #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+            shot_before_navigation: false,
             files_panes: files_tab::FilesPanes::default(),
             research: Default::default(),
             local_selection_version: 0,

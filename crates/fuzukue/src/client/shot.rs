@@ -1263,7 +1263,7 @@ impl Runner {
         self.wait(cx, "result not found", |view| {
             view.results
                 .get(&(missing.clone(), "missing-result".into()))
-                .is_some_and(|text| text.contains("not_found") && text.contains("Result not found"))
+                .is_some_and(|text| text == view.locale.text("research-unavailable"))
         })
         .await?;
         self.capture(cx, "fuzukue-client-result-not-found.png")?;

@@ -225,6 +225,7 @@ impl Client {
         self.activating = None;
         self.research.active = false;
         self.files_panes.active = Some(id);
+        self.work_history.visit(crate::navigation::Place::Files(id));
         self.local_selection_version += 1;
         self.sidebar_search.visible = false;
         self.clear_conversation();
@@ -264,6 +265,7 @@ impl Client {
             .position(|tab| tab.entity_id() == id)
         {
             self.files_panes.tabs.remove(index);
+            self.work_history.forget(&crate::navigation::Place::Files(id));
             if self.files_panes.active == Some(id) {
                 self.files_panes.active = None;
                 let tabs = &self.files_panes.tabs;

@@ -2,7 +2,11 @@
 
 ## 研究机の使い方
 
-［＋］→［研究机を開く］で始めます。会話がまだなくても、原稿を開いたり、メモを書いたり、資料を並べたりできます。サイドバーの［研究机］は最後に見ていた画面に戻ります。［問い］や［昨日の続き］からは左上の矢印でホームに戻れます。
+画面上部の［研究机］（Ctrl+Shift+H）でホームを開きます。［＋］→［研究机を開く］も使えます。会話がまだなくても、原稿を開いたり、メモを書いたり、資料を並べたりできます。縦タブの［研究机］は最後に見ていた画面に戻ります。［問い］や［昨日の続き］からは左上の矢印でもホームに戻れます。
+
+［前の作業］（Ctrl+Tab）を押すと、机から直前の原稿などに戻ります。ソースとテストを続けて開いたら、同じキーで二つを往復できます。履歴はウィンドウごとに独立していて、再起動すると空になります。翌日は机のグループか［タブ］から作業を選びます。
+
+［タブ］（Ctrl+Shift+O）では開いているものだけを名前やパスで絞り込み、上下キーと Enter で選べます。Esc で元の入力先に戻ります。Ctrl+B または一覧の下のボタンで縦タブを隠したり表示したりできます。隠してもタブや接続は閉じません。[使い分けと比較](workspace-navigation.md)
 
 ### いつもの資料と最近の作業
 
@@ -49,7 +53,9 @@
 
 Use **New group** to name a group. On a wide desk two groups appear side by side. In a single column select a name above the groups to focus on its pins or **All** to restore the list. A group name there also accepts drops. This view leaves the chat filters and send destination alone. Drag a row onto a group heading to append it or onto another row to insert above it. Drag **Result** separately to pin that exact artifact. Drag a Files entry to the desk tab or to a visible group. The **⋯** controls offer destinations and ordering using touch or Tab, Enter and the arrow keys. The group menu supports renaming, changing order and **Dissolve and keep pins**. Dissolving appends the shortcuts to Ungrouped in order. Unpinning removes just the shortcut. When you pin a question, the unfiltered Questions list becomes **Unpinned** and counts only the remaining questions. A result pin shows its source question and handoff number. Results from the same handoff are numbered separately. Hover to check the full result ID. Active, Results and explicit filters still cover the full overview.
 
-**＋ → Open research desk** (研究机を開く) opens the document home, including on a profile with no chats, questions or files. The sidebar returns to the desk view you left. Use the back arrow in Questions or Resume to return home. Links from a manuscript or a result retain their question and destination. The usual application startup tab is unchanged.
+**Desk** (Ctrl+Shift+H) and **＋ → Open research desk** open the document home, including on a profile with no chats, questions or files. The sidebar returns to the desk view you left. Use the back arrow in Questions or Resume to return home. Links from a manuscript or a result retain their question and destination. The usual application startup tab is unchanged.
+
+**Previous** (Ctrl+Tab) returns from the desk to your work. Press it again to alternate between the last two items in this window. Each window starts with fresh navigation history. **Tabs** (Ctrl+Shift+O) filters open items by title or path. Use the arrow keys and Enter to select one, or Esc to cancel. Ctrl+B or the button below the list hides or shows the sidebar while keeping tabs and connections open.
 
 - **Work in progress** (作業中) shows open document and memo tabs. Open a file, start a memo, or browse **Files** from an empty desk. Select a row to return to the editor. A pin moves the item to **Pinned resources** (いつもの資料), where open and unsaved indicators remain visible. Only one row represents each item.
 - **Add to desk** (研究机に置く) opens the file chooser. Select a file, use a folder’s **⋯** menu in the tree, or use the pin on an open work row. The **⋯** menu in either Files pane or on a document or memo tab offers the same action. Pinning the sidebar tab itself is independent. The manuscript comment action of the same name still saves a question.

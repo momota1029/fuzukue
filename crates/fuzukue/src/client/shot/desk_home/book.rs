@@ -1,7 +1,7 @@
 //! A book author uses the same desk, file picker and editor as the other projects.
 use super::*;
 
-const BOOK: &str = "Field Guide";
+pub(super) const BOOK: &str = "Field Guide";
 const REFERENCE: &str = "Averages.pdf";
 const REFERENCE_POSITION: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {
     y: 0.27,
@@ -9,20 +9,20 @@ const REFERENCE_POSITION: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition 
     ..PAPER_POSITION
 };
 
-struct Chapter {
+pub(super) struct Chapter {
     part: &'static str,
     original: &'static str,
     line: usize,
     addition: &'static str,
 }
 
-const FIRST: Chapter = Chapter {
+pub(super) const FIRST: Chapter = Chapter {
     part: "Part 01",
     original: "# Tides\n\nWalk the shore at dawn.\n\nRead the gauge.\n\nPack the field kit.\n",
     line: 5,
     addition: " Mark the water’s edge.",
 };
-const SECOND: Chapter = Chapter {
+pub(super) const SECOND: Chapter = Chapter {
     part: "Part 02",
     original: "# The notebook\n\nBring the records back to camp.\n\n## Comparing days\n\n\
                Copy both readings.\n\nCalculate the mean.\n\nCheck the dates.\n",
@@ -31,11 +31,11 @@ const SECOND: Chapter = Chapter {
 };
 
 impl Chapter {
-    fn path(&self, dir: &Path) -> PathBuf {
+    pub(super) fn path(&self, dir: &Path) -> PathBuf {
         dir.join(BOOK).join(self.part).join("Drafts/Chapter.md")
     }
 
-    fn edited(&self) -> (String, usize) {
+    pub(super) fn edited(&self) -> (String, usize) {
         let mut text = self.original.to_owned();
         let at = text.match_indices('\n').nth(self.line - 1).unwrap().0;
         text.insert_str(at, self.addition);
@@ -44,7 +44,7 @@ impl Chapter {
 }
 
 impl Runner {
-    fn prepare_chapters(dir: &Path) -> Result<()> {
+    pub(super) fn prepare_chapters(dir: &Path) -> Result<()> {
         for chapter in [&FIRST, &SECOND] {
             let path = chapter.path(dir);
             fs::create_dir_all(path.parent().unwrap())?;
@@ -53,7 +53,7 @@ impl Runner {
         Ok(())
     }
 
-    async fn pin_chapters(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn pin_chapters(&self, cx: &mut AsyncApp) -> Result<()> {
         for chapter in [&FIRST, &SECOND] {
             self.desk_enter_folder(cx, chapter.part).await?;
             self.desk_enter_folder(cx, "Drafts").await?;
@@ -109,7 +109,7 @@ impl Runner {
         self.check_book_history(cx, dir)
     }
 
-    async fn edit_chapter(
+    pub(super) async fn edit_chapter(
         &self,
         cx: &mut AsyncApp,
         dir: &Path,
@@ -130,7 +130,7 @@ impl Runner {
         self.click(cx, "research-tab")
     }
 
-    async fn check_chapter(
+    pub(super) async fn check_chapter(
         &self,
         cx: &mut AsyncApp,
         dir: &Path,

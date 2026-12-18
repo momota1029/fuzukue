@@ -126,6 +126,10 @@ impl Client {
                     return false;
                 }
                 if available {
+                    if !this.main_menu_open && this.close_request.is_none()
+                        && this.navigation_shortcut(key, window, cx) {
+                        return true;
+                    }
                     if mods.number_of_modifiers() == 0 && key.key == "escape" && this.main_menu_open {
                         this.close_main_menu(cx);
                         // The focused popover may also need to handle Escape.
@@ -678,7 +682,8 @@ impl Client {
                                         waiting_for_editor = false;
                                         let active = this.active_tab
                                             .and_then(|index| this.tabs[index].viewer.as_ref());
-                                        if active == Some(&viewer) && this.tab_focus.is_focused(window) {
+                                        if active == Some(&viewer) && !this.local_tab_active()
+                                            && !this.sidebar_search.visible && this.tab_focus.is_focused(window) {
                                             focus.focus(window, cx);
                                         }
                                     }
@@ -728,6 +733,7 @@ impl Client {
             previous.as_ref().and_then(|tab| self.tab_index(&tab.target))
         });
         self.active_tab = index;
+        self.work_history.reconcile(&self.tabs);
         if let Some(index) = focused {
             self.focus_tab_with_page(index, first_page, window, cx);
         } else if let Some(index) = index.filter(|_| !self.local_tab_active()) {
@@ -792,6 +798,7 @@ impl Client {
         }
         self.active_tab = Some(index);
         let opening = self.tabs[index].opening.clone();
+        self.work_history.visit(crate::navigation::Place::Editor(opening.clone()));
         match &opening.target {
             EditorTabTarget::Conversation { thread_id } => {
                 self.select(thread_id.clone(), opening.clone(), page, window, cx);
@@ -851,6 +858,7 @@ impl Client {
         if let Some(viewer) = self.tabs.remove(index).viewer {
             viewer.update(cx, |viewer, cx| viewer.release_tab(window, cx));
         }
+        self.work_history.forget(&crate::navigation::Place::Editor(opening.clone()));
         cx.notify();
         let active = self.active_tab?;
         if active == index {

@@ -451,6 +451,10 @@ impl Runner {
             "Verification review"
         };
         let projects = ["Yulang", "mm-CLT"];
+        let navigation = std::env::var_os("FUZUKUE_SHOT_NAVIGATION").is_some();
+        if navigation && std::env::var("FUZUKUE_SHOT_GROUPS").as_deref() == Ok("return") {
+            return self.rediscover_work(address, cx).await;
+        }
         let questions = if ja {
             [
                 [
@@ -563,6 +567,9 @@ impl Runner {
                 })
                 .await?;
                 self.pin_working_questions(cx, &chats).await?;
+                if navigation {
+                    return self.verify_navigation(address, &chats, cx).await;
+                }
                 self.click(cx, "desk-questions")?;
             }
         }

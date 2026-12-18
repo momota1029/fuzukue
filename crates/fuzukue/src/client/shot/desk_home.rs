@@ -1,6 +1,7 @@
 //! Four launches on one disposable profile and loopback endpoint, with no chat.
 mod book;
 mod groups;
+mod navigation;
 
 use super::*;
 use crate::{

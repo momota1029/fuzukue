@@ -27,6 +27,10 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ## 個別の検証を直接実行する
 
+`bash scripts/test-workspace-navigation.sh <出力先>` でタブ、机、ファイル一覧、翻訳の回帰テストと英日両方の撮影を実行します。撮影だけなら `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --workspace-navigation <出力先>` を使います。英語版は `en` を指定します。別々の出力先を使ってください。
+
+架空の Yulang と mm-CLT で確認作業を二つ進めながら、ソースとテスト、TeX と PDF、同名の章原稿を切り替えます。`nav-before`、`nav-persistent`、`nav-hidden`、`nav-switcher`、`nav-home`、再起動後の `nav-cold` は 1280 px と 420 px（`-narrow`）で撮影します。`nav-persistent` では 1080 px、980 px、870 px で検索ボタンとウィンドウの移動領域も確認します。`nav-left.png` と `nav-right.png` は同時に開いた二つのウィンドウです。寸法は `navigation.tsv` に出力します。[比較条件と結果](workspace-navigation.md)も参照してください。
+
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリ、mm-CLT の資料、書籍の原稿を使います。4 回の起動で、Rust と TeX の未保存の編集、ピンの順序と解除、参照先の消失、メモとスライドへの復帰を検査します。Rust、Markdown の仕様書、Lean の証明、別フォルダーにある同名のテスト記録と研究ノートを行き来し、各ファイルの行位置、ノートの閲覧位置、TeX のカーソル、PDF のページとスクロール位置を照合します。Rust を開いている間に PDF を 2 回差し替え、履歴が変わらず、再度開いた PDF に旧版の位置が適用されないことも検査します。書籍では、別々のフォルダーにある同名の章を編集し、参考 PDF を開いても未保存の原稿が残ること、両方を保存して閉じた後、再起動して各章の 5 行目と 9 行目、PDF の 2 ページ目に戻れることを検査します。`desk-empty`、`desk-home`、`desk-projects`、`desk-book` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-rebuilt-pdf.png`、`desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-groups <出力先>` は、架空の資料だけを使い、空の机で Yulang と mm-CLT を作ります。ファイル一覧からの配置、2 会話の進捗と成果、グループ切り替え、タッチとキーボードでの移動を検査します。新着前後の `desk-active` と `desk-updated`、再起動前後の `desk-day` と `desk-return` を比較します。各組にライトとダークがあり、1280 px は両方、420 px は `-narrow` が Yulang、`-narrow-research` が mm-CLT です。ソース、Lean、仕様書、テスト、原稿、別のノート、PDF の再開位置と、問い、成果、グループ解散後のメモを検査します。英語版は `FUZUKUE_HARNESS_LANG=en` を指定します。

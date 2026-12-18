@@ -6,7 +6,7 @@ use serde_json::Value;
 const LEMMA: &str = r"Lemma 3. $V_n \leq 2/n$.";
 
 // Page two has only a short example near the top.
-const EXAMPLE: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {
+pub(super) const EXAMPLE: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {
     y: 0.04,
     ..PAPER_POSITION
 };

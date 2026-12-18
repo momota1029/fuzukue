@@ -261,7 +261,7 @@ async fn save_memo(address: SocketAddr, tab: &EditorTab, text: &str) -> Result<(
     }
 }
 
-async fn new_memo(address: SocketAddr, key: &str, text: &str) -> Result<EditorTab> {
+pub(super) async fn new_memo(address: SocketAddr, key: &str, text: &str) -> Result<EditorTab> {
     let tab = create_memo(address, key)
         .await
         .with_context(|| format!("Creating memo {key}"))?;

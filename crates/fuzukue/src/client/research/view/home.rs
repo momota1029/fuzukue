@@ -246,6 +246,21 @@ impl Row {
 }
 
 impl Client {
+    // Give the tab switcher the same short, distinguishing parent folders
+    // as the desk, even if the two files have identical basenames.
+    pub(crate) fn open_tab_hints(
+        &self,
+        cx: &Context<Self>,
+    ) -> std::collections::HashMap<usize, String> {
+        let (indices, rows): (Vec<_>, Vec<_>) = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, tab)| Some((index, Row::new(self, Resource::from_tab(tab)?, cx))))
+            .unzip();
+        indices.into_iter().zip(Row::hints(&rows, true)).collect()
+    }
+
     pub(super) fn research_home(&self, width: gpui_kit::Pixels, cx: &Context<Self>) -> AnyElement {
         let l = self.locale;
         let pins = &self.research.pins;
