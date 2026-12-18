@@ -126,6 +126,22 @@ impl Client {
                         |row| row.child(l.text("research-unseen")),
                     ),
             );
+        if let Some(post) = linked.pending.filter(|p| p.manuscript && !state.sending) {
+            let label = if post.accepted.is_some() {
+                "research-accepted"
+            } else {
+                "research-uncertain"
+            };
+            if label != status {
+                detail = detail.child(div().font_semibold().child(l.text(label)));
+            }
+            detail = detail.child(
+                div()
+                    .text_color(muted)
+                    .whitespace_normal()
+                    .child(l.text("research-manuscript-recover")),
+            );
+        }
         if let Some(q) = linked.question.filter(|_| link.confirmed) {
             detail = detail.children(self.source_links("manuscript", thread, q, None, cx));
         }
@@ -167,7 +183,7 @@ impl Client {
                             || !self.threads.iter().any(|t| t.id == thread),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pin_question(&id, &key, true, window, cx)
+                        this.pin_question(&id, &key, true, None, window, cx)
                     })),
             );
         } else if position != Position::Current {
@@ -196,6 +212,25 @@ impl Client {
                         source.update(cx, |v, cx| v.jump_to_question(&anchor, window, cx));
                     })),
             );
+        }
+        if link.confirmed
+            && linked.question.is_some_and(|q| link.unsent(q))
+            && linked
+                .pending
+                .is_none_or(|p| p.manuscript && p.accepted.is_none())
+            && link.attachment.is_none()
+        {
+            actions = actions.child(self.ask_button(
+                document,
+                key,
+                linked.pending.is_some(),
+                disabled
+                    || position != Position::Current
+                    || source.saving()
+                    || source.rename_pending()
+                    || !self.threads.iter().any(|t| t.id == thread),
+                cx,
+            ));
         }
         let target = thread.to_owned();
         actions = actions.child(

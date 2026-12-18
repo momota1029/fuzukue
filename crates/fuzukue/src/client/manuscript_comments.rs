@@ -1,4 +1,5 @@
 mod desk;
+mod handoff;
 mod inspector;
 mod model;
 mod panel;
@@ -21,6 +22,30 @@ struct Editor {
     input: Entity<TextareaState>,
 }
 
+impl Editor {
+    fn link(&self, source: &Viewer, cx: &gpui_kit::App) -> Option<Link> {
+        let mut draft = self.draft.clone();
+        let thread = draft.thread.as_deref()?;
+        draft.note = self.input.read(cx).value().to_string();
+        if draft.note.trim().is_empty()
+            || source.comment_position(&draft.anchor, cx) != Position::Current
+            || draft.anchor.projection.is_none()
+            || draft.anchor.projection != source.comment_fingerprint(cx)
+        {
+            return None;
+        }
+        Some(Link {
+            unsaved: source.has_unsaved_changes(cx),
+            sources: source
+                .comment_sources(&draft.anchor, thread, cx)
+                .unwrap_or_default(),
+            draft,
+            confirmed: false,
+            attachment: None,
+        })
+    }
+}
+
 #[derive(Default)]
 struct Positions {
     revision: Option<(gpui_kit::EntityId, usize)>,
@@ -35,6 +60,7 @@ pub(super) struct Comments {
     origin: Option<String>,
     open: bool,
     editing: Option<Editor>,
+    review: Option<handoff::Review>,
     choosing: bool,
     inspecting: Option<String>,
     pub(super) sending: bool,
@@ -127,6 +153,7 @@ impl Client {
                 origin: document.parent.as_ref().map(|p| p.thread_id.clone()),
                 open: false,
                 editing: None,
+                review: None,
                 choosing: false,
                 inspecting: None,
                 sending: false,
@@ -178,7 +205,7 @@ impl Client {
         let Some(state) = self.manuscript_comments.get_mut(id) else {
             return;
         };
-        if state.sending || window.has_marked_text(cx) {
+        if state.sending || state.review.is_some() || window.has_marked_text(cx) {
             return;
         }
         state.open = true;
@@ -217,7 +244,7 @@ impl Client {
             return;
         };
         let Some(edit) = &state.editing else { return };
-        if composing(&edit.input, window, cx) {
+        if state.review.is_some() || composing(&edit.input, window, cx) {
             return;
         }
         if save {
@@ -270,6 +297,7 @@ impl Client {
         if !state.open
             || state.sending
             || state.editing()
+            || state.review.is_some()
             || state.choosing
             || book.locator != document.locator
         {
@@ -316,6 +344,12 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Comments {
+    pub(super) fn shot_preview(&self) -> Option<(&str, bool)> {
+        self.review
+            .as_ref()
+            .map(|r| (r.post.text.as_str(), r.consent))
+    }
+
     pub(super) fn shot_link(&self) -> Option<(String, String, bool, String)> {
         let link = self.links().last()?;
         Some((

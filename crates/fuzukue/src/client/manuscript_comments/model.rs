@@ -83,6 +83,14 @@ impl Anchor {
         quote
     }
 
+    fn fenced_quote(&self) -> String {
+        let quote = self.quote();
+        // A literal run of backticks in TeX must stay inside the fence.
+        let fence =
+            "`".repeat(3.max(1 + quote.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
+        format!("{fence}tex\n{quote}\n{fence}")
+    }
+
     fn valid(&self) -> bool {
         self.source.range.len() == self.source.text.len()
             && !self.spans.is_empty()
@@ -278,6 +286,30 @@ pub(super) struct Link {
 }
 
 impl Link {
+    // One editor handoff per question. Even a second window recovering the
+    // link after reconciliation must use the same admission key.
+    pub fn post(&self) -> crate::research::Post {
+        let key = Sha256::digest(format!("manuscript\n{}\n{}", self.thread(), self.draft.id));
+        crate::research::Post {
+            id: format!("{key:x}")[..32].into(),
+            revision: 1,
+            text: format!(
+                "{}\n\n{}",
+                self.draft.note,
+                self.draft.anchor.fenced_quote()
+            ),
+            accepted: None,
+            manuscript: true,
+        }
+    }
+
+    pub fn unsent(&self, q: &fuzukue_server_protocol::research_desk::ResearchQuestion) -> bool {
+        q.question_id == self.draft.id
+            && q.revision == 1
+            && q.latest_cursor == 0
+            && q.content == self.content()
+    }
+
     pub fn anchor(&self) -> &Anchor {
         self.attachment.as_ref().unwrap_or(&self.draft.anchor)
     }
@@ -301,17 +333,21 @@ impl Link {
             && self.sources.iter().all(|r| r.scope() == self.thread())
     }
 
+    fn content(&self) -> QuestionContent {
+        QuestionContent {
+            text: self.draft.note.clone(),
+            open_points: vec![],
+            sources: self.sources.clone(),
+            reviewed_through: 0,
+            archived: false,
+        }
+    }
+
     pub fn action(&self) -> ResearchAction {
         ResearchAction::Save {
             question_id: self.draft.id.clone(),
             expected_revision: 0,
-            content: QuestionContent {
-                text: self.draft.note.clone(),
-                open_points: vec![],
-                sources: self.sources.clone(),
-                reviewed_through: 0,
-                archived: false,
-            },
+            content: self.content(),
         }
     }
 
@@ -377,13 +413,10 @@ impl Batch {
                 .path
                 .as_deref()
                 .unwrap_or(&book.locator.relative_path);
-            let quote = draft.anchor.quote();
-            // Choose a fence longer than any backtick run in the original.
-            let fence =
-                "`".repeat(3.max(1 + quote.split(|c| c != '`').map(str::len).max().unwrap_or(0)));
             text.push_str(&format!(
-                "\n\n{}. {path} {status}\n{fence}tex\n{quote}\n{fence}\n{}",
+                "\n\n{}. {path} {status}\n{}\n{}",
                 index + 1,
+                draft.anchor.fenced_quote(),
                 draft.note
             ));
         }
@@ -553,6 +586,64 @@ mod tests {
             sources: vec![],
             attachment: None,
         }
+    }
+
+    #[test]
+    fn reviewed_post_has_only_the_question_and_mapped_tex_and_one_stable_key() {
+        let dir = tempdir().unwrap();
+        let mut book = open(dir.path(), "private.tex");
+        let mut link = link();
+        link.draft.note = "Is the sign correct?\nCheck zero.".into();
+        let quote = "値は \\(x\\)\r\n```";
+        link.draft.anchor = selected(&format!("unselected {quote} suffix"), quote);
+        link.draft.anchor.spans[0].path = Some("child.tex".into());
+        let post = link.post();
+        assert_eq!(
+            post.text,
+            format!("{}\n\n````tex\n{quote}\n````", link.draft.note)
+        );
+        assert!(post.manuscript && post.accepted.is_none());
+        let ResearchAction::Post {
+            question_id,
+            expected_revision,
+            client_request_id,
+            text,
+            attachment_ids,
+        } = post.action(&link.draft.id)
+        else {
+            panic!()
+        };
+        assert_eq!((question_id.as_str(), expected_revision), ("desk", 1));
+        assert_eq!(client_request_id, post.id);
+        assert_eq!(text, post.text);
+        assert!(attachment_ids.is_empty());
+        let sibling = draft("other", Some("A"));
+        book.change(dir.path(), Change::Save(sibling.clone()))
+            .unwrap();
+        book.change(dir.path(), Change::Stage(link.clone()))
+            .unwrap();
+        book.change(dir.path(), Change::Confirm(link.clone()))
+            .unwrap();
+        let reopened = open(dir.path(), "private.tex");
+        assert_eq!(reopened.entries, [sibling]);
+        assert_eq!(reopened.links[0].post(), post);
+        let mut q = fuzukue_server_protocol::research_desk::ResearchQuestion {
+            question_id: "desk".into(),
+            revision: 1,
+            latest_cursor: 0,
+            content: link.content(),
+        };
+        assert!(link.unsent(&q));
+        q.latest_cursor = 1;
+        assert!(!link.unsent(&q));
+        q.latest_cursor = 0;
+        q.content.archived = true;
+        assert!(!link.unsent(&q));
+        q.content.archived = false;
+        q.revision += 1;
+        assert!(!link.unsent(&q));
+        link.draft.thread = Some("B".into());
+        assert_ne!(link.post().id, post.id);
     }
 
     #[test]

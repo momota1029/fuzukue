@@ -203,8 +203,16 @@ fn next_visit_rechecks_question_and_file_even_after_a_success() {
     let peer = std::thread::spawn(move || {
         // Close after every command, including poolable lookups. Only a new
         // document read may establish access, even to identical bytes.
-        for code in ["ok", "forbidden", "not_found"] {
-            for step in 0..3 {
+        for (first, code) in [
+            (0, "ok"),
+            (0, "forbidden"),
+            (0, "not_found"),
+            (1, "ok"),
+            (1, "ok"),
+            (1, "ok"),
+            (1, "forbidden"),
+        ] {
+            for step in first..3 {
                 let mut socket = BufReader::new(listener.accept().unwrap().0);
                 let mut line = String::new();
                 socket.read_line(&mut line).unwrap();
@@ -285,5 +293,36 @@ fn next_visit_rechecks_question_and_file_even_after_a_success() {
     assert!(visit().is_ok());
     assert!(matches!(visit(), Err(DENIED)));
     assert!(matches!(visit(), Err("research-source-missing")));
+    // The manuscript uses the same resolver before creation and before
+    // posting. Unsaved text has no saved span but still requires access.
+    let check = |thread: &str, revision: &str, selections: &[(Reference, &str)]| {
+        let file = DocumentFile {
+            id: "doc".into(),
+            locator: DocumentLocator {
+                toryo_id: "test".into(),
+                root_id: "root".into(),
+                relative_path: "file.tex".into(),
+            },
+        };
+        smol::block_on(check_manuscript(
+            address,
+            Locale::JAPANESE,
+            SvgRenderer::new(Arc::new(())),
+            thread,
+            &[(file, revision.to_owned())],
+            selections,
+        ))
+    };
+    let reference = &link.source;
+    let revision = reference.sha256();
+    let valid = [(reference.clone(), "a")];
+    assert_eq!(check("other", revision, &valid), Err(DENIED));
+    assert_eq!(check("thread", revision, &valid), Ok(()));
+    assert_eq!(
+        check("thread", revision, &[(reference.clone(), "b")]),
+        Err(CHANGED)
+    );
+    assert_eq!(check("thread", "changed", &[]), Err(CHANGED));
+    assert_eq!(check("thread", revision, &[]), Err(DENIED));
     peer.join().unwrap();
 }

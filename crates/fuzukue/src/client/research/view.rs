@@ -490,7 +490,8 @@ impl Client {
             "research-details"
         });
         let latest = entry.history.posts.last_key_value();
-        let previous = latest.is_some_and(|(_, h)| h.text != q.content.text);
+        // A manuscript message includes a TeX quote even at the original revision.
+        let previous = latest.is_some_and(|(_, h)| h.revision != q.revision && h.text != q.content.text);
         let direct_result =
             latest.and_then(|(&cursor, h)| h.results.last().map(|(_, result)| (cursor, result.clone())));
         let mut card = v_flex()
@@ -668,6 +669,10 @@ impl Client {
         }
         if expanded {
             let sent = id.clone();
+            if pending.is_some_and(|p| p.manuscript) {
+                card = card.child(div().text_sm().whitespace_normal()
+                    .child(l.text("research-manuscript-recover")));
+            }
             let edit = id.clone();
             let review = q.clone();
             let archive = q.clone();
@@ -680,7 +685,7 @@ impl Client {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .pt_2()
-                    .when(!q.content.archived || pending.is_some(), |row| {
+                    .when(!pending.is_some_and(|p| p.manuscript) && (!q.content.archived || pending.is_some()), |row| {
                         row.child(
                             touch_button(format!("research-preview-{id}"))
                                 .outline()

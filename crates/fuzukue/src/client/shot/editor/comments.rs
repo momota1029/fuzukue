@@ -329,13 +329,14 @@ impl Runner {
                 e.replace_and_mark_text_in_range(None, "かんそく", Some(4..4), w, cx);
             })
         })?;
+        self.click(cx, "question-ask")?;
         self.click(cx, "question-pin")?;
         ensure!(
             self.update(cx, |v, w, cx| {
                 crate::composing(&editor, w, cx)
                     && v.manuscript_comments
                         .values()
-                        .all(|s| s.shot_link().is_none())
+                        .all(|s| s.shot_link().is_none() && s.shot_preview().is_none())
             })?,
             "A composing question was consumed"
         );
@@ -346,6 +347,33 @@ impl Runner {
             })
         })?;
         self.question_captures(cx, "pin").await?;
+        self.click(cx, "question-ask")?;
+        self.wait_document_button(cx, "question-consent").await?;
+        self.click(cx, "question-send")?;
+        let message = format!("{question}\n\n```tex\nUpdated\n```");
+        ensure!(self.update(cx, |v, _, _| v.manuscript_comments.values().any(|s|
+            !s.sending && s.shot_link().is_none() && s.shot_preview() == Some((message.as_str(), false))
+        ))?);
+        self.question_captures(cx, "unsaved").await?;
+        self.click(cx, "question-consent")?;
+        // The manuscript stays editable. A change after review cancels the
+        // confirmation without consuming the comment or reverting the edit.
+        self.paste_editor(cx, "Different")?;
+        self.click(cx, "question-send")?;
+        ensure!(self.update(cx, |v, _, cx| {
+            v.manuscript_comments.values().any(|s| s.shot_notice() == Some("research-manuscript-changed")
+                && s.shot_link().is_none() && s.shot_preview() == Some((message.as_str(), false)))
+                && v.active_document().unwrap().unwrap().read(cx).shot_working_source(cx).contains("Different")
+        })?);
+        self.key(cx, "ctrl-z")?;
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..7 {
+            self.key(cx, "shift-right")?;
+        }
+        self.click(cx, "question-review-back")?;
+        ensure!(self.update(cx, |_, w, cx| editor.read(cx).focus_handle(cx).is_focused(w)
+            && editor.read(cx).value().as_ref() == question)?);
+        ensure!(posted_messages(address, &thread).await?.is_empty());
         let manuscript = self.update(cx, |v, _, cx| {
             v.tabs[1]
                 .viewer
@@ -467,6 +495,68 @@ impl Runner {
         for _ in 0..5 {
             self.key(cx, "shift-right")?;
         }
+        // Restore the exact working bytes, then consent again. Neither
+        // retrying Save nor the previous review is authority to send.
+        self.paste_editor(cx, "Updated")?;
+        self.wait_document_button(cx, "question-ask").await?;
+        self.click(cx, "question-ask")?;
+        self.wait_document_button(cx, "question-consent").await?;
+        let message = format!("{}\n\n```tex\nUpdated\n```", q.content.text);
+        ensure!(self.update(cx, |v, _, _| v.manuscript_comments.values()
+            .any(|s| s.shot_preview() == Some((message.as_str(), false))))?);
+        self.click(cx, "question-consent")?;
+        self.question_captures(cx, "consent").await?;
+        self.click(cx, "question-send")?;
+        self.wait(cx, "interrupted before admission", |v| {
+            let linked = v.research.linked(&thread, &id);
+            linked.status == "research-uncertain" && linked.pending.is_some()
+                && v.manuscript_comments.values().all(|s| !s.sending)
+        }).await?;
+        let frozen = self.update(cx, |v, _, _| v.research.linked(&thread, &id).pending.unwrap().clone())?;
+        ensure!(frozen.text == message && frozen.accepted.is_none());
+        self.click(cx, "question-refresh")?;
+        self.wait_document_button(cx, "question-ask").await?;
+        self.click(cx, "question-ask")?;
+        self.wait_document_button(cx, "question-consent").await?;
+        ensure!(self.update(cx, |v, _, _| v.manuscript_comments.values()
+            .any(|s| s.shot_preview() == Some((message.as_str(), false))))?);
+        ensure!(posted_messages(address, &thread).await?.is_empty());
+        self.click(cx, "question-consent")?;
+        let manuscript = self.update(cx, |v, _, cx| {
+            v.active_document().unwrap().unwrap().read(cx).shot_manuscript().unwrap()
+        })?;
+        let before = self.update(cx, |_, _, cx| {
+            let m = manuscript.read(cx);
+            m.scroll_handle().set_offset(point(gpui_kit::px(0.), gpui_kit::px(-8.)));
+            (m.source().to_owned(), m.selection(), m.scroll_handle().offset())
+        })?;
+        self.click(cx, "question-send")?;
+        self.wait(cx, "one linked manuscript post", |v| {
+            !v.research.active && v.research.linked(&thread, &id).status == "research-working"
+        }).await?;
+        ensure!(posted_messages(address, &thread).await? == [message.clone()]);
+        let get = Request::ResearchDesk {
+            thread_id: thread.clone(),
+            action: ResearchAction::Get { question_id: id.clone(), after: 0 },
+        };
+        let Response::ResearchQuestion { events, .. } = wire::command(address, &get).await?
+            else { anyhow::bail!("No posted question") };
+        ensure!(events.first().is_some_and(|event| event.revision == frozen.revision
+            && matches!(&event.event.body, fuzukue_server_protocol::EventBody::UserMessage {
+                client_request_id, text, attachments, ..
+            } if client_request_id == &frozen.id && text == &message && attachments.is_empty())));
+        let sent = only_question(address, &thread).await?;
+        ensure!(sent.question_id == id && sent.content == q.content && sent.revision == 1);
+        ensure!(self.update(cx, |_, w, cx| {
+            let m = manuscript.read(cx);
+            m.source() == before.0 && m.selection() == before.1 && m.scroll_handle().offset() == before.2
+                && m.focus_handle(cx).is_focused(w)
+        })?, "Handoff changed the working editor");
+        self.key(cx, "ctrl-z")?;
+        self.key(cx, "ctrl-home")?;
+        for _ in 0..5 {
+            self.key(cx, "shift-right")?;
+        }
         self.wait_document_button(cx, "question-attach").await?;
         self.click(cx, "question-attach")?;
         self.wait_document_button(cx, "question-jump").await?;
@@ -497,11 +587,17 @@ impl Runner {
         self.click(cx, "comment-edit-0")?;
         self.wait_document_button(cx, "question-attach").await?;
         self.click(cx, "question-attach")?;
-        self.click(cx, "question-pin")?;
+        self.click(cx, "question-ask")?;
+        self.wait_document_button(cx, "question-send").await?;
+        ensure!(!self.editor_element(cx, "question-consent")?);
+        self.question_captures(cx, "send").await?;
+        ensure!(posted_messages(address, &thread).await? == [message.clone()]);
+        self.click(cx, "question-send")?;
         self.wait(cx, "saved edition", |v| {
             v.manuscript_comments
                 .values()
-                .any(|s| s.shot_link().is_some_and(|(_, key, ok, _)| ok && key != id))
+                .any(|s| !s.sending && s.shot_link().is_some_and(|(_, key, ok, _)| ok && key != id
+                    && v.research.linked(&thread, &key).status == "research-failed"))
         })
         .await?;
         let Response::ResearchQuestions { questions, .. } = wire::command(
@@ -533,28 +629,9 @@ impl Runner {
                 && second.content.sources[0].utf8_selection(saved.as_bytes()) == Some("Draft"),
             "Missing saved source reference"
         );
-        ensure!(posted_messages(address, &thread).await?.is_empty());
-        // Synthetic remote activity through the normal linked worker fixture.
-        for (n, question) in [&q, second].into_iter().enumerate() {
-            let action = ResearchAction::Post {
-                question_id: question.question_id.clone(),
-                expected_revision: 1,
-                client_request_id: format!("synthetic-{n}"),
-                text: question.content.text.clone(),
-                attachment_ids: vec![],
-            };
-            ensure!(matches!(
-                wire::command(
-                    address,
-                    &Request::ResearchDesk {
-                        thread_id: thread.clone(),
-                        action
-                    }
-                )
-                .await?,
-                Response::Accepted { .. }
-            ));
-        }
+        ensure!(posted_messages(address, &thread).await? ==
+            [message, "Keep this batch draft\n\n```tex\nDraft\n```".to_string()]);
+        ensure!(!self.editor_element(cx, "question-result")? && !self.editor_element(cx, "question-ask")?);
         self.click(cx, "question-next")?;
         self.wait_document_button(cx, "question-result").await?;
         self.question_captures(cx, "linked").await?;

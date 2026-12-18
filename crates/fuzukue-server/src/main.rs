@@ -723,6 +723,17 @@ fn client(
         let mut s = state.lock().unwrap();
         let mut next = s.clone();
         let creating = matches!(q, Q::CreateThread { .. });
+        // Stop the editor's first handoff before admission. A read can
+        // confirm the question exists, but only another click may post it.
+        static INTERRUPTED_POST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if std::env::var_os("FUZUKUE_SHOT_MANUSCRIPT_COMMENTS").is_some()
+            && matches!(&q, Q::ResearchDesk {
+                action: fuzukue_server_protocol::research_desk::ResearchAction::Post { .. }, ..
+            })
+            && !INTERRUPTED_POST.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(());
+        }
         // Drop the first handoff receipt after committing its worker. The
         // capture must recover it by reading the linked user message alone.
         let drop_receipt = matches!(&q, Q::ResearchDesk {

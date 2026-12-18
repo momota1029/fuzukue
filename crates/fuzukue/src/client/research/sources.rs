@@ -262,6 +262,51 @@ fn verify(source: &Reference, saved: &[u8], pdf: bool) -> Result<()> {
     }
 }
 
+/// A manuscript can span multiple files, including several slices of one
+/// input. Resolve each binding once and check every range on that same read.
+pub(crate) async fn check_manuscript(
+    address: SocketAddr,
+    locale: Locale,
+    renderer: SvgRenderer,
+    thread: &str,
+    files: &[(DocumentFile, String)],
+    selections: &[(Reference, &str)],
+) -> Result<()> {
+    if files.is_empty()
+        || selections.iter().any(|(r, _)| {
+            r.scope() != thread || !files.iter().any(|(file, _)| file.id == r.source())
+        })
+    {
+        return Err(DENIED);
+    }
+    for (file, revision) in files {
+        let candidate = Candidate::new(file.clone());
+        let (_, content) = read(
+            address,
+            locale,
+            renderer.clone(),
+            thread,
+            &file.id,
+            Some(&candidate),
+            None,
+            None,
+        )
+        .await?;
+        let Content::Text(snapshot, _) = content else {
+            return Err(UNSUPPORTED);
+        };
+        if &snapshot.revision != revision {
+            return Err(CHANGED);
+        }
+        for (link, quote) in selections.iter().filter(|(r, _)| r.source() == file.id) {
+            if link.utf8_selection(snapshot.text.as_bytes()) != Some(*quote) {
+                return Err(CHANGED);
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn read(
     address: SocketAddr,
     locale: Locale,

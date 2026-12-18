@@ -24,7 +24,8 @@ use std::{
 
 use local::{Draft, Local, Storage};
 pub(super) use model::Connection;
-use model::{Entry, Post};
+use model::Entry;
+pub(crate) use model::Post;
 
 #[derive(Default)]
 pub(super) struct Desk {
@@ -162,6 +163,7 @@ pub(super) struct Linked<'a> {
     pub question: Option<&'a ResearchQuestion>,
     pub brief: Option<&'a str>,
     pub result: Option<(u64, &'a str)>,
+    pub pending: Option<&'a Post>,
 }
 
 impl Desk {
@@ -169,16 +171,19 @@ impl Desk {
         let board = self.boards.get(thread);
         let entry = board.and_then(|b| b.entry(id));
         let latest = entry.and_then(|e| e.history.posts.last_key_value());
+        let pending = board.and_then(|b| b.local.pending.get(id));
         let status = match board.map(Board::status).unwrap_or_default() {
             Connection::Unsupported => "research-unsupported",
             Connection::Disconnected => "research-disconnected",
             Connection::Stale => "research-stale",
             Connection::Unknown => "research-unknown",
-            Connection::Ready if board.is_some_and(|b| b.local.pending.contains_key(id)) => "research-uncertain",
+            Connection::Ready if pending.is_some_and(|p| p.accepted.is_some()) => "research-accepted",
+            Connection::Ready if pending.is_some() => "research-uncertain",
             Connection::Ready => entry.map_or("research-unknown", |e| e.state().label()),
         };
         Linked {
             status,
+            pending,
             question: entry.map(|e| &e.question),
             brief: latest.map(|(_, h)| h.brief()).filter(|s| !s.is_empty()),
             // The compact inspector describes the latest handoff only.
@@ -550,18 +555,22 @@ impl Client {
         };
         let Some(entry) = board.entry(id) else { return };
         let post = board.local.pending.get(id).cloned().unwrap_or_else(|| Post {
+            manuscript: false,
             id: new_id(),
             revision: entry.question.revision,
             text: entry.question.content.text.clone(),
             accepted: None,
         });
+        if post.manuscript {
+            return;
+        }
         board.preview = Some((id.to_owned(), post));
         board.error = None;
         cx.notify();
     }
 
     fn send_research(&mut self, thread: &str, id: &str, frozen: &Post, cx: &mut Context<Self>) {
-        if !self.research.active || self.research.thread.as_deref() != Some(thread) {
+        if frozen.manuscript || !self.research.active || self.research.thread.as_deref() != Some(thread) {
             return;
         }
         let Some(board) = self.research.board_mut() else {
@@ -589,33 +598,59 @@ impl Client {
             cx.notify();
             return;
         }
-        board.local.pending.insert(id.into(), frozen.clone());
-        if !board.persist() {
+        if let Err(reason) = self.post_question(thread, id, frozen, None, cx) {
+            self.research.board_mut().unwrap().error = Some(reason);
             cx.notify();
-            return;
         }
-        board.preview = None;
-        self.write_research(
-            ResearchAction::Post {
-                question_id: id.into(),
-                expected_revision: frozen.revision,
-                client_request_id: frozen.id.clone(),
-                text: frozen.text.clone(),
-                attachment_ids: vec![],
-            },
-            false,
-            cx,
-        );
+    }
+
+    // Both entry points share one per-question outbox. Never select the
+    // destination in the UI or replace a working draft to send from a tab.
+    pub(crate) fn post_question(
+        &mut self,
+        thread: &str,
+        id: &str,
+        post: &Post,
+        document: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let board = self.research.boards.entry(thread.into())
+            .or_insert_with(|| Board::new(self.address, thread));
+        if board.writing.is_some() {
+            return Err("research-busy");
+        }
+        if post.manuscript != document.is_some() || post.accepted.is_some()
+            || board.local.pending.get(id).is_some_and(|p| p != post)
+        {
+            return Err("research-conflict");
+        }
+        let previous = board.local.pending.insert(id.into(), post.clone());
+        if !board.persist() {
+            if previous.is_none() {
+                board.local.pending.remove(id);
+            }
+            return Err("research-disk");
+        }
+        if board.preview.as_ref().is_some_and(|(key, _)| key == id) {
+            board.preview = None;
+        }
+        self.dispatch_research(thread.into(), post.action(id), false, document, cx);
+        Ok(())
     }
 
     fn write_research(&mut self, action: ResearchAction, editing: bool, cx: &mut Context<Self>) {
         let Some(thread) = self.research.thread.clone() else {
             return;
         };
-        let board = self.research.boards.get_mut(&thread).unwrap();
-        if !board.ready() {
+        if !self.research.boards[&thread].ready() {
             return;
         }
+        self.dispatch_research(thread, action, editing, None, cx);
+    }
+
+    fn dispatch_research(&mut self, thread: String, action: ResearchAction, editing: bool,
+        document: Option<String>, cx: &mut Context<Self>) {
+        let board = self.research.boards.get_mut(&thread).unwrap();
         let (id, save) = match &action {
             ResearchAction::Save {
                 question_id,
@@ -643,13 +678,16 @@ impl Client {
         board.writing = Some(id.clone());
         board.error = None;
         if editing || save.is_none() {
-            self.remember_question(&thread, &id, None, None);
+            self.remember_question(&thread, &id, None, document.clone());
         }
         let address = self.address;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = transport::write(address, &thread, action).await;
             let _ = view.update(cx, |this, cx| {
+                if this.address != address {
+                    return;
+                }
                 let Some(board) = this.research.boards.get_mut(&thread) else {
                     return;
                 };
@@ -681,7 +719,7 @@ impl Client {
                                 0,
                                 Entry {
                                     question: ResearchQuestion {
-                                        question_id: id,
+                                        question_id: id.clone(),
                                         revision,
                                         content,
                                         latest_cursor: 0,
@@ -722,7 +760,11 @@ impl Client {
                         }
                     }
                 }
-                if this.research.thread.as_ref() == Some(&thread) {
+                if let Some(document) = document {
+                    let error = board.error.or(board.disk_error.then_some("research-disk"));
+                    this.finish_manuscript_post(&document, &thread, &id, error, cx);
+                    this.refresh_after_pin(thread, cx);
+                } else if this.research.thread.as_ref() == Some(&thread) {
                     this.refresh_research(cx);
                 }
                 cx.notify();
@@ -770,7 +812,7 @@ impl Client {
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
     pub fn disconnected_with_post(&self, id: &str) -> bool {
-        self.board().is_some_and(|b| {
+        self.boards.values().any(|b| {
             b.connection == Connection::Disconnected && b.read.is_none()
                 && b.local.pending.contains_key(id) && b.writing.is_none()
         })

@@ -1358,6 +1358,37 @@ impl Viewer {
         (!anchor.quote().trim().is_empty()).then_some(anchor)
     }
 
+    fn comment_slice<'a>(&'a self, anchor: &Anchor, span: &Span) -> Option<(&'a DocumentFile, &'a str, &'a str)> {
+        let (file, text, revision) = if let Some(path) = &span.path {
+            let mut inputs = self.tex_files.values().filter(|f| &f.file.locator.relative_path == path);
+            let input = inputs.next()?;
+            if inputs.next().is_some() { return None; }
+            (&input.file, &input.text, &input.base.revision)
+        } else {
+            let remote = self.remote.as_ref()?;
+            (&remote.file, &self.document.source, remote.revision.as_ref()?)
+        };
+        let end = span.start.checked_add(span.bytes.len())?;
+        if text.get(span.start..end)? != anchor.source.text.get(span.bytes.clone())? { return None; }
+        Some((file, text, revision))
+    }
+
+    // For a local edit verify the mapped working bytes here, then reauthorize
+    // the base edition separately. A working buffer is never a saved reference.
+    pub(crate) fn comment_editions(&self, anchor: &Anchor) -> Option<Vec<(DocumentFile, String)>> {
+        let remote = self.remote.as_ref()?;
+        let mut files = vec![(remote.file.clone(), remote.revision.clone()?)];
+        for span in &anchor.spans {
+            let (file, _, revision) = self.comment_slice(anchor, span)?;
+            if let Some((known, base)) = files.iter().find(|(known, _)| known.id == file.id) {
+                if known != file || base != revision { return None; }
+            } else {
+                files.push((file.clone(), revision.into()));
+            }
+        }
+        Some(files)
+    }
+
     // Only assert a saved edition when every mapped span can be proved
     // against its full, unchanged backing file. Never hash projected TeX as
     // a saved source (it can include title markup and expanded inputs).
@@ -1365,18 +1396,9 @@ impl Viewer {
         if self.has_unsaved_changes(cx) || self.saving() || self.comment_position(anchor, cx) != Position::Current {
             return None;
         }
-        let remote = self.remote.as_ref()?;
         anchor.spans.iter().map(|span| {
-            let (file, text, revision) = if let Some(path) = &span.path {
-                let mut inputs = self.tex_files.values().filter(|f| &f.file.locator.relative_path == path);
-                let input = inputs.next()?;
-                if inputs.next().is_some() { return None; }
-                (&input.file, &input.text, &input.base.revision)
-            } else {
-                (&remote.file, &self.document.source, remote.revision.as_ref()?)
-            };
+            let (file, text, revision) = self.comment_slice(anchor, span)?;
             let end = span.start.checked_add(span.bytes.len())?;
-            if text.get(span.start..end)? != anchor.source.text.get(span.bytes.clone())? { return None; }
             let bytes = [span.start.try_into().ok()?, end.try_into().ok()?].try_into().ok()?;
             let reference = SourceReference::new(thread, file.id.clone(), text.as_bytes(), SourceLocation::Utf8Span { bytes }).ok()?;
             (reference.sha256() == revision).then_some(reference)

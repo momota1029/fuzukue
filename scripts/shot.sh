@@ -478,6 +478,11 @@ PY
         "${capture[@]}"
     fi
     if [[ -n $desk_path ]]; then
+        if [[ $desk_path == proof ]]; then
+            # Restart with the editor post still unacknowledged and list
+            # reads interrupted. The next process must only reconcile it.
+            FUZUKUE_SHOT_DESK_RECONNECT=1 "${capture[@]}"
+        fi
         # Only the isolated visit time changes. Keep the opaque IDs, cursors,
         # source and server intact between the two real client processes.
         python3 - "$run" <<'PY'
@@ -514,6 +519,12 @@ elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_TEX_PROFILE:-} ]]; then
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_MATH_AUDIT:-} ]]; then
     [[ -s $out/math.json && -s $out/math.png ]] || { echo "Missing math audit" >&2; exit 1; }
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_MANUSCRIPT_COMMENTS:-} == 1 ]]; then
+    for stage in unsaved consent send; do
+        for variant in light dark narrow-light narrow-dark; do
+            file="$out/comment-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
     for stage in selection draft review narrow stale missing pin-light pin-dark pin-narrow-light pin-narrow-dark linked-light linked-dark linked-narrow-light linked-narrow-dark restart; do
         [[ -s $out/comment-$stage.png ]] || { echo "Missing comment capture $stage" >&2; exit 1; }
     done

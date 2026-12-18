@@ -37,12 +37,31 @@ fn only_the_original_request_revision_and_cursor_confirm_a_post() {
     let mut history = History::default();
     history.append(vec![start()]);
     let post = Post {
+        manuscript: false,
         id: "sent".into(),
         revision: 2,
         text: "same".into(),
         accepted: None,
     };
     assert!(history.confirms(&post));
+    let mut unexpected = start();
+    if let E::UserMessage { attachments, .. } = &mut unexpected.event.body {
+        attachments.push(fuzukue_server_protocol::Attachment {
+            id: "extra".into(),
+            thread_id: "one".into(),
+            name: "extra.tex".into(),
+            media_type: "text/plain".into(),
+            size: 1,
+            uploaded_at: 0,
+        });
+    }
+    let mut other = History::default();
+    other.append(vec![unexpected]);
+    assert!(!other.confirms(&post));
+    assert!(!history.confirms(&Post {
+        text: "unreviewed".into(),
+        ..post.clone()
+    }));
     assert!(!history.confirms(&Post {
         id: "different".into(),
         ..post.clone()
@@ -177,6 +196,7 @@ fn offline_draft_and_frozen_send_are_scoped_and_do_not_overwrite_another_window(
     local.pending.insert(
         "key".into(),
         Post {
+            manuscript: true,
             id: "retry".into(),
             revision: 1,
             text: "frozen".into(),
@@ -185,6 +205,21 @@ fn offline_draft_and_frozen_send_are_scoped_and_do_not_overwrite_another_window(
     );
     storage.save(&local).unwrap();
     assert!(second.save(&Local::default()).is_err());
+    let restored = Storage::open(root.path(), address, "one").1;
+    let retry = &restored.pending["key"];
+    assert!(retry.manuscript);
+    assert_eq!(
+        serde_json::to_value(retry.action("key")).unwrap(),
+        serde_json::json!({
+            "kind": "post", "question_id": "key", "expected_revision": 1,
+            "client_request_id": "retry", "text": "frozen"
+        })
+    );
+    let legacy: Post = serde_json::from_value(serde_json::json!({
+        "id": "plain", "revision": 1, "text": "question", "accepted": null
+    }))
+    .unwrap();
+    assert!(!legacy.manuscript);
     assert_eq!(Storage::open(root.path(), address, "one").1, local);
     assert_eq!(
         Storage::open(root.path(), address, "two").1,

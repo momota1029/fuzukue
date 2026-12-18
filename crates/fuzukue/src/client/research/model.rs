@@ -74,11 +74,26 @@ impl Connection {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Post {
+pub(crate) struct Post {
+    // Quoted retries need another explicit review and fresh source checks.
+    #[serde(default)]
+    pub manuscript: bool,
     pub id: String,
     pub revision: u64,
     pub text: String,
     pub accepted: Option<u64>,
+}
+
+impl Post {
+    pub fn action(&self, id: &str) -> fuzukue_server_protocol::research_desk::ResearchAction {
+        fuzukue_server_protocol::research_desk::ResearchAction::Post {
+            question_id: id.into(),
+            expected_revision: self.revision,
+            client_request_id: self.id.clone(),
+            text: self.text.clone(),
+            attachment_ids: vec![],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -99,6 +114,7 @@ pub(super) struct Handoff {
     pub request: String,
     pub text: String,
     pub revision: u64,
+    text_only: bool,
     turn: u64,
     desk: State,
     prompts: BTreeMap<String, (String, Option<String>)>,
@@ -160,6 +176,7 @@ impl History {
     pub fn confirms(&self, post: &Post) -> bool {
         self.posts.iter().any(|(&cursor, h)| {
             post.accepted.is_none_or(|c| c == cursor)
+                && h.text_only
                 && h.request == post.id
                 && h.text == post.text
                 && h.revision == post.revision
@@ -178,7 +195,8 @@ impl History {
                 if let E::UserMessage {
                     client_request_id,
                     text,
-                    ..
+                    attachments,
+                    regenerates,
                 } = link.event.body
                 {
                     self.posts.insert(
@@ -188,6 +206,7 @@ impl History {
                             request: client_request_id,
                             text,
                             revision: link.revision,
+                            text_only: attachments.is_empty() && regenerates.is_none(),
                             turn: cursor,
                             desk: State::Accepted,
                             prompts: Default::default(),

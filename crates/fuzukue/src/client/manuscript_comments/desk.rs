@@ -99,7 +99,7 @@ impl Client {
         let Some(state) = self.manuscript_comments.get_mut(document) else {
             return;
         };
-        if state.editing() || state.sending {
+        if state.editing() || state.sending || state.review.is_some() {
             return;
         }
         let Some(link) = state.links().iter().find(|l| l.draft.id == key) else {
@@ -166,6 +166,7 @@ impl Client {
         document: &str,
         key: &str,
         retry: bool,
+        handoff: Option<handoff::Review>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -192,6 +193,7 @@ impl Client {
         let Some(book) = &state.book else { return };
         if !state.open
             || state.sending
+            || state.review != handoff
             || book.locator != doc.locator
             || viewer.read(cx).rename_pending()
             || viewer
@@ -229,25 +231,10 @@ impl Client {
             if composing(&editor.input, window, cx) {
                 return;
             }
-            let mut draft = editor.draft.clone();
-            let Some(thread) = &draft.thread else { return };
-            draft.note = editor.input.read(cx).value().to_string();
-            let source = viewer.read(cx);
-            if draft.note.trim().is_empty()
-                || source.comment_position(&draft.anchor, cx) != Position::Current
-                || draft.anchor.projection != source.comment_fingerprint(cx)
-            {
+            let Some(link) = editor.link(viewer.read(cx), cx) else {
                 return;
-            }
-            Link {
-                unsaved: source.has_unsaved_changes(cx),
-                sources: source
-                    .comment_sources(&draft.anchor, thread, cx)
-                    .unwrap_or_default(),
-                draft,
-                confirmed: false,
-                attachment: None,
-            }
+            };
+            link
         };
         if (!retry && self.research.supported == Some(false))
             || !self.threads.iter().any(|t| t.id == link.thread())
@@ -265,10 +252,13 @@ impl Client {
                 return;
             }
             state.editing = None;
+            state.review = None;
             state.inspecting = Some(key.to_owned());
             state.update_marks(&viewer, cx);
-            if let Some(focus) = viewer.read(cx).tab_focus(cx) {
-                focus.focus(window, cx);
+            if handoff.is_none() {
+                if let Some(focus) = viewer.read(cx).tab_focus(cx) {
+                    focus.focus(window, cx);
+                }
             }
         }
         state.sending = true;
@@ -279,9 +269,9 @@ impl Client {
 
         let address = self.address;
         let id = document.to_owned();
-        cx.spawn(async move |client, cx| {
+        cx.spawn_in(window, async move |client, cx| {
             let result = research::transport::write(address, link.thread(), link.action()).await;
-            let _ = client.update(cx, |this, cx| {
+            let _ = client.update_in(cx, |this, window, cx| {
                 if this.address != address {
                     return;
                 }
@@ -294,7 +284,15 @@ impl Client {
                 state.sending = false;
                 let thread = link.thread().to_owned();
                 if result.as_ref().is_ok_and(|r| link.accepted(r)) {
-                    state.save(Change::Confirm(link));
+                    if state.save(Change::Confirm(link)) {
+                        // Only the live confirmation carries consent. Retrying
+                        // a lost save receipt never resumes a send.
+                        if let Some(mut review) = handoff {
+                            review.link.confirmed = true;
+                            this.check_handoff(review, window, cx);
+                            return;
+                        }
+                    }
                 } else {
                     let rejected = match result {
                         Err(Connection::Unsupported) => {

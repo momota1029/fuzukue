@@ -1,5 +1,6 @@
-//! Two real launches, one temporary profile. Only the second question comes
-//! from the synthetic peer. The main save, preview and post use desk controls.
+//! Multiple real launches, one temporary profile. Only the second question comes
+//! from the synthetic peer. The proof sends from the manuscript, the survey
+//! from the desk. Both paths recover a lost receipt and return the next day.
 use super::*;
 use crate::{
     appearance::{select, Appearance},
@@ -61,6 +62,14 @@ impl<'a> Day<'a> {
                 "N12   −4 d     S12   −1 d"
             },
         })
+    }
+
+    fn message(&self) -> String {
+        if self.proof {
+            format!("{}\n\n```tex\n{}\n```", self.question, self.quote)
+        } else {
+            self.question.into()
+        }
     }
 
     async fn fixture(&self, address: SocketAddr) -> Result<DocumentFile> {
@@ -148,7 +157,9 @@ impl Runner {
     ) -> Result<()> {
         for (width, suffix) in [(1280., ""), (420., "-narrow")] {
             self.resize_scenario(cx, width, 960.).await?;
-            if stage == "index" {
+            // The original message now includes the exact TeX block. On a
+            // narrow screen the result can be below the first viewport.
+            if matches!(stage, "index" | "morning") {
                 let area = self.update(cx, |v, _, _| {
                     format!("research-{}-resume-false-", v.threads[0].id)
                 })?;
@@ -202,9 +213,12 @@ impl Runner {
         if std::env::var_os("FUZUKUE_SHOT_DESK_MORNING").is_some() {
             return self.research_morning(address, &day, cx).await;
         }
-        ensure!(self.update(cx, |v, _, _| v.tabs.is_empty() && v.threads.is_empty())?);
-        let file = day.fixture(address).await?;
-        if day.proof {
+        let reconnect = std::env::var_os("FUZUKUE_SHOT_DESK_RECONNECT").is_some();
+        if !reconnect {
+            ensure!(self.update(cx, |v, _, _| v.tabs.is_empty() && v.threads.is_empty())?);
+        }
+        if day.proof && !reconnect {
+            let file = day.fixture(address).await?;
             let title = day.sample.title;
             self.update(cx, |v, w, cx| v.load_threads(Some(title.into()), w, cx))?;
             self.wait(cx, "proof chat", |v| {
@@ -228,15 +242,30 @@ impl Runner {
             self.wait_visible(cx, "manuscript-comment").await?;
             self.click(cx, "manuscript-comment")?;
             self.paste_editor(cx, day.question)?;
-            self.day_shots(cx, &day, "entry", "question-pin").await?;
-            self.click(cx, "question-pin")?;
-            self.wait(cx, "confirmed single pin", |v| {
+            self.day_shots(cx, &day, "entry", "question-ask").await?;
+            self.click(cx, "question-ask")?;
+            self.day_shots(cx, &day, "preview", "question-send").await?;
+            let thread = self.update(cx, |v, _, _| v.threads[0].id.clone())?;
+            ensure!(posted_messages(address, &thread).await?.is_empty());
+            let message = day.message();
+            ensure!(self.update(cx, |v, _, _| v
+                .manuscript_comments
+                .values()
+                .any(|s| s.shot_preview() == Some((message.as_str(), true))))?);
+            self.click(cx, "question-send")?;
+            self.leave_desk_controls(cx)?;
+            self.wait(cx, "editor post receipt lost after admission", |v| {
                 v.manuscript_comments.values().any(|s| {
-                    s.shot_link()
-                        .is_some_and(|(_, _, ok, text)| ok && text == day.quote)
+                    !s.sending
+                        && s.shot_link().is_some_and(|(dest, id, ok, text)| {
+                            ok && dest == thread
+                                && text == day.quote
+                                && v.research.disconnected_with_post(&id)
+                        })
                 })
             })
             .await?;
+            ensure!(posted_messages(address, &thread).await? == [message]);
             ensure!(
                 self.update(cx, |v, w, cx| {
                     let m = manuscript.read(cx);
@@ -244,8 +273,56 @@ impl Runner {
                         && m.focus_handle(cx).is_focused(w)
                         && m.selection().range().slice(m.source()) == Some(day.quote)
                 })?,
-                "Pin lost the selection or moved focus away from the proof"
+                "Send lost the selection or moved focus away from the proof"
             );
+            self.day_shots(cx, &day, "offline", "question-refresh")
+                .await?;
+            return Ok(());
+        }
+        if day.proof {
+            self.wait(cx, "restored proof chat", |v| {
+                v.threads.len() == 1 && v.tabs_available()
+            })
+            .await?;
+            let thread = self.update(cx, |v, w, cx| {
+                if let Some(index) = v.tabs.iter().position(|t| {
+                    t.document
+                        .as_ref()
+                        .is_some_and(|d| d.locator.relative_path == "proof.tex")
+                }) {
+                    v.focus_tab(index, w, cx);
+                }
+                v.threads[0].id.clone()
+            })?;
+            self.wait_visible(cx, "manuscript-questions").await?;
+            self.click(cx, "manuscript-questions")?;
+            self.wait(cx, "frozen post survived restart", |v| {
+                v.manuscript_comments.values().any(|s| {
+                    s.shot_link().is_some_and(|(_, id, ok, _)| {
+                        ok && v.research.disconnected_with_post(&id)
+                            && v.research.linked(&thread, &id).pending.is_some_and(|p| {
+                                p.manuscript && p.text == day.message() && p.accepted.is_none()
+                            })
+                    })
+                })
+            })
+            .await?;
+            ensure!(posted_messages(address, &thread).await? == [day.message()]);
+            fs::remove_file(
+                PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("offline"),
+            )?;
+            self.click(cx, "question-refresh")?;
+            self.wait(cx, "recover original post from the margin", |v| {
+                v.tabs_available()
+                    && v.manuscript_comments.values().any(|s| {
+                        s.shot_link().is_some_and(|(_, id, _, _)| {
+                            let linked = v.research.linked(&thread, &id);
+                            linked.pending.is_none() && linked.status == "research-working"
+                        })
+                    })
+            })
+            .await?;
+            self.assert_visible(cx, "question-ask", false)?;
             self.click(cx, "question-open")?;
             self.wait(cx, "linked desk", |v| {
                 v.research.active && v.research.ready()
@@ -261,6 +338,7 @@ impl Runner {
             self.click(cx, &format!("research-edit-{id}"))?;
         } else {
             // A recent field log is available, with no manuscript tab or chat.
+            let file = day.fixture(address).await?;
             ensure!(matches!(
                 wire::command(
                     address,
@@ -319,31 +397,37 @@ impl Runner {
                 && q.content.sources[0].scope() == thread
                 && q.content.sources[0].utf8_selection(&fs::read(&day.file)?) == Some(day.quote)
         );
-        self.click(cx, &format!("research-preview-{id}"))?;
-        self.day_shots(cx, &day, "preview", "research-send").await?;
-        ensure!(posted_messages(address, &thread).await?.is_empty());
-        let offline = PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("offline");
-        self.click(cx, "research-send")?;
-        self.leave_desk_controls(cx)?;
-        self.wait(cx, "lost post receipt and blocked refresh", |v| {
-            v.research.disconnected_with_post(id)
-        })
-        .await?;
-        ensure!(posted_messages(address, &thread).await? == [day.question]);
-        self.day_shots(cx, &day, "offline", "research-refresh")
+        if day.proof {
+            ensure!(self.update(cx, |v, _, _| v.research.snapshot(id).is_some())?);
+            self.click(cx, "research-resume")?;
+        } else {
+            self.click(cx, &format!("research-preview-{id}"))?;
+            self.day_shots(cx, &day, "preview", "research-send").await?;
+            ensure!(posted_messages(address, &thread).await?.is_empty());
+            let offline =
+                PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("offline");
+            self.click(cx, "research-send")?;
+            self.leave_desk_controls(cx)?;
+            self.wait(cx, "lost post receipt and blocked refresh", |v| {
+                v.research.disconnected_with_post(id)
+            })
             .await?;
-        self.click(cx, "research-resume")?;
-        self.wait(cx, "offline Resume", |v| {
-            v.research.disconnected_with_post(id)
-        })
-        .await?;
-        self.assert_visible(cx, &format!("resume-details-{id}"), false)?;
-        fs::remove_file(offline)?;
-        self.click(cx, "research-refresh")?;
-        self.wait(cx, "receipt reconciled without retry", |v| {
-            v.research.ready() && v.research.snapshot(id).is_some()
-        })
-        .await?;
+            ensure!(posted_messages(address, &thread).await? == [day.question]);
+            self.day_shots(cx, &day, "offline", "research-refresh")
+                .await?;
+            self.click(cx, "research-resume")?;
+            self.wait(cx, "offline Resume", |v| {
+                v.research.disconnected_with_post(id)
+            })
+            .await?;
+            self.assert_visible(cx, &format!("resume-details-{id}"), false)?;
+            fs::remove_file(offline)?;
+            self.click(cx, "research-refresh")?;
+            self.wait(cx, "receipt reconciled without retry", |v| {
+                v.research.ready() && v.research.snapshot(id).is_some()
+            })
+            .await?;
+        }
         day.index_work(address, &thread).await?;
         self.click(cx, "research-refresh")?;
         self.wait(cx, "separate index result", |v| {
@@ -370,7 +454,9 @@ impl Runner {
         self.day_shots(cx, &day, "index", &other_result).await?;
         self.scroll_area_to(cx, &format!("research-{thread}-resume-false-"), &[&source])?;
         self.inspect_day_source(&day, &source, true, cx).await?;
-        ensure!(posted_messages(address, &thread).await? == [day.question, day.sample.index]);
+        ensure!(
+            posted_messages(address, &thread).await? == [day.message(), day.sample.index.into()]
+        );
         Ok(())
     }
 
@@ -469,11 +555,13 @@ impl Runner {
         );
         let (event, result) = &main.3[0];
         let button = format!("resume-result-{id}-{event}");
-        self.wait_visible(cx, &button).await?;
         self.assert_visible(cx, &format!("resume-last-{id}-0"), true)?;
         self.day_shots(cx, day, "morning", &button).await?;
         let source = format!("source-resume-{id}-0");
+        let area = format!("research-{thread}-resume-false-");
+        self.scroll_area_to(cx, &area, &[&source])?;
         self.inspect_day_source(day, &source, false, cx).await?;
+        self.scroll_area_to(cx, &area, &[&button])?;
         self.click(cx, &button)?;
         self.wait(cx, "exact linked artifact and original post", |v| {
             v.selected.as_ref() == Some(&thread)
@@ -483,7 +571,7 @@ impl Runner {
                     .is_some_and(|s| s.contains(&main.1))
                 && v.transcript.as_ref().is_some_and(|t| {
                     t.lines.iter().any(|l| {
-                        l.cursor == 1 && l.text == day.question && l.attachments.is_empty()
+                        l.cursor == 1 && l.text == day.message() && l.attachments.is_empty()
                     })
                 })
         })
@@ -550,7 +638,9 @@ impl Runner {
                 && events.iter().all(|e| e.handoff_cursor == 1)
                 && (!day.proof || question.content.sources == q.content.sources)
         );
-        ensure!(posted_messages(address, &thread).await? == [day.question, day.sample.index]);
+        ensure!(
+            posted_messages(address, &thread).await? == [day.message(), day.sample.index.into()]
+        );
         Ok(())
     }
 

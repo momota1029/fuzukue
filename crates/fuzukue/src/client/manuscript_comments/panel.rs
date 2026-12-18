@@ -37,6 +37,9 @@ impl Client {
                 .accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(state) = this.manuscript_comments.get_mut(&id) {
+                        if state.review.is_some() || state.sending {
+                            return;
+                        }
                         state.open = true;
                         state.inspecting = None;
                         state.notice = None;
@@ -89,6 +92,13 @@ impl Client {
             .pb_2()
             .gap_1()
             .text_sm();
+        if let Some(review) = &state.review {
+            return Some(
+                panel
+                    .child(self.handoff_preview(review, state, cx))
+                    .into_any_element(),
+            );
+        }
         let count = state.book.as_ref().map_or(0, |b| b.entries.len());
         let mut heading =
             h_flex()
@@ -345,9 +355,22 @@ impl Client {
                                     )
                                     .label(locale.text("research-manuscript-pin"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.pin_question(&target, &key, false, window, cx)
+                                        this.pin_question(&target, &key, false, None, window, cx)
                                     })),
                             )
+                            .child(self.ask_button(
+                                document,
+                                &draft.id,
+                                false,
+                                disabled
+                                    || !available
+                                    || position != Position::Current
+                                    || state.sending
+                                    || manuscript.is_composing()
+                                    || viewer.read(cx).saving()
+                                    || viewer.read(cx).rename_pending(),
+                                cx,
+                            ))
                             .child(
                                 touch_button("comment-save")
                                     .primary()
