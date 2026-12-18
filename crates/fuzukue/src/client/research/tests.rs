@@ -319,6 +319,7 @@ fn reconnect_replays_late_evidence_for_the_original_post_and_preserves_edits() {
     let root = tempfile::tempdir().unwrap();
     let (storage, local) = Storage::open(root.path(), "127.0.0.1:8".parse().unwrap(), "one");
     let mut b = Board {
+        scroll: Default::default(),
         storage,
         local,
         connection: Connection::Disconnected,

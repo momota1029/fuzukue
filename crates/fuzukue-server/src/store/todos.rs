@@ -17,6 +17,11 @@ pub(crate) struct Todo {
     pub draft_job_ids: Vec<String>,
 }
 
+pub(crate) struct ChatWork {
+    pub items: Vec<TodoWithReports>,
+    pub jobs: Vec<Value>,
+}
+
 pub(crate) struct TodoWithReports {
     pub todo: Todo,
     pub reports: Vec<(String, String)>,
@@ -159,13 +164,19 @@ impl Store {
         )";
         let mut todos = conn.prepare_cached(&format!("{visible_todos}
             SELECT todo.id,todo.text,
-                CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state, todo.spec
+                CASE WHEN {ACTIVE_JOB} THEN 'doing' ELSE todo.state END AS display_state, todo.spec, todo.waiting
             FROM visible_todos visible JOIN thread_todos todo ON todo.id = visible.id
             ORDER BY (display_state = 'doing') DESC, todo.id"))?;
-        let todo_rows = todos.query_map([thread], |r| Ok(serde_json::json!({
-            "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?,
-            "spec":r.get::<_,String>(3)?
-        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let todo_rows = todos.query_map([thread], |r| {
+            let mut todo = serde_json::json!({
+                "id":r.get::<_,i64>(0)?, "text":r.get::<_,String>(1)?, "state":r.get::<_,String>(2)?,
+                "spec":r.get::<_,String>(3)?
+            });
+            if r.get::<_,bool>(4)? {
+                todo["waiting"] = true.into();
+            }
+            Ok(todo)
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut jobs = conn.prepare_cached(&format!(
             "{visible_todos}, visible_jobs AS (
                 SELECT id FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
@@ -296,8 +307,10 @@ impl Store {
 
     // Read the links and the displayed evidence together. Use the same order and
     // closing rule as refresh_worker_evidence, including done items still active.
-    pub(crate) fn open_todos_with_reports(&self, thread: &str) -> Result<Vec<TodoWithReports>> {
+    pub(crate) fn chat_work(&self, thread: &str) -> Result<ChatWork> {
         self.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &*tx;
             let mut links = conn.prepare(
                 "SELECT link.job_id, link.evidence FROM todo_worker_jobs link
                  JOIN thread_todos todo ON todo.id = link.todo_id
@@ -314,7 +327,39 @@ impl Store {
                 };
                 items.push(TodoWithReports { todo, reports });
             }
-            Ok(items)
+            // Include jobs without an open TODO (standalone or recently closed).
+            // Use the same state projection as OpenWork. No instructions, file
+            // contents, log text or memory bodies enter this compact snapshot.
+            let mut jobs = conn.prepare_cached(&format!(
+                "SELECT job.id, {state}, json_extract(job.remote, '$.reported_outcome'),
+                    json_extract(job.remote, '$.integration.status'),
+                    json_extract(job.remote, '$.integration.worker_tests'),
+                    (SELECT json_group_array(todo_id) FROM (
+                        SELECT todo_id FROM todo_worker_jobs
+                        WHERE job_id = job.id AND eligible ORDER BY todo_id LIMIT 8
+                    ))
+                 FROM worker_jobs job LEFT JOIN worker_job_drafts draft ON draft.job_id = job.id
+                 WHERE job.thread_id = ?1
+                 ORDER BY (job.outcome IS NULL) DESC, job.rowid DESC LIMIT 8",
+                state = super::jobs::JOB_STATE,
+            ))?;
+            let jobs = jobs.query_map([thread], |row| {
+                let mut item = serde_json::json!({
+                    "job_id":row.get::<_, String>(0)?, "state":row.get::<_, String>(1)?,
+                });
+                for (column, name) in [(2, "reported_outcome"), (3, "integration"), (4, "worker_tests")] {
+                    if let Ok(value) = row.get::<_, String>(column) {
+                        item[name] = value.into();
+                    }
+                }
+                let ids: Vec<i64> = serde_json::from_str(&row.get::<_, String>(5)?)
+                    .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
+                if !ids.is_empty() {
+                    item["todo_ids"] = serde_json::json!(ids);
+                }
+                Ok(item)
+            })?.collect::<rusqlite::Result<_>>()?;
+            Ok(ChatWork { items, jobs })
         })
     }
 

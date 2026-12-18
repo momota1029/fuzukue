@@ -7,6 +7,7 @@ mod compaction;
 mod followups;
 mod development;
 mod research;
+mod take_break;
 mod research_day;
 mod desk_home;
 mod resume;

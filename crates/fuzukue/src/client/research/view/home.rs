@@ -347,6 +347,12 @@ impl Client {
             .gap_2()
             .flex_wrap()
             .child(
+                touch_button("desk-break")
+                    .outline()
+                    .label(l.text("break-title"))
+                    .on_click(cx.listener(|this, _, w, cx| this.open_break(None, None, w, cx))),
+            )
+            .child(
                 touch_button("desk-questions")
                     .ghost()
                     .label(l.text("desk-questions"))

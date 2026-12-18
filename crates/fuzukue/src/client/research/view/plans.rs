@@ -1310,7 +1310,14 @@ impl Client {
                             .tooltip(thread.clone()),
                         );
                     }
-                    let mut controls = row();
+                    let topic = take_break::Topic::Step(s.store.group.clone(), step.id.clone());
+                    let chat = step.attempt.as_ref().map(|a| a.thread.clone())
+                        .or_else(|| step.thread().map(str::to_owned));
+                    let mut controls = row().child(touch_button(format!("plan-break-{i}"))
+                        .ghost().label(l.text("break-title")).disabled(s.busy)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_break(chat.clone(), Some(topic.clone()), w, cx)
+                        })));
                     let item = |key: &'static str, action, primary| {
                         btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
                     };

@@ -310,6 +310,7 @@ fn handle(s: &mut State, q: Q) -> R {
             }
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some() {
                 local.capabilities.push(negotiation::RESEARCH_DESK.to_owned());
+                local.capabilities.push(negotiation::BREAK_CHAT.to_owned());
                 local.capabilities.push(negotiation::PLAN_DISPATCH.to_owned());
                 local.capabilities.push(negotiation::RESEARCH_OVERVIEW.to_owned());
             }
@@ -792,6 +793,17 @@ fn client(
         // Drop the first handoff receipt after committing its worker. The
         // capture must recover it by reading the linked user message alone.
         static LOST_PLAN_RECEIPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        // Exercise both sides of the admission boundary with the real outbox.
+        static BREAK_ATTEMPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let drop_break_receipt = if std::env::var_os("FUZUKUE_SHOT_BREAK").is_some() && matches!(&q,
+            Q::ResearchDesk { action: fuzukue_server_protocol::research_desk::ResearchAction::TakeBreak { .. }, .. })
+        {
+            match BREAK_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                0 => return Ok(()),
+                1 => true,
+                _ => false,
+            }
+        } else { false };
         let drop_plan_receipt = matches!(&q, Q::ResearchDesk {
             action: fuzukue_server_protocol::research_desk::ResearchAction::DispatchStep { .. }, ..
         }) && !LOST_PLAN_RECEIPT.swap(true, std::sync::atomic::Ordering::Relaxed);
@@ -879,7 +891,7 @@ fn client(
         {
             return Ok(());
         }
-        if drop_plan_receipt && matches!(response, R::Accepted { .. }) {
+        if (drop_plan_receipt || drop_break_receipt) && matches!(response, R::Accepted { .. }) {
             return Ok(());
         }
         if drop_receipt && matches!(response, R::Accepted { .. }) {

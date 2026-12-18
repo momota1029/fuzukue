@@ -441,3 +441,37 @@ async fn overview_requires_both_negotiated_capabilities() -> Result<()> {
     assert_eq!(exchange(&mut io, query).await?["page"]["rows"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn take_break_requires_negotiation_and_only_admits_one_plain_turn() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let chat = server.store.create("Yulang")?.id;
+    let paper = server.store.create("mm-CLT")?.id;
+    let id = "1".repeat(32);
+    let action = json!({"kind":"take_break", "post":{
+        "id":id,"message":"I found a smaller example","context":"Checking · pending"
+    }});
+    let send = desk(&chat, action.clone());
+    let mut old = open(&server).await?;
+    assert_eq!(exchange(&mut old, send.clone()).await?["code"], "unsupported_capability");
+    let mut io = connect(server.clone()).await?;
+    hello(&mut io, Hello::local(&[negotiation::RESEARCH_DESK, negotiation::BREAK_CHAT])).await?;
+    let mut invalid = action.clone();
+    invalid["post"]["attachment_ids"] = json!(["private"]);
+    assert!(serde_json::from_value::<Request>(desk(&chat, invalid)).is_err());
+    let accepted = exchange(&mut io, send.clone()).await?;
+    assert_eq!(accepted["cursor"], 1);
+    assert_eq!(exchange(&mut io, send).await?, accepted);
+    let turn = server.store.active_turn(&chat)?.unwrap();
+    assert_eq!(turn.text, "I found a smaller example\n\n──\nChecking · pending");
+    assert!(turn.attachments.is_empty());
+    finish(&server, &chat, "Two bindings!")?;
+    let history = json!({"kind":"break_history"});
+    assert_eq!(exchange(&mut io, desk(&chat, history.clone())).await?["thread"]["events"][1]["text"], "Two bindings!");
+    assert_eq!(exchange(&mut io, desk(&paper, history)).await?["thread"]["events"], json!([]));
+    assert!(server.store.todo_list(&chat, true)?.is_empty());
+    assert!(server.store.active_workers()?.is_empty());
+    assert_eq!(server.store.regenerate_reply(&chat, 3)?, Action::Conflict);
+    Ok(())
+}

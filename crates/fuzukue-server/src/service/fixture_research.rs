@@ -41,6 +41,30 @@ impl FixtureEditorTabs {
         // The first request in the second process advances the pending worker.
         // The fixture serializes requests while holding the thread snapshot lock.
         let mut changed = None;
+        if std::env::var_os("FUZUKUE_SHOT_BREAK").is_some()
+            && matches!(action, ResearchAction::List { .. })
+        {
+            let mark = Path::new(&std::env::var_os("FUZUKUE_SERVER_FIXTURE_DOCUMENTS")
+                .context("Missing capture directory")?).join("break-check");
+            if mark.exists() && std::fs::read_to_string(&mark)? == thread_id {
+                let job = db.active_workers()?.into_iter().find(|j| j.thread_id == thread_id)
+                    .context("Missing pending check")?;
+                let message = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
+                    "内側の変数を選択。別の深さでも検証中"
+                } else {
+                    "Inner binding selected. Checking other nesting depths."
+                };
+                db.checkpoint_worker(&job, None, &[EventBody::Progress {
+                    text: message.into(),
+                    worker_report: Some(WorkerReport::Milestone {
+                        job_id: job.id.clone(), event_id: "depth".into(), message: message.into(),
+                        step: Some(2), total: Some(3),
+                    }),
+                }])?;
+                std::fs::remove_file(mark)?;
+                changed = db.get(&thread_id)?;
+            }
+        }
         if let Some(root) = std::env::var_os("FUZUKUE_SHOT_NAVIGATION_CONTROL") {
             // In the navigation exercise the two readers finish while the
             // client is in a document. No extra chat post should be needed.
@@ -93,6 +117,37 @@ impl FixtureEditorTabs {
             }
         }
         let response = match action {
+            ResearchAction::BreakHistory => db.break_history(&thread_id)?
+                .map_or_else(missing, |thread| Response::Thread { thread }),
+            ResearchAction::TakeBreak { post } => {
+                anyhow::ensure!(post.valid());
+                let cursor = match db.admit_message(&thread_id, &post.request(), &post.text(), &[])? {
+                    Admission::Replay(cursor) => cursor,
+                    Admission::New(cursor) => {
+                        let turn = db.active_turn(&thread_id)?.context("Missing break turn")?;
+                        let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
+                        let follow_up = db.break_history(&thread_id)?.is_some_and(|t|
+                            t.events.iter().any(|e| matches!(e.body, EventBody::ReplyDelta { .. })));
+                        let reply = match (follow_up, post.context.is_empty(), ja) {
+                            (true, _, true) => "あの一例、最初はもっと長かったんだね。名前が二つあれば違いが見えると気づいたところが面白いな。",
+                            (true, _, false) => "A whole page down to two bindings! You spotted exactly which detail made the scopes behave differently.",
+                            (false, true, true) => "あ、分母をそろえると剰余が見えるんだ。式を眺め直して、比べ方そのものを見つけたのがうれしいねぇ。",
+                            (false, true, false) => "Oh, a common denominator makes the remainder visible! I love that you found a new way to compare those terms.",
+                            (false, false, true) => "同じ名前を二度使うだけで、内側と外側の違いが見えるねぇ。そこまで小さな例に絞れたの、うれしいな。検証の結果はまだ待っているところだね。",
+                            (false, false, false) => "Two uses of the same name, and the difference between inner and outer scope jumps out. I love how small you made that example. The check is still running.",
+                        };
+                        db.checkpoint(&turn, None, None, &[
+                            EventBody::ReplyDelta { text: reply.into(), document_edit: None },
+                            EventBody::TurnFinished { outcome: "completed".into() },
+                        ])?;
+                        cursor
+                    }
+                    Admission::Busy => return Ok((error("busy", "Chat is busy"), None)),
+                    _ => return Ok((error("conflict", "Check the message"), None)),
+                };
+                let thread = db.get(&thread_id)?;
+                return Ok((Response::Accepted { thread_id, cursor }, thread));
+            }
             ResearchAction::PlanDestination { role } => Response::PlanDestination {
                 destination: fuzukue_server_protocol::research_desk::PlanDestination {
                     workspace: "Shoreline".into(), host: "fixture".into(), project: "guide".into(),

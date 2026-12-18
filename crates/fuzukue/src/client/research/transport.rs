@@ -22,6 +22,11 @@ async fn exchange(
     thread: &str,
     action: Action,
 ) -> Result<Response, Connection> {
+    if action.needs_break_chat()
+        && stream.supports(fuzukue_server_protocol::negotiation::BREAK_CHAT) != Some(true)
+    {
+        return Err(Connection::Unsupported);
+    }
     stream
         .exchange(&Request::ResearchDesk {
             thread_id: thread.into(),

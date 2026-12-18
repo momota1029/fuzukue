@@ -65,6 +65,39 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 impl Store {
+    // Keep the last eight exchanges even when unrelated work has filled many
+    // transcript pages. Interleaved worker reports belong only in the UI.
+    pub(crate) fn break_history(&self, id: &str) -> Result<Option<Thread>> {
+        self.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let Some(mut thread) = thread_snapshot(&tx, id)? else { return Ok(None) };
+            let mut query = tx.prepare_cached(
+                "WITH recent AS (
+                   SELECT cursor, coalesce((SELECT min(n.cursor) FROM turns n
+                     WHERE n.thread_id = ?1 AND n.cursor > t.cursor), 9223372036854775807) AS stop
+                   FROM turns t WHERE thread_id = ?1 AND request_id GLOB 'break:*'
+                   ORDER BY cursor DESC LIMIT 8
+                 ), reports AS (
+                   SELECT cursor, body FROM events WHERE thread_id = ?1
+                     AND cursor > (SELECT coalesce(max(cursor),0)-512 FROM events WHERE thread_id = ?1)
+                     AND (json_extract(body,'$.type') = 'result_linked' OR
+                        (json_extract(body,'$.type') = 'progress' AND
+                         json_extract(body,'$.worker_report.kind') IN ('milestone','outcome')))
+                   ORDER BY cursor DESC LIMIT 24
+                 )
+                 SELECT e.cursor, e.body FROM recent r JOIN events e
+                   ON e.thread_id = ?1 AND e.cursor >= r.cursor AND e.cursor < r.stop
+                   WHERE json_extract(e.body,'$.type') IN ('user_message','reply_delta','turn_finished')
+                 UNION ALL SELECT cursor, body FROM reports ORDER BY 1",
+            )?;
+            thread.events = query.query_map([id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?.map(decode_event).collect::<Result<_>>()?;
+            Ok(Some(thread))
+        })
+    }
+
+
     /// Each original user message contributes at least one retained event.
     /// Include one extra source because a pending regeneration drops its own
     /// original message. Start at a whole turn, never at a replacement reply.

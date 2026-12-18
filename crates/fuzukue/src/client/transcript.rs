@@ -100,7 +100,7 @@ impl Transcript {
                 self.reconnect = None;
                 self.active = true;
                 self.turn_started = Some((self.cursor, std::time::Instant::now()));
-                self.regenerate_current_turn = !["worker:", "external:", "scheduled:"].iter()
+                self.regenerate_current_turn = ![fuzukue_server_protocol::research_desk::BREAK_PREFIX, "worker:", "external:", "scheduled:"].iter()
                     .any(|prefix| client_request_id.starts_with(prefix));
                 let previous_reply = self.regeneratable_reply.take();
                 self.replacing_reply = regenerates.and(previous_reply);
@@ -333,9 +333,12 @@ impl Transcript {
                         self.progress = Some(text);
                     }
                     Some(WorkerReport::Milestone { job_id, message, step, total, .. }) => {
-                        self.job_progress.entry(job_id).or_default().milestone(Some(message), step, total);
+                        let job = self.job_progress.entry(job_id).or_default();
+                        job.reported_milestone = Some(message.clone());
+                        job.milestone(Some(message), step, total);
                     }
-                    Some(WorkerReport::Outcome { outcome, summary, evidence, reason, .. }) => {
+                    Some(WorkerReport::Outcome { job_id, outcome, summary, evidence, reason }) => {
+                        self.job_progress.entry(job_id).or_default().outcome_row = Some(self.lines.len());
                         let key = match outcome.as_str() {
                             "succeeded" => "fuzukue-client-outcome-succeeded",
                             "failed" => "fuzukue-client-outcome-failed",

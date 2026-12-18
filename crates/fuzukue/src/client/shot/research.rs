@@ -573,6 +573,9 @@ impl Runner {
                 self.click(cx, "desk-questions")?;
             }
         }
+        if std::env::var_os("FUZUKUE_SHOT_BREAK").is_some() {
+            return self.verify_break(address, &chats, [&questions[0][1], &questions[1][1]], ja, cx).await;
+        }
         self.click(cx, "desk-back")?;
         self.wait(cx, "two concurrent checks and two results", |v| {
             let rows = v.research.overview_rows();

@@ -767,6 +767,7 @@ impl Server {
         let mut writing = negotiation::WritingCapabilities::default();
         let mut thread_history_pages = false;
         let mut research_desk = false;
+        let mut break_chat = false;
         let mut plan_dispatch = false;
         let mut overview = false;
         let mut file_stream = false;
@@ -823,6 +824,9 @@ impl Server {
                 Ok(Request::ResearchDesk { .. }) if !research_desk => {
                     send(&mut output, error("unsupported_capability", "Negotiate research_desk_v1 first")).await?;
                 }
+                Ok(Request::ResearchDesk { ref action, .. }) if action.needs_break_chat() && !break_chat => {
+                    send(&mut output, error("unsupported_capability", "Negotiate break_chat_v1 first")).await?;
+                }
                 Ok(Request::ResearchDesk { ref action, .. }) if action.needs_plan_dispatch() && !plan_dispatch => {
                     send(&mut output, error("unsupported_capability", "Negotiate plan_dispatch_v1 first")).await?;
                 }
@@ -870,7 +874,7 @@ impl Server {
                         negotiation::CONVERSATION_ALERTS,
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
-                        negotiation::RESEARCH_DESK, negotiation::PLAN_DISPATCH,
+                        negotiation::RESEARCH_DESK, negotiation::PLAN_DISPATCH, negotiation::BREAK_CHAT,
                         negotiation::RESEARCH_OVERVIEW,
                         negotiation::FILE_STREAM,
                         negotiation::CREATE_FILE_PROTOCOL,
@@ -897,6 +901,7 @@ impl Server {
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
                     overview = ack.supports(negotiation::RESEARCH_OVERVIEW);
                     research_desk = ack.supports(negotiation::RESEARCH_DESK);
+                    break_chat = ack.supports(negotiation::BREAK_CHAT);
                     plan_dispatch = ack.supports(negotiation::PLAN_DISPATCH);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
@@ -2388,7 +2393,7 @@ impl FixtureEditorTabs {
 }
 
 fn valid_request_id(id: &str) -> bool {
-    !id.is_empty() && !["worker:", "external:", "scheduled:", "regenerate:", "followups:"].iter().any(|prefix| id.starts_with(prefix))
+    !id.is_empty() && ![fuzukue_server_protocol::research_desk::BREAK_PREFIX, "worker:", "external:", "scheduled:", "regenerate:", "followups:"].iter().any(|prefix| id.starts_with(prefix))
 }
 
 fn valid_locator(locator: &DocumentLocator) -> bool {

@@ -9,6 +9,7 @@ usage() {
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
     echo "       scripts/shot.sh --research-desk-{home,groups,book,plan,proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --workspace-navigation [out-dir]" >&2
+    echo "       scripts/shot.sh --take-a-break [out-dir]" >&2
     echo "       scripts/shot.sh --development-chat [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
@@ -44,6 +45,11 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
+    --take-a-break)
+        stem=fuzukue-client
+        export FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_SHOT_BREAK=1
+        export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
+        ;;
     --development-chat)
         stem=fuzukue-client
         export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
@@ -563,12 +569,23 @@ PY
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ -n ${FUZUKUE_SHOT_DEVELOPMENT:-} ]]; then
-    for stage in ready discussion result continued; do
+if [[ ${FUZUKUE_SHOT_BREAK:-} == 1 ]]; then
+    for stage in yulang insight; do
+        for variant in light dark narrow-light narrow-dark; do
+            file="$out/break-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ -n ${FUZUKUE_SHOT_DEVELOPMENT:-} ]]; then
+    for stage in ready discussion result continued resumed; do
         for suffix in '' -narrow; do
             file="$out/chat-$stage$suffix.png"
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
         done
+    done
+    for variant in light dark narrow-light narrow-dark; do
+        file="$out/chat-break-$variant.png"
+        [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
     done
 elif [[ ${FUZUKUE_SHOT_NAVIGATION:-} == 1 ]]; then
     # The worker report is scripted. Independently exercise the 18 cases

@@ -218,6 +218,15 @@ impl Client {
                             progress,
                             cx,
                         ))
+                        .when(progress.is_some_and(|p| p.milestone.is_some()), |card| {
+                            let job = id.clone();
+                            card.child(touch_button(format!("job-break-{id}"))
+                                .outline()
+                                .label(self.locale.text("break-title"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.peek_at_job(job.clone(), w, cx)
+                                })))
+                        })
                         .children(job.and_then(|job| self.work_status(
                             job, format!("work-detail-status-{id}"), false, window, cx,
                         )))
@@ -324,7 +333,7 @@ impl Client {
         })
     }
 
-    fn work_todos(&self) -> &[serde_json::Value] {
+    pub(super) fn work_todos(&self) -> &[serde_json::Value] {
         self.open_work["todos"].as_array().map(Vec::as_slice).unwrap_or(&[])
     }
 

@@ -235,7 +235,7 @@ impl Client {
         format!("{status} · {short}")
     }
 
-    pub(super) fn chat_status_row(&self, thread: &str, status: Option<AnyElement>, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn chat_status_row(&self, thread: &str, status: Option<AnyElement>, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let mut args = FluentArgs::new();
         let (doing, total) = self.todo_counts();
         args.set("doing", doing.to_string());
@@ -272,6 +272,8 @@ impl Client {
             }
             worker.then(|| self.locale.text("fuzukue-client-worker-approval").to_owned())
         });
+        // Keep room for approval and live activity when all controls are present.
+        let compact = narrow && (approval.is_some() || status.is_some());
         let context = (percent.is_some() || info.is_object()).then(|| {
             let label = if let Some(percent) = percent {
                 args.set("percent", percent.to_string());
@@ -285,11 +287,11 @@ impl Client {
                 .anchor(gpui_kit::Anchor::BottomRight)
                 .min_w(crate::sizes::TOUCH_TARGET).flex_shrink(1.)
                 .trigger(touch_button("chat-status-context").ghost().px(px(6.))
-                    .accessibility_label(label.clone())
+                    .accessibility_label(label.clone()).tooltip(label.clone())
                     .child(div().text_sm().min_w_0().truncate()
                         .text_color(cx.theme().muted_foreground)
                         .when(percent.is_some_and(|p| p > 80), |d| d.text_color(cx.theme().warning))
-                        .child(label)))
+                        .child(if compact { percent.map_or_else(|| "…".into(), |p| format!("{p}%")) } else { label })))
                 .content(move |_, window, cx| {
                     view.update(cx, |this, cx| this.context_panel(&thread, window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
@@ -305,12 +307,14 @@ impl Client {
             .child(h_flex().flex_1().min_w_0().gap_2().overflow_hidden()
                 .children(approval.map(|label| div().id("chat-approval-status")
                     .min_w_0().flex_shrink(1.).truncate().rounded_md().px_2().py_1()
-                    .when(status.is_some(), |badge| badge.max_w(gpui_kit::relative(0.55)))
+                    .when(status.is_some(), |badge| badge.max_w(gpui_kit::relative(if compact { 0.72 } else { 0.55 })))
+                    .when(compact, |badge| badge.px_1().text_xs())
                     .bg(cx.theme().danger.opacity(0.10)).text_color(cx.theme().danger)
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(label)))
+                    .child(if compact { self.locale.text("break-approval").to_owned() } else { label })))
                 .children(status.map(|text| div().id("chat-status")
                     .flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(text))))
+            .child(self.progress_toggle(thread, cx))
             .child(touch_button("work-toggle").ghost()
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(todo))
                 .text_color(cx.theme().muted_foreground)

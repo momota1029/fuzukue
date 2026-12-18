@@ -6,6 +6,9 @@ pub(super) struct JobProgress {
     pub(super) model: Option<String>,
     pub(super) estimate: Option<(u64, u64)>,
     pub(super) milestone: Option<String>,
+    // The original chat row is the source of both the report and its evidence.
+    pub(super) outcome_row: Option<usize>,
+    pub(super) reported_milestone: Option<String>,
     pub(super) activity: Option<String>,
     pub(super) tools: Vec<String>,
     active_tools: Vec<(Option<String>, String)>,

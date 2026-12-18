@@ -9,7 +9,8 @@ use smol::{
 #[derive(serde::Deserialize)]
 struct Dialogue {
     title: String,
-    turns: [[String; 2]; 6],
+    turns: [[String; 2]; 7],
+    milestone: String,
     task: String,
     spec: String,
     summary: String,
@@ -42,6 +43,40 @@ impl Runner {
                 cx.notify();
             })?;
             self.capture(cx, &format!("chat-{stage}{suffix}.png"))?;
+            if stage == "discussion" {
+                use crate::appearance::{select, Appearance};
+                for (theme, name) in [(Appearance::Light, "light"), (Appearance::Dark, "dark")] {
+                    self.update(cx, |_, w, cx| select(theme, w, cx))?;
+                    self.capture(cx, &format!("chat-break{suffix}-{name}.png"))?;
+                    self.update(cx, |_, w, _| -> Result<()> {
+                        let bounds = |id: &str| {
+                            w.shot_element_bounds(id)
+                                .with_context(|| format!("Missing {id}"))
+                        };
+                        let peek = bounds("chat-progress-peek")?;
+                        let send = bounds("send")?;
+                        ensure!(peek.top() > px(230.) && peek.bottom() <= send.top());
+                        for id in [
+                            "chat-break",
+                            "chat-peek-quote",
+                            "chat-peek-details",
+                            "chat-peek-change",
+                            "send",
+                        ] {
+                            let b = bounds(id)?;
+                            ensure!(
+                                b.left() >= px(0.)
+                                    && b.right() <= w.viewport_size().width
+                                    && b.bottom() <= w.viewport_size().height
+                                    && b.size.height > px(0.),
+                                "{id} {b:?}"
+                            );
+                        }
+                        Ok(())
+                    })??;
+                }
+                self.update(cx, |_, w, cx| select(Appearance::Light, w, cx))?;
+            }
         }
         Ok(())
     }
@@ -71,17 +106,58 @@ impl Runner {
         .await?;
         let thread = self.update(cx, |v, _, _| v.selected.clone().unwrap())?;
         let input = self.update(cx, |v, _, _| v.drafts[&thread].input.clone())?;
+        // Preview and dismiss before any work exists. It must not post,
+        // open a desk tab, replace the editor or change a pre-existing draft.
+        self.wait(cx, "empty work snapshot", |v| v.open_work.is_object())
+            .await?;
+        self.update(cx, |_, w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_all(sample.turns[0][0].clone(), w, cx)
+            });
+        })?;
+        self.click(cx, "chat-break")?;
+        self.wait_visible(cx, "chat-progress-peek").await?;
+        self.assert_visible(cx, "chat-peek-quote", false)?;
+        self.click(cx, "chat-break")?;
+        ensure!(self.update(cx, |v, _, cx| v.drafts[&thread].input == input
+            && input.read(cx).value().as_ref() == sample.turns[0][0].as_str()
+            && v.work_jobs().is_empty()
+            && v.todo_counts() == (0, 0))?);
+        ensure!(posted_messages(address, &thread).await?.is_empty());
         let mut task_id = None;
         for (i, [message, answer]) in sample.turns.iter().enumerate() {
             if i == 5 {
                 // Leave the caret in the middle of an unsent message, then
                 // read an earlier reply while the worker finishes.
+                let (thought, _) = message.split_once("\n> ").context("missing quote")?;
                 self.update(cx, |_, w, cx| {
                     input.update(cx, |field, cx| {
-                        field.replace_all(message.clone(), w, cx);
+                        field.replace_all(thought.to_string(), w, cx);
                         field.focus(w, cx);
                     })
                 })?;
+                // The first win went through normal Send with the peek closed.
+                // Opening it is read-only, and only Quote inserts this snapshot.
+                self.assert_visible(cx, "chat-progress-peek", false)?;
+                self.click(cx, "chat-break")?;
+                self.wait_visible(cx, "chat-peek-quote").await?;
+                ensure!(
+                    self.update(cx, |v, _, cx| input.read(cx).value().as_ref() == thought
+                        && !v.research.open
+                        && v.work_jobs().len() == 1)?
+                );
+                self.click(cx, "chat-peek-quote")?;
+                ensure!(
+                    self.update(cx, |_, _, cx| input.read(cx).value().as_ref()
+                        == message.as_str())?,
+                    "Only the visible worker update should enter the existing draft"
+                );
+                self.key(cx, "ctrl-z")?;
+                ensure!(
+                    self.update(cx, |_, _, cx| input.read(cx).value().as_ref() == thought)?,
+                    "Undo must remove only the quote"
+                );
+                self.click(cx, "chat-peek-quote")?;
                 self.key(cx, "ctrl-end")?;
                 self.key(cx, "left")?;
                 self.chat_pair(cx, "discussion").await?;
@@ -145,6 +221,7 @@ impl Runner {
                     v.scroll.scroll_to_end();
                     cx.notify();
                 })?;
+                self.click(cx, "chat-peek-details")?;
                 let toggle = format!("chat-evidence-toggle-{index}");
                 self.wait_visible(cx, &toggle).await?;
                 self.click(cx, &toggle)?;
@@ -164,7 +241,7 @@ impl Runner {
                 })?;
             }
             self.click(cx, "send")?;
-            let counts = [(0, 2), (0, 2), (0, 3), (1, 3), (1, 3), (0, 2)][i];
+            let counts = [(0, 2), (0, 2), (0, 3), (1, 3), (1, 3), (0, 2), (1, 2)][i];
             self.wait(cx, &format!("development turn {i}"), |v| {
                 v.todo_counts() == counts
                     && v.drafts[&thread].post.is_none()
@@ -188,6 +265,21 @@ impl Runner {
                         let t = task.context("missing linked task")?;
                         ensure!(Some(&t["id"]) == task_id.as_ref() && t["spec"] == sample.spec);
                         ensure!(t["state"] == "doing" && v.work_jobs().len() == 1);
+                        if i == 4 {
+                            ensure!(v
+                                .transcript
+                                .as_ref()
+                                .unwrap()
+                                .job_progress
+                                .values()
+                                .any(|job| job.milestone.as_ref() == Some(&sample.milestone)));
+                        }
+                    }
+                    6 => {
+                        ensure!(task.is_none() && v.work_jobs().len() == 1);
+                        ensure!(
+                            todos[0]["state"] == "doing" && v.drafts[&thread].progress.is_some()
+                        );
                     }
                     _ => ensure!(task.is_none()),
                 }
@@ -195,11 +287,13 @@ impl Runner {
             })??;
             if i == 3 {
                 self.chat_pair(cx, "ready").await?;
+            } else if i == 5 {
+                self.chat_pair(cx, "continued").await?;
             }
         }
         ensure!(
             posted_messages(address, &thread).await? == sample.turns.map(|[message, _]| message)
         );
-        self.chat_pair(cx, "continued").await
+        self.chat_pair(cx, "resumed").await
     }
 }

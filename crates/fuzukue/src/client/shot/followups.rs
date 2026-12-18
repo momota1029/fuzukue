@@ -82,6 +82,8 @@ impl Runner {
         self.update(cx, |view, window, cx| {
             let edit = view.drafts[view.selected.as_ref().unwrap()].followup_edit.as_ref().unwrap();
             let input = edit.input.read(cx);
+            ensure!(window.shot_element_bounds("chat-approval-status")
+                .is_some_and(|badge| badge.size.width >= px(54.)), "Narrow approval label collapsed");
             ensure!(input.value().as_ref() == FOLLOWUP);
             ensure!(input.concealed_source_markers(window).len() == 2);
             Ok::<_, anyhow::Error>(())

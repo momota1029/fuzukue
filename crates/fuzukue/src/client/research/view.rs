@@ -1,4 +1,5 @@
 mod home;
+mod take_break_view;
 mod organize;
 mod plans;
 pub(crate) use organize::Drag;
@@ -82,6 +83,9 @@ impl Client {
         let l = self.locale;
         let muted = cx.theme().muted_foreground;
         let accent = ink(cx);
+        if self.research.breaks.open {
+            return self.break_view(width, cx);
+        }
         let narrow = width < px(520.);
         if !self.research.questions {
             if let Some(session) = &self.research.plan {
@@ -485,14 +489,14 @@ impl Client {
         }
         let scroll = format!("research-{thread}-{mode}-{}-{}", board.is_some_and(|b| b.archived),
             board.and_then(|b| b.pinned.as_deref()).unwrap_or(""));
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .id(scroll.clone())
-            .overflow_y_scrollbar()
-            .id(scroll)
-            .child(panel)
-            .into_any_element()
+        let page = v_flex().size_full().min_h_0().child(panel);
+        if let Some(board) = board.filter(|_| mode == "list") {
+            return page.id(scroll).overflow_y_scroll()
+                .track_scroll(&board.scroll)
+                .vertical_scrollbar(&board.scroll)
+                .into_any_element();
+        }
+        page.overflow_y_scrollbar().id(scroll).into_any_element()
     }
 
     fn create_research_thread(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -708,6 +712,15 @@ impl Client {
                         .child(message.clone()),
                 );
             }
+            if !h.milestones.is_empty() || !h.outcomes.is_empty() {
+                let chat = thread.to_owned();
+                let topic = take_break::Topic::Question(id.clone(), cursor);
+                card = card.child(h_flex().child(touch_button(format!("break-{id}-{cursor}"))
+                    .ghost().text_color(ink(cx)).label(l.text("break-title"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.open_break(Some(chat.clone()), Some(topic.clone()), w, cx)
+                    }))));
+            }
             // Expanded reports keep each check beside its own summary, even
             // when multiple workers finish on the same handoff.
             if !h.brief().is_empty()
@@ -890,7 +903,11 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs_available() || window.has_marked_text(cx) || (self.research.active && self.research.thread.as_deref() != Some(thread)) {
+        if !self.tabs_available() || window.has_marked_text(cx) || (self.research.active && if self.research.breaks.open {
+            self.research.breaks.current.as_deref() != Some(thread)
+        } else {
+            self.research.thread.as_deref() != Some(thread)
+        }) {
             return;
         }
         // Only the exact linked message can identify the question.

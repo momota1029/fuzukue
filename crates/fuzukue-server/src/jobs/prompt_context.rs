@@ -3,6 +3,52 @@ use crate::store::Store;
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 
+/// A pasted report can name other workspaces. Only unquoted user prose
+/// opts into their additional memory scopes.
+pub(super) fn workspace_mentions(message: &str) -> String {
+    message
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('>'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase()
+}
+
+/// The scope list is resolved from the user's request before any progress
+/// labels are read. A TODO that names another workspace cannot expand access.
+pub(crate) fn add_chat_context(
+    input: &mut Value,
+    store: &Store,
+    thread: &str,
+    scopes: &[String],
+    message: &str,
+) -> Result<()> {
+    add_open_todos(input, store, thread)?;
+    let mut query = message.to_owned();
+    if input["request_source"] == "user" {
+        // Short remarks ("I finally got it!") often omit the project name.
+        // Rank the usual scoped index with existing labels, never raw job output.
+        if let Some(title) = input["thread_title"].as_str() {
+            query.push(' ');
+            query.push_str(title);
+        }
+        for label in input["open_todos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|todo| todo["state"] == "doing")
+            .filter_map(|todo| todo["text"].as_str())
+            .take(3)
+        {
+            query.push(' ');
+            query.extend(label.chars().take(100));
+        }
+    }
+    input["memory_index"] = serde_json::to_value(store.memory_index(scopes, &query)?)?;
+    compact(input);
+    Ok(())
+}
+
 pub(crate) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> Result<()> {
     if let Some(title) = store.manual_thread_title(thread)? {
         input["thread_title"] = Value::String(title);
@@ -20,7 +66,11 @@ pub(crate) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> 
     let mut unstarted = Vec::new();
     let mut todos = Vec::new();
     let mut job_reports = Map::new();
-    for item in store.open_todos_with_reports(thread)? {
+    let work = store.chat_work(thread)?;
+    if !work.jobs.is_empty() {
+        input["recent_jobs"] = Value::Array(work.jobs);
+    }
+    for item in work.items {
         if can_pick
             && item.todo.state == "todo"
             && !item.todo.waiting
@@ -119,6 +169,90 @@ fn common_fields(rows: &mut Value, candidates: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_chat_ranks_scoped_plans_but_reports_current_work() -> Result<()> {
+        use fuzukue_server_protocol::EventBody;
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("db"))?;
+        let a = store.create("Yulang")?.id;
+        let b = store.create("mm-CLT")?.id;
+        let remember = |scope: &str, title: &str| -> Result<()> {
+            store.memory_save(serde_json::from_value(json!({
+                "scope":scope,"title":title,"body":"old private plan body"
+            }))?)?;
+            Ok(())
+        };
+        remember(
+            "workspace:dev",
+            "Yulang lookup plan · previously thought verified",
+        )?;
+        remember("workspace:dev", "Other project")?;
+        remember("workspace:paper", "mm-CLT private plan")?;
+        let mentions = workspace_mentions("I did it!\n\n> Fix in paper · Running\n  > dev");
+        assert!(!mentions.contains("paper") && !mentions.contains("dev"));
+        assert!(workspace_mentions("Now fix it in PAPER").contains("paper"));
+        store.admit(&a, "one", "Check lookup")?;
+        let task = store.todo_add(&a, "Test Yulang lookup before paper")?;
+        let (job, _) = store.delegate(
+            &a,
+            "dev",
+            &json!({
+                "instruction":"Do not copy raw instructions","closes":[task]
+            }),
+            2,
+        )?;
+        let worker = store.active_workers()?.pop().unwrap();
+        store.checkpoint_worker(&worker, Some(r#"{"started":true}"#), &[])?;
+        let view = |thread: &str, scope: &str| -> Result<Value> {
+            let mut input = json!({"request_source":"user"});
+            add_chat_context(
+                &mut input,
+                &store,
+                thread,
+                &["global".into(), scope.into()],
+                "I did it!",
+            )?;
+            Ok(input)
+        };
+        let current = view(&a, "workspace:dev")?;
+        assert_eq!(
+            current["memory_index"]["items"][0]["title"],
+            "Yulang lookup plan · previously thought verified"
+        );
+        assert_eq!(current["open_todos"][0]["state"], "doing");
+        assert_eq!(
+            current["recent_jobs"][0],
+            json!({"job_id":job,"state":"running","todo_ids":[task]})
+        );
+        for private in ["mm-CLT", "private plan body", "raw instructions"] {
+            assert!(!current.to_string().contains(private));
+        }
+        let paper = view(&b, "workspace:paper")?;
+        assert!(!paper.to_string().contains("Yulang") && paper.get("recent_jobs").is_none());
+        assert_eq!(paper["open_todos"], json!([]));
+        let turn = store.active_turn(&a)?.unwrap();
+        store.checkpoint(
+            &turn,
+            None,
+            None,
+            &[EventBody::TurnFinished {
+                outcome: "completed".into(),
+            }],
+        )?;
+        assert_eq!(store.active_workers()?.len(), 1);
+        store.checkpoint_worker(&worker, Some(r#"{"reported_outcome":"succeeded","integration":{"status":"pending","worker_tests":"passed"}}"#), &[])?;
+        let pending = view(&a, "workspace:dev")?;
+        assert_eq!(pending["recent_jobs"][0]["integration"], "pending");
+        assert_eq!(pending["recent_jobs"][0]["worker_tests"], "passed");
+        store.checkpoint_worker(&worker, Some(r#"{"reported_outcome":"succeeded","integration":{"status":"stopped","worker_tests":"passed"}}"#), &[])?;
+        store.finish_worker(&worker, "completed", "Regression passed", None, None, None)?;
+        let after = view(&a, "workspace:dev")?;
+        assert_eq!(after["recent_jobs"][0]["state"], "completed");
+        assert_eq!(after["recent_jobs"][0]["integration"], "stopped");
+        assert_eq!(after["recent_jobs"][0]["worker_tests"], "passed");
+        Ok(())
+    }
 
     #[test]
     fn development_chat_reuses_thread_work_and_rechecks_before_start() -> Result<()> {

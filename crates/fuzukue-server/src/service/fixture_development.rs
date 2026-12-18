@@ -7,7 +7,8 @@ use serde_json::json;
 
 #[derive(serde::Deserialize)]
 struct Chat {
-    turns: [[String; 2]; 6],
+    turns: [[String; 2]; 7],
+    milestone: String,
     later: String,
     waiting: String,
     task: String,
@@ -100,6 +101,55 @@ impl FixtureEditorTabs {
                             true,
                             None,
                         )?;
+                        let worker = db
+                            .active_workers()?
+                            .into_iter()
+                            .find(|j| j.thread_id == thread)
+                            .context("Missing lookup job")?;
+                        db.checkpoint_worker(
+                            &worker,
+                            Some(r#"{"started":true}"#),
+                            &[
+                                EventBody::WorkerStatus {
+                                    job_id: worker.id.clone(),
+                                    workspace: "fixture".into(),
+                                    status: "running".into(),
+                                    title: Some(sample.task.clone()),
+                                    model: None,
+                                },
+                                EventBody::Progress {
+                                    text: "Internal log omitted".into(),
+                                    worker_report: Some(WorkerReport::Milestone {
+                                        job_id: worker.id.clone(),
+                                        event_id: "checking".into(),
+                                        message: sample.milestone.clone(),
+                                        step: Some(1),
+                                        total: Some(2),
+                                    }),
+                                },
+                            ],
+                        )?;
+                    }
+                    6 => {
+                        // A new, explicit request authorizes just the original
+                        // deferred example. No resume command or new thread.
+                        let items = db.todo_list(thread, false)?;
+                        ensure!(items.len() == 2 && items[1].waiting);
+                        let example = items
+                            .iter()
+                            .find(|t| t.text == sample.later)
+                            .context("Missing deferred example")?;
+                        db.delegate_with_start(
+                            thread,
+                            "fixture",
+                            &json!({
+                                "instruction":sample.later,
+                                "closes":[example.id]
+                            }),
+                            1,
+                            true,
+                            None,
+                        )?;
                     }
                     // Brainstorming, a break during work, and continuing
                     // the conversation after completion are discussion only.
@@ -107,7 +157,10 @@ impl FixtureEditorTabs {
                     _ => unreachable!(),
                 }
                 reply(db, &turn, answer)?;
-                ensure!(db.worker_status(thread, None)?.len() == usize::from(i >= 3));
+                ensure!(
+                    db.worker_status(thread, None)?.len()
+                        == usize::from(i >= 3) + usize::from(i == 6)
+                );
                 cursor
             }
             _ => anyhow::bail!("Development post not admitted"),
@@ -206,9 +259,13 @@ fn development_chat_only_closes_the_authorized_item() -> Result<()> {
             tabs.development_post("en", &id, &format!("message-{i}"), text)?;
         }
         let list = tabs.store.todo_list(&id, false)?;
-        assert_eq!(list.len(), [2, 2, 3, 3, 3, 2][i]);
+        assert_eq!(list.len(), [2, 2, 3, 3, 3, 2, 2][i]);
         assert!(list[1].waiting);
-        assert_eq!(list[0].state, "todo");
+        assert_eq!(list[0].state, if i == 6 { "doing" } else { "todo" });
+        assert_eq!(
+            tabs.store.active_workers()?.len(),
+            usize::from(matches!(i, 3 | 4 | 6))
+        );
         if i == 2 {
             bug = Some(list[2].id);
         }
@@ -228,6 +285,8 @@ fn development_chat_only_closes_the_authorized_item() -> Result<()> {
         .as_ref()
         .unwrap()
         .contains("inner_wins passed"));
+    assert_eq!(tabs.store.worker_status(&id, None)?.len(), 2);
+    assert_eq!(tabs.store.active_workers()?.len(), 1);
     assert!(tabs.store.todo_list(&other, true)?.is_empty());
     assert!(tabs.store.worker_status(&other, None)?.is_empty());
     Ok(())

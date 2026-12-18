@@ -25,6 +25,14 @@ scripts/shot.sh --all /tmp/lab-shots
 
 撮影ごとに専用のホーム、設定、状態、文書ディレクトリと動的なポートを使います。通常はサーバーに一時 JSON のパスを渡してフィクスチャを起動します。画像添付ではテスト用の応答役を備えた通常のサービス、フォルダー操作では一時的な Toryo も起動します。実際のプロバイダー、GitHub、常用の Dev 環境は使いません。ビルドには `scripts/worker-cargo.sh` を使い、`FUZUKUE_WORKER_TARGET_DIR` または `CARGO_TARGET_DIR` で保存先を指定できます。容量の小さい一時ファイルシステムは避けてください。
 
+## ひと息の会話と送信確認
+
+通常の会話では下記の `--development-chat` で、作業中の小さな発見、カップからの引用、完了通知、同じ会話での次の依頼を再現します。`chat-break-{light,dark,narrow-light,narrow-dark}.png` は引用を含む下書き、`chat-result*.png` は報告後、`chat-resumed*.png` は依頼後の画面です。
+
+`bash scripts/test-take-a-break.sh <出力先>` は研究机、会話、翻訳の回帰テストに続けて日本語と英語で撮影します。撮影だけなら `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --take-a-break <出力先>/ja` と、言語と出力先を en にしたコマンドを使います。
+
+架空の Yulang で検証途中の報告を開き、抜粋を編集し、受付直前の切断と受付直後の応答消失を再現します。mm-CLT には気づきだけを送ります。会話を切り替えて下書きと続きの送信を確認します。返信は撮影用の固定文です。各言語で `break-{yulang,insight}-{light,dark,narrow-light,narrow-dark}.png` の進捗、抜粋、返信、送信先を見比べます。
+
 ## 個別の検証を直接実行する
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --development-chat <出力先>` は通常の開発チャットだけを使います。英語版は `en` を指定し、別の出力先を使います。架空の名前解決の例で、修正前に失敗し修正後に成功するテストを実行してから、窓口と作業役の応答を再現します。出力した `resolver-before.log`、`resolver.log`、`resolve.rs` と、各幅の `chat-ready`、`chat-discussion`、`chat-result`、`chat-continued` を照合できます。意図の判断と委任の選択は台本です。[検査の範囲](thread-todos-acceptance.md)も参照してください。

@@ -253,6 +253,7 @@ impl Client {
                 if s.running
                     && this.research.active
                     && !this.research.questions
+                    && !this.research.breaks.open
                     && s.plan.approved
                     && !s.plan.clone().start_wave().is_empty()
                 {

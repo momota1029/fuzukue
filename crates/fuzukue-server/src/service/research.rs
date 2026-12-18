@@ -34,7 +34,7 @@ impl Server {
         action: ResearchAction,
     ) -> Result<Response> {
         let id = match &action {
-            ResearchAction::PlanDestination { .. } => None,
+            ResearchAction::BreakHistory | ResearchAction::TakeBreak { .. } | ResearchAction::PlanDestination { .. } => None,
             ResearchAction::CancelStep { request_id } => Some(request_id.as_str()),
             ResearchAction::DispatchStep { dispatch } => Some(dispatch.request_id.as_str()),
             ResearchAction::List { after } => after.as_deref(),
@@ -46,6 +46,19 @@ impl Server {
             return Ok(error("invalid_request", "Invalid research question ID"));
         }
         Ok(match action {
+            ResearchAction::BreakHistory => self.store.break_history(&thread_id)?
+                .map_or_else(missing, |thread| Response::Thread { thread }),
+            ResearchAction::TakeBreak { post } => {
+                if !post.valid() {
+                    return Ok(error("invalid_request", "Check the message and progress excerpt"));
+                }
+                match self.store.admit_message(&thread_id, &post.request(), &post.text(), &[])? {
+                    Admission::New(cursor) | Admission::Replay(cursor) => Response::Accepted { thread_id, cursor },
+                    Admission::Busy => error("busy", "The chat is busy"),
+                    Admission::Conflict => error("conflict", "Message changed"),
+                    _ => missing(),
+                }
+            }
             ResearchAction::PlanDestination { role } => match self.plan_destination(&thread_id, role) {
                 Ok(destination) => Response::PlanDestination { thread_id, destination },
                 Err(_) => error("unavailable", "No project worker for this chat"),

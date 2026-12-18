@@ -2,6 +2,23 @@
 
 ## 研究机の使い方
 
+### いつもの会話でひと息
+
+作業を頼んだチャットで、そのまま「やっと例を 2 行に絞れた」と話せます。モードの切り替えや計画の登録は不要です。進行中の作業からは引き続き報告が届きます。「その 2 行を説明書に入れて」と続ければ、同じ会話で新しい依頼として扱います。
+
+入力欄の上のカップを押すと、この会話の TODO、作業中の報告、最近の結果を選んで見られます。作業詳細の［ひと息］でも開けます。［下書きに引用］は表示中の項目の短い引用を本文の末尾に追加します。送信前に編集・削除でき、作業が進んでも引用は変わりません。ファイルや根拠の中身は添えません。閉じるにはもう一度カップを押します。
+
+**In ordinary chat**, share a win while the worker keeps going. The cup above the composer shows this chat’s progress. **Quote in draft** appends editable text. Check it before sending. A later work request goes through the same Send button, even with the panel open.
+
+### 研究机で送信範囲を絞って話す
+
+1. Ctrl+Shift+H →［ひと息］を開きます。問いの進捗や作業計画の工程にある［ひと息］からも、その話題を開けます。［送信先］で会話を選ぶか、新しい会話を作ります。
+2. ［話題］で作業を選びます。狭い画面では上が進捗、下が会話です。作業役の報告や根拠、元の会話を見て、［進捗を添える］で短い抜粋を確認・編集します。進捗が更新されても、［抜粋を差し替える］までは入力内容を保ちます。［外す］でメッセージだけに戻せます。記録がなくても「式を並べたら共通の分母に気づいた」と話せます。
+3. 送信すると本文と表示中の抜粋が宛先のチャットにも残ります。AI は同じ会話の直近の「ひと息」を振り返ります。資料の本文、証拠ファイル、ほかの会話は自動で添えません。TODO や計画を変更せず、作業を依頼しません。作業の依頼には通常のチャットを使います。
+4. 戻る矢印で元の机へ、別のタブからは縦タブの［研究机］で会話に戻れます。下書き・抜粋・送信確認用の記録は接続先と会話ごとにこの端末に平文で残ります。切断後は再接続して受付を確認します。未確認なら［同じ内容で再送］で同じ送信番号を使います。
+
+**Take a break** opens from the Research desk, a milestone or a plan step. Check **To**, choose **Work**, then **Include progress** to edit a short excerpt. You can also share a discovery with just a message. Updates leave the excerpt alone. Only your message and optional excerpt are posted to the selected chat. The assistant sees recent breaks there and has no work tools. Drafts and pending sends are stored locally in plain text per server and chat. After a disconnect, refresh before using **Retry send**.
+
 ### まず一つの仕事に戻る
 
 **開発はいつものチャットから。** Yulang なら「内側の x を選ぶよう直して、回帰テストも動かして」と話します。窓口が[その会話の TODO](thread-todos.md#開発の会話から進める)を更新し、任せた範囲から着手できる 1 件を選びます。作業中も同じ会話でひと息つけます。変更内容とテストの報告もここに届きます。研究机や作業計画を開く必要はありません。

@@ -1592,7 +1592,7 @@ mod tests {
         )?))?;
         assert!(!eligible);
         assert!(history.contains("Partial result"));
-        assert!(db.open_todos_with_reports(&thread)?[0].reports.is_empty());
+        assert!(db.chat_work(&thread)?.items[0].reports.is_empty());
 
         let (new, _) = db.delegate(&thread, "project", &json!({"instruction":"Second pass","closes":[revised]}), 2)?;
         let worker = db.active_workers()?.pop().unwrap();

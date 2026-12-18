@@ -117,6 +117,7 @@ impl Connection {
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::RESEARCH_DESK,
+            negotiation::BREAK_CHAT,
             negotiation::PLAN_DISPATCH,
             negotiation::RESEARCH_OVERVIEW,
             negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
@@ -192,6 +193,11 @@ impl Connection {
             && self.supports(negotiation::RESEARCH_OVERVIEW) != Some(true)
         {
             anyhow::bail!("Server update required for the research overview");
+        }
+        if matches!(request, Request::ResearchDesk { action, .. } if action.needs_break_chat())
+            && self.supports(negotiation::BREAK_CHAT) != Some(true)
+        {
+            anyhow::bail!("Server update required for break chat");
         }
         if matches!(request, Request::ResearchDesk { action, .. } if action.needs_plan_dispatch())
             && self.supports(negotiation::PLAN_DISPATCH) != Some(true)

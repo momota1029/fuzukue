@@ -1,4 +1,5 @@
 mod local;
+mod take_break;
 mod overview;
 mod notebook;
 mod pins;
@@ -43,6 +44,7 @@ pub(super) struct Desk {
     resume: resume::Resume,
     pins: pins::Pins,
     plan: Option<plan::Session>,
+    breaks: take_break::Space,
     home_scroll: gpui_kit::ScrollHandle,
     // A view preference for single-column desks. It never filters chat activity.
     compact_group: Option<String>,
@@ -63,6 +65,7 @@ pub(super) struct Desk {
 }
 
 struct Board {
+    scroll: gpui_kit::ScrollHandle,
     entries: Vec<Entry>,
     local: Local,
     storage: Storage,
@@ -90,6 +93,7 @@ impl Board {
     fn new(address: SocketAddr, thread: &str) -> Self {
         let (storage, local) = Storage::open(&client_state_dir(), address, thread);
         Self {
+            scroll: Default::default(),
             entries: vec![],
             local,
             disk_error: storage.unreadable(),
@@ -212,11 +216,11 @@ impl Desk {
     }
 
     pub fn writing(&self) -> bool {
-        self.plan.as_ref().is_some_and(|s| s.busy) || self.boards.values().any(|board| board.writing.is_some())
+        self.breaks.rooms.values().any(|r| r.sending) || self.plan.as_ref().is_some_and(|s| s.busy) || self.boards.values().any(|board| board.writing.is_some())
     }
 
     pub fn unsaved(&self) -> bool {
-        self.plan.as_ref().is_some_and(plan::Session::editing) || (self.notebook.disk_error && self.notebook.editor.is_some()) || self.boards
+        self.breaks.rooms.values().any(|r| r.disk_error) || self.plan.as_ref().is_some_and(plan::Session::editing) || (self.notebook.disk_error && self.notebook.editor.is_some()) || self.boards
             .values()
             .any(|board| board.disk_error && board.local.draft.is_some())
     }
@@ -241,7 +245,11 @@ impl Client {
     // A section being written or reviewed is a destination in its own right.
     // An ordinary visit to the desk still leaves the previous pair intact.
     pub(super) fn leave_research(&mut self, window: &Window, cx: &Context<Self>) {
-        if !std::mem::take(&mut self.research.active) || self.research.questions {
+        if !std::mem::take(&mut self.research.active) || (self.research.questions && !self.research.breaks.open) {
+            return;
+        }
+        if self.research.breaks.open {
+            self.work_history.visit(crate::navigation::Place::Desk);
             return;
         }
         if let Some(s) = self.research.plan.as_mut().filter(|s| {
@@ -279,6 +287,7 @@ impl Client {
             self.select_right_area(None, cx);
         }
         if from_menu || !self.research.open {
+            self.research.breaks.open = false;
             self.research.questions = false;
             self.research.resume.active = false;
             if self.research.plan.as_ref().is_some_and(|s| !s.editing() && !s.busy) {
@@ -291,7 +300,9 @@ impl Client {
         self.research.jump = None;
         self.tab_focus.focus(window, cx);
         self.research.thread = thread;
-        if self.research.questions {
+        if self.research.breaks.open {
+            self.resume_break(window, cx);
+        } else if self.research.questions {
             self.show_questions(self.research.resume.active, window, cx);
         } else {
             self.desk_home(window, cx);
@@ -313,6 +324,7 @@ impl Client {
         // The new pin is now visible. Leave the last rows free to click.
         window.remove_notification::<pins::PinAdded>(cx);
         self.local_selection_version += 1;
+        self.research.breaks.open = false;
         self.research.questions = false;
         self.research.identity = None;
         self.research.resume.active = false;
@@ -346,7 +358,7 @@ impl Client {
             smol::Timer::after(Duration::from_secs(5)).await;
             if view
                 .update(cx, |this, cx| {
-                    if this.research.active {
+                    if this.research.active && !this.research.breaks.open {
                         if this.research.questions {
                             this.refresh_research(cx);
                         } else if this.research.overview.connection != Connection::Unsupported {
@@ -378,7 +390,9 @@ impl Client {
     }
 
     pub(super) fn created_research_thread(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.research.questions {
+        if self.research.breaks.open {
+            self.choose_break_chat(thread, window, cx);
+        } else if self.research.questions {
             self.research_thread(thread, window, cx);
         } else if let Some(editor) = &mut self.research.notebook.editor {
             editor.chat = Some(thread);
@@ -893,6 +907,7 @@ impl Client {
 impl Client {
     pub(super) fn open_linked_question(&mut self, thread: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_available() || window.has_marked_text(cx) { return; }
+        self.research.breaks.open = false;
         self.research.resume.active = false;
         self.remember_question(thread, id, None, None);
         self.research.thread = Some(thread.to_owned());

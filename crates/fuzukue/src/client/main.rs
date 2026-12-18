@@ -62,6 +62,7 @@ mod remote_enrollment;
 #[cfg(windows)]
 mod enrollment_commands;
 mod work_pane;
+mod inline_progress;
 mod working_status;
 mod followups;
 mod right_area;
@@ -121,6 +122,8 @@ async fn read_thread(
 }
 
 struct Draft {
+    // Local view preference only. Never consulted by send, queue or retry.
+    progress: Option<inline_progress::Peek>,
     input: Entity<TextareaState>,
     post: Option<Post>,
     error: Option<String>,
@@ -468,6 +471,7 @@ impl Client {
             });
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             Draft {
+                progress: None,
                 input,
                 post: None,
                 error: None,
@@ -1634,7 +1638,8 @@ impl Client {
                     })
                     .children(self.followup_panel(id, cx))
                     .when(!files.is_empty(), |composer| composer.child(self.pending_files(id, cx)))
-                    .child(self.chat_status_row(id, status, cx))
+                    .children(draft.progress.as_ref().map(|peek| self.inline_progress(id, peek, cx)))
+                    .child(self.chat_status_row(id, status, window.viewport_size().width < px(540.), cx))
                     .child(
                         h_flex()
                             .id("chat-input-box")

@@ -878,7 +878,7 @@ impl Store {
             ).optional()? else {
                 return Ok(Action::Conflict);
             };
-            if ["worker:", "external:", "scheduled:"].iter().any(|prefix| previous_request.starts_with(prefix)) {
+            if [fuzukue_server_protocol::research_desk::BREAK_PREFIX, "worker:", "external:", "scheduled:"].iter().any(|prefix| previous_request.starts_with(prefix)) {
                 return Ok(Action::Conflict);
             }
             let events = events_after(tx, id, previous - 1, i64::MAX)?;

@@ -28,6 +28,8 @@ pub(super) struct Draft {
 pub(super) struct Local {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<super::notebook::Note>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<super::take_break::Draft>,
     pub draft: Option<Draft>,
     pub pending: BTreeMap<String, Post>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -44,6 +46,11 @@ impl Storage {
         let key = Sha256::digest(format!("{address}\n{thread}"));
         let path = root.join("research-desk").join(format!("{key:x}.json"));
         Self::at(path)
+    }
+
+    pub fn break_chat(root: &Path, address: SocketAddr, thread: &str) -> (Self, Local) {
+        let key = Sha256::digest(format!("{address}\n{thread}"));
+        Self::at(root.join("research-desk").join(format!("break-{key:x}.json")))
     }
 
     pub fn notebook(root: &Path, address: SocketAddr) -> (Self, Local) {
