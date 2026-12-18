@@ -1,3 +1,4 @@
+mod home;
 mod resume;
 
 use super::{model::State, *};
@@ -34,6 +35,9 @@ impl Client {
         let muted = cx.theme().muted_foreground;
         let accent = ink(cx);
         let narrow = width < px(520.);
+        if !self.research.questions {
+            return self.research_home(narrow, cx);
+        }
         let thread = self.research.thread.as_deref().unwrap_or("");
         let board = self.research.board();
         let resuming = self.research.resume.active;
@@ -105,10 +109,12 @@ impl Client {
                             .gap_2()
                             .min_w_0()
                             .child(
-                                Icon::default()
-                                    .data(include_bytes!("../../../assets/icons/book-open.svg"))
-                                    .with_size(px(23.))
-                                    .text_color(accent),
+                                touch_button("desk-back")
+                                    .ghost()
+                                    .icon(Icon::default().data(include_bytes!("../../../assets/icons/arrow-left.svg")))
+                                    .tooltip(l.text("research-title"))
+                                    .accessibility_label(l.text("research-title"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.desk_home(window, cx))),
                             )
                             .child(
                                 div()
@@ -116,7 +122,7 @@ impl Client {
                                     .text_xl()
                                     .font_semibold()
                                     .when(narrow, |title| title.text_lg())
-                                    .child(l.text("research-title")),
+                                    .child(l.text("desk-questions")),
                             ),
                     )
                     .when(

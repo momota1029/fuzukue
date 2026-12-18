@@ -134,7 +134,7 @@ impl Runner {
     // Send and the reference underneath it can occupy the same coordinates.
     // Move away before awaiting the receipt or a delayed tooltip can obscure
     // the disconnected card, even after the window changes width.
-    fn leave_desk_controls(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) fn leave_desk_controls(&self, cx: &mut AsyncApp) -> Result<()> {
         cx.update_window(self.handle, |_, w, cx| {
             w.draw(cx).clear(cx);
             w.dispatch_event(
@@ -351,6 +351,7 @@ impl Runner {
             ));
             self.click(cx, "title-add")?;
             self.click(cx, "open-research")?;
+            self.click(cx, "desk-questions")?;
             self.wait(cx, "empty desk loaded", |v| {
                 v.research.active && v.tabs_available()
             })
@@ -516,9 +517,7 @@ impl Runner {
         ensure!(self.update(cx, |v, _, _| !v.research.open && !v.research.active)?);
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
-        self.wait(cx, "desk reloaded", |v| v.research.ready())
-            .await?;
-        self.click(cx, "research-resume")?;
+        self.click(cx, "desk-resume")?;
         self.wait(cx, "overnight report", |v| {
             v.research.ready() && v.research.question(day.question).is_some()
         })

@@ -1,5 +1,44 @@
 # Research desk
 
+## Personal desk · Stage 1 of 4
+
+**＋ → Open research desk** (研究机を開く) opens the document home, including on a profile with no chats, questions or files. The sidebar returns to the desk view you left. Use the back arrow in Questions or Resume to return home. Links from a manuscript or a result retain their question and destination. The usual application startup tab is unchanged.
+
+- **Work in progress** (作業中) shows open document and memo tabs. Open a file, start a memo, or browse **Files** from an empty desk. Select a row to return to the editor. A pin moves the item to **Pinned resources** (いつもの資料), where open and unsaved indicators remain visible. Only one row represents each item.
+- **Add to desk** (研究机に置く) opens the file chooser. Select a file, use a folder’s **⋯** menu in the tree, or use the pin on an open work row. The **⋯** menu in either Files pane or on a document or memo tab offers the same action. Pinning the sidebar tab itself is independent. The manuscript comment action of the same name still saves a question.
+- Select a pinned row to open its original. Rust and Lean sources open in the source editor. Markdown specs, test notes, TeX manuscripts, Beamer slides and PDFs use the existing document editor or viewer. Memos use their own editor. Folders open in Files. An existing editor retains unsaved changes. Use **−** (Unpin from desk / 研究机から外す) to remove only the shortcut. An open editor then appears under Work in progress.
+- **Questions** (問い) opens the conversation board, including **Archived** (保管済み). **Resume** (昨日の続き) goes straight to the return view for the selected conversation. You can choose a chat there. With no conversation, creation requires an explicit **New chat** action. Home does not poll questions.
+
+### Keeping two projects on the desk
+
+- **Development** — Pin a repository folder from Files, then pin source files, proofs, a specification and test notes individually. The folder opens in Files. The desk uses the nearest pinned ancestor as context, so a Rust file can show `project / src` while the specification shows `project / spec`. No repository detection or indexing is needed.
+- **Research** — Pin a TeX manuscript, its compiled PDF and notes from another folder independently. Opening the PDF uses the existing viewer. Returning to the TeX file keeps any unsaved edits. The desk never runs a build or guesses which output belongs to a manuscript.
+
+Rows show the file type and a short folder label. For matching names across both sections, the label uses the first differing ancestor and the immediate parent, eliding intermediate folders. An ordinal distinguishes otherwise identical labels without exposing endpoint identifiers. Removing a folder pin leaves individual file pins in place. A new desk starts with no pins.
+
+### Storage and access
+
+The [local pin list](../crates/fuzukue/src/client/research/pins.rs) is a plaintext ordered array under the client profile at `research-desk/pins-<endpoint hash>.json`. It contains document IDs and locators, folder roots and paths, or memo IDs. Paths and filenames can be sensitive. Memo headings come from open editors only. The desk stores no file or memo bodies, credentials, grants, or conversation data in this list. Each change locks, rereads and atomically replaces the list. A failed write is reported and unreadable data is preserved.
+
+Adding the same item again keeps its place. Scope is the endpoint, profile, Toryo host, root and resource kind. Files match by stable document ID or scoped path, folders by scoped path, and memos by their own ID. The home uses only local shortcuts and open tabs. Pinning and unpinning never scan directories, send a list of pins, create chats or post to a model.
+
+Opening a document checks the server ID and locator, then requests the first revision event through the ordinary file grant. Failed checks leave the shortcut available for retry or removal. A changed binding requires selecting the current file again. A folder must still belong to a listed root. Files checks the requested location on navigation and shows its usual unavailable state if it cannot list it. Opening a memo requires a matching server memo. Browsing and opening use the existing connection to the selected endpoint.
+
+The next stages cover recent work and position recovery, a cross-chat overview, then groups and validation. The six phases below describe the integrated question and manuscript features this redesign builds on.
+
+### Synthetic check
+
+```sh
+out=$(mktemp -d)
+for lang in ja en; do
+  FUZUKUE_HARNESS_LANG="$lang" bash scripts/shot.sh --research-desk-home "$out/$lang"
+done
+```
+
+The [scenario](../crates/fuzukue/src/client/shot/desk_home.rs) uses three launches against one disposable loopback fixture. It creates an invented Yulang repository and an mm-CLT example using the [synthetic TeX and compiled PDF pair](../tests/fixtures/reading-companion/synthetic/note). The examples exist only in the test. The scenario opens the repository, Rust, Lean, a Markdown specification, test notes and a separate research notebook with the same filename, then verifies that the PDF renders. It checks zero-chat entry, all three pin actions, reopening a pinned memo, preserving unsaved Rust and TeX edits, slides, missing files, pin order and removal across restarts.
+
+Compare `desk-empty` and `desk-home` with suffixes `-light.png`, `-dark.png`, `-narrow-light.png`, `-narrow-dark.png` at 1280 and 420 px. Inspect `desk-repo.png`, `desk-rust.png`, `desk-lean.png` and `desk-pdf.png` for the openers, `desk-folder-menu.png` and `desk-tab-menu.png` for the two menus and `desk-missing.png` for a failed read. See [headless setup](headless.md) for dependencies.
+
 ## Five UX criteria
 
 1. Start with a question, even with no file open. Keep several questions in one conversation.
@@ -8,7 +47,7 @@
 4. Follow the accepted request to replies, worker evidence and results, including after a TODO leaves open work.
 5. Resume after an interruption. Distinguish work completed by the system from what the researcher reviewed or archived.
 
-## Roadmap
+## Question roadmap
 
 | Phase | Deliverable and acceptance check |
 | --- | --- |
@@ -52,14 +91,14 @@ Focused checks use temporary databases and loopback fixtures. Run `cargo test --
 
 ## Phase 2 · Research desk / 研究机
 
-Open **＋ → Open research desk** (研究机を開く). The desk is a closable, client-side tab. It starts with the displayed chat when opened from ＋. The sidebar tab returns to its own last destination. Choose another conversation in the header or create one there. A manuscript is optional. The server still admits only one chat turn at a time. Workers for earlier questions can continue during later turns.
+Open **＋ → Open research desk → Questions** (研究机を開く → 問い). The desk is a closable, client-side tab. When entered from a chat, Questions starts with that destination. Choose another conversation in the header or create one there. A manuscript is optional. The server still admits only one chat turn at a time. Workers for earlier questions can continue during later turns.
 
 1. Choose **New question**. Write a question and optionally list open points, one per line. **Save question** stores both in that conversation's research data. No chat message is created.
 2. Check **Preview message** for the chat title, thread ID and exact text. **Send to chat** sends only the displayed question. Open points and source references stay out of the model input. A busy chat leaves the saved question available for a later explicit send.
 3. Expand **Details** to see earlier handoffs, worker milestones, brief outcomes and replies. **Open chat** returns to the accepted message. **Open result** uses its linked result ID in the same thread. A server can withdraw a result.
 4. **Mark reviewed** saves the displayed linked cursor. Newer activity stays unread. **Archive** moves a question off the desk without stopping it or marking it read. **Archived → Details → Restore** brings it back. Neither visiting a chat nor opening an artifact changes these flags.
 
-While visible, the desk checks its destination every five seconds and on activation. Refresh also reloads the conversation list. It pages through metadata and fetches only changed histories from the last linked cursor. After an interruption it reads from zero. Polling has no send path. A missing capability disables saves and handoffs. A dropped connection, an inconsistent snapshot, and an unknown state are distinct from a failed turn. The last successful check uses the client's local clock. After 15 seconds without confirmation the previous observation is stale. Step counts come only from linked worker milestones. A desk turn finishing does not complete outstanding workers.
+While visible, the question board checks its destination every five seconds and on activation. Refresh also reloads the conversation list. It pages through metadata and fetches only changed histories from the last linked cursor. After an interruption it reads from zero. Polling has no send path. A missing capability disables saves and handoffs. A dropped connection, an inconsistent snapshot, and an unknown state are distinct from a failed turn. The last successful check uses the client's local clock. After 15 seconds without confirmation the previous observation is stale. Step counts come only from linked worker milestones. A desk turn finishing does not complete outstanding workers.
 
 The client keeps one working draft per conversation and unconfirmed posts per question, in plaintext under the client profile's `research-desk/` directory. The filename hashes the endpoint and thread ID. Closing the tab keeps drafts. Reopening never posts. An unconfirmed send is reconciled against the linked user message, request ID, revision and any acknowledged cursor. An explicit retry uses the frozen binding. A revision conflict preserves the edit for comparison and offers to save it as a separate question. Phase 5 adds an explicit return view. Drafts remain device-local and the researcher resolves conflicts.
 
@@ -68,7 +107,7 @@ The client keeps one working draft per conversation and unconfirmed posts per qu
 Run the server and protocol checks above. For the separate client workspace and the headless scenario, use the following commands with an offline Cargo cache and loopback access.
 
 ```sh
-RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot --bin fuzukue-client research::
+RUST_FONTCONFIG_DLOPEN=1 cargo test --offline --locked --manifest-path crates/fuzukue/Cargo.toml --features headless-shot,fuzukue-client --bin fuzukue-client research::
 FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/research-ja
 FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/research-en
 ```
@@ -132,7 +171,7 @@ FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_SHOT_SOURCES=1 FUZUKUE_HARNESS_LANG=en bash scri
 
 ## Phase 5 · Resume / 昨日の続き
 
-Choose **＋ → Open research desk → Resume** (研究机を開く → 昨日の続き). The usual startup tab and the regular desk remain the defaults. There is no notification, deadline, or automatic visit at midnight. A question or draft is enough to start.
+Choose **＋ → Open research desk → Resume** (研究机を開く → 昨日の続き). The usual startup tab and document home remain the defaults. There is no notification, deadline, or automatic visit at midnight. A question or draft is enough to start.
 
 - The selected chat stays in the header. Return to a draft or pick up the most recently used question first. Shortcuts lead to up to three other recently used chats still in the conversation list. The header chooser covers the rest. Only the selected conversation supplies the cards. A missing question gets a notice on a successful refresh. A connection failure leaves local drafts available and hides unverified history.
 - The heading is the current saved question. **Sent to chat** identifies each original message by its handoff cursor and repeats the actual text if it differs or there were multiple posts. A worker report shows its own event number, supplied summary, reason and evidence identifiers. Chat replies are labelled separately. Use **Open chat**, **Open result** or **Details** to check the linked records. A worker can finish long after another handoff. Each question shows the handoff with the most recent linked event first. Archived questions with activity beyond their review cursor can appear with their archive label.
@@ -184,7 +223,7 @@ These counts describe button activations in this script through the first explic
 | | Writing a proof | Exploring without a manuscript |
 | --- | --- | --- |
 | Starting point | Clean `proof.tex` in an existing chat. Select the displayed formula (10), R(h) = h² + h³. Ask its exact order as h → 0. | Empty desk, no chat or manuscript tab. A previous Files preview makes `survey.txt` available. Ask which slope advanced more, including both values in the question. |
-| To send | **3** · Comment → Ask AI… → Send to AI. Review the actual formula with the question. | **10** · ＋ → Open research desk → New chat → New question → Link a passage → survey.txt → Link selection → Save question → Preview message → Send to chat. Record elevation as an open point. |
+| To send | **3** · Comment → Ask AI… → Send to AI. Review the actual formula with the question. | **11** · ＋ → Open research desk → Questions → New chat → New question → Link a passage → survey.txt → Link selection → Save question → Preview message → Send to chat. Record elevation as an open point. |
 | Focus | The editor keeps the formula selected with manuscript typing focus through handoff and disconnection. | Typing starts in the draft. The temporary reader returns focus to the question after linking. No manuscript tab is opened. |
 | Visible source | The local TeX quote and mark accompany the saved byte range. On return the inspector shows the question, reference and result beside the selected formula. | The link shows a byte range and short digest. The reader highlights the **second** identical CRLF survey row under Main survey. The pilot row would give the same text. |
 | Back to work | Return to manuscript, close the inspector, move to the end, write a sentence and save. Revisiting the open tab shows a stale mark, leaves the caret alone and refuses the old saved link even though (10) survived. | A new first line invalidates the old link. Go back, edit, unlink, choose the file and reselect the main row. Save and verify it. Edit → Resume → Continue draft restores typing focus and the question. |

@@ -27,6 +27,8 @@ scripts/shot.sh --all /tmp/lab-shots
 
 ## 個別の検証を直接実行する
 
+`FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-home <出力先>` は、会話のない研究机で、撮影用に作った Yulang のリポジトリと mm-CLT の資料を使います。Rust・Lean のソース、Markdown の仕様書、テスト記録と別フォルダーの同名の研究ノート、TeX 原稿とその PDF、スライド、メモを開きます。3 回の起動で Rust と TeX の未保存の編集の維持、並び順、参照先が消えた場合、机から外した後の状態を検査します。`desk-empty` と `desk-home` のライト・ダーク各 2 枚（1280 px、420 px）と `desk-missing.png` を確認してください。英語版は `FUZUKUE_HARNESS_LANG=en` で撮影します。
+
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --research-desk-proof <出力先>` で証明中の式 (10) から、`--research-desk-explore` で原稿のない調査から研究机を検証します。送信確認、切断と復帰、別の仕事の完了、参照先、翌朝の再起動、執筆の再開、版の変更を比較できます。[研究机の試用手順](research-desk.md#phase-6) に英日両方の撮影方法と検証範囲をまとめました。
 
 `bash scripts/test-manuscript-handoff.sh <出力先>` は関連するテストに続いて、原稿コメントと上の 2 経路を日本語と英語で撮影します。各言語の `editor/comment-unsaved-light.png` は未保存の引用を許可する前、`editor/comment-consent-narrow-dark.png` は許可した後、`editor/comment-send-light.png` は保存版からの送信確認です。`proof/proof-preview-light.png`、`proof/proof-offline-light.png`、`proof/proof-return-light.png` で、原稿からの送信、受け付け直後の切断、翌朝の同じ式と結果を比較できます。各段階に通常幅と 420 px、ライトとダークがあります。

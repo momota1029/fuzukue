@@ -713,6 +713,7 @@ impl Client {
         };
         let view = cx.weak_entity();
         let rename_name = locale.format("fuzukue-client-rename-tab", &args);
+        let resource = crate::research::Resource::from_tab(tab);
         let menu = Popover::new(format!("tab-actions-{opening:?}"))
             .anchor(Anchor::TopRight)
             .trigger_style(StyleRefinement::default().size(TOUCH_TARGET).flex_none())
@@ -730,6 +731,7 @@ impl Client {
                 let rename_view = view.clone();
                 let pin_view = view.clone();
                 let close_view = view.clone();
+                let desk = view.clone();
                 v_flex()
                     .min_w(px(168.))
                     .gap(crate::sizes::TARGET_GAP)
@@ -757,6 +759,16 @@ impl Client {
                             });
                         })),
                     )
+                    .children(resource.clone().map(|resource| {
+                        let add = locale.text("desk-add");
+                        tab_menu_item("tab-menu-desk", add, add)
+                            .on_click(cx.listener(move |menu, _, window, cx| {
+                                menu.dismiss(window, cx);
+                                let _ = desk.update(cx, |this, cx| {
+                                    this.set_desk_pin(resource.clone(), true, window, cx);
+                                });
+                            }))
+                    }))
                     .child(
                         tab_menu_item("tab-menu-close", locale.text("fuzukue-client-close"), &close_name)
                             .disabled(!can_close)

@@ -193,7 +193,7 @@ pub(super) fn row(entry: FileEntry) -> Row {
 
 /// The wire uses slash-delimited workspace paths, Unix paths, and Windows
 /// drive/UNC paths. A Unix filename can contain a literal backslash.
-pub(super) fn breadcrumbs(path: &str) -> Vec<(String, String)> {
+pub(crate) fn breadcrumbs(path: &str) -> Vec<(String, String)> {
     let windows = path.starts_with("\\\\")
         || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     let path = if windows {

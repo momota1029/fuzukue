@@ -17,6 +17,7 @@ use gpui_kit::{
 
 use crate::{
     fonts,
+    research::Resource,
     sizes::{dialog_title, touch_button, ICON_SIZE, TOUCH_TARGET},
 };
 
@@ -96,7 +97,16 @@ impl gpui_kit::Render for FilesTab {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(Some(target.clone()), window, cx);
                             }));
-                        self.folder_actions(format!("root-{index}"), folder, button, cx)
+                        self.item_actions(
+                            format!("root-{index}"),
+                            Resource::Folder {
+                                root: folder.root,
+                                path: folder.path,
+                            },
+                            label,
+                            button,
+                            cx,
+                        )
                     }))
                     .into_any_element()
             }
@@ -454,14 +464,8 @@ impl FilesTab {
 
     fn file_rows(&self, count: usize, cx: &Context<Self>) -> AnyElement {
         let prefs = self.view.columns();
-        // Folders sort first. Reserve one touch target for their action menu,
-        // and keep the name cell within the pane when the sidebar is expanded.
-        let menu = if self.row_is_folder(0) {
-            f32::from(TOUCH_TARGET)
-        } else {
-            0.
-        };
-        let width = self.width - menu;
+        // Every row reserves the same touch target for item actions.
+        let width = self.width - f32::from(TOUCH_TARGET);
         let mut columns = project_columns(width, prefs, false);
         columns.name_width = columns.name_width.min((width - 2. * ROW_PADDING_X).max(0.));
         let header = h_flex()
@@ -617,45 +621,61 @@ impl FilesTab {
                     }
                 }
             }));
-        if let Some(folder) = self
-            .history
-            .current
-            .as_ref()
-            .filter(|_| row.kind == EntryKind::Folder)
-        {
-            self.folder_actions(
-                format!("row-{}", row.name),
-                folder.at(row.key.path.clone()),
-                content,
-                cx,
-            )
+        let resource = self.history.current.as_ref().and_then(|folder| {
+            if row.kind == EntryKind::Folder {
+                Some(Resource::Folder {
+                    root: folder.root.clone(),
+                    path: row.key.path.clone(),
+                })
+            } else {
+                Self::row_file(folder, row).map(|file| Resource::File { file })
+            }
+        });
+        if let Some(resource) = resource {
+            self.item_actions(format!("row-{}", row.name), resource, label, content, cx)
         } else {
             h_flex().w_full().child(content).into_any_element()
         }
     }
 
-    fn folder_actions(
+    fn item_actions(
         &self,
         id: String,
-        folder: Folder,
+        resource: Resource,
+        name: String,
         content: impl IntoElement,
         cx: &Context<Self>,
     ) -> AnyElement {
         let pane = self.pane;
         let open = self.locale.text("fuzukue-client-files-new-tab");
-        let actions = self.locale.text("fuzukue-client-folder-actions");
+        let add = self.locale.text("desk-add");
+        let folder = match &resource {
+            Resource::Folder { root, path } => Some(Folder {
+                root: root.clone(),
+                path: path.clone(),
+            }),
+            _ => None,
+        };
+        let actions = self.locale.text(if folder.is_some() {
+            "fuzukue-client-folder-actions"
+        } else {
+            "editor-file-actions"
+        });
         let view = cx.weak_entity();
+        let owner = self.client.clone();
         let target = folder.clone();
         h_flex()
             .id(pane.id(&format!("folder-{id}")))
             .w_full()
             .flex_none()
-            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if event.is_middle_click() {
-                    cx.stop_propagation();
-                    this.open_folder_tab(target.clone(), window, cx);
-                }
-            }))
+            .when_some(target, |row, target| {
+                row.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.open_folder_tab(target.clone(), window, cx);
+                    }
+                }))
+            })
             .child(content)
             .child(
                 Popover::new(pane.id(&format!("actions-{id}")))
@@ -668,21 +688,37 @@ impl FilesTab {
                                     .data(include_bytes!("../../../assets/icons/ellipsis.svg")),
                             )
                             .tooltip(actions)
-                            .accessibility_label(format!("{actions} · {}", folder.name())),
+                            .accessibility_label(format!("{actions} · {name}")),
                     )
                     .content(move |_, _, cx| {
                         let view = view.clone();
-                        let folder = folder.clone();
-                        touch_button(pane.id("open-new-tab"))
-                            .ghost()
-                            .label(open)
-                            .accessibility_label(open)
-                            .on_click(cx.listener(move |menu, _, window, cx| {
-                                menu.dismiss(window, cx);
-                                let _ = view.update(cx, |this, cx| {
-                                    this.open_folder_tab(folder.clone(), window, cx);
-                                });
+                        let owner = owner.clone();
+                        let resource = resource.clone();
+                        v_flex()
+                            .children(folder.clone().map(|folder| {
+                                touch_button(pane.id("open-new-tab"))
+                                    .ghost()
+                                    .label(open)
+                                    .accessibility_label(open)
+                                    .on_click(cx.listener(move |menu, _, window, cx| {
+                                        menu.dismiss(window, cx);
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.open_folder_tab(folder.clone(), window, cx);
+                                        });
+                                    }))
                             }))
+                            .child(
+                                touch_button(pane.id("desk-add"))
+                                    .ghost()
+                                    .label(add)
+                                    .accessibility_label(add)
+                                    .on_click(cx.listener(move |menu, _, window, cx| {
+                                        menu.dismiss(window, cx);
+                                        let _ = owner.update(cx, |this, cx| {
+                                            this.set_desk_pin(resource.clone(), true, window, cx);
+                                        });
+                                    })),
+                            )
                     }),
             )
             .into_any_element()

@@ -131,7 +131,7 @@ impl DocumentBrowser {
         Self::open_picker(address, locale, title, window, cx, None, select);
     }
 
-    fn open_picker(
+    pub(super) fn open_picker(
         address: SocketAddr,
         locale: Locale,
         title: &'static str,

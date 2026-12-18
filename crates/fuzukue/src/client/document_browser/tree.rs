@@ -378,6 +378,14 @@ impl DocumentBrowser {
         let relative = relative.to_owned();
         let view = cx.weak_entity();
         let can_open_tab = directory && self.tab_owner.is_some();
+        let resource = if directory {
+            self.roots.get(index).map(|root| crate::research::Resource::Folder {
+                root: root.clone(), path: path.clone(),
+            })
+        } else {
+            file.clone().map(|file| crate::research::Resource::File { file })
+        };
+        let desk = self.tab_owner.clone().zip(resource);
         let tab_owner = self.tab_owner.clone().filter(|_| file.is_some());
         let pinned = tab_owner
             .as_ref()
@@ -437,6 +445,15 @@ impl DocumentBrowser {
                             this.open_folder_tab(index, folder_path.clone(), window, cx);
                         });
                     }));
+                }
+                if let Some((owner, resource)) = desk.clone() {
+                    menu = menu.item(menu_item("document-menu-desk", locale.text("desk-add"), PIN_ICON)
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let _ = owner.update(cx, |client, cx| {
+                                client.set_desk_pin(resource.clone(), true, window, cx);
+                            });
+                        }));
                 }
                 let reveal_view = view.clone();
                 let reveal_path = path.clone();

@@ -278,6 +278,7 @@ impl Runner {
         })
         .await?;
         self.update(cx, |v, w, cx| v.open_research(true, w, cx))?;
+        self.click(cx, "desk-questions")?;
         self.wait(cx, "desk before handoff", |v| {
             v.research.ready() && v.tabs_available()
         })
@@ -703,6 +704,9 @@ impl Runner {
         self.click(cx, "research-resume")?;
         let button = format!("resume-manuscript-{id}");
         self.wait_visible(cx, &button).await?;
+        // The saved passage and the independent draft can push the local
+        // mark below the viewport even when it already has layout bounds.
+        self.scroll_area_to(cx, &format!("research-{thread}-resume-false-"), &[&button])?;
         self.click(cx, &button)?;
         self.wait_document_button(cx, "question-jump").await?;
         self.wait_editor(cx, "resumed reattached range", |v, cx| {

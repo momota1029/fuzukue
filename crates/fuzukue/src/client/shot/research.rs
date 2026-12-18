@@ -39,6 +39,7 @@ impl Runner {
         // A first launch with neither a chat nor a document can start here.
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
+        self.click(cx, "desk-questions")?;
         self.wait(cx, "empty desk", |v| {
             v.research.active && v.tabs_available()
         })
@@ -67,6 +68,7 @@ impl Runner {
         let thread = self.update(cx, |v, _, _| v.selected.clone().unwrap())?;
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
+        self.click(cx, "desk-questions")?;
         self.wait(cx, "research desk", |v| {
             v.research.active && v.research.ready()
         })

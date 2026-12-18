@@ -7,7 +7,7 @@ usage() {
     echo "       scripts/shot.sh --all [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
-    echo "       scripts/shot.sh --research-desk-{proof,explore} [out-dir]" >&2
+    echo "       scripts/shot.sh --research-desk-{home,proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-editor [out-dir]" >&2
@@ -42,7 +42,7 @@ case $1 in
         ;;
     --check-deps) [[ $# == 1 ]] || usage; check_deps=true ;;
     --fuzukue-client) ;;
-    --research-desk-proof|--research-desk-explore)
+    --research-desk-home|--research-desk-proof|--research-desk-explore)
         desk_path=${1#--research-desk-}
         stem=fuzukue-client
         ;;
@@ -343,6 +343,10 @@ The north ridge survey is complete.
     fi
     if [[ -n $fixture_documents ]]; then
         git -C "$fixture_documents" init --quiet --template=
+        if [[ $desk_path == home ]]; then
+            # A disposable nested repository. The client never probes for .git.
+            git -C "$fixture_documents" init --quiet --template= Yulang
+        fi
     fi
     if [[ $tabs_fixture == false && $editor_fixture == false ]]; then
         python3 - "$run/state/fuzukue-server.json" <<'PYTHON'
@@ -477,7 +481,10 @@ PY
     else
         "${capture[@]}"
     fi
-    if [[ -n $desk_path ]]; then
+    if [[ $desk_path == home ]]; then
+        FUZUKUE_SHOT_HOME_RESTART=1 "${capture[@]}"
+        FUZUKUE_SHOT_HOME_RESTART=2 "${capture[@]}"
+    elif [[ -n $desk_path ]]; then
         if [[ $desk_path == proof ]]; then
             # Restart with the editor post still unacknowledged and list
             # reads interrupted. The next process must only reconcile it.
@@ -507,7 +514,14 @@ PY
         FUZUKUE_SHOT_QUESTION_RESTART=1 "${capture[@]}"
     fi
 )
-if [[ -n $desk_path ]]; then
+if [[ $desk_path == home ]]; then
+    for stage in empty home; do
+        for variant in light dark narrow-light narrow-dark; do
+            file="$out/desk-$stage-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    done
+elif [[ -n $desk_path ]]; then
     for stage in entry preview offline working index source morning changed return; do
         for variant in light dark narrow-light narrow-dark; do
             file="$out/$desk_path-$stage-$variant.png"

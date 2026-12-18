@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
+pub(super) use self::location::breadcrumbs;
 use self::location::{Folder, History, Row};
 use super::{
     document_browser::document_roots_with_legacy,
@@ -549,6 +550,17 @@ impl FilesTab {
         matches!(&self.listing, Listing::Rows(rows) if rows.get(index).is_some_and(|row| row.kind == EntryKind::Folder))
     }
 
+    fn row_file(folder: &Folder, row: &Row) -> Option<DocumentFile> {
+        Some(DocumentFile {
+            id: row.key.document_id.clone()?,
+            locator: DocumentLocator {
+                toryo_id: folder.root.toryo_id.clone(),
+                root_id: folder.root.root_id.clone(),
+                relative_path: row.key.path.clone(),
+            },
+        })
+    }
+
     fn activate_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Listing::Rows(rows) = &self.listing else {
             return;
@@ -560,14 +572,7 @@ impl FilesTab {
             self.navigate(Some(folder.at(row.key.path.clone())), window, cx);
             return;
         }
-        let file = row.key.document_id.as_ref().map(|id| DocumentFile {
-            id: id.clone(),
-            locator: DocumentLocator {
-                toryo_id: folder.root.toryo_id.clone(),
-                root_id: folder.root.root_id.clone(),
-                relative_path: row.key.path.clone(),
-            },
-        });
+        let file = Self::row_file(folder, row);
         // Opening the preview reduces the height of the list. Reveal the
         // selected row in the next layout, including keyboard activation.
         self.row_scroll

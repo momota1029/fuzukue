@@ -1,4 +1,6 @@
 mod local;
+mod pins;
+pub(crate) use pins::Resource;
 mod model;
 mod resume;
 pub(crate) mod sources;
@@ -32,6 +34,8 @@ pub(super) struct Desk {
     #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
     resume: resume::Resume,
+    pins: pins::Pins,
+    questions: bool,
     pub reveal: Option<Subscription>,
     pub open: bool,
     pub active: bool,
@@ -238,6 +242,7 @@ impl Client {
             self.select_right_area(None, cx);
         }
         if from_menu || !self.research.open {
+            self.research.questions = false;
             self.research.resume.active = false;
         }
         self.research.reveal = None;
@@ -245,8 +250,35 @@ impl Client {
         self.research.active = true;
         self.research.jump = None;
         self.tab_focus.focus(window, cx);
-        if let Some(thread) = thread {
+        self.research.thread = thread;
+        if self.research.questions {
+            self.show_questions(self.research.resume.active, window, cx);
+        } else {
+            self.desk_home(window, cx);
+        }
+    }
+
+    fn desk_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt as _;
+        // The new pin is now visible. Leave the last rows free to click.
+        window.remove_notification::<pins::PinAdded>(cx);
+        self.local_selection_version += 1;
+        self.research.questions = false;
+        self.research.resume.active = false;
+        self.research.poll = None;
+        self.research.pins.reload(self.address);
+        self.tab_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn show_questions(&mut self, resume: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.research.questions = true;
+        self.research.resume.active = false;
+        if let Some(thread) = self.research.thread.clone().or_else(|| self.threads.first().map(|t| t.id.clone())) {
             self.research_thread(thread, window, cx);
+            if resume {
+                self.show_resume(window, cx);
+            }
         } else {
             self.local_selection_version += 1;
         }
@@ -300,6 +332,7 @@ impl Client {
     }
 
     pub(super) fn refresh_research(&mut self, cx: &mut Context<Self>) {
+        if !self.research.questions { return; }
         let Some(thread) = self.research.thread.clone() else {
             return;
         };
@@ -781,6 +814,9 @@ impl Client {
         self.remember_question(thread, id, None, None);
         self.research.thread = Some(thread.to_owned());
         self.open_research(false, window, cx);
+        if !self.research.questions {
+            self.show_questions(false, window, cx);
+        }
         if let Some(board) = self.research.board_mut() {
             board.expanded = Some(id.to_owned());
             board.pinned = Some(id.to_owned());
@@ -811,6 +847,10 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub fn resources(&self) -> &[Resource] {
+        &self.pins.items
+    }
+
     pub fn disconnected_with_post(&self, id: &str) -> bool {
         self.boards.values().any(|b| {
             b.connection == Connection::Disconnected && b.read.is_none()

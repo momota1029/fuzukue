@@ -1723,7 +1723,7 @@ The sensors record angles at regular intervals. We start with a single path.
         self.click(cx, &id)
     }
 
-    async fn wait_editor(
+    pub(super) async fn wait_editor(
         &self,
         cx: &mut AsyncApp,
         description: &str,

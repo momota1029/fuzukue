@@ -62,6 +62,7 @@ impl Runner {
         }
         self.click(cx, "title-add")?;
         self.click(cx, "open-research")?;
+        self.click(cx, "desk-questions")?;
         self.wait(cx, "regular desk first", |v| {
             v.research.active && v.research.ready()
         })
