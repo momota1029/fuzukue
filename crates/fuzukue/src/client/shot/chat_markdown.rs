@@ -4,6 +4,7 @@ use gpui_kit::{
 };
 
 use super::{click_at, rows_match, sidebar_resize::mouse_drag, Runner};
+use crate::appearance::{select, Appearance};
 use crate::transcript::Role;
 
 impl Runner {
@@ -248,6 +249,39 @@ impl Runner {
             "chat-input-japanese.png",
             &["# ", "- ", "**", "**", "- ", "[", "](https://example.org)"],
         )?;
+        const INLINE: &str = "あとは`あ`とか`abc`、混在`値A1件あabc`を確認。\n長い例は`東京APIの値abc123を日本語とLatinで比較する`よ。";
+        const REPLY: &str = "OK";
+        self.chat_exchange(cx, INLINE, REPLY, true)?;
+        self.wait_visible(cx, "conversation-user-0").await?;
+        for (theme, width, caret, file, count) in [
+            (Appearance::Light, 1280., INLINE.len(), "chat-inline.png", 8),
+            (
+                Appearance::Light,
+                1280.,
+                INLINE.find("A1").unwrap(),
+                "chat-inline-edit.png",
+                6,
+            ),
+            (
+                Appearance::Dark,
+                420.,
+                INLINE.len(),
+                "chat-inline-narrow-dark.png",
+                8,
+            ),
+        ] {
+            self.update(cx, |_, window, cx| select(theme, window, cx))?;
+            self.resize_scenario(cx, width, 860.).await?;
+            capture(cx, INLINE, caret, file, &vec!["`"; count])?;
+            ensure!(
+                self.update(cx, |view, _, _| rows_match(
+                    view,
+                    view.selected.as_ref().unwrap(),
+                    &[(Role::User, INLINE), (Role::Reply, REPLY)],
+                ))?,
+                "Sent Markdown changed in {file}"
+            );
+        }
         Ok(())
     }
 }

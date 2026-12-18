@@ -292,7 +292,7 @@ pub(crate) fn font_decorated_run(
     runs
 }
 
-pub(crate) fn make_font_decorations_disjoint(fonts: &mut Vec<(Range<usize>, Font)>) {
+pub(crate) fn make_font_decorations_disjoint<T>(fonts: &mut Vec<(Range<usize>, T)>) {
     let mut end = 0;
     fonts.retain_mut(|(range, _)| {
         range.start = range.start.max(end);
@@ -646,7 +646,7 @@ impl TrackedDecoration for RoundedBackground {
     }
 }
 
-impl TrackedDecoration for (Range<usize>, Font) {
+impl<T> TrackedDecoration for (Range<usize>, T) {
     fn range(&self) -> &Range<usize> {
         &self.0
     }

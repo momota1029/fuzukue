@@ -4,6 +4,9 @@
     {"action": "screenshot", "suite": "markdown", "name": "chat-input-bold"},
     {"action": "screenshot", "suite": "markdown", "name": "chat-input-bold-edit"},
     {"action": "screenshot", "suite": "markdown", "name": "chat-input-code"},
-    {"action": "screenshot", "suite": "markdown", "name": "chat-input-japanese"}
+    {"action": "screenshot", "suite": "markdown", "name": "chat-input-japanese"},
+    {"action": "screenshot", "suite": "markdown", "name": "chat-inline"},
+    {"action": "screenshot", "suite": "markdown", "name": "chat-inline-edit"},
+    {"action": "screenshot", "suite": "markdown", "name": "chat-inline-narrow-dark"}
   ]
 }

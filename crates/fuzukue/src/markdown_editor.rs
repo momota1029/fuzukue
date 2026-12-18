@@ -15,6 +15,7 @@ pub(crate) enum Style {
     Emphasis,
     Strong,
     Strike,
+    InlineCode,
     Code,
     Quote,
     Link,
@@ -148,7 +149,7 @@ impl Markdown {
                     && body.ends_with(' ')
                     && body.bytes().any(|byte| byte != b' ');
                 let width = width + usize::from(padded);
-                self.delimited(range, width, width, Style::Code);
+                self.delimited(range, width, width, Style::InlineCode);
             }
             Node::Code(_) => {
                 self.math_exclusions.push(range.clone());
@@ -411,6 +412,9 @@ mod tests {
         assert_eq!(actual[2].1, "• ");
         let result = Markdown::parse(source);
         assert_eq!(result.math_exclusions.len(), 2);
+        assert!(result.styles.iter().any(|(range, style)| {
+            *style == Style::InlineCode && &source[range.clone()] == "$raw$"
+        }));
         assert!(result.styles.iter().any(|(range, style)| {
             *style == Style::Code && &source[range.clone()] == "$also_raw$"
         }));

@@ -278,6 +278,20 @@ impl DisplayMap {
         self.wrap_map.wrapper().font_decorations()
     }
 
+    pub(crate) fn set_inline_code(
+        &mut self,
+        code: Vec<crate::input::source_presentation::CodeRange>,
+        cx: &mut App,
+    ) {
+        if self.wrap_map.wrapper_mut().set_inline_code(code, cx) {
+            self.rebuild_fold_projection();
+        }
+    }
+
+    pub(crate) fn inline_code(&self) -> &[crate::input::source_presentation::CodeRange] {
+        &self.wrap_map.wrapper().inline_code
+    }
+
     /// Ensure text is prepared (initializes wrapper if needed)
     pub fn ensure_text_prepared(&mut self, text: &Rope, cx: &mut App) {
         let did_initialize = self.wrap_map.ensure_text_prepared(text, cx);

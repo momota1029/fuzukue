@@ -9,7 +9,7 @@ use gpui_kit::{
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
-    markdown_editor::{markdown_projection, Inline, Markdown},
+    markdown_editor::{markdown_projection, Inline, Markdown, Style},
     math_render::{inline_spacing, INLINE_MATH},
 };
 
@@ -52,8 +52,15 @@ pub(super) fn new(
             // The input caches the projection by document revision. Caret
             // changes only update which markers participate in layout.
             let source = text.to_string();
-            let markdown = Markdown::parse(&source);
+            let mut markdown = Markdown::parse(&source);
             let gaps = inline_gaps(&source, &markdown.inlines);
+            // Only the chat composer opts into TextView's inline boxes. Keep
+            // block code and the ordinary source projection on their own scale.
+            let inline_code = markdown
+                .styles
+                .extract_if(.., |(_, style)| *style == Style::InlineCode)
+                .map(|(range, _)| range)
+                .collect();
             let mut projection = markdown_projection(
                 markdown,
                 font(cx.theme().mono_font_family.clone()),
@@ -61,6 +68,7 @@ pub(super) fn new(
                 cx,
             );
             projection.inline_gaps = gaps;
+            projection.inline_code = inline_code;
             projection
         }),
         cx,
@@ -258,7 +266,11 @@ mod tests {
             let gap = window.rem_size() * 0.25;
             let link = RAW.find("日[").unwrap();
             let code = RAW.find("日`").unwrap();
-            let plain = width(input.read(cx), code..code + "日`".len());
+            let plain = width(input.read(cx), code..code + "日".len());
+            assert_eq!(
+                width(input.read(cx), code..code + "日`".len()),
+                plain + px(4.)
+            );
             let bold = RAW.find("ABC").unwrap();
             for (caret, hidden) in [(RAW.len(), true), (bold, false), (0, true)] {
                 input.update(cx, |state, cx| state.set_selected_range(caret..caret, cx));
@@ -278,7 +290,7 @@ mod tests {
 
     #[test]
     fn ordinary_markdown_projection_has_no_automatic_advances() {
-        const RAW: &str = "日A2本\n前$値A$後\n数式$x$、\n日 ABC　版\n日`値A`B\n日[ABC](url)本";
+        const RAW: &str = "日A2本\n前$値A$後\n数式$x$、\n日 ABC　版\n日[ABC](url)本\n`値A`";
         with_draft(RAW, |input, window, cx| {
             window.draw(cx).clear(cx);
             let widths = |cx: &App| {
@@ -307,13 +319,121 @@ mod tests {
                 );
             });
             window.draw(cx).clear(cx);
-            for ((spaced, plain), em) in spaced
-                .into_iter()
-                .zip(widths(cx))
-                .zip([0.5, 0.4, 0.2, 0., 0., 0.5])
+            let plain = widths(cx);
+            // The plain source projection keeps its unpadded code metrics.
+            let mut run = window.text_style().to_run("値A".len());
+            run.font.family = cx.theme().mono_font_family.clone();
+            let expected =
+                window
+                    .text_system()
+                    .shape_line("値A".into(), window.rem_size(), &[run], None);
+            assert_eq!(plain[5], expected.width);
+            assert_ne!(spaced[5], plain[5]);
+            for ((spaced, plain), em) in spaced.into_iter().zip(plain).zip([0.5, 0.4, 0.2, 0., 0.5])
             {
                 assert!((spaced - plain - window.rem_size() * em).abs() < px(0.01));
             }
+        });
+    }
+
+    #[test]
+    fn inline_code_uses_native_mono_metrics_and_preserves_source_hits() {
+        const RAW: &str = "前`あ`後\n前`abc`後\n前`` 値A1件あabc ``後";
+        with_draft(RAW, |input, window, cx| {
+            window.draw(cx).clear(cx);
+            let mut run = window.text_style().to_run(0);
+            run.font.family = cx.theme().mono_font_family.clone();
+            for (literal, delimiter) in [("あ", "`"), ("abc", "`"), ("値A1件あabc", "`` ")] {
+                let start = RAW.find(literal).unwrap();
+                let end = start + literal.len();
+                run.len = literal.len();
+                let expected = window.text_system().shape_line(
+                    literal.into(),
+                    window.rem_size() * 0.875,
+                    &[run.clone()],
+                    None,
+                );
+                let closed = start - delimiter.len()..end + delimiter.len();
+                assert!((width(input.read(cx), closed) - expected.width - px(8.)).abs() < px(0.01));
+                for (offset, _) in literal.char_indices() {
+                    let at = start + offset;
+                    let state = input.read(cx);
+                    let bounds = state.range_to_bounds(&(at..at)).unwrap();
+                    let x =
+                        bounds.origin.x - state.range_to_bounds(&(start..start)).unwrap().origin.x;
+                    assert!((x - expected.x_for_index(offset)).abs() < px(0.01));
+                    input.update(cx, |state, cx| {
+                        assert_eq!(
+                            state.character_index_for_point(
+                                bounds.center() + point(px(1.), px(0.)),
+                                window,
+                                cx,
+                            ),
+                            Some(RAW[..at].encode_utf16().count()),
+                            "{literal} at {offset}",
+                        );
+                    });
+                }
+                input.update(cx, |state, cx| state.set_selected_range(start..end, cx));
+                window.draw(cx).clear(cx);
+                let state = input.read(cx);
+                assert_eq!(state.concealed_source_markers(window).len(), 4);
+                assert_eq!(state.selected_range(), start..end);
+                assert!((width(state, start..end) - expected.width).abs() < px(0.01));
+                assert_eq!(state.value().as_ref(), RAW);
+                input.update(cx, |state, cx| state.set_selected_range(0..0, cx));
+                window.draw(cx).clear(cx);
+            }
+        });
+    }
+
+    #[test]
+    fn wrapped_code_keeps_continuation_padding_and_raw_ime_offsets() {
+        with_draft("", |input, window, cx| {
+            let text = "値abcあ".repeat(36);
+            let raw = format!("`{text}`");
+            input.update(cx, |state, cx| state.set_value(raw.clone(), window, cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let state = input.read(cx);
+            assert!(state.display_map().wrap_row_count() > 1);
+            let pos = |at| state.range_to_bounds(&(at..at)).unwrap().origin;
+            let first = pos(1);
+            let next = text
+                .char_indices()
+                .map(|(i, _)| i + 1)
+                .find(|&i| pos(i).y > first.y)
+                .unwrap();
+            assert_eq!(pos(next).x, first.x);
+            assert_eq!(first.x - pos(0).x, px(4.));
+            let at = "`値a".len();
+            input.update(cx, |state, cx| {
+                state.set_selected_range(at..at, cx);
+                state.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+            });
+            window.draw(cx).clear(cx);
+            input.update(cx, |state, cx| {
+                assert!(state.concealed_source_markers(window).is_empty());
+                assert_eq!(state.marked_text_range(window, cx), Some(3..4));
+                let bounds = state.text_bounds().unwrap();
+                let ime = state.bounds_for_range(4..4, bounds, window, cx).unwrap();
+                let end = at + "に".len();
+                assert_eq!(
+                    ime.origin,
+                    state.range_to_bounds(&(end..end)).unwrap().origin
+                );
+                state.replace_and_mark_text_in_range(None, "", None, window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(input.read(cx).value().as_ref(), raw);
+            assert_eq!(input.read(cx).cursor(), at);
+            input.update(cx, |state, cx| {
+                state.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+                state.replace_text_in_range(None, "日", window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(input.read(cx).value().as_ref(), raw.replacen('a', "a日", 1));
+            assert_eq!(input.read(cx).cursor(), at + "日".len());
         });
     }
 

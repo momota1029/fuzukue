@@ -7,6 +7,28 @@ pub(crate) struct InlineFragment {
     pub(crate) x: Pixels,
     pub(crate) width: Pixels,
     pub(crate) text: Option<ShapedLine>,
+    pub(crate) code: Option<std::rc::Rc<crate::text::InlineCodeStyle>>,
+}
+
+impl InlineFragment {
+    fn text_x(&self) -> Pixels {
+        self.x + self.code.as_ref().map_or(px(0.), |code| code.insets.left)
+    }
+
+    fn text_index(&self, line: &ShapedLine, x: Pixels) -> usize {
+        let x = x - self.text_x();
+        let index = line.closest_index_for_x(x);
+        // GPUI's last-glyph midpoint shortcut only covers a one-byte line.
+        // The left half of an isolated Japanese glyph must still hit its start.
+        if self.code.is_some()
+            && index == line.len
+            && let Some(last) = line.runs.iter().rev().find_map(|run| run.glyphs.last())
+            && x < (last.position.x + line.width) / 2.
+        {
+            return last.index;
+        }
+        index
+    }
 }
 
 pub(crate) struct InputLine {
@@ -70,8 +92,8 @@ impl InputLine {
             Content::Text(line) => line.x_for_index(ix),
             Content::Inline(fragments) => {
                 for f in fragments {
-                    if ix < f.range.end {
-                        return f.x
+                    if ix < f.range.end || (ix == f.range.end && f.code.is_some()) {
+                        return f.text_x()
                             + f.text.as_ref().map_or(
                                 if ix <= f.range.start { px(0.) } else { f.width },
                                 |line| line.x_for_index(ix.saturating_sub(f.range.start)),
@@ -94,7 +116,7 @@ impl InputLine {
                             } else {
                                 f.range.end
                             },
-                            |line| f.range.start + line.closest_index_for_x(x - f.x),
+                            |line| f.range.start + f.text_index(line, x),
                         );
                     }
                 }
@@ -163,9 +185,23 @@ impl InputLine {
                 };
                 for f in fragments {
                     if let Some(line) = &f.text {
+                        let mut y = px(0.);
+                        if let Some(code) = &f.code {
+                            if background {
+                                code.paint_box(
+                                    line,
+                                    pos + point(offset + f.x, px(0.)),
+                                    height,
+                                    window,
+                                    cx,
+                                );
+                                continue;
+                            }
+                            y = code.baseline_shift(line);
+                        }
                         paint(
                             line,
-                            pos + point(offset + f.x, px(0.)),
+                            pos + point(offset + f.text_x(), y),
                             TextAlign::Left,
                             None,
                             window,

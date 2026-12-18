@@ -22,6 +22,9 @@ pub type SourceLinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 #[derive(Default)]
 pub struct SourceProjection {
     pub spans: Vec<SourceSpan>,
+    /// Editable code bodies in source bytes, excluding their delimiters.
+    /// Each visible fragment uses TextView's code typography and box.
+    pub inline_code: Vec<Range<usize>>,
     /// Extra advance in ems between two source edges. A nonempty interval
     /// contributes only when entirely covered by zero-width replacements.
     pub inline_gaps: Vec<(Range<usize>, f32)>,
@@ -30,6 +33,35 @@ pub struct SourceProjection {
     pub fonts: Vec<(Range<usize>, Font)>,
     pub indexed: bool,
     pub font_scale: f32,
+}
+
+pub(crate) type CodeRange = (Range<usize>, Rc<crate::text::InlineCodeStyle>);
+
+/// Split a visible slice in exactly the same places for wrapping and painting.
+/// A continuation gets its own insets, without inserting any source bytes.
+pub(crate) fn code_parts(
+    code: &[CodeRange],
+    origin: usize,
+    mut part: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, Option<&Rc<crate::text::InlineCodeStyle>>)> {
+    let mut index = code.partition_point(|(range, _)| range.end <= origin + part.start);
+    std::iter::from_fn(move || {
+        if part.is_empty() {
+            return None;
+        }
+        let start = part.start;
+        if let Some((range, style)) = code.get(index) {
+            if range.start <= origin + start {
+                index += 1;
+                part.start = part.end.min(range.end - origin);
+                return Some((start..part.start, Some(style)));
+            }
+            part.start = part.end.min(range.start - origin);
+        } else {
+            part.start = part.end;
+        }
+        Some((start..part.start, None))
+    })
 }
 
 /// Shift glyphs within a shaped run, preserving the shaper's byte indices
@@ -358,6 +390,29 @@ impl<M: InputModeKind> InputBaseState<M> {
                 && self.text.clip_offset(range.end, sum_tree::Bias::Left) == range.end
         });
         projection.inline_gaps.sort_by_key(|(range, _)| range.end);
+        let mut code = Vec::new();
+        if !projection.inline_code.is_empty() {
+            let style = Rc::new(crate::text::InlineCodeStyle::resolve(window, cx));
+            projection.inline_code.sort_by_key(|r| r.start);
+            let mut end = 0;
+            for range in projection.inline_code.drain(..) {
+                if range.is_empty()
+                    || range.start < end
+                    || range.end > self.text.len()
+                    || [range.start, range.end]
+                        .into_iter()
+                        .any(|offset| self.text.clip_offset(offset, sum_tree::Bias::Left) != offset)
+                {
+                    continue;
+                }
+                end = range.end;
+                projection
+                    .styles
+                    .push((range.clone(), style.text_highlight()));
+                code.push((range, style.clone()));
+            }
+        }
+        self.display_map.set_inline_code(code, cx);
         if let Some(presentation) = &mut self.source_presentation {
             if !projection.fonts.is_empty() || presentation.manages_fonts {
                 self.display_map.set_font_decorations(
