@@ -77,11 +77,13 @@
 
 #### 論文や補足資料の PDF を使う
 
-1. 手元の PDF を［ファイル］から同じグループにピン留めし、［目標と資料］で使うものを選びます。［ピン留めした PDF をすべて選択］はこのグループ内の PDF だけを追加します。同じファイル名は親フォルダーと文書 ID の先頭で区別します。補足資料も独立した資料として選びます。フォルダーの走査や外部サイトからの取得は行いません。
+1. 手元の PDF を［ファイル］から同じグループにピン留めし、［目標と資料］で使うものを選びます。［ピン留めした PDF をすべて選択］はこのグループ内の PDF だけを追加します。同じファイル名は親フォルダーと文書 ID の先頭で区別します。独立した PDF として保管した補足資料も選べます。計画からフォルダーを走査したり外部サイトから取得したりすることはありません。
 2. ［下書きを編集］で［該当箇所を探す］と、選択したテキスト、メモ、PDF を横断して検索します。PDF は資料を順番に切り替えながら、一度に最大 16 ページずつ抽出します。32 回分でいったん区切り、続きがあれば同じ検索語で［PDF の検索を続ける］を押します。中止しても編集欄と検索前の出典は残ります。再検索では引用済みの出典を優先して残します。
 3. ページが分かる場合は PDF 名を押して資料を選び、表紙を 1 としたページ番号を入力します。印刷されたノンブルとは異なる場合があります。［このページから探す］で、検索語と一致しない場合もそのページから候補を出せます。［PDF を開く］で原本を確認し、必要な箇所だけを残して［引用］します。
 4. 文字を抽出できないページは資料番号とページ番号で示します。画像のみのページに OCR は行いません。ほかのページの文字は利用できます。抽出には資料があるホストの Poppler（`pdftotext`）と対応するサーバー、Toryo が必要です。使えない場合や図を直接参照したい場合は［ページだけ追加］を使い、先に主張を書いてから［引用］します。この場合、AI の抜粋欄にページの画像や本文は入りません。下書きの記述と引用記号は送信前の確認対象です。
 5. ［下書きと出典を保存］で、文書 ID、版（PDF 全体の SHA-256）、ページ、抜粋が主張の記号と結び付きます。再起動後もレビューから［PDF を開く］で同じページに戻れます。版や権限が変わった場合は元の出典のまま照合できません。計画を更新し、［目標と資料］で版を選び直して、本文に残った古い記号を削除して引用し直します。同じ文献名や kyogo の記録から別のファイルやページへ読み替えることはありません。
+
+原本に[「補足」で結んだ資料](files-reading.md#論文と補足資料を行き来する)は、原本の版を選び、下書きで［関連する補足資料］を開きます。図表ごとに［出典に追加］を選ぶか、補足 PDF の該当ページから抜粋を選びます。出典には原本のページと補足資料内の位置の両方が残ります。解説用の印と出典の選択は独立しています。補足資料は端末内のコピーを照合し、作業役のファイル閲覧範囲には追加しません。
 
 作業計画で使う PDF はビューアと同じく 1 ファイル 50 MiB までです。大きな本は分割した資料を別々に選びます。抽出の上限は 1 回 15 秒、出力 128 KiB です。候補はテキストを含め 1 件 640 バイト、合計 6 件・3 KiB までです。作業役への依頼文は 12 KiB を超えると送れません。
 
@@ -158,7 +160,9 @@ Use **Plan chapters** for an outline or **Add section** to start directly. With 
 
 **Edit draft** opens the section and its saved sources. **Find passages** ranks UTF-8 lines and PDF excerpts by search terms, title, goal, concepts, card IDs and linked kyogo references. Existing citations take priority when replacing results. Inspect and exclude passages before saving. The search processes one text document (including view-only ranges up to 4 MiB) or one PDF batch at a time. It skips standalone images and text lines over 640 bytes. Long PDF lines split at UTF-8 boundaries. The shortlist holds up to six items and 3 KiB of text. A linked pinned question or result can supply device-local kyogo metadata for a unique overlapping text span or exact PDF page in that revision. Edition differences and unknown labels require human review. No bibliography lookup grants access.
 
-Pin each local paper or supplement to the group and choose it in the plan. **Select all pinned PDFs** adds the group’s PDFs. Check the folder and short document ID for duplicate names. PDF search rotates among documents, reading up to 16 pages per batch for 32 batches. Use **Continue PDF search** for more. The viewer limit of 50 MiB per document applies. Extraction needs Poppler’s `pdftotext` on the host. It has a 15-second timeout and a 128 KiB output limit per batch. Select a PDF and enter a page counted from 1 to **Find on page**. For scans, figures or unavailable extraction, **Add page only** creates a visual reference. Write the claim first. No OCR, downloads or page images are included. **Open PDF** returns to the verified page in the draft or review without leaving the plan.
+In Files, open a paper and choose **Suppl.** to [read and link supplements](files-reading.md) without a chat or a plan. To cite one, select that edition of the parent PDF in the plan and open **Linked supplements** in the draft. Choose a figure and add a visual reference or select text from its linked PDF page. The citation distinguishes the parent page from the supplement digest and page, image or ZIP entry. The local file stays outside the worker’s file permissions.
+
+For independent PDFs, pin each local paper or supplement to the group and choose it in the plan. **Select all pinned PDFs** adds the group’s PDFs. Check the folder and short document ID for duplicate names. PDF search rotates among documents, reading up to 16 pages per batch for 32 batches. Use **Continue PDF search** for more. The viewer limit of 50 MiB per document applies. Extraction needs Poppler’s `pdftotext` on the host. It has a 15-second timeout and a 128 KiB output limit per batch. Select a PDF and enter a page counted from 1 to **Find on page**. For scans, figures or unavailable extraction, **Add page only** creates a visual reference. Write the claim first. No OCR, downloads or page images are included. **Open PDF** returns to the verified page in the draft or review without leaving the plan.
 
 Write one claim per line. **Cite** appends a marker for the exact source, edition, one-based line or PDF page and selected text. For a comparison, click **Cite** on both sources before pressing Enter. On an empty line the button inserts a quotation with its marker. Start a hypothesis with `?`. Use `name = value` for definitions and notation.
 

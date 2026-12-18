@@ -1,6 +1,10 @@
-//! PDF search never reads a client path, indexes a folder or sends a file to a worker.
+//! Registered PDFs use the host. Selected supplements are read by digest from the local library.
 //! The host resolves a registered document and checks the approved SHA-256 for each batch.
 use super::*;
+use crate::reading::{
+    supplements::{Library, Part, Target},
+    Source,
+};
 use crate::{
     document_content::{DocumentFile, Media},
     wire,
@@ -15,7 +19,106 @@ const MAX_PAGES: u32 = 16;
 #[serde(deny_unknown_fields)]
 pub(in crate::research) struct PdfPage {
     pub document_id: String,
+    // This remains the parent page for a linked figure.
     pub page: NonZeroU32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplement: Option<Supplement>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::research) struct Supplement {
+    pub target: Target,
+    pub label: String,
+}
+
+impl Supplement {
+    pub fn title(&self, l: fuzukue_i18n::Locale) -> String {
+        let part = match self.target.part {
+            Part::Page(n) => format!("PDF p. {n}"),
+            Part::Member(n) => format!("ZIP #{n}"),
+            Part::Image => l.text("paper-image").to_owned(),
+        };
+        format!(
+            "{} · {} · {} · {part}",
+            self.label,
+            l.text("paper-tab"),
+            self.target.sha256.chars().take(12).collect::<String>()
+        )
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        matches!(self.target.part, Part::Page(_))
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        crate::reading::supplements::valid_label(&self.label)
+            && self.target.sha256.len() == 64
+            && self.target.sha256.bytes().all(|c| c.is_ascii_hexdigit())
+            && !matches!(self.target.part, Part::Page(0) | Part::Member(0))
+    }
+
+    fn read(&self, root: &std::path::Path, source: &Source, quote: bool) -> Result<String> {
+        let (_, bytes) = Library::load(root, source)?.read(root, &self.target)?;
+        if !quote {
+            return Ok(String::new());
+        }
+        let Part::Page(n) = self.target.part else {
+            anyhow::bail!("Not a PDF page")
+        };
+        std::panic::catch_unwind(|| {
+            let doc = gpui_pdf::parse(Arc::new(bytes)).ok()?;
+            Some(
+                gpui_pdf::extract_page_text(&doc, n - 1)
+                    .map(|p| p.text())
+                    .unwrap_or_default(),
+            )
+        })
+        .ok()
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("Cannot read supplement"))
+    }
+}
+
+pub(super) fn edition(file: &DocumentFile, version: &str) -> Source {
+    Source {
+        locator: file.locator.clone(),
+        sha256: version.into(),
+    }
+}
+
+impl Material {
+    pub(in crate::research::plan) fn supplements(
+        &self,
+        root: &std::path::Path,
+    ) -> Result<Vec<(PdfPage, String)>> {
+        let file = self
+            .pdf()
+            .ok_or_else(|| anyhow::anyhow!("Missing parent PDF"))?;
+        let library = Library::load(root, &edition(file, &self.version))?;
+        library
+            .figures
+            .iter()
+            .flat_map(|figure| figure.targets.iter().map(move |target| (figure, target)))
+            .map(|(figure, target)| {
+                let page = u32::try_from(figure.paper.page())?.try_into()?;
+                let item = library
+                    .item(target)
+                    .ok_or_else(|| anyhow::anyhow!("Missing file"))?;
+                Ok((
+                    PdfPage {
+                        document_id: file.id.clone(),
+                        page,
+                        supplement: Some(Supplement {
+                            target: target.clone(),
+                            label: figure.label.clone(),
+                        }),
+                    },
+                    item.name.clone(),
+                ))
+            })
+            .collect()
+    }
 }
 
 impl Material {
@@ -29,7 +132,8 @@ impl Material {
 
 impl PdfPage {
     pub(super) fn matches(&self, link: &sources::ReviewLink, version: &str) -> bool {
-        link.source.source() == self.document_id
+        self.supplement.is_none()
+            && link.source.source() == self.document_id
             && link.source.sha256() == version
             && matches!(link.source.location(), SourceLocation::PdfPage { page } if *page == self.page)
     }
@@ -60,8 +164,13 @@ impl PdfPage {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::research) enum SearchMode {
+    Supplement {
+        source: usize,
+        location: PdfPage,
+        quote: bool,
+    },
     All,
     Continue,
     Page {
@@ -222,7 +331,10 @@ pub(super) async fn verify(
     version: &str,
     selected: &[&Passage],
 ) -> Result<()> {
-    let count = if selected.iter().any(|p| p.line == 0) {
+    let count = if selected
+        .iter()
+        .any(|p| p.line == 0 || p.pdf.as_ref().is_some_and(|l| l.supplement.is_some()))
+    {
         page_count(address, file, version).await?
     } else {
         0
@@ -234,6 +346,17 @@ pub(super) async fn verify(
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Missing PDF location"))?;
         ensure!(location.document_id == file.id && p.version == version);
+        if let Some(extra) = location.supplement.clone() {
+            ensure!(location.page.get() as usize <= count && p.kyogo.is_none());
+            let source = edition(file, version);
+            let quote = p.line > 0;
+            let text =
+                smol::unblock(move || extra.read(&crate::client_state_dir(), &source, quote))
+                    .await
+                    .map_err(|_| anyhow::Error::msg("paper-changed"))?;
+            ensure!(!quote || extracts(&text).nth(p.line - 1) == Some(p.text.as_str()));
+            continue;
+        }
         if p.line == 0 {
             ensure!(location.page.get() as usize <= count);
         } else {
@@ -248,10 +371,12 @@ pub(super) async fn verify(
             .await
             .map_err(anyhow::Error::msg)?
             .remove(0);
-        for p in selected
-            .iter()
-            .filter(|p| p.line > 0 && p.pdf.as_ref().unwrap().page == page)
-        {
+        for p in selected.iter().filter(|p| {
+            p.line > 0
+                && p.pdf
+                    .as_ref()
+                    .is_some_and(|l| l.supplement.is_none() && l.page == page)
+        }) {
             ensure!(extracts(&text).nth(p.line - 1) == Some(p.text.as_str()));
         }
     }
@@ -269,6 +394,7 @@ impl Search {
         manual: bool,
     ) -> bool {
         let location = PdfPage {
+            supplement: None,
             document_id: m.pdf().unwrap().id.clone(),
             page,
         };
@@ -323,6 +449,41 @@ impl Search {
         let links = Arc::new(links);
         let manual = matches!(mode, SearchMode::Page { .. });
         match mode {
+            SearchMode::Supplement {
+                source,
+                location,
+                quote,
+            } => {
+                let m = &plan.materials[source - 1];
+                let file = m.pdf().ok_or_else(|| anyhow::Error::msg(CHANGED))?;
+                ensure!(
+                    file.id == location.document_id
+                        && m.resource.check(address).await.as_ref() == Some(&m.version)
+                );
+                let extra = location
+                    .supplement
+                    .clone()
+                    .ok_or_else(|| anyhow::Error::msg(INVALID))?;
+                let parent = edition(file, &m.version);
+                let text =
+                    smol::unblock(move || extra.read(&crate::client_state_dir(), &parent, quote))
+                        .await
+                        .map_err(|_| anyhow::Error::msg("paper-changed"))?;
+                let hits = if quote {
+                    let mut budget = PASSAGE_BYTES;
+                    extracts(&text)
+                        .take(MAX_PASSAGES)
+                        .enumerate()
+                        .map_while(|(i, line)| {
+                            budget = budget.checked_sub(line.len())?;
+                            Some(location.passage(source, m, i + 1, line, None))
+                        })
+                        .collect()
+                } else {
+                    vec![location.passage(source, m, 0, "", None)]
+                };
+                return Ok((hits, status));
+            }
             SearchMode::All => {
                 status.query = self.query.clone();
                 for (i, m) in plan.materials.iter().enumerate() {
@@ -375,6 +536,7 @@ impl Search {
                     .is_ok_and(|n| first as usize <= n)
                 {
                     let location = PdfPage {
+                        supplement: None,
                         document_id: file.id.clone(),
                         page,
                     };
@@ -561,6 +723,7 @@ mod tests {
         lines[0].cite(&mut claim);
         let m = material("scan");
         let location = PdfPage {
+            supplement: None,
             document_id: "scan".into(),
             page: NonZeroU32::new(2).unwrap(),
         };
@@ -607,5 +770,88 @@ mod tests {
         assert!(parse(batch(1, vec!["wrong".into()])).is_err());
         assert!(parse(batch(2, vec!["x".repeat(DOCUMENT_CHUNK_BYTES)])).is_err());
         assert!(parse(batch(2, vec![String::new(); 3])).is_err());
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "headless-shot"))]
+impl Client {
+    // Exercise the same saved locator and excerpt selection as the editor,
+    // independently of the live provider and without opening a chat.
+    pub(crate) async fn check_linked_figure(
+        address: SocketAddr,
+        file: DocumentFile,
+        version: String,
+    ) -> Result<()> {
+        let m = Material {
+            resource: Resource::File { file },
+            version,
+        };
+        let mut step = Step::book_step(false, vec![]);
+        step.title = "Fig. 2".into();
+        step.output = "Compare panels".into();
+        step.criteria = "Compare arrivals".into();
+        let mut plan = Plan {
+            revision: 1,
+            artifact: "Fictional moths".into(),
+            book: Some(Book {
+                audience: "Students".into(),
+                goals: "Read the chart".into(),
+                ..Default::default()
+            }),
+            materials: vec![m.clone()],
+            steps: vec![step],
+            ..Default::default()
+        };
+        let mut choices = m.supplements(&crate::client_state_dir())?;
+        ensure!(choices.len() == 1);
+        let (location, _) = choices.remove(0);
+        let mut parent = location.clone();
+        parent.supplement = None;
+        let main = parent.passage(1, &m, 0, "", None);
+        let visual = location.passage(1, &m, 0, "", None);
+        ensure!(main.tag != visual.tag);
+        let search = Search::new(&plan.steps[0], "");
+        let (quotes, _) = search
+            .find(
+                address,
+                &plan,
+                vec![],
+                SearchMode::Supplement {
+                    source: 1,
+                    location,
+                    quote: true,
+                },
+                SearchStatus::default(),
+                |_, _| true,
+            )
+            .await?;
+        let excerpt = quotes
+            .into_iter()
+            .find(|p| p.text.contains("24"))
+            .ok_or_else(|| anyhow::anyhow!("Missing fictional observation"))?;
+        let mut draft = "Panel B".to_owned();
+        ensure!(main.cite(&mut draft) && visual.cite(&mut draft) && excerpt.cite(&mut draft));
+        plan.save_draft(0, draft, vec![main, visual, excerpt])?;
+        let restored: Plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+        restored.validate()?;
+        let brief = restored.book_brief(0)?;
+        ensure!(brief["passages"].as_array().unwrap().len() == 1);
+        ensure!(brief["passages"][0]["supplement"]["part"]["Page"] == 1);
+        ensure!(
+            !brief.to_string().contains("publisher.invalid")
+                && !brief.to_string().contains("S1.pdf")
+        );
+        verify_passages(address, &restored, &[0]).await?;
+        let p = &mut plan.steps[0].section.as_mut().unwrap().passages[2];
+        p.pdf
+            .as_mut()
+            .unwrap()
+            .supplement
+            .as_mut()
+            .unwrap()
+            .target
+            .part = Part::Page(2);
+        ensure!(plan.validate().is_err());
+        Ok(())
     }
 }

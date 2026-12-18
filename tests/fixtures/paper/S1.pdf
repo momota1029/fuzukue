@@ -1,0 +1,38 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [3 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 300] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 465 >>
+stream
+BT /F 21 Tf 26 263 Td (Supplement S1 | Light response) Tj ET
+BT /F 12 Tf 26 236 Td (Fictional study    /    Coastal field station) Tj ET
+0.12 0.33 0.45 rg 26 219 368 2 re f
+BT /F 14 Tf 26 188 Td (Data for panel B     /     Supplementary table S1) Tj ET
+BT /F 14 Tf 38 144 Td (A   Control                  11 arrivals) Tj ET
+BT /F 14 Tf 38 109 Td (B   Blue light              24 arrivals) Tj ET
+BT /F 12 Tf 26 37 Td (Counts represent three fictional evenings.) Tj ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000240 00000 n 
+0000000310 00000 n 
+trailer
+<< /Root 1 0 R /Size 6 >>
+startxref
+826
+%%EOF

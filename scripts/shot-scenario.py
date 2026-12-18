@@ -24,6 +24,7 @@ SUITES = {
     "diagrams": ("", {"CHAT_DIAGRAMS": "1"}),
     "links": ("", {"CHAT_LINKS": "1"}),
     "files": ("", {"FILES": "1"}),
+    "supplements": ("", {"FILES": "1", "SUPPLEMENTS": "1"}),
     "update": ("", {"DEV_UPDATE": "1"}),
     "client-update": ("", {"CLIENT_UPDATE": "1"}),
     "history": ("", {"LONG_CONVERSATION": "1"}),

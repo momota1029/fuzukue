@@ -1,6 +1,7 @@
 //! Client-private reading records. All page numbers here and in study files
 //! are one-based. Only the PDF view adapter uses zero-based page indices.
 pub(crate) mod slides;
+pub(crate) mod supplements;
 mod study;
 
 use std::{

@@ -1,6 +1,7 @@
 //! Read-only Files reader. The view owns the PDF and the note editor so
 //! switching files also drops pending callbacks for the previous source.
 mod studio;
+mod paper;
 mod view;
 
 use std::{ops::Range, rc::Rc};
@@ -68,6 +69,8 @@ pub(super) struct Reader {
     original_scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
     panel: bool,
+    paper: Option<paper::Shelf>,
+    show_paper: bool,
     width: f32,
     font: FontChoice,
 }
@@ -329,6 +332,8 @@ impl Reader {
             original_scroll: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
             panel,
+            paper: None,
+            show_paper: false,
             width: 0.,
             font: FontChoice::default(),
         };

@@ -546,6 +546,9 @@ impl Runner {
         // Leave room for the listing and preview in both panes, including
         // the column headers after changing the fonts below.
         self.resize_scenario(cx, 1280., 900.).await?;
+        if let Ok(stage) = std::env::var("FUZUKUE_SHOT_SUPPLEMENTS") {
+            return self.verify_supplements(cx, stage == "restart").await;
+        }
         self.capture_font_settings(cx)?;
         let folder =
             std::env::var("FUZUKUE_SHOT_FILES_DIR").context("Missing Files fixture directory")?;
@@ -873,5 +876,151 @@ impl Runner {
         );
         self.capture(cx, "global-font-settings.png")?;
         self.update(cx, |_, window, cx| window.close_dialog(cx))
+    }
+}
+
+impl Runner {
+    async fn verify_supplements(&self, cx: &mut AsyncApp, restart: bool) -> Result<()> {
+        use crate::reading::{supplements::Library, Source};
+        self.click(cx, "title-add")?;
+        self.click(cx, "open-files-main")?;
+        self.wait_visible(cx, "files-main-root-0").await?;
+        self.click(cx, "files-main-root-0")?;
+        let folder = format!(
+            "files-main-row-{}",
+            std::env::var("FUZUKUE_SHOT_FILES_DIR")?
+        );
+        self.wait_visible(cx, &folder).await?;
+        self.click(cx, &folder)?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "files-main-row-glasswing.pdf")
+            .await?;
+        self.click(cx, "files-main-row-glasswing.pdf")?;
+        self.key(cx, "enter")?;
+        self.wait_visible(cx, "pdf-page-image-0").await?;
+        let (address, file, source) = self
+            .update(cx, |v, _, cx| {
+                let candidate = v.files_panes.main()?.read(cx).source_candidate(cx)?;
+                Some((
+                    v.address,
+                    candidate.file.clone(),
+                    Source {
+                        locator: candidate.file.locator,
+                        sha256: candidate.selection?.0,
+                    },
+                ))
+            })?
+            .context("fictional paper")?;
+        let root = crate::client_state_dir();
+        let mut library = Library::load(&root, &source)?;
+        if !restart {
+            crate::reading::supplements::offline::publisher_regression()?;
+            let path = root.join("S1.pdf");
+            std::fs::create_dir_all(&root)?;
+            std::fs::write(
+                &path,
+                include_bytes!("../../../../../tests/fixtures/paper/S1.pdf"),
+            )?;
+            library.import(&root, &path)?;
+        }
+        self.click(cx, "files-main-paper")?;
+        self.wait_visible(cx, "paper-detail-0").await?;
+        if !restart {
+            self.click(cx, "paper-add")?;
+            self.click(cx, "paper-scan")?;
+            self.wait_visible(cx, "paper-pick-0").await?;
+            self.scroll_area_to(cx, "paper-panel", &["paper-pick-0"])?;
+            self.click(cx, "paper-pick-0")?;
+            self.wait_visible(cx, "paper-fetch").await?;
+            self.capture(cx, "supplement-confirm.png")?;
+            self.click(cx, "paper-inventory")?;
+            self.click(cx, "paper-detail-0")?;
+            self.scroll_area_to(cx, "paper-panel", &["paper-label"])?;
+            self.click(cx, "paper-label")?;
+            self.paste_editor(cx, "Fig. 2B")?;
+            self.scroll_area_to(cx, "paper-panel", &["paper-connect"])?;
+            self.click(cx, "paper-connect")?;
+            self.wait_visible(cx, "paper-focus-0").await?;
+            self.scroll_area_to(cx, "paper-panel", &["paper-focus-0"])?;
+            self.click(cx, "paper-focus-0")?;
+            // Leave the figure at fit width, but consult its source while zoomed in.
+            for _ in 0..4 {
+                self.click(cx, "pdf-zoom-in")?;
+            }
+            self.wait_visible(cx, "pdf-page-image-0").await?;
+            self.click(cx, "paper-source-0-0")?;
+            self.wait_visible(cx, "paper-viewer").await?;
+            self.wait_visible(cx, "paper-loaded").await?;
+            self.capture(cx, "supplement-preview.png")?;
+            self.click(cx, "paper-back")?;
+        } else {
+            ensure!(library.attempts.len() == 1 && library.candidates.len() == 1);
+            ensure!(
+                library.figures.len() == 1
+                    && library.figures[0].explain
+                    && library.figures[0].label == "Fig. 2B"
+            );
+            let expected = library
+                .back
+                .as_ref()
+                .context("saved reading position")?
+                .position
+                .position();
+            ensure!(
+                expected.zoom.is_some()
+                    && library.figures[0].paper.position.position().zoom.is_none()
+            );
+            crate::Client::check_linked_figure(address, file, source.sha256.clone()).await?;
+            self.click(cx, "pdf-fit-width")?;
+            self.click(cx, "paper-resume")?;
+            self.wait_visible(cx, "pdf-page-image-0").await?;
+            let actual = self
+                .update(cx, |client, _, cx| {
+                    client
+                        .files_panes
+                        .main()?
+                        .read(cx)
+                        .shot_reading_position(cx)
+                })?
+                .context("restored reading position")?;
+            ensure!(
+                expected.page == actual.page
+                    && expected.zoom == actual.zoom
+                    && (expected.y - actual.y).abs() < 0.005
+                    && (expected.x - actual.x).abs() < 0.005
+            );
+            self.click(cx, "paper-links")?;
+            self.wait_visible(cx, "paper-figure-0").await?;
+            self.click(cx, "paper-figure-0")?;
+            self.wait_visible(cx, "pdf-page-image-0").await?;
+            ensure!(self
+                .update(cx, |client, _, cx| client
+                    .files_panes
+                    .main()?
+                    .read(cx)
+                    .shot_reading_position(cx))?
+                .is_some_and(|p| p.zoom.is_none()));
+            self.capture(cx, "supplements.png")?;
+            self.resize_scenario(cx, 420., 930.).await?;
+            smol::Timer::after(std::time::Duration::from_millis(400)).await;
+            self.wait_visible(cx, "pdf-page-image-0").await?;
+            self.wait_visible(cx, "paper-source-0-0").await?;
+            self.update(cx, |_, w, _| -> Result<()> {
+                let panel = w
+                    .shot_element_bounds("paper-panel")
+                    .context("supplement panel")?;
+                let link = w
+                    .shot_element_bounds("paper-source-0-0")
+                    .context("figure link")?;
+                let image = w
+                    .shot_element_bounds("pdf-page-image-0")
+                    .context("paper chart")?;
+                ensure!(image.size.width > px(200.) && panel.top() > image.top() + px(120.));
+                ensure!(link.bottom() <= panel.bottom() && link.right() <= panel.right());
+                Ok(())
+            })??;
+            self.capture(cx, "supplements-narrow.png")?;
+        }
+        Ok(())
     }
 }

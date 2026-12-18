@@ -200,7 +200,11 @@ impl Client {
             for (j, p) in passages.iter().enumerate() {
                 let m = &plan.materials[p.source - 1];
                 let source = if let (Some(file), Some(pdf)) = (m.pdf(), &p.pdf) {
-                    format!("PDF · p. {} · {}", pdf.page, pdf_name(file))
+                    let parent = format!("PDF · p. {} · {}", pdf.page, pdf_name(file));
+                    match &pdf.supplement {
+                        Some(extra) => format!("{} · {parent}", extra.title(l)),
+                        None => parent,
+                    }
                 } else {
                     format!(
                         "{} · L{}",
@@ -241,7 +245,11 @@ impl Client {
                     controls = controls.child(
                         btn(
                             format!("book-page-{j}"),
-                            format!("{} · p. {}", l.text("book-pdf-open"), pdf.page),
+                            if pdf.supplement.is_some() {
+                                l.text("paper-open").to_owned()
+                            } else {
+                                format!("{} · p. {}", l.text("book-pdf-open"), pdf.page)
+                            },
                             Action::OpenPage(p.clone()),
                             false,
                         )
@@ -582,6 +590,39 @@ impl Client {
                             status = status.child(hint(format!("+ {}", s.search.omitted)));
                         }
                         pdf = pdf.child(status);
+                    }
+                    pdf = pdf.child(button("paper-citations", Action::Supplements, false));
+                    if let Some(choices) = &s.supplements {
+                        pdf = pdf.child(hint(
+                            l.text(if choices.is_empty() {
+                                "paper-no-links"
+                            } else {
+                                "paper-cite-help"
+                            })
+                            .into(),
+                        ));
+                        for (i, (loc, name)) in choices.iter().enumerate() {
+                            let Some(extra) = &loc.supplement else {
+                                continue;
+                            };
+                            let mut actions = row().child(btn(
+                                format!("book-supp-{i}"),
+                                l.text("paper-visual").into(),
+                                Action::SelectSupplement(i, false),
+                                false,
+                            ));
+                            if extra.is_pdf() {
+                                actions = actions.child(btn(
+                                    format!("book-supp-text-{i}"),
+                                    l.text("book-pdf-read").into(),
+                                    Action::SelectSupplement(i, true),
+                                    false,
+                                ));
+                            }
+                            pdf = pdf
+                                .child(hint(format!("{} · {name}", extra.title(l))))
+                                .child(actions);
+                        }
                     }
                     panel = panel.child(pdf);
                 }

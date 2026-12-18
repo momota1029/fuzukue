@@ -174,6 +174,13 @@ impl Plan {
                                     || (p.line > 0 && valid(&p.text)))
                                 && p.tag == location.marker(m, p.line, &p.text)
                         );
+                        if let Some(extra) = &location.supplement {
+                            ensure!(
+                                extra.valid()
+                                    && p.kyogo.is_none()
+                                    && (p.line == 0 || extra.is_pdf())
+                            );
+                        }
                         if let Some(k) = &p.kyogo {
                             ensure!(location.matches(k, &p.version));
                         }
@@ -289,6 +296,11 @@ impl Plan {
             .filter(|p| !p.text.is_empty())
             .map(|p| {
                 if let Some(pdf) = &p.pdf {
+                    if let Some(extra) = &pdf.supplement {
+                        return json!({"cite":p.tag,"source":p.source,"edition":p.version,
+                            "document_id":pdf.document_id,"parent_page":pdf.page,
+                            "supplement":extra.target,"line":p.line,"text":p.text});
+                    }
                     json!({"cite":p.tag,"source":p.source,"edition":p.version,
                         "document_id":pdf.document_id,"page":pdf.page,"text":p.text})
                 } else {
@@ -457,7 +469,10 @@ impl Search {
 pub(super) fn passage_error(error: &anyhow::Error) -> Option<&'static str> {
     error.downcast_ref::<&'static str>().copied().filter(|key| {
         key.starts_with("book-pdf-")
-            || matches!(*key, "research-source-unavailable" | "plan-changed-help")
+            || matches!(
+                *key,
+                "research-source-unavailable" | "plan-changed-help" | "paper-changed"
+            )
     })
 }
 
@@ -560,6 +575,17 @@ impl Client {
             s.error = Some("plan-changed-help");
             return;
         }
+        if let Some(extra) = location.supplement {
+            crate::reading::supplements::open(
+                pdf::edition(file, &m.version),
+                extra.target,
+                Some((self.address, file.clone())),
+                self.locale,
+                w,
+                cx,
+            );
+            return;
+        }
         let mut candidate = sources::Candidate::new(file.clone());
         candidate.selection = Some((
             p.version,
@@ -617,22 +643,29 @@ impl Client {
         cx.spawn(async move |view, cx| {
             let result = if let Some((i, search)) = query {
                 search
-                    .find(address, &plan, links, mode, status, |source, page| {
-                        view.update(cx, |this, cx| {
-                            let Some(session) = this
-                                .research
-                                .plan
-                                .as_mut()
-                                .filter(|s| s.key == key && this.address == address)
-                            else {
-                                return false;
-                            };
-                            session.search.progress = Some((source, page));
-                            cx.notify();
-                            true
-                        })
-                        .unwrap_or(false)
-                    })
+                    .find(
+                        address,
+                        &plan,
+                        links,
+                        mode.clone(),
+                        status,
+                        |source, page| {
+                            view.update(cx, |this, cx| {
+                                let Some(session) = this
+                                    .research
+                                    .plan
+                                    .as_mut()
+                                    .filter(|s| s.key == key && this.address == address)
+                                else {
+                                    return false;
+                                };
+                                session.search.progress = Some((source, page));
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false)
+                        },
+                    )
                     .await
                     .map(|(hits, status)| (Page::Draft(i, hits), status))
             } else {
@@ -676,7 +709,10 @@ impl Client {
                                 old,
                                 &draft,
                                 hits.clone(),
-                                matches!(mode, SearchMode::Page { .. }),
+                                matches!(
+                                    mode,
+                                    SearchMode::Page { .. } | SearchMode::Supplement { .. }
+                                ),
                             );
                             if !hits.iter().any(|hit| merged.contains(hit)) {
                                 s.error = Some("book-pdf-full");

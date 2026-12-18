@@ -379,6 +379,9 @@ BROWSER
         notes="$fixture_documents/$FUZUKUE_SHOT_FILES_DIR"
         mkdir -p "$notes/Archive"
         fixture="$root/tests/fixtures/reading-companion/synthetic/note"
+        if [[ ${FUZUKUE_SHOT_SUPPLEMENTS:-} == 1 ]]; then
+            cp "$root/tests/fixtures/paper/glasswing.pdf" "$notes/glasswing.pdf"
+        fi
         cp "$fixture/main.pdf" "$notes/main.pdf"
         cp "$fixture/main.study.json" "$notes/main.study.json"
         cp "$fixture/averages.txt" "$notes/text-averages.txt"
@@ -531,7 +534,9 @@ PY
     else
         "${capture[@]}"
     fi
-    if [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
+    if [[ ${FUZUKUE_SHOT_SUPPLEMENTS:-} == 1 ]]; then
+        FUZUKUE_SHOT_SUPPLEMENTS=restart "${capture[@]}"
+    elif [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
         FUZUKUE_SHOT_GROUPS=return "${capture[@]}"
     elif [[ $desk_path == book ]]; then
         FUZUKUE_SHOT_DESK_MORNING=1 "${capture[@]}"

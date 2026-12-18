@@ -1,0 +1,43 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 1 /Kids [3 0 R] >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 300] /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R] >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 543 >>
+stream
+BT /F 21 Tf 26 263 Td (Light response in glasswing moths) Tj ET
+BT /F 12 Tf 26 236 Td (Fictional study    /    Coastal field station) Tj ET
+0.12 0.33 0.45 rg 26 219 368 2 re f
+BT /F 14 Tf 26 188 Td (Fig. 2     |     A   Control                B   Blue light) Tj ET
+0.81 0.9 0.92 rg 26 66 174 100 re f 0.84 0.9 0.98 rg 216 66 174 100 re f
+0.12 0.33 0.45 rg 54 66 20 36 re f 91 66 20 41 re f 128 66 20 32 re f
+0.15 0.36 0.70 rg 244 66 20 67 re f 281 66 20 86 re f 318 66 20 76 re f
+BT /F 12 Tf 26 37 Td (Supplement S1: light response data) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Link /Rect [26 34 230 50] /A << /S /URI /URI (https://publisher.invalid/supplement/S1.pdf) >> >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000256 00000 n 
+0000000326 00000 n 
+0000000920 00000 n 
+trailer
+<< /Root 1 0 R /Size 7 >>
+startxref
+1058
+%%EOF

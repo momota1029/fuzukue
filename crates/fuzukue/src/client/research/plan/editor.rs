@@ -15,6 +15,7 @@ pub(in crate::research) struct Session {
     pub search: SearchStatus,
     pub pdf_source: Option<usize>,
     pub choosing_pdf: bool,
+    pub supplements: Option<Vec<(PdfPage, String)>>,
     pub polling: bool,
     pub return_input: usize,
     // Permission to release additional queued steps lasts only in this view.
@@ -56,6 +57,8 @@ pub(in crate::research) enum Action {
     ChoosePdf(usize),
     PdfList,
     ReadPage(bool),
+    Supplements,
+    SelectSupplement(usize, bool),
     OpenPage(Passage),
     AddPdfs,
     Cite(usize),
@@ -332,6 +335,7 @@ impl Client {
             search: SearchStatus::default(),
             pdf_source: None,
             choosing_pdf: false,
+            supplements: None,
             polling: false,
             return_input: 0,
             running: false,
@@ -375,6 +379,7 @@ impl Client {
             _ => vec![],
         };
         s.search = SearchStatus::default();
+        s.supplements = None;
         s.choosing_pdf = false;
         s.pdf_source = s
             .plan
@@ -562,7 +567,34 @@ impl Client {
             Action::PdfList => s.choosing_pdf = !s.choosing_pdf,
             Action::ChoosePdf(source) => {
                 s.pdf_source = Some(source);
+                s.supplements = None;
                 s.choosing_pdf = false;
+            }
+            Action::Supplements => {
+                let Some(source) = s.pdf_source else { return };
+                if s.supplements.take().is_none() {
+                    match s.plan.materials[source - 1].supplements(&client_state_dir()) {
+                        Ok(rows) => s.supplements = Some(rows),
+                        Err(_) => s.error = Some("paper-storage"),
+                    }
+                }
+            }
+            Action::SelectSupplement(i, quote) => {
+                let Some(source) = s.pdf_source else { return };
+                let Some((location, _)) =
+                    s.supplements.as_ref().and_then(|list| list.get(i)).cloned()
+                else {
+                    return;
+                };
+                self.search_book(
+                    None,
+                    SearchMode::Supplement {
+                        source,
+                        location,
+                        quote,
+                    },
+                    cx,
+                );
             }
             Action::ReadPage(visual) => {
                 let Some(source) = s.pdf_source else { return };

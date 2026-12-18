@@ -14,16 +14,18 @@ use crate::{
 };
 
 impl gpui_kit::Render for Reader {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(studio) = self.studio.as_ref().filter(|_| self.showing_studio) {
             return studio.clone().into_any_element();
         }
-        let stacked = self.width < 730.;
-        let panel_width = (self.width * 0.4).clamp(314., 530.);
+        // The pane measurement arrives a frame after a window resize.
+        let width = self.width.min(f32::from(window.viewport_size().width));
+        let stacked = width < 730.;
+        let panel_width = (width * 0.4).clamp(314., 530.);
         let source_width = if stacked || !self.panel {
-            self.width
+            width
         } else {
-            self.width - panel_width
+            width - panel_width
         };
         let source = match &self.document {
             Document::Pdf(pdf) => {
@@ -97,18 +99,22 @@ impl gpui_kit::Render for Reader {
 
 impl Reader {
     pub(in crate::files_tab) fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.panel = self.showing_studio || !self.panel;
+        self.panel = self.showing_studio || self.show_paper || !self.panel;
+        self.show_paper = false;
         self.showing_studio = false;
         cx.notify();
     }
 
-    fn page_label(&self, page: usize) -> String {
+    pub(super) fn page_label(&self, page: usize) -> String {
         let mut args = FluentArgs::new();
         args.set("page", page);
         self.locale.format("fuzukue-client-reading-page", &args)
     }
 
     fn panel_contents(&self, cx: &Context<Self>) -> AnyElement {
+        if self.show_paper {
+            return self.paper_panel(cx);
+        }
         let t = |k| self.locale.text(k);
         let mut panel = v_flex()
             .id("reading-content")

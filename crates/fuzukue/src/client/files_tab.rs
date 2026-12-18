@@ -446,6 +446,13 @@ impl FilesTab {
         )
     }
 
+    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
+    pub(super) fn shot_reading_position(&self, cx: &gpui_kit::App) -> Option<gpui_pdf::ReadingPosition> {
+        let (_, Preview::Reader(reader)) = self.preview.as_ref()? else { return None };
+        let crate::research::recent::Spot::Reader { anchor, .. } = reader.read(cx).desk_place(cx)?.spot else { return None };
+        Some(anchor?.position())
+    }
+
     pub(super) fn font(&self) -> &FontChoice {
         &self.view.font
     }

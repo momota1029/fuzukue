@@ -666,7 +666,10 @@ impl FilesTab {
         let target = folder.clone();
         h_flex()
             .id(pane.id(&format!("folder-{id}")))
-            .on_drag(crate::research::DeskDrag::file(self.address, resource.clone(), name.clone()), crate::research::DeskDrag::preview)
+            .on_drag(
+                crate::research::DeskDrag::file(self.address, resource.clone(), name.clone()),
+                crate::research::DeskDrag::preview,
+            )
             .w_full()
             .flex_none()
             .when_some(target, |row, target| {
@@ -741,6 +744,7 @@ impl FilesTab {
             Pane::Main => "fuzukue-client-files-preview-main",
             Pane::Right => "fuzukue-client-files-preview-right",
         });
+        let compact = self.width < 500.;
         let body = match preview {
             Preview::Reader(reader) => {
                 let reader = reader.clone();
@@ -805,6 +809,26 @@ impl FilesTab {
                                 .font_semibold()
                                 .child(file.name.clone()),
                         )
+                        .when(
+                            matches!(preview, Preview::Reader(r) if r.read(cx).is_pdf()),
+                            |row| {
+                                row.child(
+                                    touch_button(self.pane.id("paper"))
+                                        .ghost()
+                                        .child(self.locale.text("paper-tab"))
+                                        .tooltip(self.locale.text("paper-title"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some((_, Preview::Reader(reader))) =
+                                                &this.preview
+                                            {
+                                                reader.update(cx, |reader, cx| {
+                                                    reader.toggle_paper(window, cx)
+                                                });
+                                            }
+                                        })),
+                                )
+                            },
+                        )
                         .when(matches!(preview, Preview::Reader(_)), |row| {
                             row.child(
                                 touch_button(self.pane.id("slides"))
@@ -820,7 +844,12 @@ impl FilesTab {
                             .child(
                                 touch_button(self.pane.id("reading-toggle"))
                                     .ghost()
-                                    .child(self.locale.text("fuzukue-client-reading-toggle"))
+                                    .child(self.locale.text(if compact {
+                                        "paper-notes"
+                                    } else {
+                                        "fuzukue-client-reading-toggle"
+                                    }))
+                                    .tooltip(self.locale.text("fuzukue-client-reading-toggle"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some((_, Preview::Reader(reader))) = &this.preview {
                                             reader.update(cx, |reader, cx| reader.toggle(cx));

@@ -311,3 +311,8 @@ Windows 実機では、標準ユーザーでタスクの登録と解除、ログ
 ## ファイルのスライド編集と書き出し前の確認
 
 `bash scripts/shot.sh tests/shots/files-reading.json` は、保存したマーカーの再表示後にスライドへの取り込みも検査します。選択画面（`files-slides-select.png`）、図形の移動と塗りの取り消し（`files-slides-edit.png`）、PDF 画像を除いた初期状態（`files-slides-review.png`）と含めた状態（`files-slides-background.png`）を確認してください。書き出しの確認を開き直すと再び画像が除かれます。狭いペインで訳文だけを取り込んだ状態は `files-slides-narrow.png` で確認できます。Windows 実機では保存先ダイアログとクリップボードの画像、PowerPoint でのテキスト・画像の編集、背景の固定とフォントの置き換えも確認してください。
+
+
+## 補足資料の読解
+
+`bash scripts/shot.sh tests/shots/supplements.json` は架空の論文の図 2B と補足表 S1 を使います。通信せずに候補を見つけ、取得直前でキャンセルし、手元から取り込んだ PDF を開きます。再起動後に位置・関連・解説対象と教科書の出典を照合します。日英の `supplements-{ja,en}.png` と `-narrow.png`、取得前の `supplement-confirm-{ja,en}.png` と表示中の `supplement-preview-{ja,en}.png` を確認します。出版元の応答はメモリ上で模擬し、外部サイトには接続しません。
