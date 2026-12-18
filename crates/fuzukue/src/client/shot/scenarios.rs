@@ -9,6 +9,22 @@ use gpui_kit::{px, size, AppContext as _, AsyncApp, Focusable as _};
 use super::{posted_messages, Runner};
 use crate::appearance::{select, Appearance};
 
+pub(super) async fn resize_window(
+    handle: gpui_kit::AnyWindowHandle, cx: &mut AsyncApp, width: f32, height: f32,
+) -> Result<()> {
+    let target = size(px(width), px(height));
+    cx.update_window(handle, |_, window, _| window.resize(target))?;
+    let start = Instant::now();
+    while cx.update_window(handle, |_, window, _| window.viewport_size())? != target {
+        ensure!(
+            start.elapsed() < Duration::from_secs(5),
+            "Waiting for {target:?}"
+        );
+        smol::Timer::after(Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 impl Runner {
     pub(super) async fn verify_scenario(
         &self,
@@ -37,17 +53,7 @@ impl Runner {
         width: f32,
         height: f32,
     ) -> Result<()> {
-        let target = size(px(width), px(height));
-        self.update(cx, |_, window, _| window.resize(target))?;
-        let start = Instant::now();
-        while self.update(cx, |_, window, _| window.viewport_size())? != target {
-            ensure!(
-                start.elapsed() < Duration::from_secs(5),
-                "Waiting for {target:?}"
-            );
-            smol::Timer::after(Duration::from_millis(20)).await;
-        }
-        Ok(())
+        resize_window(self.handle, cx, width, height).await
     }
 
     async fn verify_chat(&self, address: SocketAddr, cx: &mut AsyncApp) -> Result<()> {

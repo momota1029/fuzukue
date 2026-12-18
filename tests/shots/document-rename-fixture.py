@@ -158,16 +158,25 @@ def run(target, run_dir):
         )
         stack.callback(stop, toryo)
         toryo_socket = line(toryo)
-        reply = subprocess.run(
-            [target / "toryo", toryo_socket, key, "owner"], check=True, stdout=subprocess.PIPE,
-            input=frame({"op": "register_workspace", "request": "fixture-root",
-                         "root": list(os.fsencode(root)),
-                         "settings": {"slots": 1, "allowed_ignored_inputs": []}}),
-        )
-        registered = json.loads(reply.stdout)
-        if registered["type"] != "workspace":
-            raise RuntimeError(f"Could not register the fixture workspace: {registered}")
-        workspace = registered["value"]["accepted"]["id"]
+        def register(directory, request):
+            reply = subprocess.run(
+                [target / "toryo", toryo_socket, key, "owner"], check=True, stdout=subprocess.PIPE,
+                input=frame({"op": "register_workspace", "request": request,
+                             "root": list(os.fsencode(directory)),
+                             "settings": {"slots": 1, "allowed_ignored_inputs": []}}),
+            )
+            registered = json.loads(reply.stdout)
+            if registered["type"] != "workspace":
+                raise RuntimeError(f"Could not register the fixture workspace: {registered}")
+            return registered["value"]["accepted"]["id"]
+
+        routes = [("fixture-toryo", register(root, "fixture-root"))]
+        if folder_actions and os.environ.get("FUZUKUE_SHOT_WORKSPACE_ENTRY") == "1":
+            second = run_dir / "survey"
+            (second / "Notes").mkdir(parents=True)
+            (second / "Notes" / "survey.md").write_text("# Survey\n")
+            subprocess.run(["git", "init", "--quiet", "--template=", second], check=True)
+            routes.append(("survey", register(second, "fixture-survey")))
         # Folder creation uses the real transports without the rename faults.
         bridge_path = toryo_socket
         if not folder_actions:
@@ -182,12 +191,11 @@ def run(target, run_dir):
         models = "front = 'fixture'"
         if folder_actions:
             models = "front = 'fixture-front'\nfront_effort = 'low'\nchat_title = 'fixture-chat-title'"
-        (home / "config.toml").write_text(f'''
-port = 0
-[models]
-{models}
-[toryo]
-host = 'fixture-toryo'
+        config_text = f"port = 0\ndefault_workspace = 'fixture-toryo'\n[models]\n{models}\n"
+        for host, workspace in routes:
+            config_text += f'''
+[[toryo]]
+host = {json.dumps(host)}
 distro = 'fixture'
 user = 'fixture'
 bridge = {json.dumps(str(target / "toryo-server"))}
@@ -196,7 +204,8 @@ owner_key_file = {json.dumps(str(key))}
 project_workspace = {json.dumps(workspace)}
 writable = {json.dumps(folder_actions)}
 project_model = 'fixture'
-''')
+'''
+        (home / "config.toml").write_text(config_text)
         if folder_actions:
             # Exercise the real desk MCP and Toryo bridge without starting a provider.
             desk = Path(__file__).resolve().parents[2] / "crates/fuzukue-server/tests/resident_desk.py"
@@ -216,7 +225,7 @@ project_model = 'fixture'
         config = run_dir / "config" / "fuzukue" / "client"
         config.mkdir(parents=True, exist_ok=True)
         (config / "document-roots.json").write_bytes(frame([
-            {"toryo_id": "fixture-toryo", "root_id": workspace, "path": str(root)},
+            {"toryo_id": "fixture-toryo", "root_id": routes[0][1], "path": str(root)},
         ]))
         if folder_actions:
             print(f"fixture listening on 127.0.0.1:{address[1]}", flush=True)

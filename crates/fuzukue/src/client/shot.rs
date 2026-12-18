@@ -15,6 +15,8 @@ mod sources;
 mod document_rename;
 mod editor;
 mod files;
+mod workspace_entry;
+pub(super) use workspace_entry::entry_variants;
 mod github;
 mod history_profile;
 mod restart;
@@ -130,6 +132,8 @@ pub(super) fn run(
                     runner.verify_chat_diagrams(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_CHAT_LINKS").as_deref() == Ok("1") {
                     runner.verify_chat_links(cx).await
+                } else if std::env::var("FUZUKUE_SHOT_WORKSPACE_ENTRY").as_deref() == Ok("1") {
+                    runner.verify_workspace_entry(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FOLDER_ACTIONS").as_deref() == Ok("1") {
                     runner.verify_folder_actions(cx).await
                 } else if std::env::var("FUZUKUE_SHOT_FILES").as_deref() == Ok("1") {
@@ -520,9 +524,10 @@ impl Runner {
             let bounds = |id| window.shot_element_bounds(id).with_context(|| format!("Missing {id}"));
             let chat = bounds("new-thread")?;
             let file = bounds("new-memo")?;
+            let folders = bounds("workspace-folders")?;
             let open = bounds("open-file")?;
-            ensure!(chat.bottom() <= file.top() && file.bottom() <= open.top());
-            ensure!([chat, file, open].iter().all(|item| item.size.height >= crate::sizes::TOUCH_TARGET));
+            ensure!(chat.bottom() <= file.top() && file.bottom() <= folders.top() && folders.bottom() <= open.top());
+            ensure!([chat, file, folders, open].iter().all(|item| item.size.height >= crate::sizes::TOUCH_TARGET));
             Ok::<_, anyhow::Error>(())
         })??;
         for id in ["choose-client-connection", "add-folder", "add-server-connection", "send-client-key"] {

@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    fonts,
+    desk_ui, fonts,
     research::Resource,
     sizes::{dialog_title, touch_button, ICON_SIZE, TOUCH_TARGET},
 };
@@ -70,30 +70,12 @@ impl gpui_kit::Render for FilesTab {
                             .min_w_0()
                             .flex_1()
                             .justify_start()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .child(entry_icon(EntryKind::Folder))
-                                    .child(
-                                        self.font()
-                                            .styled(div())
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_left()
-                                            .child(label.clone()),
-                                    )
-                                    .child(
-                                        self.font()
-                                            .styled(div().text_sm())
-                                            .flex_shrink_0()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(route),
-                                    ),
-                            )
-                            .accessibility_label(format!("{label} ({route})"))
+                            .h(px(58.))
+                            .child(self.font().styled(desk_ui::context(
+                                desk_ui::FOLDER, label.clone(), None,
+                                format!("{route} · {}", folder.root.toryo_id), cx,
+                            )))
+                            .accessibility_label(format!("{label} · {route} · {}", folder.root.toryo_id))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(Some(target.clone()), window, cx);
                             }));

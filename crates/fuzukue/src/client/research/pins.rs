@@ -282,11 +282,8 @@ impl Client {
                     }
                 }
                 if added && (!self.research.active || self.research.questions) {
-                    window.push_notification(
-                        Notification::success(self.locale.text("desk-added"))
-                            .placement(gpui_kit::Anchor::BottomCenter)
-                            .id::<PinAdded>(),
-                        cx,
+                    crate::desk_ui::feedback::<PinAdded>(
+                        self.locale.text("desk-added").to_owned(), true, window, cx,
                     );
                 }
                 true

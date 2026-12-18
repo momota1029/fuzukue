@@ -10,6 +10,8 @@ macOS、Linux、Windows と WSL2 の手順は [開発版の初回セットアッ
 
 ## 研究用のツール
 
+［＋］→［ワークスペースのフォルダー］（Ctrl+Shift+F）で、原稿を開いたまま[フォルダーを追加し、保存した場所へ切り替えられます](docs/workspace-navigation.md#ワークスペースのフォルダーを追加する)。前の作業へは Ctrl+Tab で戻れます。
+
 [研究机の使い方と共有範囲](docs/research-desk.md#研究机の使い方)をまとめました。Ctrl+Shift+H で机を開き、開発の仕様・コード・テスト、論文と出典、本の章をグループに置けます。執筆やレビューは会話なしで進められます。
 
 `cargo build --locked -p fuzukue-server` でビルドした後、Linux、WSL、macOS のリポジトリ直下から実行します。スキルの書き出し先には未作成のディレクトリを指定します。

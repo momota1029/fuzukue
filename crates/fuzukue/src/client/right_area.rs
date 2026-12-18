@@ -1,4 +1,4 @@
-use crate::sizes::touch_button;
+use crate::{desk_ui, sizes::touch_button};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{io::Write as _, path::Path};
@@ -529,15 +529,13 @@ impl Client {
                     .enumerate()
                     .map(|(index, folder)| {
                         let folder = folder.clone();
-                        let name = if folder.path.is_empty() {
-                            folder.toryo_id.clone()
-                        } else {
-                            format!("{} / {}", folder.toryo_id, folder.path)
-                        };
+                        let name = crate::document_browser::workspace::folder_location(&folder);
+                        let title = crate::document_browser::workspace::folder_name(&folder);
                         touch_button(format!("reference-folder-{index}"))
-                            .ghost()
+                            .ghost().h(px(58.)).w_full().min_w_0().flex_none()
                             .justify_start()
-                            .label(name)
+                            .accessibility_label(name.clone()).tooltip(name.clone())
+                            .child(desk_ui::context(desk_ui::FOLDER, title, None, name, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let view = cx.weak_entity();
                                 super::document_browser::DocumentBrowser::open_saved_folder(

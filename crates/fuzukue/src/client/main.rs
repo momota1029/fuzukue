@@ -21,6 +21,7 @@ mod alerts;
 mod appearance;
 mod client_push;
 mod developer;
+mod desk_ui;
 mod attachments;
 mod chat_reply;
 mod chat_input;

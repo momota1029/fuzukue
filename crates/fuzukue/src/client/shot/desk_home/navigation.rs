@@ -137,7 +137,7 @@ impl Runner {
                 state.replace_and_mark_text_in_range(None, preedit, Some(1..1), w, cx);
             })
         })?;
-        for key in ["ctrl-shift-h", "ctrl-shift-o", "ctrl-tab"] {
+        for key in ["ctrl-shift-h", "ctrl-shift-o", "ctrl-shift-f", "ctrl-tab"] {
             self.key(cx, key)?;
             ensure!(
                 self.update(cx, |v, w, cx| v.selected.as_deref() == Some(chat)

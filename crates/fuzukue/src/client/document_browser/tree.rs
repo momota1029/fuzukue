@@ -7,7 +7,7 @@ use gpui_kit::{
         button::ButtonVariants as _,
         h_flex,
         menu::{DropdownMenu as _, PopupMenuItem},
-        ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Icon, WindowExt as _,
     },
     div,
     prelude::*,
@@ -318,12 +318,13 @@ impl DocumentBrowser {
                     .ghost()
                     .flex_1()
                     .min_w(TOUCH_TARGET)
+                    .accessibility_label(entry.relative_path.clone())
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_2()
-                            .child(icon(if directory { FOLDER_ICON } else { FILE_ICON }).with_size(crate::sizes::ICON_SIZE))
+                            .child(crate::desk_ui::icon(if directory { FOLDER_ICON } else { FILE_ICON }, cx))
                             .child(div().min_w_0().truncate().text_left().child(entry.name.clone())),
                     )
                     .disabled(if directory {

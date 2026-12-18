@@ -405,7 +405,7 @@ impl FolderPicker {
                 Some(Row::CreateHere(folder)) => client.name_file(folder, window, cx),
                 Some(Row::OpenHere(folder)) => {
                     let reference = ReferenceFolder { toryo_id: folder.root.toryo_id.clone(), path: folder.path };
-                    client.save_reference_folder(reference, Some(folder.root), window, cx);
+                    client.save_reference_folder(reference, Some(folder.root), false, window, cx);
                 }
                 Some(Row::File(FileEntry { document_id: Some(id), .. })) => client.open_document(id, window, cx),
                 Some(Row::Recent { document, .. }) => client.open_document(document.id, window, cx),
@@ -517,18 +517,21 @@ impl FolderPicker {
                     this.activate(depth, index, window, cx);
                 }))
         };
-        let here = |key, glyph| {
-            let label = self.locale.text(key);
-            row(format!("folder-here-{depth}"))
-                .aria_label(label)
-                .border_b_1().border_color(theme.border)
-                .child(icon(glyph, cx))
-                .child(div().min_w_0().truncate().child(label))
-                .into_any_element()
-        };
         match item {
-            Row::OpenHere(_) => here("workspace-open-this-folder", include_bytes!("../../../assets/icons/folder.svg")),
-            Row::CreateHere(_) => here("file-create-here", include_bytes!("../../../assets/icons/plus.svg")),
+            Row::OpenHere(folder) | Row::CreateHere(folder) => {
+                let (key, glyph) = if matches!(item, Row::OpenHere(_)) {
+                    ("workspace-open-this-folder", desk_ui::FOLDER)
+                } else {
+                    ("file-create-here", include_bytes!("../../../assets/icons/plus.svg").as_slice())
+                };
+                let label = self.locale.text(key);
+                row(format!("folder-here-{depth}"))
+                    .aria_label(format!("{label} · {}", folder.display_path()))
+                    .border_b_1().border_color(theme.border)
+                    .child(desk_ui::context(glyph, label.into(), None,
+                        format!("{} · {}", folder.root.toryo_id, folder.name()), cx))
+                    .into_any_element()
+            }
             Row::Folder(folder, hint) => {
                 let id = if depth == 0 { format!("folder-root-{index}") } else { format!("folder-row-{depth}-{}", folder.path) };
                 let open = self.locale.text("fuzukue-client-files-new-tab");
@@ -550,11 +553,18 @@ impl FolderPicker {
                     }))
                     .aria_label(folder.display_path())
                     .aria_expanded(expanded)
-                    .child(icon(include_bytes!("../../../assets/icons/folder.svg"), cx))
-                    .child(v_flex().flex_1().min_w_0().line_height(px(19.))
-                        .child(div().truncate().child(folder.name().to_owned()))
-                        .children(hint.clone().map(|hint| div().truncate().text_xs()
-                            .text_color(theme.muted_foreground).child(hint))))
+                    .when(depth == 0, |row| {
+                        let kind = self.locale.text(if folder.reference.is_some() {
+                            "workspace-already"
+                        } else if folder.root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+                            "fuzukue-client-files-environment"
+                        } else { "file-browser-root" });
+                        let detail = hint.as_ref().filter(|_| folder.reference.is_some())
+                            .cloned().unwrap_or_else(|| format!("{kind} · {}", folder.root.toryo_id));
+                        row.child(desk_ui::context(desk_ui::FOLDER, folder.name().into(), None, detail, cx).flex_1())
+                    })
+                    .when(depth != 0, |row| row.child(desk_ui::icon(desk_ui::FOLDER, cx))
+                        .child(div().flex_1().min_w_0().truncate().child(folder.name().to_owned())))
                     .child(action)
                     .child(icon(include_bytes!("../../../assets/icons/chevron-right.svg"), cx))
                     .into_any_element()
@@ -644,7 +654,7 @@ impl gpui_kit::Render for FolderPicker {
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .when(content_height > height, |list| list.pr_4());
             let panel = v_flex().id(id.clone()).role(Role::Menu).relative().occlude()
-                .w(bounds.size.width).rounded_sm().shadow_lg()
+                .w(bounds.size.width).rounded_lg().shadow_lg()
                 .border_1().border_color(theme.border).bg(theme.background)
                 .child(div().relative().flex_1().min_h_0().overflow_hidden()
                     .child(list).vertical_scrollbar(&column.scroll.handle));

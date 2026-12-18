@@ -37,6 +37,21 @@ scripts/shot.sh --all /tmp/lab-shots
 
 `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --development-chat <出力先>` は通常の開発チャットだけを使います。英語版は `en` を指定し、別の出力先を使います。架空の名前解決の例で、修正前に失敗し修正後に成功するテストを実行してから、窓口と作業役の応答を再現します。出力した `resolver-before.log`、`resolver.log`、`resolve.rs` と、各幅の `chat-ready`、`chat-discussion`、`chat-result`、`chat-continued` を照合できます。意図の判断と委任の選択は台本です。[検査の範囲](thread-todos-acceptance.md)も参照してください。
 
+### ワークスペースのフォルダーと接続先
+
+`bash scripts/test-workspace-entry.sh <出力先>` はフォルダー選択、接続先、タブ、翻訳、参考資料の保存の回帰テストと日英の撮影を行います。撮影だけなら次の 2 本を使います。英語では両方の `ja` を `en` に変えます。比較前と比較後で出力先を分けてください。
+
+```sh
+FUZUKUE_HARNESS_LANG=ja FUZUKUE_SHOT_WORKSPACE_ENTRY=1 bash scripts/shot.sh --fuzukue-client-folder-actions target/entry-shots/ja
+FUZUKUE_HARNESS_LANG=ja FUZUKUE_SHOT_CONNECTION_PICKER=1 bash scripts/shot.sh --fuzukue-client target/entry-shots/ja
+```
+
+一時的な Toryo に 2 件のプロジェクトを登録し、別々の `Notes` と書きかけのチャットを行き来します。［＋］、ファイルメニュー、参考資料、キーボード、タップから追加し、中止、誤ったパス、重複、保存結果、タブの再利用、フォーカスの復帰を確認します。接続先の入力エラーと中止で設定が変わらず、同じアドレスの再保存で名前だけが変わることを確認します。切り替えには一時プロファイルとループバック中継だけを使い、下書きの注意表示、接続失敗、元のサーバーへの復帰を検査します。
+
+各言語の `workspace-{plus,add,target,error,duplicate,saved,folders,open,switch,server,connections,desk}[-narrow]-{light,dark}.png` は 1280 px と 420 px（`-narrow`）です。表示中の作業、環境名、保存するパス、ボタンが重ならないことを見比べます。
+
+### タブと研究机の切り替え
+
 `bash scripts/test-workspace-navigation.sh <出力先>` でタブ、机、ファイル一覧、翻訳の回帰テストと英日両方の撮影を実行します。撮影だけなら `FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --workspace-navigation <出力先>` を使います。英語版は `en` を指定します。別々の出力先を使ってください。
 
 撮影後、同じ一時ディレクトリの架空の Yulang プロジェクトで `cargo test --offline` を実行します。名前解決のテスト 1 本で深さ 0〜17 の 18 通りを確かめます。画面上の作業報告には固定データを使い、テストはそれとは別に実行します。
@@ -163,7 +178,7 @@ HTTP と HTTPS は隔離した PATH の `xdg-open` に渡った引数を検査�
 
 Toryo の Linux テストで出力先を省略した場合、エディタのシナリオは終了後も画像を確認できるよう、共有ビルド領域の `/build/target/editor-shots.XXXXXXXX/` に撮影します。同じ条件で `--fuzukue-client` のフィクスチャは `/build/target/client-shots.XXXXXXXX/` に保存します。実際のディレクトリ名は実行ごとに標準出力に表示されます。
 
-「フォルダーを開く…」と「新しいファイル…」は、`FUZUKUE_HARNESS_LANG=ja scripts/shot.sh tests/shots/folder-actions.json` で確認できます。画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「このフォルダーを開く」を選び（`open`）、［＋］メニュー（`add`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。
+「フォルダーを開く…」と「新しいファイル…」は、`FUZUKUE_HARNESS_LANG=ja scripts/shot.sh tests/shots/folder-actions.json` で確認できます。画像名は `dev-folder-*.png` です。メインメニュー（`menu`）からフォルダーをたどって「保存して開く」を選び（`open`）、［＋］メニュー（`add`）から「新しいファイル…」を開きます。作成先だけを並べた最初の列（`root`）、ホバーで子と孫の列を表示した状態（`new`）、作成先のパスと名前入力（`name`）、同名エラー（`error`）、名前を直して開いたファイル（`created`）を確認できます。
 
 同じシナリオで、一覧を開く前のサイドバーを `dev-sidebar-empty.png`、編集中の文書から「Notes」タブに戻った状態を `dev-sidebar-folder.png`、チャットの下書きを残して一覧を閉じた状態を `dev-sidebar-closed.png` に保存します。一覧を閉じた後に未保存のソースを保存して内容を照合し、チャットの下書きも検査します。
 

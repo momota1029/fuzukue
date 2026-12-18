@@ -6,7 +6,7 @@ const FILE: &[u8] = include_bytes!("../../../../assets/icons/file-text.svg");
 const CHAT: &[u8] = include_bytes!("../../../../assets/icons/message-square.svg");
 const CHECK: &[u8] = include_bytes!("../../../../assets/icons/check.svg");
 const MEMO: &[u8] = include_bytes!("../../../../assets/icons/file-pen-line.svg");
-const FOLDER: &[u8] = include_bytes!("../../../../assets/icons/folder.svg");
+use crate::desk_ui::FOLDER;
 const PIN: &[u8] = include_bytes!("../../../../assets/icons/pin.svg");
 const REMOVE: &[u8] = include_bytes!("../../../../assets/icons/minus.svg");
 const DISMISS: &[u8] = include_bytes!("../../../../assets/icons/x.svg");
@@ -370,21 +370,11 @@ impl Client {
             .gap_2()
             .flex_wrap()
             .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        Icon::default()
-                            .data(BOOK)
-                            .with_size(px(26.))
-                            .text_color(accent),
-                    )
-                    .child(
-                        div()
-                            .id("desk-heading")
-                            .text_2xl()
-                            .font_semibold()
-                            .child(l.text("research-title")),
-                    ),
+                desk_ui::heading(
+                    BOOK,
+                    div().id("desk-heading").text_2xl().font_semibold().child(l.text("research-title")),
+                    cx,
+                ),
             )
             .child(actions);
         let mut panel = v_flex()
@@ -465,12 +455,7 @@ impl Client {
             if clear {
                 heading = heading.child(clear_button());
             }
-            let mut list = v_flex()
-                .w_full()
-                .border_1()
-                .rounded_lg()
-                .border_color(cx.theme().border)
-                .bg(accent.opacity(if cx.theme().is_dark() { 0.035 } else { 0.022 }));
+            let mut list = desk_ui::group(cx);
             if range.is_empty() {
                 let key = "desk-empty-work";
                 list = list
@@ -641,12 +626,7 @@ impl Client {
                     .count();
                 continue;
             }
-            let mut list = v_flex()
-                .w_full()
-                .border_1()
-                .rounded_lg()
-                .border_color(cx.theme().border)
-                .bg(accent.opacity(if cx.theme().is_dark() { 0.035 } else { 0.022 }));
+            let mut list = desk_ui::group(cx);
             if !group.is_empty() {
                 list = list.child(self.group_header(i, cx));
             } else if !layout.groups.is_empty() {
@@ -932,7 +912,6 @@ impl Client {
         cx: &Context<Self>,
     ) -> AnyElement {
         let l = self.locale;
-        let accent = ink(cx);
         let pins = &self.research.pins;
         let item = row.item.clone();
         let open = item.clone();
@@ -969,17 +948,9 @@ impl Client {
         } else {
             detail.into_any_element()
         };
-        let mut heading = h_flex().w_full().min_w_0().gap_2().child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_semibold()
-                .child(row.title.clone()),
-        );
-        if let Some(key) = status {
-            let text = l.text(key);
+        let status = status.map(|key| l.text(key));
+        if let Some(text) = status {
             label.push_str(&format!(" · {text}"));
-            heading = heading.child(div().flex_none().text_xs().text_color(accent).child(text));
         }
         let pinned = group == "pin";
         let recent = matches!(group, "writing" | "reading");
@@ -1016,28 +987,7 @@ impl Client {
                     .disabled(!self.tabs_available())
                     .tooltip(label.clone())
                     .accessibility_label(label.clone())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_3()
-                            .child(
-                                Icon::default()
-                                    .data(row.icon)
-                                    .with_size(px(20.))
-                                    .text_color(accent)
-                                    .flex_none(),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .text_left()
-                                    .line_height(px(21.))
-                                    .child(heading)
-                                    .child(detail),
-                            ),
-                    )
+                    .child(desk_ui::row(row.icon, row.title.clone(), status, detail, cx))
                     .on_click(
                         cx.listener(move |this, _, w, cx| this.open_resource(open.clone(), w, cx)),
                     ),

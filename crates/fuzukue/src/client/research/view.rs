@@ -23,9 +23,7 @@ use gpui_kit::{
     px, relative, Anchor, AnyElement,
 };
 
-fn ink(cx: &Context<Client>) -> gpui_kit::Hsla {
-    gpui_kit::rgb(if cx.theme().is_dark() { 0x83cbbc } else { 0x25695f }).into()
-}
+use crate::desk_ui::{self, ink};
 
 impl Client {
     pub(crate) fn research_destination(&self, thread: &str) -> String {

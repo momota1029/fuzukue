@@ -1,4 +1,4 @@
-use crate::sizes::touch_button;
+use crate::{desk_ui, sizes::touch_button};
 
 use gpui_kit::component::scroll::ScrollableElement as _;
 use std::{
@@ -137,10 +137,11 @@ impl ConnectionForm {
         Ok(Destination { name, address })
     }
 
-    pub(super) fn save(&self, path: &Path, locale: Locale, cx: &App) -> Result<(), String> {
+    pub(super) fn save(&self, path: &Path, locale: Locale, cx: &App) -> Result<SocketAddr, String> {
         let destination = self.destination(locale, cx)?;
+        let address = destination.address;
         Connections::save_destination(path, destination, false)
-            .map(|_| ())
+            .map(|_| address)
             .map_err(|error| format!("{error:#}"))
     }
 }
@@ -153,7 +154,7 @@ fn connection_field(
     v_flex()
         .gap_1()
         .child(div().text_sm().child(label))
-        .child(div().id(id).child(Input::new(input).h(crate::sizes::CONTROL_HEIGHT)))
+        .child(div().id(id).child(Input::new(input).aria_label(label).h(crate::sizes::CONTROL_HEIGHT)))
 }
 
 pub(super) struct Launcher {
@@ -166,6 +167,7 @@ pub(super) struct Launcher {
     error: Option<String>,
     update_error: Option<String>,
     pending: Option<Task<()>>,
+    connecting_to: Option<SocketAddr>,
     retrying: bool,
     client: Option<Entity<Client>>,
     picker: Option<Picker>,
@@ -196,6 +198,7 @@ impl Launcher {
             error: None,
             update_error: client_push::startup_error(),
             pending: None,
+            connecting_to: None,
             retrying: false,
             client: None,
             picker: None,
@@ -242,6 +245,7 @@ impl Launcher {
             cx.notify();
             return;
         }
+        self.connecting_to = Some(address);
         self.pending = Some(cx.spawn_in(window, async move |view, cx| {
             let result = loop {
                 let result = match wire::command(address, &Request::ListThreads).await {
@@ -265,6 +269,7 @@ impl Launcher {
             };
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
+                this.connecting_to = None;
                 this.retrying = false;
                 if let Err(error) = result {
                     this.error = Some(format!(
@@ -277,6 +282,11 @@ impl Launcher {
                 } else {
                     if this.picker.take().is_some() {
                         window.blur(cx);
+                        let mut args = fuzukue_i18n::FluentArgs::new();
+                        args.set("address", address.to_string());
+                        desk_ui::feedback::<Launcher>(
+                            this.locale.format("workspace-server-switched", &args), true, window, cx,
+                        );
                     }
                     let document = this.document.take();
                     #[cfg(any(windows, all(target_os = "linux", feature = "headless-shot")))]
@@ -338,6 +348,7 @@ impl Launcher {
             return;
         };
         self.pending = None;
+        self.connecting_to = None;
         self.retrying = false;
         self.error = None;
         if let Some(focus) = picker.previous_focus {
@@ -420,6 +431,15 @@ impl Render for Launcher {
         let locale = self.locale;
         let theme = cx.theme();
         let connecting = self.pending.is_some();
+        let current = self.client.as_ref().map(|client| client.read(cx).address);
+        let unsent = self.client.as_ref().is_some_and(|client| {
+            client.read(cx).drafts.values().any(|draft| {
+                !draft.input.read(cx).value().is_empty() || draft.followup_edit.is_some()
+                    || !draft.attachments.pending.is_empty()
+            })
+        });
+        let connecting_label = locale.text(if self.retrying { "sidebar-reconnecting" } else { "fuzukue-client-connecting" });
+        let saved = &self.saved.connections;
         let update_popup = self.update_error.clone().map(|error| {
             let dismiss = touch_button("client-update-dismiss")
                 .label(locale.text("fuzukue-client-update-dismiss"))
@@ -458,24 +478,38 @@ impl Render for Launcher {
                     .pt_8()
                     .child(
                         v_flex()
-                            .w(px(400.))
-                            .max_w_full()
+                            .w(px(540.))
+                            .max_w_full().min_w_0().flex_none()
                             .gap_3()
                             .child(
-                                h_flex()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(div().text_xl().font_semibold()
-                                        .child(locale.text("fuzukue-client-connection-title")))
+                                h_flex().justify_between().gap_2().flex_wrap()
+                                    .child(desk_ui::heading(desk_ui::SERVER,
+                                        div().text_xl().font_semibold().child(locale.text(if self.picker.is_some() {
+                                            "fuzukue-client-choose-connection"
+                                        } else { "fuzukue-client-connection-title" })), cx))
                                     .when(self.picker.is_some(), |heading| {
                                         heading.child(touch_button("client-connection-back")
-                                            .outline()
+                                            .ghost()
+                                            .icon(desk_ui::icon(include_bytes!("../../assets/icons/arrow-left.svg"), cx))
                                             .label(locale.text("fuzukue-client-connection-back"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.back(window, cx);
-                                            })))
+                                            .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))))
                                     }),
                             )
+                            .when_some(current.filter(|address| !saved.iter().any(|d| d.address == *address)), |body, address| {
+                                body.child(desk_ui::group(cx).p_2().child(desk_ui::context(
+                                    desk_ui::SERVER, address.to_string(), None,
+                                    locale.text("workspace-current-server").into(), cx)))
+                            })
+                            .child(div().text_sm().whitespace_normal().text_color(theme.muted_foreground)
+                                .child(locale.text("workspace-connect-hint")))
+                            .when(unsent, |body| body.child(
+                                div().id("connection-draft-warning").text_sm().whitespace_normal()
+                                    .child(locale.text("workspace-switch-draft"))
+                            ))
+                            .when_some(self.connecting_to, |body, address| {
+                                body.child(div().text_sm().text_color(desk_ui::ink(cx))
+                                    .child(format!("{connecting_label} · {address}")))
+                            })
                             .children(self.config_error.iter().chain(self.error.iter()).map(
                                 |error| {
                                     div()
@@ -484,30 +518,33 @@ impl Render for Launcher {
                                         .child(error.clone())
                                 },
                             ))
-                            .children(self.saved.connections.iter().enumerate().map(
-                                |(index, destination)| {
-                                    let destination = destination.clone();
-                                    touch_button(("saved-connection", index))
-                                        .outline()
-                                        .label(format!(
-                                            "{} · {}",
-                                            destination.name, destination.address
-                                        ))
-                                        .disabled(connecting)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.connect(
-                                                destination.address,
-                                                Some(destination.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                },
-                            ))
+                            .when(!saved.is_empty(), |body| {
+                                body.child(div().font_semibold().child(locale.text("workspace-saved-servers")))
+                                    .child(desk_ui::group(cx).children(saved.iter().enumerate().map(|(index, destination)| {
+                                        let destination = destination.clone();
+                                        let status = if current == Some(destination.address) {
+                                            Some(locale.text("workspace-current-server"))
+                                        } else if self.connecting_to == Some(destination.address) {
+                                            Some(connecting_label)
+                                        } else { None };
+                                        let label = format!("{} · {}", destination.name, destination.address);
+                                        touch_button(("saved-connection", index))
+                                            .ghost().h(px(58.)).flex_none().w_full()
+                                            .accessibility_label(format!("{} {label}", status.unwrap_or_default()))
+                                            .tooltip(label)
+                                            .child(desk_ui::context(desk_ui::SERVER, destination.name.clone(), status,
+                                                destination.address.to_string(), cx))
+                                            .disabled(connecting)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.connect(destination.address, Some(destination.clone()), window, cx);
+                                            }))
+                                    })))
+                                    .child(div().pt_2().font_semibold().child(locale.text("workspace-other-server")))
+                            })
                             .child(self.form.name_field(locale))
                             .child(self.form.address_field(locale))
                             .child(
-                                h_flex().justify_end().child(
+                                desk_ui::actions().child(
                                     touch_button("connect-client")
                                         .primary()
                                         .label(locale.text(if self.retrying {
@@ -758,6 +795,9 @@ async fn verify_picker(
     open_picker(cx)?;
     check_session(cx, true)?;
     capture(cx, handle, &output.join("fuzukue-client-connection-picker.png"))?;
+    super::shot::entry_variants(cx, handle, output, "connections", &["client-connection-back", "connect-client"]).await?;
+    ensure!(cx.update_window(handle, |_, w, _| w.shot_element_bounds("connection-draft-warning").is_some())?,
+        "The picker did not warn about unsent work");
     click(cx, handle, "client-connection-back")?;
     check_session(cx, false)?;
     capture(cx, handle, &output.join("fuzukue-client-connection-back.png"))?;
@@ -774,6 +814,16 @@ async fn verify_picker(
     })??;
     check_session(cx, false)?;
 
+    open_picker(cx)?;
+    submit(cx, "Unreachable fixture", "127.0.0.1:0".parse()?)?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |v, _| v.pending.is_some()) {
+        ensure!(Instant::now() < deadline, "Connection error did not settle");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    check_session(cx, true)?;
+    ensure!(view.update(cx, |v, _| v.error.is_some() && v.saved.default == Some(address)));
+    click(cx, handle, "client-connection-back")?;
     open_picker(cx)?;
     submit(cx, "Fixture server", address)?;
     check_session(cx, false)?;
@@ -818,5 +868,20 @@ async fn verify_picker(
     click(cx, handle, "client-connection-back")?;
     ensure!(view.update(cx, |view, _| !view.connection_picker_open()
         && view.client.as_ref().is_some_and(|active| *active == relay_client)));
+
+    // Return via the saved row. The first row is the offline fixture.
+    open_picker(cx)?;
+    click(cx, handle, "saved-connection-1")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while view.update(cx, |v, _| v.pending.is_some()) {
+        ensure!(Instant::now() < deadline, "Returning to the first server did not finish");
+        smol::Timer::after(Duration::from_millis(10)).await;
+    }
+    view.update(cx, |v, cx| {
+        ensure!(!v.connection_picker_open() && v.client.as_ref().is_some_and(|c| c.read(cx).address == address));
+        let saved = Connections::load(&v.path)?;
+        ensure!(saved.default == Some(address) && saved.connections.len() == 3);
+        Ok::<_, anyhow::Error>(())
+    })?;
     Ok(())
 }

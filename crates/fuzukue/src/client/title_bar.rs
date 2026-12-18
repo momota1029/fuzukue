@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
+use crate::desk_ui;
 use crate::sizes::{CONTROL_HEIGHT, TARGET_GAP, touch_button};
 
-use fuzukue_server_protocol::{ReferenceFolder, Request, Response};
 use gpui_kit::{
     assets::IconName,
     base::{Disableable as _, ElementExt as _, InteractiveElementExt as _, Popup, Scrollbar, ScrollbarMode, Selectable as _, StyledExt as _},
@@ -14,16 +14,16 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, App, Bounds, Context, Decorations, Entity, MouseButton, MouseDownEvent, Pixels, Role, ScrollHandle, WeakEntity, Window, WindowControlArea,
+    px, App, Bounds, Context, Decorations, Entity, Focusable as _, MouseButton, MouseDownEvent, Pixels, Role, ScrollHandle, WeakEntity, Window, WindowControlArea,
 };
 
 use super::{
     appearance::{self, Appearance},
     connections::ConnectionForm,
-    document_browser::{document_roots, DocumentBrowser, FolderAction},
+    document_browser::{document_roots, FolderAction},
     fonts,
     navigation::Controls,
-    unexpected, wire, Client, RightArea,
+    Client, RightArea,
 };
 
 pub(super) type FolderAnchor = Rc<Cell<Bounds<Pixels>>>;
@@ -325,6 +325,12 @@ impl Client {
         actions.insert(1, touch_button("open-research").ghost()
             .label(self.locale.text("research-open"))
             .on_click(self.menu_action(Some(popup), cx, |this, window, cx| this.open_research(true, window, cx))));
+        let folders = self.locale.text("workspace-folders");
+        let hint = self.locale.text("workspace-folders-hint");
+        actions.insert(3, touch_button("workspace-folders").ghost().h(px(58.))
+            .accessibility_label(format!("{folders} · {hint}"))
+            .child(desk_ui::context(desk_ui::FOLDER, folders.into(), None, hint.into(), cx))
+            .on_click(self.menu_action(Some(popup), cx, Client::pick_reference_folder)));
         actions.push(self.files_pane_action(Some(popup), "menu-files-tab", cx));
         let bounds = FolderAnchor::default();
         let record = bounds.clone();
@@ -425,31 +431,50 @@ impl Client {
         let locale = self.locale;
         let path = self.connection_file.clone();
         let form = ConnectionForm::new(window, cx);
+        let focus = form.name.read(cx).focus_handle(cx);
+        let current = self.address.to_string();
         let error: Entity<Option<String>> = cx.new(|_| None);
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, w, cx| {
             let current_error = error.read(cx).clone();
             let error = error.clone();
             let save = form.clone();
             let path = path.clone();
-            dialog.close_button(false).title(crate::sizes::dialog_title(
-                    locale.text("fuzukue-client-add-server-connection"), locale.text("fuzukue-client-close"),
-                ))
+            dialog.close_button(false)
+                .title(desk_ui::dialog_title(desk_ui::SERVER,
+                    locale.text("fuzukue-client-add-server-connection"), locale, cx))
+                .w(desk_ui::dialog_width(w, 500.))
                 .on_ok(|_, _, _| false)
-                .child(v_flex().gap_2()
+                .child(v_flex().gap_3()
+                    .child(desk_ui::group(cx).p_2().child(desk_ui::context(
+                        desk_ui::SERVER, current.clone(), None, locale.text("workspace-current-server").into(), cx)))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).whitespace_normal()
+                        .child(locale.text("workspace-save-server")))
                     .child(form.name_field(locale))
                     .child(form.address_field(locale))
-                    .children(current_error.map(|message| div().text_sm().text_color(cx.theme().danger).child(message)))
-                    .child(h_flex().justify_end().child(touch_button("save-server-connection")
-                        .primary()
-                        .label(locale.text("fuzukue-client-connection-save"))
-                        .on_click(move |_, window, cx| match save.save(&path, locale, cx) {
-                            Ok(()) => window.close_dialog(cx),
-                            Err(message) => error.update(cx, |error, cx| {
-                                *error = Some(message);
-                                cx.notify();
-                            }),
-                        }))))
+                    .children(current_error.map(|message| div().id("connection-save-error")
+                        .text_sm().text_color(cx.theme().danger).child(message)))
+                    .child(desk_ui::actions()
+                        .child(touch_button("cancel-server-connection").ghost()
+                            .label(locale.text("fuzukue-client-folder-cancel"))
+                            .on_click(|_, w, cx| w.close_dialog(cx)))
+                        .child(touch_button("save-server-connection")
+                            .primary()
+                            .label(locale.text("fuzukue-client-connection-save"))
+                            .on_click(move |_, w, cx| match save.save(&path, locale, cx) {
+                                Ok(address) => {
+                                    w.close_dialog(cx);
+                                    let mut args = fuzukue_i18n::FluentArgs::new();
+                                    args.set("address", address.to_string());
+                                    desk_ui::feedback::<ConnectionForm>(
+                                        locale.format("workspace-server-saved", &args), true, w, cx);
+                                }
+                                Err(message) => error.update(cx, |error, cx| {
+                                    *error = Some(message);
+                                    cx.notify();
+                                }),
+                            }))))
         });
+        focus.focus(window, cx);
     }
 
     fn global_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,44 +611,6 @@ impl Client {
                         ),
                 )
         });
-    }
-
-    pub(super) fn pick_reference_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        DocumentBrowser::open_folder_picker(self.address, self.locale, window, cx, move |folder, window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                this.select_right_area(Some(RightArea::References), cx);
-                this.save_reference_folder(folder, None, window, cx);
-            });
-        });
-    }
-
-    pub(super) fn save_reference_folder(&mut self, folder: ReferenceFolder, overview: Option<fuzukue_server_protocol::DocumentRoot>,
-        window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.address;
-        // Open once at the time of the choice. A late save receipt must not
-        // reopen a closed folder or take focus back from a newer selection.
-        if let Some(root) = overview {
-            self.open_folder_overview(root, folder.path.clone(), window, cx);
-        }
-        cx.spawn(async move |view, cx| {
-            let response = wire::command(address, &Request::AddReferenceFolder { folder }).await;
-            let _ = view.update(cx, |this, cx| {
-                match response {
-                    Ok(Response::ReferenceFolders { folders }) => {
-                        for folder in folders {
-                            if !this.reference_folders.contains(&folder) {
-                                this.reference_folders.push(folder);
-                            }
-                        }
-                    }
-                    Ok(response) => this.document_error = Some(unexpected(response).to_string()),
-                    Err(error) => this.document_error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 

@@ -4,7 +4,7 @@ HNO3 の Windows 側で `fuzukue-server` を動かす。WSL は更新フィー�
 
 ## 起動済みの Windows クライアントに端末鍵を送る
 
-ZnO で受信用の `fuzukue-client.exe` を通常どおり開く。保存済みの接続先が自動で開いたら、追加メニューの「接続先を選ぶ」で接続先入力欄に戻る。受信に使うウィンドウで以下を入力し、「接続」を押す。同じ端末の別ウィンドウでも受信する場合は、ウィンドウごとに空きポートを割り当てる。
+ZnO で受信用の `fuzukue-client.exe` を通常どおり開く。保存済みの接続先が自動で開いたら、［メニュー］→［接続］→［接続先を選ぶ］で接続先入力欄に戻る。受信に使うウィンドウで以下を入力し、「接続」を押す。同じ端末の別ウィンドウでも受信する場合は、ウィンドウごとに空きポートを割り当てる。
 
 ```text
 receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN
@@ -12,7 +12,7 @@ receive-key RECEIVER_IP:PORT RECEIVER_NODE SENDER_NODE SENDER_LOGIN
 
 `RECEIVER_IP` は受信側 Windows の Tailscale IPv4、`RECEIVER_NODE` と `SENDER_NODE` はそれぞれの Windows ノードの stable ID。`SENDER_LOGIN` は送信ノードの Tailscale 上のログイン名。受信ウィンドウは指定した送信元を実ソケットの WhoIs で確認し、送信されたパッケージの受信ポートと実行中の EXE のハッシュを照合する。
 
-HNO3 では送信に使うネイティブインストールのウィンドウを選び、追加メニューから「クライアント鍵を送る」を開く。ダイアログに表示されたインストール先を確認し、以下を入力する。`RECEIVER_IP:PORT` は ZnO の受信欄と同じ値、`RECEIVER_LOGIN` は受信ノードの Tailscale ログイン名。
+HNO3 では送信に使うネイティブインストールのウィンドウを選び、［メニュー］→［接続］→［クライアント鍵を送る］を開く。ダイアログに表示されたインストール先を確認し、以下を入力する。`RECEIVER_IP:PORT` は ZnO の受信欄と同じ値、`RECEIVER_LOGIN` は受信ノードの Tailscale ログイン名。
 
 ```text
 send-key RECEIVER_IP:PORT RECEIVER_NODE RECEIVER_LOGIN

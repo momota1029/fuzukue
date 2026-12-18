@@ -17,9 +17,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    composing,
+    composing, desk_ui,
     sidebar::icon_for,
-    sizes::{dialog_title, touch_button, CONTROL_HEIGHT},
+    sizes::{touch_button, CONTROL_HEIGHT},
     tabs::Tab,
     Client, RightArea,
 };
@@ -27,7 +27,7 @@ use crate::{
 const BOOK: &[u8] = include_bytes!("../../assets/icons/book-open.svg");
 const BACK: &[u8] = include_bytes!("../../assets/icons/arrow-left.svg");
 const LIST: &[u8] = include_bytes!("../../assets/icons/layout-list.svg");
-const FOLDER: &[u8] = include_bytes!("../../assets/icons/folder.svg");
+use crate::desk_ui::FOLDER;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Controls {
@@ -146,6 +146,7 @@ impl Client {
         let action: fn(&mut Client, &mut Window, &mut Context<Client>) =
             match (mods.shift, key.key.as_str()) {
                 (false, "tab") if self.previous_place().is_some() => Self::previous_work,
+                (true, "f" | "F") => Self::pick_reference_folder,
                 (true, "h" | "H") => Self::workspace_home,
                 (true, "o" | "O") => Self::switch_work,
                 _ => return false,
@@ -166,7 +167,7 @@ impl Client {
 
     // Keep the current file identifiable when the sidebar is hidden or
     // scrolled away. Don't construct every switcher row on each keystroke.
-    fn work_caption(&self, cx: &Context<Self>) -> Option<String> {
+    pub(super) fn work_caption(&self, cx: &Context<Self>) -> Option<String> {
         if self.sidebar_search.visible
             || self.research.active
             || self.right_area == Some(RightArea::History)
@@ -312,9 +313,7 @@ impl Client {
         let mut items = Vec::new();
         let mut push = |place: Place, icon, title: String, detail: String, path: String, dirty| {
             let mut notes = Vec::new();
-            if Some(&place) == current.as_ref() {
-                notes.push(self.locale.text("workspace-current"));
-            }
+            let active = (Some(&place) == current.as_ref()).then(|| self.locale.text("workspace-current"));
             if dirty {
                 notes.push(self.locale.text("editor-unsaved"));
             }
@@ -322,6 +321,7 @@ impl Client {
                 notes.push(&detail);
             }
             items.push(Item {
+                active,
                 place,
                 icon,
                 title,
@@ -375,7 +375,9 @@ impl Client {
                 Place::Files(tab.entity_id()),
                 FOLDER,
                 label.title,
-                label.detail,
+                if label.detail.is_empty() {
+                    tab.read(cx).folder_location().map_or_else(String::new, |(root, _)| root.toryo_id.clone())
+                } else { label.detail },
                 label.tooltip,
                 false,
             );
@@ -423,14 +425,11 @@ impl Client {
                 error: None,
             }
         });
-        window.open_dialog(cx, move |dialog, w, _| {
+        window.open_dialog(cx, move |dialog, w, cx| {
             dialog
                 .close_button(false)
-                .title(dialog_title(
-                    locale.text("workspace-tabs-title"),
-                    locale.text("fuzukue-client-close"),
-                ))
-                .w(px(560.).min(w.viewport_size().width - px(24.)))
+                .title(desk_ui::dialog_title(LIST, locale.text("workspace-tabs-title"), locale, cx))
+                .w(desk_ui::dialog_width(w, 560.))
                 .on_ok(|_, _, _| false)
                 .child(picker.clone())
         });
@@ -439,6 +438,7 @@ impl Client {
 }
 
 struct Item {
+    active: Option<&'static str>,
     place: Place,
     icon: &'static [u8],
     title: String,
@@ -449,6 +449,7 @@ struct Item {
 impl Item {
     fn matches(&self, query: &str) -> bool {
         query.is_empty()
+            || self.active.is_some_and(|s| s.to_lowercase().contains(query))
             || self.title.to_lowercase().contains(query)
             || self.detail.to_lowercase().contains(query)
             || self.path.to_lowercase().contains(query)
@@ -534,7 +535,6 @@ impl Switcher {
 impl Render for Switcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = (w.viewport_size().height - px(280.)).clamp(px(88.), px(420.));
-        let muted = cx.theme().muted_foreground;
         let status = self.error.or_else(|| {
             self.matches
                 .is_empty()
@@ -559,17 +559,17 @@ impl Render for Switcher {
                 body.child(div().text_sm().child(self.locale.text(key)))
             })
             .child(
-                v_flex()
+                desk_ui::group(cx)
                     .id("workspace-results")
                     .max_h(height)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(self.matches.iter().enumerate().map(|(row, &index)| {
                         let item = &self.items[index];
-                        let name = [&item.title, &item.detail, &item.path]
+                        let active = item.active;
+                        let name = [item.title.as_str(), active.unwrap_or_default(), &item.detail, &item.path]
                             .into_iter()
                             .filter(|s| !s.is_empty())
-                            .map(String::as_str)
                             .collect::<Vec<_>>()
                             .join(" · ");
                         touch_button(format!("workspace-result-{row}"))
@@ -578,27 +578,12 @@ impl Render for Switcher {
                             .flex_none()
                             .h(px(52.))
                             .justify_start()
-                            .icon(Icon::default().data(item.icon))
                             .selected(row == self.selected)
                             .accessibility_label(name.clone())
                             .tooltip(name)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_left()
-                                    .line_height(px(19.))
-                                    .child(div().truncate().child(item.title.clone()))
-                                    .when(!item.detail.is_empty(), |col| {
-                                        col.child(
-                                            div()
-                                                .truncate()
-                                                .text_xs()
-                                                .when(row != self.selected, |d| d.text_color(muted))
-                                                .child(item.detail.clone()),
-                                        )
-                                    }),
-                            )
+                            .child(desk_ui::context(
+                                item.icon, item.title.clone(), active, item.detail.clone(), cx,
+                            ))
                             .on_click(cx.listener(move |this, _, w, cx| this.accept(index, w, cx)))
                     })),
             )
@@ -694,6 +679,7 @@ mod tests {
     fn filter_uses_paths_for_same_named_chapters_without_changing_order() {
         let items = (1..=40)
             .map(|part| Item {
+                active: None,
                 place: document(&part.to_string(), part),
                 icon: BOOK,
                 title: "Chapter.md".into(),

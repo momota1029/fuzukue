@@ -1,4 +1,4 @@
-use crate::sizes::touch_button;
+use crate::{desk_ui, sizes::touch_button};
 
 use std::net::SocketAddr;
 
@@ -22,11 +22,12 @@ use super::{document_content::DocumentFile, unexpected, wire, Client};
 mod creation;
 mod picker;
 mod tree;
+pub(super) mod workspace;
+use workspace::FolderSelection;
 pub(super) use picker::{FolderAction, FolderPicker};
 use tree::EnvironmentTree;
 
 type Selection = Box<dyn FnOnce(DocumentFile, &mut Window, &mut gpui_kit::App)>;
-type FolderSelection = Box<dyn FnOnce(fuzukue_server_protocol::ReferenceFolder, &mut Window, &mut gpui_kit::App)>;
 
 pub(super) struct DocumentBrowser {
     address: SocketAddr,
@@ -168,24 +169,6 @@ impl DocumentBrowser {
         });
     }
 
-    pub(super) fn open_folder_picker(
-        address: SocketAddr, locale: Locale, window: &mut Window, cx: &mut gpui_kit::App,
-        select: impl FnOnce(fuzukue_server_protocol::ReferenceFolder, &mut Window, &mut gpui_kit::App) + 'static,
-    ) {
-        let browser = cx.new(|cx| Self {
-            address, locale, select: None, select_folder: Some(Box::new(select)), tab_owner: None,
-            roots: Vec::new(), folder: None, entries: Vec::new(), error: None, pending: None,
-            path_input: cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("fuzukue-client-absolute-path"))),
-            tree: EnvironmentTree::default(),
-        });
-        browser.update(cx, |browser, cx| browser.load_document_folder(None, window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.close_button(false).title(crate::sizes::dialog_title(
-                    locale.text("fuzukue-client-add-folder"), locale.text("fuzukue-client-close"),
-                )).w(px(460.)).child(browser.clone())
-        });
-    }
-
     pub(super) fn open_saved_folder(
         address: SocketAddr, locale: Locale, folder: fuzukue_server_protocol::ReferenceFolder,
         window: &mut Window, cx: &mut Context<Client>,
@@ -233,6 +216,7 @@ impl DocumentBrowser {
             self.path_input.update(cx, |input, cx| input.set_value(path, window, cx));
             self.roots[*index].clone()
         });
+        let include_projects = self.select_folder.is_some();
         let request_id = rand::random();
         self.pending = Some(request_id);
         self.folder = folder.clone();
@@ -254,7 +238,12 @@ impl DocumentBrowser {
                     list_folder(address, &root.toryo_id, &folder).await
                 }
             } else {
-                document_roots(address).await.map(|mut loaded| {
+                let available = if include_projects {
+                    document_roots_with_legacy(address).await
+                } else {
+                    document_roots(address).await
+                };
+                available.map(|mut loaded| {
                     loaded.retain(|root| !root.root_id.is_empty());
                     roots = Some(loaded);
                     Vec::new()
@@ -306,16 +295,18 @@ fn environment_parent(path: &str) -> Option<String> {
 }
 
 impl gpui_kit::Render for DocumentBrowser {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let folder = self.folder.clone();
         let environment = folder.as_ref().filter(|(index, _)| self.roots[*index].root_id == ENVIRONMENT_DOCUMENT_ROOT);
-        let selected_folder = folder.as_ref().map(|(_, path)| self.tree.selected_folder().unwrap_or(path));
-        let can_select = folder.is_some() && self.pending.is_none() && self.error.is_none()
-            && (environment.is_none() || selected_folder.is_some_and(|path| is_environment_path(path)
-                && self.tree.folder_available(path)));
+        let selection = self.select_folder.as_ref();
+        let target = selection.and_then(|_| self.validated_folder(cx));
+        let known = target.as_ref().is_some_and(|f| selection.is_some_and(|s| s.contains(f)));
         let listing = v_flex()
             .id("document-folder-list")
             .when(environment.is_none(), |listing| listing.gap(crate::sizes::TARGET_GAP))
+            .when(selection.is_some() && folder.is_some(), |listing| {
+                listing.border_1().rounded_lg().border_color(cx.theme().border)
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
@@ -332,6 +323,7 @@ impl gpui_kit::Render for DocumentBrowser {
             };
             let parent_button = touch_button("document-folder-up")
                 .ghost()
+                .icon(desk_ui::icon(include_bytes!("../../assets/icons/arrow-left.svg"), cx))
                 .label(self.locale.text("fuzukue-client-folder-back"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if parent.is_some() {
@@ -342,10 +334,13 @@ impl gpui_kit::Render for DocumentBrowser {
                         this.error = None;
                         this.pending = None;
                         this.tree.reset();
+                        if let Some(selection) = &this.select_folder {
+                            selection.focus.focus(window, cx);
+                        }
                         cx.notify();
                     }
                 }));
-            let heading = h_flex().gap_3().child(parent_button).child(
+            let heading = h_flex().gap_2().child(parent_button).child(
                 div()
                     .min_w_0()
                     .flex_1()
@@ -356,7 +351,11 @@ impl gpui_kit::Render for DocumentBrowser {
                     } else {
                         format!("{} / {path}", root.name)
                     }),
-            ).when(environment.is_some(), |heading| heading.child(self.tree_options(cx)));
+            ).when(selection.is_some(), |heading| heading.child(div().flex_none().text_xs()
+                .text_color(desk_ui::ink(cx)).child(self.locale.text(if environment.is_some() {
+                    "fuzukue-client-files-environment"
+                } else { "file-browser-root" }))))
+                .when(environment.is_some(), |heading| heading.child(self.tree_options(cx)));
             let index = *index;
             let listing = if environment.is_some() {
                 self.render_environment_tree(listing, index, path, cx)
@@ -379,7 +378,8 @@ impl gpui_kit::Render for DocumentBrowser {
                 touch_button(format!("document-entry:{path}"))
                     .ghost()
                     .w_full()
-                    .child(div().w_full().truncate().text_left().child(name))
+                    .when(is_directory, |b| b.icon(desk_ui::icon(desk_ui::FOLDER, cx)))
+                    .child(div().flex_1().min_w_0().truncate().text_left().child(name))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if is_directory {
                             this.load_document_folder(Some((index, path.clone())), window, cx);
@@ -390,30 +390,37 @@ impl gpui_kit::Render for DocumentBrowser {
             })) };
             (heading, listing)
         } else {
-            let heading = h_flex()
-                .font_semibold()
-                .child(self.locale.text("fuzukue-client-choose-toryo"));
-            let listing = listing.children(self.roots.iter().enumerate().map(|(index, root)| {
-                touch_button(format!("document-toryo:{}", root.toryo_id))
-                    .ghost()
-                    .w_full()
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .text_left()
-                            .child(root.name.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.load_document_folder(Some((index, String::new())), window, cx);
-                    }))
-            }));
+            let heading = h_flex().font_semibold()
+                .child(self.locale.text(if selection.is_some() { "fuzukue-client-add-folder" }
+                    else { "fuzukue-client-choose-toryo" }));
+            let roots = self.roots.iter().enumerate().map(|(index, root)| {
+                let kind = self.locale.text(if root.root_id == ENVIRONMENT_DOCUMENT_ROOT {
+                    "fuzukue-client-files-environment"
+                } else {
+                    "fuzukue-client-files-workspace"
+                });
+                let detail = format!("{kind} · {}", root.toryo_id);
+                let route = if selection.is_some() && root.root_id != ENVIRONMENT_DOCUMENT_ROOT {
+                    "document-project"
+                } else { "document-toryo" };
+                touch_button(format!("{route}:{}", root.toryo_id))
+                    .ghost().w_full().flex_none().h(px(58.))
+                    .accessibility_label(format!("{} · {detail}", root.name))
+                    .when(index == 0 && selection.is_some_and(|s| s.focus.is_focused(window)),
+                        |b| b.bg(cx.theme().muted))
+                    .child(desk_ui::context(desk_ui::FOLDER, root.name.clone(), None, detail, cx).flex_1())
+                    .child(desk_ui::icon(include_bytes!("../../assets/icons/chevron-right.svg"), cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose_root(index, window, cx)))
+            });
+            let listing = listing
+                .when(!self.roots.is_empty(), |listing| listing.child(desk_ui::group(cx).flex_none().children(roots)))
+                .children(selection.and_then(|s| s.saved_list(self, cx)));
             (heading, listing)
         };
         let empty = if environment.is_some() {
             !self.entries.iter().any(|entry| self.tree_entry_visible(entry))
         } else {
-            self.entries.is_empty()
+            !self.entries.iter().any(|entry| selection.is_none() || entry.is_directory)
         };
         let status = if self.pending.is_some() {
             Some(self.locale.text("fuzukue-client-folder-loading").to_owned())
@@ -429,7 +436,9 @@ impl gpui_kit::Render for DocumentBrowser {
         let path_field = environment.map(|(index, _)| {
             let index = *index;
             h_flex().gap_2()
-                .child(div().flex_1().child(Input::new(&self.path_input).h(crate::sizes::CONTROL_HEIGHT).id("environment-path")))
+                .child(div().flex_1().min_w_0().child(Input::new(&self.path_input)
+                    .aria_label(self.locale.text("fuzukue-client-absolute-path"))
+                    .h(crate::sizes::CONTROL_HEIGHT).id("environment-path")))
                 .child(touch_button("open-environment-path")
                     .label(self.locale.text("fuzukue-client-open-path"))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -439,21 +448,39 @@ impl gpui_kit::Render for DocumentBrowser {
         });
         v_flex()
             .gap_2()
-            .h(px(if environment.is_some() { 380. } else { 320. }))
-            .min_h_0()
+            .h(if selection.is_some() {
+                (window.viewport_size().height - px(240.)).clamp(px(300.), px(508.))
+            } else { px(if environment.is_some() { 380. } else { 320. }) })
+            .min_h_0().min_w_0()
+            .when_some(selection, |body, selection| {
+                body.track_focus(&selection.focus)
+                    .child(selection.current(self, cx))
+                    .when(folder.is_none(), |body| body.child(
+                        div().text_sm().whitespace_normal().text_color(cx.theme().muted_foreground)
+                            .child(self.locale.text("workspace-save-hint"))
+                    ))
+            })
             .child(heading)
             .children(path_field)
             .child(listing.children(status.map(|status| {
                 div()
                     .p_2()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(if self.error.is_some() { cx.theme().danger } else { cx.theme().muted_foreground })
                     .child(status)
             })))
+            .when(selection.is_some() && folder.is_some(), |body| {
+                if let Some(folder) = &target {
+                    body.child(workspace::target(folder, known, self.locale, cx))
+                } else if self.pending.is_none() && self.error.is_none() {
+                    body.child(div().text_sm().text_color(cx.theme().muted_foreground)
+                        .child(self.locale.text(if self.path_changed(cx) {
+                            "workspace-open-path-first"
+                        } else { "workspace-choose" })))
+                } else { body }
+            })
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                desk_ui::actions()
                     .when(self.error.is_some() || (folder.is_none() && self.roots.is_empty() && self.pending.is_none()), |row| {
                         row.child(
                             touch_button("document-browser-retry")
@@ -463,19 +490,6 @@ impl gpui_kit::Render for DocumentBrowser {
                                 })),
                         )
                     })
-                    .when(self.select_folder.is_some() && can_select, |row| row.child(
-                        touch_button("confirm-reference-folder").primary()
-                            .label(self.locale.text("fuzukue-client-add-folder"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let (Some((index, path)), Some(select)) = (this.folder.clone(), this.select_folder.take()) {
-                                    let folder = fuzukue_server_protocol::ReferenceFolder {
-                                        toryo_id: this.roots[index].toryo_id.clone(),
-                                        path: this.tree.selected_folder().map_or(path, str::to_owned),
-                                    };
-                                    window.close_dialog(cx);
-                                    select(folder, window, cx);
-                                }
-                            }))))
                     .child(
                         touch_button("document-browser-cancel")
                             .ghost()
@@ -485,7 +499,12 @@ impl gpui_kit::Render for DocumentBrowser {
                                 window.close_dialog(cx);
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .when(target.is_some(), |row| row.child(
+                        touch_button("confirm-reference-folder").primary()
+                            .label(self.locale.text(if known { "workspace-recheck" } else { "workspace-add" }))
+                            .on_click(cx.listener(|this, _, w, cx| this.confirm_folder(w, cx))),
+                    )),
             )
     }
 }
