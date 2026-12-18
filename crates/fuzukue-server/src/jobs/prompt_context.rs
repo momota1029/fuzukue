@@ -4,9 +4,31 @@ use anyhow::Result;
 use serde_json::{json, Map, Value};
 
 pub(super) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> Result<()> {
+    if let Some(title) = store.manual_thread_title(thread)? {
+        input["thread_title"] = Value::String(title);
+    }
+    // The server can filter mechanical blockers. Only the desk can judge
+    // intent and scope from the conversation. This never starts a job.
+    let completion = &input["worker_event"];
+    let can_pick = input["request_source"] == "user"
+        || (input["request_source"] == "worker_event"
+            && completion["status"] == "completed"
+            && matches!(
+                completion["worker_outcome"].as_str(),
+                Some("succeeded" | "no_change")
+            ));
+    let mut unstarted = Vec::new();
     let mut todos = Vec::new();
     let mut job_reports = Map::new();
     for item in store.open_todos_with_reports(thread)? {
+        if can_pick
+            && item.todo.state == "todo"
+            && !item.todo.waiting
+            && item.todo.draft_job_ids.is_empty()
+            && item.todo.evidence.is_none()
+        {
+            unstarted.push(item.todo.id);
+        }
         let mut row = serde_json::to_value(&item.todo)?;
         // Manual notes, imported history and frozen completions may differ from
         // the current links. Never infer job IDs from free-form report text.
@@ -26,6 +48,9 @@ pub(super) fn add_open_todos(input: &mut Value, store: &Store, thread: &str) -> 
             row["evidence_job_ids"] = Value::Array(ids);
         }
         todos.push(row);
+    }
+    if !unstarted.is_empty() {
+        input["unstarted_todo_ids"] = json!(unstarted);
     }
     input["open_todos"] = Value::Array(todos);
     if !job_reports.is_empty() {
@@ -94,6 +119,91 @@ fn common_fields(rows: &mut Value, candidates: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn development_chat_reuses_thread_work_and_rechecks_before_start() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("db");
+        let store = Store::open(&path)?;
+        let thread = store.create("Yulang development")?.id;
+        let other = store.create("Coffee break")?.id;
+        store.admit(&thread, "request", "Add a regression and check the docs")?;
+        let waiting = store.todo_add(&thread, "Choose binding rules")?;
+        store.todo_spec(&thread, waiting, "Pending decision", true)?;
+        let ready = store.todo_add(&thread, "Add a regression")?;
+        store.todo_spec(&thread, ready, "Use the synthetic example", false)?;
+        let docs = store.todo_add(&thread, "Check docs")?;
+        let draft = store.todo_add(&thread, "Compare backends")?;
+        store.delegate_with_start(&thread, "p", &json!({"closes":[draft]}), 5, false, None)?;
+        let cancelled = store.todo_add(&thread, "Do not retry")?;
+        store.delegate(&thread, "p", &json!({"closes":[cancelled]}), 5)?;
+        let job = store.active_workers()?.pop().unwrap();
+        store.finish_worker(&job, "cancelled", "Paused by user", None, None, None)?;
+        let busy = store.todo_add(&thread, "Verify scope")?;
+        store.delegate(&thread, "p", &json!({"refs":[busy]}), 5)?;
+        let done = store.todo_add(&thread, "Already checked")?;
+        store.todo_state(&thread, done, "done", Some("Verified"))?;
+        drop(store);
+
+        let store = Store::open(&path)?;
+        let mut input = json!({"request_source":"user"});
+        add_open_todos(&mut input, &store, &thread)?;
+        assert_eq!(input["unstarted_todo_ids"], json!([ready, docs]));
+        assert_eq!(input["open_todos"][1]["spec"], "Use the synthetic example");
+        let mut separate = json!({"request_source":"user"});
+        add_open_todos(&mut separate, &store, &other)?;
+        assert_eq!(separate["thread_title"], "Coffee break");
+        assert_eq!(separate["open_todos"], json!([]));
+        assert!(separate.get("unstarted_todo_ids").is_none());
+
+        // A decision or manual completion can race the desk's snapshot.
+        let spec = json!({"instruction":"Verify", "closes":[ready], "allow_duplicate":true});
+        store.todo_spec(&thread, ready, "Use the synthetic example", true)?;
+        assert!(store
+            .delegate(&thread, "p", &spec, 5)
+            .unwrap_err()
+            .to_string()
+            .contains("waiting"));
+        store.todo_state(&thread, ready, "done", Some("Checked offline"))?;
+        assert!(store
+            .delegate(&thread, "p", &spec, 5)
+            .unwrap_err()
+            .to_string()
+            .contains("done"));
+        store.delegate(&thread, "p", &json!({"closes":[docs],"refs":[ready]}), 5)?;
+        let items = store.todo_list(&thread, false)?;
+        assert_eq!(items.iter().find(|t| t.id == docs).unwrap().state, "doing");
+        assert_eq!(store.active_workers()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn only_confirmed_completions_surface_more_work_on_automatic_turns() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("db"))?;
+        let thread = store.create("Dev")?.id;
+        let todo = store.todo_add(&thread, "Check test output")?;
+        for (source, status, outcome, suggest) in [
+            ("external_event", "completed", "succeeded", false),
+            ("scheduled", "completed", "succeeded", false),
+            ("worker_event", "cancelled", "succeeded", false),
+            ("worker_event", "completed", "unreported", false),
+            ("worker_event", "completed", "failed", false),
+            ("worker_event", "prompt_overdue", "succeeded", false),
+            ("worker_event", "completed", "succeeded", true),
+            ("worker_event", "completed", "no_change", true),
+        ] {
+            let mut input = json!({"request_source":source,
+                "worker_event":{"status":status,"worker_outcome":outcome}});
+            add_open_todos(&mut input, &store, &thread)?;
+            assert_eq!(
+                input["unstarted_todo_ids"],
+                if suggest { json!([todo]) } else { Value::Null }
+            );
+        }
+        assert!(store.active_workers()?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn three_todos_share_one_job_report_in_the_desk_prompt() -> Result<()> {

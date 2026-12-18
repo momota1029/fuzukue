@@ -619,6 +619,12 @@ fn client(
                 }
             }
         }
+        if let Q::WatchOpenWork { thread_id } = &q {
+            if std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+                let work = tabs.open_work_fixture(thread_id.clone()).map_err(io::Error::other)?;
+                return send(&mut stream, &work);
+            }
+        }
         if let Some(response) = tabs.dispatch(&q).map_err(io::Error::other)? {
             send(&mut stream, &response)?;
             line.clear();
@@ -786,6 +792,9 @@ fn client(
         if creating {
             if let R::Thread { thread } = &response {
                 tabs.sync_thread(thread).map_err(io::Error::other)?;
+                if std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+                    tabs.seed_chat_todo(&thread.id).map_err(io::Error::other)?;
+                }
             }
         }
         if let R::ExternalEventAccepted { thread_id } = &response {

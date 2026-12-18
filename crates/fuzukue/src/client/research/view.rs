@@ -1,5 +1,6 @@
 mod home;
 mod organize;
+mod plans;
 pub(crate) use organize::Drag;
 mod overview;
 mod resume;
@@ -83,6 +84,9 @@ impl Client {
         let accent = ink(cx);
         let narrow = width < px(520.);
         if !self.research.questions {
+            if let Some(session) = &self.research.plan {
+                return self.plan_view(session, narrow, cx);
+            }
             return self.research_home(width, cx);
         }
         let thread = self.research.thread.as_deref().unwrap_or("");

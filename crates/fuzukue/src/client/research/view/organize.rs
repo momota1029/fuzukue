@@ -84,6 +84,11 @@ fn option(
     })
     .on_click(move |_, w, cx| {
         let _ = client.update(cx, |this, cx| match &action {
+            Action::Edit(Change::Dissolve(id))
+                if plan::Store::new(&client_state_dir(), this.address, id).exists() =>
+            {
+                this.confirm_dissolve_plan(id.clone(), w, cx);
+            }
             Action::Edit(edit) => {
                 this.edit_desk(edit.clone(), w, cx);
             }
@@ -93,6 +98,44 @@ fn option(
 }
 
 impl Client {
+    fn confirm_dissolve_plan(&self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        let client = cx.weak_entity();
+        let l = self.locale;
+        w.open_dialog(cx, move |dialog, _, _| {
+            let client = client.clone();
+            let id = id.clone();
+            dialog
+                .title(l.text("desk-dissolve"))
+                .close_button(false)
+                .on_ok(|_, _, _| false)
+                .child(div().whitespace_normal().child(l.text("plan-dissolve")))
+                .footer(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            touch_button("plan-cancel-dissolve")
+                                .ghost()
+                                .label(l.text("fuzukue-client-cancel"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            touch_button("plan-confirm-dissolve")
+                                .primary()
+                                .label(l.text("desk-dissolve"))
+                                .on_click(move |_, w, cx| {
+                                    let _ = client.update(cx, |this, cx| {
+                                        if this.edit_desk(Change::Dissolve(id.clone()), w, cx) {
+                                            w.close_dialog(cx);
+                                        }
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
     pub(super) fn group_switcher(&self, selected: Option<&str>, cx: &Context<Self>) -> AnyElement {
         let groups = &self.research.pins.layout.groups;
         let mut bar = h_flex().w_full().gap_1().flex_wrap();
@@ -288,6 +331,7 @@ impl Client {
                 }
                 menu
             });
+        let plan_group = group.id.clone();
         let content = h_flex()
             .id(format!("desk-group-{index}"))
             .w_full()
@@ -306,6 +350,16 @@ impl Client {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(group.cards.len().to_string()),
+            )
+            .child(
+                touch_button(format!("desk-plan-{index}"))
+                    .ghost()
+                    .text_color(ink(cx))
+                    .label(l.text("plan-title"))
+                    .disabled(self.research.notebook.editor.is_some())
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.open_plan(&plan_group, w, cx)),
+                    ),
             )
             .child(menu);
         self.drop_slot(content, &group.id, None, cx)

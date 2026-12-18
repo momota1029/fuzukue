@@ -361,7 +361,8 @@ impl Client {
             return;
         }
         let creating = title.is_some();
-        let choosing_question = !creating && self.manuscript_comments.values().any(|s| s.editing());
+        let choosing_question = !creating && (self.research.choosing_plan_chat()
+            || self.manuscript_comments.values().any(|s| s.editing()));
         if creating {
             self.tab_busy = true;
         }

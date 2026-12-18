@@ -1,10 +1,44 @@
 {
   "ja": {
     "title": "海辺の観察ガイド",
-    "question": "朝と夕方の潮位をどう比べる？"
+    "question": "朝と夕方の潮位をどう比べる？",
+    "artifact": "海辺の観察ガイド・潮位の章",
+    "step": [
+      "朝夕の記録を比べる",
+      "潮位の比較表",
+      "各行に日付と単位がある"
+    ],
+    "draft": [
+      {
+        "title": "観察の手引きを書く",
+        "output": "章の初稿",
+        "criteria": "表の数値と一致する",
+        "after": []
+      }
+    ],
+    "evidence": "表 1・5 月の記録",
+    "review": "全行の日付と単位を確認",
+    "edit": "巻末の索引を作る"
   },
   "en": {
     "title": "Shoreline field guide",
-    "question": "How do the two tides compare?"
+    "question": "How do the two tides compare?",
+    "artifact": "Field guide · A chapter on tides",
+    "step": [
+      "Compare morning and evening readings",
+      "Tide table",
+      "Every row has a date and unit"
+    ],
+    "draft": [
+      {
+        "title": "Write the field notes",
+        "output": "Chapter draft",
+        "criteria": "Matches the table",
+        "after": []
+      }
+    ],
+    "evidence": "Table 1 · May readings",
+    "review": "Checked all dates and units",
+    "edit": "Prepare the index"
   }
 }

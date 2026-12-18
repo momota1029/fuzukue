@@ -712,6 +712,13 @@ impl Store {
         })
     }
 
+    pub(crate) fn manual_thread_title(&self, id: &str) -> Result<Option<String>> {
+        self.read(|conn| Ok(conn.query_row(
+            "SELECT title FROM threads WHERE id = ?1 AND title_origin = 'manual'",
+            [id], |row| row.get(0),
+        ).optional()?))
+    }
+
     pub(crate) fn thread_titles(&self) -> Result<std::collections::BTreeMap<String, String>> {
         self.read(|conn| {
             let mut stmt = conn.prepare("SELECT id, title FROM threads")?;

@@ -237,7 +237,7 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
-        for round in 0..4 {
+        for round in 0..5 {
             let (stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -256,7 +256,7 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
                 )
                 .unwrap()
             };
-            if round == 0 {
+            if round == 0 || round == 4 {
                 send(Response::Error {
                     code: "invalid_request".into(),
                     message: "legacy".into(),
@@ -302,6 +302,15 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     assert!(matches!(fetch(), Err(Connection::Disconnected)));
     assert!(fetch().unwrap().is_empty());
     assert!(matches!(smol::block_on(transport::overview_stream(address)), Err(Connection::Unsupported)));
+    // Plan drafts use the existing question transport, even after reconnect.
+    let action = ResearchAction::Post {
+        question_id: "plan-draft".into(),
+        expected_revision: 1,
+        client_request_id: "synthetic-request".into(),
+        text: "Draft a plan".into(),
+        attachment_ids: vec![],
+    };
+    assert!(matches!(smol::block_on(transport::write(address, "one", action)), Err(Connection::Unsupported)));
     peer.join().unwrap();
 }
 

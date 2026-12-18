@@ -115,9 +115,9 @@ impl Resource {
             })
     }
 
-    // Only a deliberate Open reaches the existing read route. GetDocument alone
+    // Explicit Open and work plan checks use the read route. GetDocument alone
     // can still succeed after access is revoked. Keep only the revision.
-    async fn check(&self, address: SocketAddr) -> Option<String> {
+    pub(super) async fn check(&self, address: SocketAddr) -> Option<String> {
         match self {
             Self::File { file } => {
                 let document_id = file.id.clone();
@@ -171,14 +171,14 @@ impl Resource {
     }
 }
 
-fn path(profile: &Path, address: SocketAddr) -> PathBuf {
+pub(super) fn path(profile: &Path, address: SocketAddr) -> PathBuf {
     let endpoint = Sha256::digest(address.to_string());
     profile
         .join("research-desk")
         .join(format!("pins-{endpoint:x}.json"))
 }
 
-fn read(path: &Path) -> anyhow::Result<Layout> {
+pub(super) fn read(path: &Path) -> anyhow::Result<Layout> {
     match fs::read(path) {
         Ok(bytes) => Layout::decode(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Layout::default()),
@@ -188,7 +188,7 @@ fn read(path: &Path) -> anyhow::Result<Layout> {
 
 // Merge against the latest order under the same kind of lock as Resume.
 // Malformed data stays untouched and a failed write never changes the UI list.
-fn change(path: &Path, edit: Change) -> anyhow::Result<Layout> {
+pub(super) fn lock_layout(path: &Path) -> anyhow::Result<fs::File> {
     fs::create_dir_all(path.parent().unwrap())?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -197,6 +197,11 @@ fn change(path: &Path, edit: Change) -> anyhow::Result<Layout> {
         .write(true)
         .open(path.with_extension("lock"))?;
     lock.try_lock()?;
+    Ok(lock)
+}
+
+fn change(path: &Path, edit: Change) -> anyhow::Result<Layout> {
+    let _lock = lock_layout(path)?;
     let mut layout = read(path)?;
     layout.apply(edit)?;
     crate::preferences::save(path, &layout)?;

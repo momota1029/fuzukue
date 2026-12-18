@@ -128,9 +128,10 @@ impl Runner {
         })
         .await?;
         let input = self.update(cx, |v, _, _| v.drafts[chat].input.clone())?;
+        let preedit = include_str!("../../../../../../tests/shots/fixtures/desk-preedit.txt").trim();
         self.update(cx, |_, w, cx| {
             input.update(cx, |state, cx| {
-                state.replace_and_mark_text_in_range(None, "例", Some(1..1), w, cx);
+                state.replace_and_mark_text_in_range(None, preedit, Some(1..1), w, cx);
             })
         })?;
         for key in ["ctrl-shift-h", "ctrl-shift-o", "ctrl-tab"] {
@@ -150,7 +151,7 @@ impl Runner {
                 self.update(cx, |v, _, cx| v.selected.as_deref() == Some(chat)
                     && v.watch.is_some()
                     && v.tab_session.is_some()
-                    && input.read(cx).value() == "例")?
+                    && input.read(cx).value() == preedit)?
             );
         }
         self.assert_visible(cx, "workspace-switcher", false)?;
@@ -164,7 +165,7 @@ impl Runner {
         .await?;
         ensure!(
             self.update(cx, |_, w, cx| input.read(cx).focus_handle(cx).is_focused(w)
-                && input.read(cx).value() == "例")?
+                && input.read(cx).value() == preedit)?
         );
         self.click(cx, "workspace-home")
     }

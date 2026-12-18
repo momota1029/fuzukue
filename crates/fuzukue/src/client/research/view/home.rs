@@ -717,6 +717,29 @@ impl Client {
             .into_any_element()
     }
 
+    pub(in crate::research) fn open_desk_card(
+        &mut self,
+        card: &Card,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match card {
+            Card::Note { id } => self.edit_note(Some(id), w, cx),
+            Card::Question { thread, id } => self.open_linked_question(thread, id, w, cx),
+            Card::Result {
+                thread,
+                id,
+                cursor,
+                result,
+            } => {
+                self.research.thread = Some(thread.clone());
+                self.remember_question(thread, id, None, None);
+                self.open_research_link(thread, *cursor, Some(result.clone()), w, cx);
+            }
+            Card::Resource { resource } => self.open_resource(resource.clone(), w, cx),
+        }
+    }
+
     fn link_pin(
         &self,
         card: &Card,
@@ -876,31 +899,7 @@ impl Client {
                         if w.has_marked_text(cx) {
                             return;
                         }
-                        match &open {
-                            Card::Note { id } => {
-                                this.edit_note(Some(id), w, cx);
-                            }
-                            Card::Question { thread, id } => {
-                                this.open_linked_question(thread, id, w, cx)
-                            }
-                            Card::Result {
-                                thread,
-                                id,
-                                cursor,
-                                result,
-                            } => {
-                                this.research.thread = Some(thread.clone());
-                                this.remember_question(thread, id, None, None);
-                                this.open_research_link(
-                                    thread,
-                                    *cursor,
-                                    Some(result.clone()),
-                                    w,
-                                    cx,
-                                );
-                            }
-                            Card::Resource { .. } => unreachable!(),
-                        }
+                        this.open_desk_card(&open, w, cx);
                     })),
             )
             .child(self.move_menu(format!("desk-move-link-{index}"), &label, card.clone(), cx))

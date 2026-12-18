@@ -4,6 +4,21 @@ use super::*;
 use fuzukue_server_protocol::{Thread, WorkerEvidence, WorkerReport};
 
 impl FixtureEditorTabs {
+    pub fn seed_chat_todo(&self, thread: &str) -> Result<()> {
+        let (title, spec) = if std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja") {
+            ("図の単位を確認", "潮位の図すべてに単位と観測日がある")
+        } else {
+            ("Check figure units", "Every tide figure shows a unit and observation date")
+        };
+        let id = self.store.todo_add(thread, title)?;
+        self.store.todo_spec(thread, id, spec, false)
+    }
+
+    pub fn open_work_fixture(&self, thread_id: String) -> Result<Response> {
+        let work = self.store.open_work(&thread_id)?;
+        Ok(Response::OpenWork { thread_id, work })
+    }
+
     pub fn overview_fixture(&self, after: u64, through: Option<u64>) -> Result<Response> {
         self.store.research_overview(after, through)
     }
@@ -114,6 +129,18 @@ impl FixtureEditorTabs {
         let turn = db.active_turn(thread)?.context("Missing synthetic turn")?;
         let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
         let path = std::env::var("FUZUKUE_SHOT_DESK_PATH").ok();
+        if path.as_deref() == Some("book") && std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+            let reply = if ja {
+                r#"[{"title":"索引を作る","output":"索引","criteria":"全項目にページ番号がある","after":[]}]"#
+            } else {
+                r#"[{"title":"Index","output":"Index entries","criteria":"Each entry has a page number","after":[]}]"#
+            };
+            db.checkpoint(&turn, None, None, &[
+                EventBody::ReplyDelta { text: reply.into(), document_edit: None },
+                EventBody::TurnFinished { outcome: "completed".into() },
+            ])?;
+            return Ok(());
+        }
         let proof = path.as_deref() == Some("proof");
         // The parallel Linux fixture is entirely synthetic. A second post
         // finishes only the original worker in this conversation, then starts

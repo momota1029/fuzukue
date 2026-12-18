@@ -1,0 +1,678 @@
+use super::*;
+use crate::research::plan::{Action, Check, Page, Review, Session, Step};
+
+fn source_label(resource: &Resource, memo: &str) -> String {
+    match resource {
+        Resource::File { file } => file.locator.relative_path.clone(),
+        Resource::Memo { id } => format!("{memo} · {id}"),
+        Resource::Folder { path, .. } => path.clone(),
+    }
+}
+
+// Preserve the distinguishing part of a path and the edition on narrow desks.
+fn short_source(resource: &Resource, memo: &str, narrow: bool) -> String {
+    let Resource::File { file } = resource else {
+        return overview::compact_label(&source_label(resource, memo), 20);
+    };
+    let mut parts = crate::files_tab::breadcrumbs(&file.locator.relative_path);
+    let Some((title, _)) = parts.pop() else {
+        return file.locator.relative_path.clone();
+    };
+    if narrow {
+        return title;
+    }
+    match parts.pop() {
+        Some((parent, _)) => format!("{parent} / {title}"),
+        None => title,
+    }
+}
+
+impl Client {
+    fn plan_link_label(&self, card: &Card) -> String {
+        let l = self.locale;
+        match card {
+            Card::Note { id } => self
+                .research
+                .notebook
+                .data
+                .notes
+                .iter()
+                .find(|n| &n.id == id)
+                .map(|n| n.text.clone())
+                .unwrap_or_else(|| l.text("editor-comment-unavailable").into()),
+            Card::Question { thread, id } | Card::Result { thread, id, .. } => {
+                let question = self
+                    .research
+                    .overview
+                    .rows
+                    .iter()
+                    .find(|r| &r.thread_id == thread && &r.question_id == id);
+                let kind = if let Card::Result { cursor, result, .. } = card {
+                    format!("{} #{cursor} · {result}", l.text("research-short-result"))
+                } else {
+                    self.research_destination(thread)
+                };
+                format!(
+                    "{kind} · {}",
+                    question.map_or(id.as_str(), |r| r.text.as_str())
+                )
+            }
+            Card::Resource { resource } => source_label(resource, l.text("desk-memo")),
+        }
+    }
+
+    pub(super) fn plan_view(&self, s: &Session, narrow: bool, cx: &Context<Self>) -> AnyElement {
+        let l = self.locale;
+        let plan = &s.plan;
+        let group = self
+            .research
+            .pins
+            .layout
+            .groups
+            .iter()
+            .find(|g| g.id == s.store.group);
+        let muted = cx.theme().muted_foreground;
+        let accent = ink(cx);
+        let border = cx.theme().border;
+        let btn =
+            |id: String, label: String, action: Action, primary: bool| {
+                let key = s.key.clone();
+                touch_button(id)
+                    .when(primary, |b| b.primary())
+                    .when(!primary, |b| b.ghost())
+                    .disabled(s.busy && !matches!(action, Action::Back))
+                    .tooltip(label.clone())
+                    .accessibility_label(label.clone())
+                    .child(div().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.plan_action(&key, action.clone(), w, cx)
+                    }))
+            };
+        let button = |key: &'static str, action, primary| {
+            btn(key.into(), l.text(key).into(), action, primary)
+        };
+        let row = || h_flex().w_full().min_w_0().gap_1().flex_wrap();
+        let field = |i: usize, key: &'static str| {
+            v_flex()
+                .gap_1()
+                .w_full()
+                .child(div().font_semibold().text_sm().child(l.text(key)))
+                .child(
+                    Textarea::new(&s.inputs[i])
+                        .aria_label(l.text(key))
+                        .disabled(s.busy),
+                )
+        };
+        let hint = |text: String| {
+            div()
+                .text_sm()
+                .text_color(muted)
+                .whitespace_normal()
+                .child(text)
+        };
+        let box_ = || {
+            v_flex()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(border)
+        };
+        let choice = |id: String, name: String, selected: bool, action: Action| {
+            btn(
+                id,
+                format!("{}   {name}", if selected { "✓" } else { "○" }),
+                action,
+                false,
+            )
+            .w_full()
+            .min_w_0()
+            .justify_start()
+            .when(selected, |b| b.bg(accent.opacity(0.10)).text_color(accent))
+        };
+        let desc = |step: &Step, steps: &[Step]| {
+            let mut details = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .text_sm()
+                .whitespace_normal()
+                .child(div().font_semibold().child(step.title.clone()));
+            if !step.after.is_empty() {
+                let nums = step
+                    .after
+                    .iter()
+                    .filter_map(|dep| steps.iter().position(|p| p.id == *dep))
+                    .map(|n| format!("#{}", n + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                details = details.child(hint(format!("{}  {nums}", l.text("plan-after"))));
+            }
+            for (key, value) in [
+                ("plan-output", &step.output),
+                ("plan-criteria", &step.criteria),
+                ("plan-evidence", &step.evidence),
+            ] {
+                if !value.is_empty() {
+                    details = details.child(div().child(format!("{}  ·  {value}", l.text(key))));
+                }
+            }
+            if let Review::Accepted(note) | Review::Returned(note) = &step.review {
+                details = details.child(hint(format!("{}  ·  {note}", l.text("plan-review"))));
+            }
+            details
+        };
+        let mut panel = v_flex()
+            .w_full()
+            .max_w(px(816.))
+            .mx_auto()
+            .flex_none()
+            .px(px(if narrow { 14. } else { 32. }))
+            .py(px(if narrow { 16. } else { 32. }))
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .w_full()
+                    .child(button("research-back", Action::Back, false))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_color(muted)
+                            .child(group.map_or(String::new(), |g| g.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_color(accent)
+                            .font_semibold()
+                            .child(l.text("plan-title")),
+                    ),
+            );
+        if s.busy {
+            panel = panel.child(hint(
+                l.text(if matches!(s.page, Page::Todos(_)) {
+                    "plan-todo-loading"
+                } else {
+                    "research-source-checking"
+                })
+                .into(),
+            ));
+        }
+        if let Some(error) = s.error {
+            panel = panel.child(
+                row()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .child(l.text(error)),
+                    )
+                    .when(error == "plan-conflict", |bar| {
+                        bar.child(button("plan-reload", Action::Reload, false))
+                    }),
+            );
+        }
+        if plan.revision > 0 {
+            panel = panel.child(
+                div()
+                    .text_xl()
+                    .font_semibold()
+                    .whitespace_normal()
+                    .child(plan.artifact.clone()),
+            );
+        }
+        match &s.page {
+            Page::Goal(chosen) => {
+                panel = panel
+                    .child(field(0, "plan-artifact"))
+                    .child(hint(l.text("plan-materials").into()));
+                let mut options: Vec<_> = group
+                    .into_iter()
+                    .flat_map(|g| &g.cards)
+                    .filter_map(|c| match c {
+                        Card::Resource { resource }
+                            if !matches!(resource, Resource::Folder { .. }) =>
+                        {
+                            Some(resource)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for r in chosen {
+                    if !options.contains(&r) {
+                        options.push(r);
+                    }
+                }
+                for (i, r) in options.into_iter().enumerate() {
+                    let mut label = short_source(r, l.text("desk-memo"), false);
+                    if !group.is_some_and(|g| g.cards.contains(&r.clone().into())) {
+                        label = format!("{} · {label}", l.text("editor-comment-unavailable"));
+                    }
+                    panel = panel.child(
+                        choice(
+                            format!("plan-source-{i}"),
+                            overview::compact_label(&label, if narrow { 30 } else { 80 }),
+                            chosen.contains(r),
+                            Action::Toggle(r.clone()),
+                        )
+                        .tooltip(source_label(r, l.text("desk-memo"))),
+                    );
+                }
+                panel = panel.child(row().child(button(
+                    "plan-save-goal",
+                    Action::Check(Check::Goal),
+                    true,
+                )));
+            }
+            Page::Step(i, step) => {
+                panel = panel
+                    .child(field(0, "plan-step"))
+                    .child(field(1, "plan-output"))
+                    .child(field(2, "plan-criteria"));
+                if *i > 0 {
+                    panel = panel.child(hint(l.text("plan-after").into()));
+                    for (j, prev) in plan.steps[..*i].iter().enumerate() {
+                        panel = panel.child(choice(
+                            format!("plan-after-{j}"),
+                            format!("{} · {}", j + 1, prev.title),
+                            step.after.contains(&prev.id),
+                            Action::Dependency(prev.id.clone()),
+                        ));
+                    }
+                }
+                let mut links: Vec<_> = group
+                    .into_iter()
+                    .flat_map(|g| &g.cards)
+                    .filter(|c| !matches!(c, Card::Resource { .. }))
+                    .collect();
+                if let Some(link) = &step.link {
+                    if !links.contains(&link) {
+                        links.push(link);
+                    }
+                }
+                if !links.is_empty() && step.todo_thread.is_none() {
+                    panel = panel.child(hint(l.text("plan-links").into()));
+                    for (j, card) in links.into_iter().enumerate() {
+                        panel = panel.child(choice(
+                            format!("plan-link-{j}"),
+                            self.plan_link_label(card),
+                            step.link.as_ref() == Some(card),
+                            Action::Link(card.clone()),
+                        ));
+                    }
+                }
+                for todo in &s.todos {
+                    let (id, title) = (todo.id, &todo.title);
+                    panel = panel.child(choice(
+                        format!("plan-todo-{id}"),
+                        format!("TODO #{id} · {title}"),
+                        step.todo == Some(id),
+                        Action::Todo(id),
+                    ));
+                }
+                if let Some(id) = step.todo.filter(|id| !s.todos.iter().any(|t| t.id == *id)) {
+                    panel = panel.child(choice(
+                        "plan-todo-saved".into(),
+                        format!(
+                            "TODO #{id} · {}",
+                            self.research_destination(step.thread().unwrap_or_default())
+                        ),
+                        true,
+                        Action::Todo(id),
+                    ));
+                }
+                let mut bar = row().child(button("plan-save-step", Action::Save, true));
+                if *i < plan.steps.len() {
+                    bar = bar.child(button("plan-remove", Action::Show(Page::Delete(*i)), false));
+                }
+                panel = panel.child(bar);
+            }
+            Page::Delete(i) => {
+                panel = panel
+                    .child(desc(&plan.steps[*i], &plan.steps))
+                    .child(hint(l.text("plan-remove-help").into()))
+                    .child(row().child(button("plan-remove", Action::Save, true)));
+            }
+            Page::Submit(i) | Page::Review(i) => {
+                panel = panel.child(box_().child(desc(&plan.steps[*i], &plan.steps)));
+                if matches!(s.page, Page::Review(_)) {
+                    panel = panel.child(field(0, "plan-verdict")).child(
+                        row()
+                            .child(button(
+                                "plan-accept",
+                                Action::Check(Check::Review(*i, true)),
+                                true,
+                            ))
+                            .child(button(
+                                "plan-return",
+                                Action::Check(Check::Review(*i, false)),
+                                false,
+                            )),
+                    );
+                } else {
+                    panel = panel
+                        .child(field(0, "plan-evidence"))
+                        .child(row().child(button(
+                            "plan-submit",
+                            Action::Check(Check::Submit(*i)),
+                            true,
+                        )));
+                }
+            }
+            Page::Todos(thread) => {
+                panel = panel
+                    .child(
+                        div()
+                            .font_semibold()
+                            .child(self.research_destination(thread)),
+                    )
+                    .child(hint(l.text("plan-todo-help").into()));
+                if !s.busy && s.error.is_none() && s.todos.is_empty() {
+                    panel = panel.child(hint(l.text("plan-todo-empty").into()));
+                }
+                for todo in &s.todos {
+                    let mut item = box_().child(
+                        btn(
+                            format!("plan-pick-{}", todo.id),
+                            format!("TODO #{} · {}", todo.id, todo.title),
+                            Action::Show(Page::Step(plan.steps.len(), todo.step(thread))),
+                            false,
+                        )
+                        .justify_start()
+                        .w_full(),
+                    );
+                    if !todo.spec.is_empty() {
+                        item = item.child(hint(todo.spec.clone()));
+                    }
+                    panel = panel.child(item);
+                }
+            }
+            Page::Ask | Page::Chats => {
+                let ask = matches!(s.page, Page::Ask);
+                if ask {
+                    panel = panel.child(hint(l.text("plan-ask-help").into())).child(
+                        box_()
+                            .text_sm()
+                            .whitespace_normal()
+                            .child(s.prompt(l.text("plan-prompt"))),
+                    );
+                } else {
+                    panel = panel.child(hint(l.text("plan-todo-help").into()));
+                }
+                panel = panel.child(div().font_semibold().child(l.text("desk-choose")));
+                let unsupported = ask && self.research.supported == Some(false);
+                if unsupported {
+                    panel = panel.child(hint(l.text("research-unsupported").into()));
+                } else if self.threads.is_empty() && !self.fetching {
+                    panel = panel.child(hint(l.text("plan-no-chat").into()));
+                }
+                for (i, (thread, title)) in self.research_choices().into_iter().enumerate() {
+                    let action = if ask {
+                        Action::Request(thread.clone())
+                    } else {
+                        Action::Show(Page::Todos(thread.clone()))
+                    };
+                    panel = panel.child(
+                        btn(format!("plan-chat-{i}"), title, action, false)
+                            .justify_start()
+                            .w_full()
+                            .disabled(s.busy || unsupported || self.fetching)
+                            .tooltip(thread),
+                    );
+                }
+            }
+            Page::Import(_) => {
+                panel = panel
+                    .child(hint(l.text("plan-import-help").into()))
+                    .child(field(0, "plan-import-text"))
+                    .child(row().child(button("plan-preview", Action::Parse, true)));
+            }
+            Page::Preview(items, _) => {
+                panel = panel.child(hint(l.text("plan-import-help").into()));
+                for (i, step) in items.iter().enumerate() {
+                    panel = panel.child(
+                        box_()
+                            .child(hint(format!("#{}", i + 1)))
+                            .child(desc(step, items)),
+                    );
+                }
+                panel = panel.child(row().child(button("plan-append", Action::Save, true)));
+            }
+            Page::Summary => {
+                let next = plan.next();
+                let done = plan.steps.iter().filter(|p| p.accepted()).count();
+                let status = if plan.stale {
+                    "plan-changed"
+                } else if !plan.approved {
+                    "plan-draft"
+                } else if next.is_none() {
+                    "plan-finished"
+                } else {
+                    "plan-approved"
+                };
+                let mut banner = box_().bg(accent.opacity(0.045)).child(
+                    div().font_semibold().text_color(accent).child(format!(
+                        "{}   ·   {done}/{}   ·   v{}",
+                        l.text(status),
+                        plan.steps.len(),
+                        plan.revision
+                    )),
+                );
+                if plan.stale {
+                    banner = banner.child(hint(l.text("plan-changed-help").into()));
+                }
+                if let Some(i) = next.filter(|_| plan.approved) {
+                    banner = banner.child(div().whitespace_normal().child(format!(
+                        "{}  #{}   {}",
+                        l.text("plan-next"),
+                        i + 1,
+                        plan.steps[i].title
+                    )));
+                }
+                let mut bar = row();
+                if let Some(i) = next.filter(|_| plan.approved) {
+                    let page = if plan.steps[i].review == Review::Submitted {
+                        Page::Review(i)
+                    } else {
+                        Page::Submit(i)
+                    };
+                    bar = bar.child(button("plan-resume", Action::Show(page), true));
+                }
+                if !plan.approved && !plan.stale && !plan.steps.is_empty() {
+                    bar = bar.child(button("plan-approve", Action::Check(Check::Approve), true));
+                }
+                bar = bar
+                    .child(button("plan-edit-goal", Action::Show(s.goal()), plan.stale))
+                    .child(button("plan-refresh", Action::Reload, false));
+                banner = banner.child(bar);
+                for (i, m) in plan.materials.iter().enumerate() {
+                    let name = source_label(&m.resource, l.text("desk-memo"));
+                    let key = s.key.clone();
+                    let card = Card::from(m.resource.clone());
+                    let changed = s
+                        .observed
+                        .iter()
+                        .find(|now| now.resource == m.resource && now.version != m.version);
+                    let mut full = format!("{name} · {}", m.version);
+                    let mut version = m.version.chars().take(10).collect::<String>();
+                    if let Some(now) = changed {
+                        full.push_str(&format!(" → {}", now.version));
+                        version.push_str(&format!(
+                            " → {}",
+                            now.version.chars().take(10).collect::<String>()
+                        ));
+                    }
+                    banner = banner.child(
+                        touch_button(format!("plan-open-{i}"))
+                            .ghost()
+                            .w_full()
+                            .min_w_0()
+                            .disabled(s.busy || !group.is_some_and(|g| g.cards.contains(&card)))
+                            .accessibility_label(full.clone())
+                            .tooltip(full)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(div().min_w_0().flex_1().text_left().truncate().child(
+                                        short_source(&m.resource, l.text("desk-memo"), narrow),
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(if changed.is_some() {
+                                                cx.theme().danger
+                                            } else {
+                                                muted
+                                            })
+                                            .child(version),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.plan_action(&key, Action::Visit(card.clone()), w, cx)
+                            })),
+                    );
+                }
+                panel = panel.child(banner);
+                let add = Page::Step(
+                    plan.steps.len(),
+                    Step::new(String::new(), String::new(), String::new(), vec![]),
+                );
+                panel = panel.child(
+                    row()
+                        .child(button("plan-add", Action::Show(add), plan.steps.is_empty()))
+                        .child(button("plan-from-todo", Action::Show(Page::Chats), false))
+                        .child(
+                            button("plan-ask", Action::Show(Page::Ask), false)
+                                .disabled(s.busy || plan.stale),
+                        )
+                        .child(button(
+                            "plan-import",
+                            Action::Show(Page::Import(String::new())),
+                            false,
+                        )),
+                );
+                if let Some(q) = &plan.request {
+                    let mut request = row().child(button(
+                        "plan-request",
+                        Action::Visit(Card::Question {
+                            thread: q.thread.clone(),
+                            id: q.id.clone(),
+                        }),
+                        false,
+                    ));
+                    if let Some(reply) = self.plan_reply(q).filter(|_| !plan.stale) {
+                        request = request.child(button(
+                            "plan-use-reply",
+                            Action::Show(Page::Import(reply.into())),
+                            true,
+                        ));
+                    }
+                    panel = panel.child(request);
+                }
+                for (i, step) in plan.steps.iter().enumerate() {
+                    let ready = plan.ready(step);
+                    let state = match &step.review {
+                        Review::Accepted(_) => "plan-accepted",
+                        Review::Submitted => "plan-submitted",
+                        Review::Returned(_) => "plan-returned",
+                        Review::Outdated => "plan-outdated",
+                        Review::Open if !ready => "plan-blocked",
+                        Review::Open => "plan-open",
+                    };
+                    let mut card = box_()
+                        .when(plan.approved && Some(i) == next, |b| b.border_color(accent))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(accent)
+                                .font_semibold()
+                                .child(format!("#{}   {}", i + 1, l.text(state))),
+                        )
+                        .child(desc(step, &plan.steps));
+                    if let Some(link) = &step.link {
+                        let mut label = self.plan_link_label(link);
+                        if let Some(id) = step.todo {
+                            label = format!("TODO #{id} · {label}");
+                        }
+                        card = card.child(
+                            btn(
+                                format!("plan-visit-{i}"),
+                                label,
+                                Action::Visit(link.clone()),
+                                false,
+                            )
+                            .w_full()
+                            .justify_start(),
+                        );
+                    } else if let (Some(thread), Some(id)) = (&step.todo_thread, step.todo) {
+                        card = card.child(
+                            btn(
+                                format!("plan-visit-{i}"),
+                                format!("TODO #{id} · {}", self.research_destination(thread)),
+                                Action::VisitChat(thread.clone()),
+                                false,
+                            )
+                            .w_full()
+                            .justify_start()
+                            .tooltip(thread.clone()),
+                        );
+                    }
+                    let mut controls = row();
+                    let item = |key: &'static str, action, primary| {
+                        btn(format!("{key}-{i}"), l.text(key).into(), action, primary)
+                    };
+                    if plan.approved && ready && !step.accepted() {
+                        controls = controls.child(if step.review == Review::Submitted {
+                            item("plan-review", Action::Show(Page::Review(i)), true)
+                        } else {
+                            item("plan-record", Action::Show(Page::Submit(i)), true)
+                        });
+                    }
+                    if step.accepted() || step.review == Review::Submitted {
+                        controls = controls.child(item("plan-reopen", Action::Reopen(i), false));
+                    }
+                    controls = controls.child(item(
+                        "research-edit",
+                        Action::Show(Page::Step(i, step.clone())),
+                        false,
+                    ));
+                    for (j, key, arrow) in [
+                        (i.saturating_sub(1), "desk-up", "↑"),
+                        (i + 1, "desk-down", "↓"),
+                    ] {
+                        if plan.can_swap(i, j) {
+                            controls = controls.child(
+                                btn(
+                                    format!("{key}-{i}"),
+                                    arrow.into(),
+                                    Action::Move(i, j),
+                                    false,
+                                )
+                                .accessibility_label(l.text(key))
+                                .tooltip(l.text(key)),
+                            );
+                        }
+                    }
+                    panel = panel.child(card.child(controls));
+                }
+            }
+        }
+        let scroll = s.scroll.clone();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .id("desk-plan")
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .vertical_scrollbar(&scroll)
+            .child(panel)
+            .into_any_element()
+    }
+}

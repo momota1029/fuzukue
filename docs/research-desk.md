@@ -21,6 +21,19 @@
 3. タッチ操作では行の［⋯］から移動先や［上へ移動］［下へ移動］を選びます。キーボードでは Tab／Shift+Tab でボタンへ移り、Enter で開き、上下キーで選んで Enter で決定します。Esc で閉じます。
 4. グループ名の横の［⋯］で名前や順序を変更できます。［解散してピンを残す］は中身をその順で［グループなし］の末尾に移します。［−］で外すのは目印だけです。文書、フォルダー、メモ、問い、会話、成果は削除されません。
 
+### グループで作業計画を立てる
+
+普段の開発は会話と[スレッドの TODO](thread-todos.md)だけで進められます。成果物や資料、工程をまとめたい場合に計画を使います。
+
+1. グループ名の横で［作業計画］を開きます。「海辺の観察ガイド・潮位の章」のように作りたいものを書き、グループのファイルやメモから使う資料を選んで［この端末に保存］を押します。会話は不要です。フォルダーを丸ごと読むことはありません。
+2. ［工程を追加］で工程名、作るもの、合格の条件を記入します。たとえば「朝夕の記録を比べる」「潮位の比較表」「各行に日付と単位がある」です。次の工程で［先に終える工程］から比較表の工程を選びます。依存順を保てる範囲で矢印で並べ替えられます。ピン留めした問いや成果、その会話の TODO も選べます。［会話の TODO から］では、問いを作らずに会話と未完了の TODO を選べます。題名と仕様が工程名と合格の条件に入ります。作るものを補い、条件を整えて保存します。元の TODO は変わりません。保存後は工程の TODO 番号から元の会話に戻れます。
+3. ［計画を承認］で作業を始めます。承認だけで会話への投稿や作業の実行は起きません。［成果を記録］して［レビューに回す］と、合格の条件と実際の成果を照らし合わせられます。［レビュー］に判断の根拠を書き、合格か差し戻しを選びます。合格すると後続の工程に進めます。翌日は同じグループの［作業計画］→［工程を開く］で再開します。
+4. 工程を変更すると、その工程と依存する後続工程の合格が取り消されます。計画を編集したら再度承認します。資料の版が変わったら［目標と資料］で選択を見直して保存します。目標と資料は全工程で共通なので、変更時はすべての成果を再確認します。以前の成果欄は書き直せます。
+
+**AI に計画案を頼む場合**は、［AI に案を頼む］で依頼文と資料名を確認して会話を選び、通常の問いとして編集・保存します。送信前のプレビューで内容と宛先を確認します。原本の本文や未選択の資料は自動で含めません。返信後、同じ計画で［更新］→［返信を編集］、または［案を取り込む］で JSON 配列を貼り付けます。［工程をプレビュー］から戻って修正できます。［下書きに追加］した工程は手入力と同じように編集できます。追加と承認は別の操作です。
+
+計画は一つのグループに一つです。保存前に［戻る］で編集を離れると入力内容は残りません。グループ名を変えても計画は残ります。グループを解散すると、その計画は机から開けなくなります。同じ名前で作り直しても引き継ぎません。
+
 ### ファイル一覧から Yulang と mm-CLT を並べる
 
 名前は入力例です。初回は空の机から始まります。
@@ -48,6 +61,35 @@
 ［新しい問い］で書いた内容は［ここに残す］で端末に置けます。会話の絞り込みは表示用です。送るときは問いを開いて会話を選ぶか、［新しいチャット］を作り、［この会話で続ける］でその会話の下書きに移します。移した後は別の会話に切り替えても宛先は変わりません。似た名前は番号と ⓘ で見分けます。問いを保存し、送信前のプレビューで宛先と実際に送る本文を確認します。最後の送信操作までチャットに投稿されません。原稿から直接聞くときは引用範囲も確認します。
 
 翌日は、ピンか最近の行から原稿や PDF を開きます。アクセス権と版が一致すれば、記録のある行やページに戻ります。版が変わっていたら新しい版を通常どおり開きます。考えていたことから戻るには［昨日の続き］で会話を選び、下書き、残った疑問、最後に読んだ箇所やその後の報告をたどります。［進行中・待ち］や［成果］では置き場所にかかわらず会話を横断して確認できます。開くだけで確認済みになったり、再送されたりすることはありません。
+
+## Work plans
+
+For development work such as Yulang, start in ordinary chat. The desk records concrete requests as [thread TODOs](thread-todos.md), refines the same items as the discussion develops and picks one ready, authorized task to verify. It is instructed to leave brainstorming and break conversations free of automatic dispatch. A work plan is optional.
+
+Open **Work plan** on a named group, describe the intended artifact, select pinned files or memos and save. A plan can start on an empty desk without a conversation. Use **Add step** for a title, expected output, testable criteria and any earlier prerequisites. The arrows move adjacent independent steps. A step can reference a pinned local question, a chat question or an exact result. For a chat link the editor also offers existing TODOs from that conversation. The plan keeps the ID and opens the linked work. It never creates or completes a TODO.
+
+Use **From chat TODO** to select a conversation and one of its open TODOs without pinning a question. The step starts with the title and specification. Supply the expected output, adjust the acceptance criteria and save. The link stores the conversation and TODO ID and opens the original conversation. The editable text is a local copy. Later changes to the TODO do not update the copy. Selecting an item sends no message, changes no TODO state and grants no permission to start a job.
+
+**Approve plan** enables recording work. **Submit for review** stores the actual output or evidence. Review the submission against the criteria and record a reason to accept it or request changes. A worker finishing or a chat reply arriving cannot accept a step. This is a separate human decision on the local device. The app does not authenticate a second reviewer. Reopen the group and choose **Resume step** to continue at the first eligible step, including pending reviews.
+
+**Ask AI for a draft** shows the exact proposed request. It includes the goal, selected file basenames or memo numbers, and saved versions. No source bodies are attached. Choose an existing chat, edit and save its question, then use the normal message preview and send controls. A busy draft stays intact. The question board negotiates support with the peer and reconciles an uncertain send by request ID. An older server without research questions cannot receive this handoff. Manual plans need no new protocol capability.
+
+After the reply, refresh the plan and choose **Edit chat reply** for the latest completed reply on the linked request, or paste a proposal under **Import draft**. For example,
+
+```json
+[
+  {"title":"Compare readings","output":"Tide table","criteria":"Date and unit for every row","after":[]},
+  {"title":"Write the chapter","output":"Chapter draft","criteria":"Every level matches the table","after":[1]}
+]
+```
+
+Use one-based indices within the proposed array. Only these four fields are accepted. Preview validates the whole array, assigns fresh local IDs and leaves the saved plan untouched. Back returns to the edited JSON. **Add as draft** appends the steps and clears plan approval. Edit the steps to connect them to existing work before approving. A plan holds up to 64 steps, with 8 KiB per text field and 64 KiB per import.
+
+### Storage and revisions
+
+Each group has one [plan](../crates/fuzukue/src/client/research/plan.rs) in plaintext under the client profile at `research-desk/plan-<hash>.json`. The key covers endpoint and stable group ID. Plan text, evidence, decisions and source addresses may be sensitive. Saving locks the pin layout, checks group membership and the last saved plan revision, and atomically replaces the plan. Concurrent edits fail without overwriting the other window. Copy pending edits before reloading. Only saved changes survive closing. Renaming a group preserves its plan. Dissolving the group leaves the local file detached. Reusing the name creates a different group. Older clients can still read and edit the unchanged pin format.
+
+The desk checks saved editions when opening or refreshing the plan, saving materials, approving, submitting and reviewing. An unavailable or dirty source blocks verification. A detected change of edition or removal from the group invalidates approval and all reviews. Check **Goal & materials**, remove missing pins if needed, and save again. Editing a step invalidates that step and its transitive dependents. Independent acceptances survive. Earlier output stays visible for revision. The plan does not run jobs or monitor files in the background.
 
 ## Personal desk · Stage 4 of 4
 

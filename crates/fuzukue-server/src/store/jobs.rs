@@ -279,6 +279,9 @@ impl Store {
                 ensure!(is_draft != start, "An identical job was already registered with a different start mode");
                 return Ok((id, false));
             }
+            if start && spec["closes"].as_array().is_some_and(|ids| !ids.is_empty()) {
+                todos::validate_targets(tx, thread, &encoded_spec, false)?;
+            }
             orchestration::validate(tx, thread, spec)?;
             let count: u32 = tx.query_row(
                 "SELECT count(*) FROM worker_jobs WHERE thread_id = ?1 AND outcome IS NULL
@@ -567,7 +570,7 @@ impl Store {
             if let Some(todo) = stale {
                 anyhow::bail!("TODO {todo} changed after this draft was saved. Cancel it and delegate updated work.");
             }
-            todos::validate_draft(tx, thread, &encoded)?;
+            todos::validate_targets(tx, thread, &encoded, true)?;
             let spec: Value = serde_json::from_str(&encoded)?;
             orchestration::validate(tx, thread, &spec)?;
             orchestration::enqueue(tx, thread, id, &spec)?;

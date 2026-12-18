@@ -223,6 +223,12 @@ const EXAMPLE_PAGE: gpui_pdf::ReadingPosition = gpui_pdf::ReadingPosition {
 struct BookSample<'a> {
     title: &'a str,
     question: &'a str,
+    artifact: &'a str,
+    step: [&'a str; 3],
+    draft: serde_json::Value,
+    evidence: &'a str,
+    review: &'a str,
+    edit: &'a str,
 }
 
 impl Runner {
@@ -249,10 +255,11 @@ impl Runner {
             include_str!("../../../../../../tests/shots/fixtures/research-book.json"),
         )?;
         let locale = self.update(cx, |v, _, _| v.locale.tag())?;
-        let BookSample { title, question } = samples.remove(locale).context("Missing book locale")?;
+        let sample = samples.remove(locale).context("Missing book locale")?;
         let morning = std::env::var_os("FUZUKUE_SHOT_DESK_MORNING").is_some();
         if !morning {
-            self.arrange_book(cx, &root, title, question).await?;
+            self.arrange_book(cx, &root, sample.title, sample.question)
+                .await?;
             let layout = self.desk_layout(cx)?;
             ensure!(
                 layout["groups"].as_array().unwrap().len() == 1
@@ -282,6 +289,9 @@ impl Runner {
             saved == self.desk_layout(cx)?,
             "book layout changed across restart"
         );
+        if std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+            self.check_work_plan(cx, morning, &sample).await?;
+        }
         if morning {
             self.capture_book_group(cx, "return").await?;
             self.click(cx, "desk-link-5")?;
@@ -292,7 +302,7 @@ impl Runner {
                         .read(cx)
                         .value()
                         .to_string()
-                        == question))?
+                        == sample.question))?
             );
             self.click(cx, "note-keep")?;
             // No caret movement on this launch. Check both exact UTF-8 byte
@@ -346,6 +356,9 @@ impl Runner {
             matches!(wire::command(address, &Request::ListThreads).await?,
             Response::Threads { threads } if threads.is_empty())
         );
+        if morning && std::env::var_os("FUZUKUE_SHOT_PLAN").is_some() {
+            self.check_plan_chat(cx, address, sample.edit).await?;
+        }
         Ok(())
     }
 
@@ -438,6 +451,298 @@ impl Runner {
         }
         self.resize_scenario(cx, 1280., 960.).await?;
         self.update(cx, |_, w, cx| select(Appearance::Light, w, cx))?;
+        Ok(())
+    }
+}
+
+impl Runner {
+    async fn check_work_plan(
+        &self,
+        cx: &mut AsyncApp,
+        morning: bool,
+        sample: &BookSample<'_>,
+    ) -> Result<()> {
+        let fill = |cx: &mut AsyncApp, fields: &[&str]| -> Result<()> {
+            for (i, text) in fields.iter().enumerate() {
+                let input = self
+                    .update(cx, |v, _, _| v.research.plan_input(i))?
+                    .context("plan input")?;
+                self.update(cx, |_, w, cx| {
+                    input.update(cx, |i, cx| i.replace_all(text.to_string(), w, cx))
+                })?;
+            }
+            Ok(())
+        };
+        let press = |cx: &mut AsyncApp, key: &str| -> Result<()> {
+            self.scroll_area_to(cx, "desk-plan", &[key])?;
+            self.click(cx, key)
+        };
+        self.scroll_area_to(cx, "desk-home", &["desk-plan-0"])?;
+        self.click(cx, "desk-plan-0")?;
+        let artifact = sample.artifact;
+        if !morning {
+            fill(cx, &[artifact])?;
+            press(cx, "plan-source-0")?;
+            press(cx, "plan-source-4")?;
+            press(cx, "plan-save-goal")?;
+            self.wait_visible(cx, "plan-add").await?;
+            press(cx, "plan-add")?;
+            fill(cx, &sample.step)?;
+            press(cx, "plan-link-0")?;
+            press(cx, "plan-save-step")?;
+            press(cx, "plan-import")?;
+            fill(cx, &[&sample.draft.to_string()])?;
+            press(cx, "plan-preview")?;
+            self.capture(cx, "plan-preview.png")?;
+            press(cx, "plan-append")?;
+            press(cx, "research-edit-1")?;
+            press(cx, "plan-after-0")?;
+            self.capture(cx, "plan-edit.png")?;
+            press(cx, "plan-save-step")?;
+            press(cx, "plan-approve")?;
+            self.wait_visible(cx, "plan-record-0").await?;
+            press(cx, "plan-record-0")?;
+            fill(cx, &[sample.evidence])?;
+            press(cx, "plan-submit")?;
+        }
+        self.wait(cx, "plan editions checked", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        self.wait_visible(cx, "plan-review-0").await?;
+        let plan = self
+            .update(cx, |v, _, _| v.research.plan_snapshot())?
+            .context("missing work plan")?;
+        ensure!(
+            plan["approved"] == true
+                && plan["artifact"] == artifact
+                && plan["materials"].as_array().unwrap().len() == 2
+                && plan["steps"][0]["review"] == "submitted"
+                && plan["steps"][0]["link"]["type"] == "note"
+                && plan["steps"][1]["after"][0] == plan["steps"][0]["id"]
+        );
+        let stage = if morning { "return" } else { "day" };
+        for (width, suffix) in [(1280., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 960.).await?;
+            self.leave_desk_controls(cx)?;
+            self.capture(cx, &format!("plan-{stage}{suffix}.png"))?;
+        }
+        self.resize_scenario(cx, 1280., 960.).await?;
+        if morning {
+            press(cx, "plan-resume")?;
+            fill(cx, &[sample.review])?;
+            self.capture(cx, "plan-review.png")?;
+            press(cx, "plan-accept")?;
+            self.wait(cx, "accepted first step", |v| {
+                v.research
+                    .plan_snapshot()
+                    .is_some_and(|p| p["steps"][0]["review"]["accepted"].is_string())
+            })
+            .await?;
+            self.scroll_area_to(cx, "desk-plan", &["plan-record-1"])?;
+        }
+        press(cx, "research-back")?;
+        self.wait_visible(cx, "desk-heading").await?;
+        Ok(())
+    }
+}
+
+impl Runner {
+    // Only after the chat-free restart checks, use the positional server's
+    // deterministic reply. The fixture drops the first post acknowledgement.
+    async fn check_plan_chat(
+        &self,
+        cx: &mut AsyncApp,
+        address: SocketAddr,
+        edit: &str,
+    ) -> Result<()> {
+        use crate::shot::posted_messages;
+        self.click(cx, "research-tab")?;
+        let Response::Thread { thread } = wire::command(
+            address,
+            &Request::CreateThread {
+                title: "Shoreline".into(),
+            },
+        )
+        .await?
+        else {
+            anyhow::bail!("Fixture chat missing");
+        };
+        let thread = thread.id;
+        self.wait(cx, "desk ready", |v| !v.fetching && v.tabs_available())
+            .await?;
+        self.scroll_area_to(cx, "desk-home", &["desk-plan-0"])?;
+        self.click(cx, "desk-plan-0")?;
+        self.wait(cx, "checked plan", |v| v.research.plan_snapshot().is_some())
+            .await?;
+        self.click(cx, "plan-ask")?;
+        self.wait_visible(cx, "plan-chat-0").await?;
+        self.wait(cx, "chat choices", |v| !v.fetching && v.threads.len() == 1)
+            .await?;
+        self.capture(cx, "plan-request.png")?;
+        self.click(cx, "plan-chat-0")?;
+        self.wait(cx, "plan question draft", |v| {
+            v.research.ready() && v.research.inputs().is_some()
+        })
+        .await?;
+        let text = self.update(cx, |v, _, cx| {
+            v.research.inputs().unwrap()[0].read(cx).value().to_string()
+        })?;
+        ensure!(
+            text.contains(OUTLINE)
+                && text.contains(READINGS)
+                && !text.contains(OUTLINE_TEXT)
+                && !text.contains(READINGS_TEXT)
+                && !text.contains("Chapter.md")
+                && !text.contains("fuzukue-shot.")
+        );
+        self.click(cx, "research-save")?;
+        self.wait(cx, "saved question", |v| {
+            v.research.ready() && v.research.question(&text).is_some()
+        })
+        .await?;
+        let id = self.update(cx, |v, _, _| {
+            v.research.question(&text).unwrap().question_id.clone()
+        })?;
+        self.click(cx, &format!("research-preview-{id}"))?;
+        self.capture(cx, "plan-send.png")?;
+        ensure!(posted_messages(address, &thread).await?.is_empty());
+        self.click(cx, "research-send")?;
+        self.wait(cx, "lost draft request receipt", |v| {
+            v.research.disconnected_with_post(&id)
+        })
+        .await?;
+        ensure!(posted_messages(address, &thread).await?.len() == 1);
+        fs::remove_file(
+            PathBuf::from(std::env::var("FUZUKUE_SHOT_DESK_CONTROL")?).join("offline"),
+        )?;
+        self.click(cx, "research-refresh")?;
+        self.wait(cx, "linked reply", |v| {
+            v.research.ready() && v.research.snapshot(&id).is_some()
+        })
+        .await?;
+        ensure!(posted_messages(address, &thread).await? == [text]);
+        self.click(cx, "desk-back")?;
+        self.scroll_area_to(cx, "desk-home", &["desk-plan-0"])?;
+        self.click(cx, "desk-plan-0")?;
+        self.wait(cx, "reopened plan", |v| {
+            v.research.plan_snapshot().is_some()
+        })
+        .await?;
+        self.wait_visible(cx, "plan-use-reply").await?;
+        self.click(cx, "plan-use-reply")?;
+        let input = self.update(cx, |v, _, _| v.research.plan_input(0).unwrap())?;
+        self.update(cx, |_, w, cx| {
+            input.update(cx, |i, cx| {
+                let mut edited: serde_json::Value =
+                    serde_json::from_str(&i.value().to_string()).unwrap();
+                edited[0]["title"] = edit.into();
+                i.replace_all(edited.to_string(), w, cx);
+            })
+        })?;
+        self.click(cx, "plan-preview")?;
+        self.capture(cx, "plan-reply.png")?;
+        ensure!(
+            self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap()
+                ["approved"]
+                == true)?
+        );
+        self.click(cx, "plan-append")?;
+        let imported = self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap())?;
+        ensure!(imported["approved"] == false && imported["steps"][2]["title"] == edit);
+        ensure!(posted_messages(address, &thread).await?.len() == 1);
+
+        // Use the existing chat TODO without a pinned question or a second send.
+        let snapshot = || async {
+            let Response::OpenWork { thread_id, work } = wire::command(
+                address,
+                &Request::WatchOpenWork {
+                    thread_id: thread.clone(),
+                },
+            )
+            .await?
+            else {
+                anyhow::bail!("Missing chat work")
+            };
+            ensure!(thread_id == thread);
+            Ok::<_, anyhow::Error>(work["todos"].clone())
+        };
+        let todos = snapshot().await?;
+        let todo = &todos[0];
+        let id = todo["id"].as_i64().context("Missing synthetic TODO")?;
+        self.click(cx, "plan-from-todo")?;
+        self.wait_visible(cx, "plan-chat-0").await?;
+        self.wait(cx, "chat ready", |v| !v.fetching).await?;
+        self.click(cx, "plan-chat-0")?;
+        let pick = format!("plan-pick-{id}");
+        self.wait_visible(cx, &pick).await?;
+        for (width, suffix) in [(1280., ""), (420., "-narrow")] {
+            self.resize_scenario(cx, width, 960.).await?;
+            self.leave_desk_controls(cx)?;
+            self.capture(cx, &format!("plan-todo{suffix}.png"))?;
+        }
+        self.click(cx, &pick)?;
+        let fields = self.update(cx, |v, _, cx| {
+            [0, 1, 2].map(|i| {
+                v.research
+                    .plan_input(i)
+                    .unwrap()
+                    .read(cx)
+                    .value()
+                    .to_string()
+            })
+        })?;
+        ensure!(todo["text"] == fields[0] && fields[1].is_empty() && todo["spec"] == fields[2]);
+        let output = self.update(cx, |v, _, _| v.research.plan_input(1).unwrap())?;
+        self.update(cx, |_, w, cx| {
+            output.update(cx, |i, cx| i.replace_all("Figures 1–3".to_string(), w, cx))
+        })?;
+        self.leave_desk_controls(cx)?;
+        self.capture(cx, "plan-todo-edit-narrow.png")?;
+        self.resize_scenario(cx, 1280., 960.).await?;
+        self.capture(cx, "plan-todo-edit.png")?;
+        self.scroll_area_to(cx, "desk-plan", &["plan-save-step"])?;
+        self.click(cx, "plan-save-step")?;
+        let linked = self.update(cx, |v, _, _| v.research.plan_snapshot().unwrap())?;
+        ensure!(
+            linked["steps"][3]["todo_thread"] == thread
+                && linked["steps"][3]["todo"] == id
+                && linked["steps"][3]["link"].is_null()
+                && linked["steps"][3]["criteria"] == todo["spec"]
+                && linked["approved"] == false
+        );
+        ensure!(snapshot().await? == todos);
+        ensure!(posted_messages(address, &thread).await?.len() == 1);
+
+        // A change outside the editor must invalidate an earlier acceptance.
+        self.click(cx, "plan-approve")?;
+        self.wait(cx, "approved imported plan", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                p["approved"] == true && p["steps"][0]["review"]["accepted"].is_string()
+            })
+        })
+        .await?;
+        let readings = PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
+            .join(SHARED)
+            .join(READINGS);
+        ensure!(fs::read_to_string(&readings)? == READINGS_TEXT);
+        fs::write(&readings, format!("{READINGS_TEXT}\nUpdated gauge."))?;
+        self.click(cx, "plan-refresh")?;
+        self.wait(cx, "changed readings reopen the review", |v| {
+            v.research.plan_snapshot().is_some_and(|p| {
+                p["approved"] == false
+                    && p["stale"] == true
+                    && p["steps"][0]["review"] == "outdated"
+            })
+        })
+        .await?;
+        self.capture(cx, "plan-changed.png")?;
+        self.click(cx, "research-back")?;
+        self.choose_move(cx, "desk-group-menu-0", "desk-dissolve")
+            .await?;
+        self.wait_visible(cx, "plan-cancel-dissolve").await?;
+        self.click(cx, "plan-cancel-dissolve")?;
+        self.wait_visible(cx, "desk-plan-0").await?;
         Ok(())
     }
 }

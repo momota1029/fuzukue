@@ -435,16 +435,18 @@ fn invalidate_drafts(tx: &Transaction<'_>, thread: &str, id: i64) -> Result<()> 
     Ok(())
 }
 
-pub(super) fn validate_draft(tx: &Transaction<'_>, thread: &str, spec: &str) -> Result<()> {
+// A direct request can cite related history via refs. Drafts also depend
+// on their referenced TODOs remaining open until the explicit start.
+pub(super) fn validate_targets(tx: &Transaction<'_>, thread: &str, spec: &str, include_refs: bool) -> Result<()> {
     let mut stmt = tx.prepare(
         "WITH targets(id) AS (
              SELECT value FROM json_each(?2, '$.closes')
-             UNION SELECT value FROM json_each(?2, '$.refs')
+             UNION SELECT value FROM json_each(?2, '$.refs') WHERE ?3
          )
          SELECT targets.id, todo.state, todo.waiting FROM targets
          LEFT JOIN thread_todos todo ON todo.id = targets.id AND todo.thread_id = ?1",
     )?;
-    let mut rows = stmt.query(params![thread, spec])?;
+    let mut rows = stmt.query(params![thread, spec, include_refs])?;
     while let Some(row) = rows.next()? {
         let id: i64 = row.get(0)?;
         let state = row.get::<_, Option<String>>(1)?.with_context(|| format!("Unknown TODO {id} in this thread"))?;

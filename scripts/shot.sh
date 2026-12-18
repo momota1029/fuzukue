@@ -7,7 +7,7 @@ usage() {
     echo "       scripts/shot.sh --all [out-dir]" >&2
     echo "       scripts/shot.sh --check-deps" >&2
     echo "       scripts/shot.sh --fuzukue-client [out-dir]" >&2
-    echo "       scripts/shot.sh --research-desk-{home,groups,book,proof,explore} [out-dir]" >&2
+    echo "       scripts/shot.sh --research-desk-{home,groups,book,plan,proof,explore} [out-dir]" >&2
     echo "       scripts/shot.sh --workspace-navigation [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-latency [out-dir]" >&2
     echo "       scripts/shot.sh --fuzukue-client-tabs [out-dir]" >&2
@@ -49,8 +49,12 @@ case $1 in
         export FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_SHOT_GROUPS=day
         export FUZUKUE_HARNESS_LANG=${FUZUKUE_HARNESS_LANG:-en}
         ;;
-    --research-desk-home|--research-desk-book|--research-desk-proof|--research-desk-explore)
+    --research-desk-home|--research-desk-book|--research-desk-plan|--research-desk-proof|--research-desk-explore)
         desk_path=${1#--research-desk-}
+        if [[ $desk_path == plan ]]; then
+            desk_path=book
+            export FUZUKUE_SHOT_PLAN=1
+        fi
         stem=fuzukue-client
         ;;
     --fuzukue-client-attachments)
@@ -541,6 +545,12 @@ elif [[ ${FUZUKUE_SHOT_GROUPS:-} == day ]]; then
         done
     done
 elif [[ $desk_path == book ]]; then
+    if [[ ${FUZUKUE_SHOT_PLAN:-} == 1 ]]; then
+        for variant in day day-narrow return return-narrow preview edit review request send reply todo todo-narrow todo-edit todo-edit-narrow changed; do
+            file="$out/plan-$variant.png"
+            [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
+        done
+    fi
     for stage in day return; do
         for variant in light dark narrow-light narrow-dark outline first second reference readings; do
             file="$out/book-$stage-$variant.png"

@@ -3,6 +3,7 @@ mod overview;
 mod notebook;
 mod pins;
 mod layout;
+mod plan;
 use layout::{Card, Change};
 pub(crate) mod recent;
 pub(crate) use pins::Resource;
@@ -41,6 +42,7 @@ pub(super) struct Desk {
     pub(crate) sheet: Option<gpui_kit::WeakEntity<sources::Sheet>>,
     resume: resume::Resume,
     pins: pins::Pins,
+    plan: Option<plan::Session>,
     home_scroll: gpui_kit::ScrollHandle,
     // A view preference for single-column desks. It never filters chat activity.
     compact_group: Option<String>,
@@ -210,13 +212,17 @@ impl Desk {
     }
 
     pub fn writing(&self) -> bool {
-        self.boards.values().any(|board| board.writing.is_some())
+        self.plan.as_ref().is_some_and(|s| s.busy) || self.boards.values().any(|board| board.writing.is_some())
     }
 
     pub fn unsaved(&self) -> bool {
-        (self.notebook.disk_error && self.notebook.editor.is_some()) || self.boards
+        self.plan.as_ref().is_some_and(plan::Session::editing) || (self.notebook.disk_error && self.notebook.editor.is_some()) || self.boards
             .values()
             .any(|board| board.disk_error && board.local.draft.is_some())
+    }
+
+    pub(super) fn choosing_plan_chat(&self) -> bool {
+        self.active && self.plan.as_ref().is_some_and(|s| matches!(s.page, plan::Page::Ask))
     }
 
     fn board(&self) -> Option<&Board> {
@@ -258,6 +264,9 @@ impl Client {
         if from_menu || !self.research.open {
             self.research.questions = false;
             self.research.resume.active = false;
+            if self.research.plan.as_ref().is_some_and(|s| !s.editing() && !s.busy) {
+                self.research.plan = None;
+            }
         }
         self.research.reveal = None;
         self.research.open = true;
@@ -269,6 +278,10 @@ impl Client {
             self.show_questions(self.research.resume.active, window, cx);
         } else {
             self.desk_home(window, cx);
+            if let Some(session) = self.research.plan.as_ref().filter(|s| matches!(s.page, plan::Page::Summary) && !s.busy) {
+                let group = session.store.group.clone();
+                self.open_plan(&group, window, cx);
+            }
         }
     }
 
@@ -892,6 +905,15 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub(crate) fn plan_input(&self, index: usize) -> Option<Entity<TextareaState>> {
+        self.plan.as_ref()?.inputs.get(index).cloned()
+    }
+
+    pub(crate) fn plan_snapshot(&self) -> Option<serde_json::Value> {
+        let session = self.plan.as_ref()?;
+        (!session.busy).then(|| serde_json::to_value(&session.plan).unwrap())
+    }
+
     pub(crate) fn note_input(&self) -> Option<Entity<TextareaState>> {
         Some(self.notebook.editor.as_ref()?.input.clone())
     }
