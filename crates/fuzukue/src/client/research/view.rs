@@ -1,4 +1,5 @@
 mod home;
+mod overview;
 mod resume;
 
 use super::{model::State, *};
@@ -24,10 +25,54 @@ fn ink(cx: &Context<Client>) -> gpui_kit::Hsla {
 
 impl Client {
     pub(crate) fn research_destination(&self, thread: &str) -> String {
-        let Some(t) = self.threads.iter().find(|t| t.id == thread) else {
-            return thread.to_string();
-        };
-        format!("{}  ·  {}", t.title, t.id)
+        self.desk_chats()
+            .remove(thread)
+            .unwrap_or_else(|| self.locale.text("editor-comment-unavailable").to_owned())
+    }
+
+    pub(crate) fn research_choices(&self) -> Vec<(String, String)> {
+        let labels = self.desk_chats();
+        self.threads
+            .iter()
+            .map(|t| (t.id.clone(), labels[&t.id].clone()))
+            .collect()
+    }
+
+    pub(crate) fn identity_button(&self, key: &str, id: &str, cx: &Context<Self>) -> AnyElement {
+        let label = self.locale.text("desk-identity");
+        let value = (key.to_owned(), id.to_owned());
+        touch_button(format!("verify-{key}"))
+            .ghost()
+            .label("ⓘ")
+            .accessibility_label(label)
+            .tooltip(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.research.identity = if this.research.identity.as_ref() == Some(&value) {
+                    None
+                } else {
+                    Some(value.clone())
+                };
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    pub(crate) fn identity_label(&self, key: &str, id: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        self.research.identity.as_ref().is_some_and(|(k, value)| k == key && value == id).then(|| {
+            let mut text = String::new();
+            for (index, ch) in id.chars().enumerate() {
+                if index > 0 && index % 22 == 0 {
+                    text.push('\u{200b}');
+                }
+                text.push(ch);
+            }
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_normal()
+                .child(text)
+                .into_any_element()
+        })
     }
 
     pub(crate) fn research_panel(&self, width: gpui_kit::Pixels, cx: &Context<Self>) -> AnyElement {
@@ -41,7 +86,7 @@ impl Client {
         let thread = self.research.thread.as_deref().unwrap_or("");
         let board = self.research.board();
         let resuming = self.research.resume.active;
-        let choices = self.threads.clone();
+        let choices = self.research_choices();
         let view = cx.weak_entity();
         let current = self.research.thread.clone();
         let button = touch_button("research-destination")
@@ -57,7 +102,7 @@ impl Client {
                     .child(div().min_w_0().flex_1().truncate().child(if thread.is_empty() {
                         l.text("research-choose").to_string()
                     } else {
-                        self.research_destination(thread)
+                        overview::compact_label(&self.research_destination(thread), if narrow { 16 } else { 52 })
                     }))
                     .child(Icon::new(IconName::ChevronDown)),
             )
@@ -71,16 +116,16 @@ impl Client {
                         let _ = client.update(cx, |this, cx| this.create_research_thread(window, cx));
                     }),
                 );
-                for t in &choices {
-                    let id = t.id.clone();
-                    let name = format!("{} · {}", t.title, id);
+                for (id, name) in &choices {
+                    let id = id.clone();
+                    let name = name.clone();
                     let client = view.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, _| {
                             h_flex()
                                 .max_w(px(300.))
                                 .min_h(px(44.))
-                                .child(div().truncate().child(name.clone()))
+                                .child(div().min_w_0().whitespace_normal().child(name.clone()))
                         })
                         .checked(current.as_ref() == Some(&id))
                         .on_click(move |_, window, cx| {
@@ -159,6 +204,7 @@ impl Client {
                             .child(l.text("research-chat")),
                     )
                     .child(div().flex_1().min_w_0().overflow_hidden().child(button))
+                    .when(!thread.is_empty(),|row|row.child(self.identity_button("board",thread,cx)))
                     .child(
                         touch_button("research-refresh")
                             .ghost()
@@ -173,6 +219,7 @@ impl Client {
                             })),
                     ),
             );
+        panel=panel.children(self.identity_label("board",thread,cx));
         let mut mode = "list";
         if let Some(board) = board {
             let connection = board.status();
@@ -274,6 +321,7 @@ impl Client {
                             div()
                                 .text_sm()
                                 .text_color(muted)
+                                .whitespace_normal()
                                 .child(self.research_destination(&thread)),
                         )
                         .child(
@@ -624,9 +672,8 @@ impl Client {
         {
             if expanded && (entry.history.posts.len() > 1 || h.text != q.content.text) {
                 card = card.child(div().text_sm().text_color(muted).child(format!(
-                    "{} #{}  ·  {}",
+                    "{}  ·  {}",
                     l.text(h.state().label()),
-                    cursor,
                     h.text
                 )));
             }
@@ -649,7 +696,11 @@ impl Client {
                         .child(message.clone()),
                 );
             }
-            if !h.brief().is_empty() {
+            // Expanded reports keep each check beside its own summary, even
+            // when multiple workers finish on the same handoff.
+            if !h.brief().is_empty()
+                && !(expanded && h.outcomes.iter().any(|o| o.summary == h.brief()))
+            {
                 card = card.child(
                     div()
                         .text_size(px(15.))
@@ -661,14 +712,11 @@ impl Client {
                 );
             }
             if expanded {
-                for text in h
-                    .outcomes
-                    .iter()
-                    .map(|o| o.summary.as_str())
-                    .chain([h.reply()])
-                    .filter(|s| !s.is_empty() && *s != h.brief())
-                {
-                    card = card.child(div().text_sm().whitespace_normal().child(text.to_owned()));
+                for outcome in &h.outcomes {
+                    card = card.child(self.worker_report(thread, id, outcome, cx));
+                }
+                if !h.reply().is_empty() && h.reply() != h.brief() {
+                    card = card.child(div().text_sm().whitespace_normal().child(h.reply().to_owned()));
                 }
                 card = card.child(self.handoff_actions("research", thread, id, cursor, h, cx));
             }
@@ -746,6 +794,40 @@ impl Client {
         card.into_any_element()
     }
 
+    fn worker_report(
+        &self, thread: &str, id: &str, outcome: &model::Outcome, cx: &Context<Self>,
+    ) -> AnyElement {
+        let l = self.locale;
+        let muted = cx.theme().muted_foreground;
+        let mut report = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .child(div().text_xs().text_color(muted).child(l.text("research-report")))
+            .child(div().whitespace_normal().line_height(relative(1.55)).child(outcome.summary.clone()));
+        for (n, evidence) in outcome.evidence.iter().enumerate() {
+            // Evidence is opaque metadata. Only ResultLinked can open an artifact.
+            let key = format!("evidence-{thread}-{id}-{}-{n}", outcome.cursor);
+            let kind = match evidence.kind.as_str() {
+                "check" => l.text("desk-check"),
+                "test_log" => l.text("desk-test-log"),
+                other => other,
+            };
+            report = report
+                .child(
+                    h_flex()
+                        .id(key.clone())
+                        .gap_1()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(kind.to_owned())
+                        .child(self.identity_button(&key, &evidence.id, cx)),
+                )
+                .children(self.identity_label(&key, &evidence.id, cx));
+        }
+        report.into_any_element()
+    }
+
     fn handoff_actions(
         &self, origin: &str, thread: &str, id: &str, cursor: u64,
         handoff: &model::Handoff, cx: &Context<Self>,
@@ -765,12 +847,17 @@ impl Client {
                         this.open_research_link(&chat, cursor, None, window, cx)
                     })),
             )
-            .children(handoff.results.iter().map(|(event, result)| {
+            .children(handoff.results.iter().enumerate().map(|(index, (event, result))| {
                 let chat = thread.to_owned();
                 let result = result.clone();
                 touch_button(format!("{origin}-result-{id}-{event}"))
                     .outline()
-                    .label(format!("{}  #{event}", l.text("research-result")))
+                    .label(if handoff.results.len() > 1 {
+                        format!("{}  {}", l.text("research-result"), index + 1)
+                    } else {
+                        l.text("research-result").to_owned()
+                    })
+                    .tooltip(format!("{} · {result}", l.text("desk-identity")))
                     .disabled(!self.tabs_available())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_research_link(&chat, cursor, Some(result.clone()), window, cx)

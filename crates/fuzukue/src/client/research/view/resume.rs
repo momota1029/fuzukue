@@ -332,7 +332,7 @@ impl Client {
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(ink(cx))
-                                    .child(format!("{}  #{cursor}", l.text("research-original"))),
+                                    .child(l.text("research-original")),
                             )
                             .child(div().text_xs().text_color(muted).child(l.text(
                                 match h.state() {
@@ -357,27 +357,7 @@ impl Client {
                 section = section.child(div().text_sm().whitespace_normal().child(step.clone()));
             }
             for outcome in &h.outcomes {
-                section = section
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{}  #{}",
-                        l.text("research-report"),
-                        outcome.cursor
-                    )))
-                    .child(
-                        div()
-                            .whitespace_normal()
-                            .line_height(relative(1.55))
-                            .child(outcome.summary.clone()),
-                    );
-                for evidence in &outcome.evidence {
-                    section = section.child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .whitespace_normal()
-                            .child(format!("{}  ·  {}", evidence.kind, evidence.id)),
-                    );
-                }
+                section = section.child(self.worker_report(thread, id, outcome, cx));
             }
             if !h.reply().is_empty() {
                 section = section

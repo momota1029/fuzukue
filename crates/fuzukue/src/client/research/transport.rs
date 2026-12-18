@@ -37,7 +37,11 @@ async fn exchange(
         })
 }
 
-pub(crate) async fn write(address: SocketAddr, thread: &str, action: Action) -> Result<Response, Connection> {
+pub(crate) async fn write(
+    address: SocketAddr,
+    thread: &str,
+    action: Action,
+) -> Result<Response, Connection> {
     exchange(&mut connect(address).await?, thread, action).await
 }
 
@@ -57,7 +61,14 @@ pub(super) async fn read(
     let mut updates = Vec::new();
     let mut after = None;
     loop {
-        let response = exchange(&mut stream, thread, Action::List { after: after.clone() }).await?;
+        let response = exchange(
+            &mut stream,
+            thread,
+            Action::List {
+                after: after.clone(),
+            },
+        )
+        .await?;
         let Response::ResearchQuestions {
             thread_id,
             questions,
@@ -129,4 +140,28 @@ pub(super) async fn read(
         }
     }
     Ok(updates)
+}
+
+pub(super) async fn overview_stream(address: SocketAddr) -> Result<wire::Connection, Connection> {
+    let stream = connect(address).await?;
+    if stream.supports(fuzukue_server_protocol::negotiation::RESEARCH_OVERVIEW) != Some(true) {
+        return Err(Connection::Unsupported);
+    }
+    Ok(stream)
+}
+
+pub(super) async fn overview_page(
+    stream: &mut wire::Connection,
+    after: u64,
+    through: Option<u64>,
+) -> Result<fuzukue_server_protocol::research_desk::OverviewPage, Connection> {
+    match stream
+        .exchange(&Request::ResearchOverview { after, through })
+        .await
+    {
+        Ok(Response::ResearchOverview { page }) => Ok(page),
+        Ok(Response::Error { code, .. }) if code == "conflict" => Err(Connection::Stale),
+        Err(e) if wire::transient(&e) => Err(Connection::Disconnected),
+        _ => Err(Connection::Unknown),
+    }
 }

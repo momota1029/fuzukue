@@ -766,6 +766,7 @@ impl Server {
         let mut writing = negotiation::WritingCapabilities::default();
         let mut thread_history_pages = false;
         let mut research_desk = false;
+        let mut overview = false;
         let mut file_stream = false;
         let mut create_file = false;
         let mut tab_work_events = false;
@@ -814,6 +815,9 @@ impl Server {
                 permit.take();
             }
             match request {
+                Ok(Request::ResearchOverview { .. }) if !overview || !research_desk => {
+                    send(&mut output, error("unsupported_capability", "Negotiate the research overview first")).await?;
+                }
                 Ok(Request::ResearchDesk { .. }) if !research_desk => {
                     send(&mut output, error("unsupported_capability", "Negotiate research_desk_v1 first")).await?;
                 }
@@ -862,6 +866,7 @@ impl Server {
                         negotiation::CHAT_TITLE_UPDATES,
                         negotiation::THREAD_HISTORY_PAGES,
                         negotiation::RESEARCH_DESK,
+                        negotiation::RESEARCH_OVERVIEW,
                         negotiation::FILE_STREAM,
                         negotiation::CREATE_FILE_PROTOCOL,
                         negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
@@ -885,6 +890,7 @@ impl Server {
                     negotiated_documents = Some(ack.supports(negotiation::DOCUMENT_EVENTS));
                     writing = ack.writing();
                     thread_history_pages = ack.supports(negotiation::THREAD_HISTORY_PAGES);
+                    overview = ack.supports(negotiation::RESEARCH_OVERVIEW);
                     research_desk = ack.supports(negotiation::RESEARCH_DESK);
                     file_stream = ack.supports(negotiation::FILE_STREAM);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
@@ -1607,6 +1613,7 @@ impl Server {
                     action => action_response(thread_id, action),
                 }
             }
+            Request::ResearchOverview { after, through } => self.store.research_overview(after, through)?,
             Request::ResearchDesk { thread_id, action } => self.research_desk(thread_id, action)?,
             Request::PostMessage { thread_id, client_request_id, text, attachment_ids } =>
                 self.admit_post(thread_id, &client_request_id, &text, &attachment_ids, None)?.0,

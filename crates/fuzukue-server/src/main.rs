@@ -173,7 +173,8 @@ fn handle(s: &mut State, q: Q) -> R {
                 t.events.iter().any(|e| matches!(&e.body, E::ResultLinked { result_id: id, .. } if id == &result_id))
             );
             if linked && (result_id == "fixture-result" || std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some()) {
-                let content = if std::env::var_os("FUZUKUE_SHOT_DESK_PATH").is_some() {
+                let content = if std::env::var_os("FUZUKUE_SHOT_DESK_PATH").is_some()
+                    || std::env::var("FUZUKUE_SHOT_RESEARCH").as_deref() == Ok("parallel") {
                     s.threads.iter().find(|t| t.id == thread_id).and_then(|t|
                         t.events.iter().find_map(|e| match &e.body {
                             E::Progress { worker_report: Some(fuzukue_server_protocol::WorkerReport::Outcome {
@@ -286,6 +287,7 @@ fn handle(s: &mut State, q: Q) -> R {
             }
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_some() {
                 local.capabilities.push(negotiation::RESEARCH_DESK.to_owned());
+                local.capabilities.push(negotiation::RESEARCH_OVERVIEW.to_owned());
             }
             match local.negotiate(&offer) {
                 Some(ack) => R::HelloAck { ack },
@@ -739,7 +741,13 @@ fn client(
         let drop_receipt = matches!(&q, Q::ResearchDesk {
             action: fuzukue_server_protocol::research_desk::ResearchAction::Post { .. }, ..
         }) && next.threads.iter().all(|t| t.events.is_empty());
-        let response = if let Q::ResearchDesk { thread_id, action } = q {
+        let response = if let Q::ResearchOverview { after, through } = q {
+            if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_none() {
+                error("unsupported_capability", "Research fixture disabled")
+            } else {
+                tabs.overview_fixture(after, through).map_err(io::Error::other)?
+            }
+        } else if let Q::ResearchDesk { thread_id, action } = q {
             if std::env::var_os("FUZUKUE_SHOT_RESEARCH").is_none() {
                 error("unsupported_capability", "Research fixture disabled")
             } else if matches!(action, fuzukue_server_protocol::research_desk::ResearchAction::List { .. })

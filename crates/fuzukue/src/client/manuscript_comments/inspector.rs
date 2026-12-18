@@ -74,6 +74,8 @@ impl Client {
                 l.text("research-chat"),
                 self.research_destination(thread)
             )))
+            .child(self.identity_button("inspector",thread,cx))
+            .children(self.identity_label("inspector",thread,cx))
             .child(
                 div().font_semibold().whitespace_normal().child(
                     linked

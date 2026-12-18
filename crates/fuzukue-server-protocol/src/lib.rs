@@ -381,6 +381,8 @@ pub enum FollowupChange {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
+    /// Read-only. Requires both research_desk_v1 and research_overview_v1.
+    ResearchOverview { after: u64, through: Option<u64> },
     /// Only after negotiating research_desk_v1 on this connection.
     ResearchDesk { thread_id: String, action: research_desk::ResearchAction },
     GetRateLimits,
@@ -1124,6 +1126,7 @@ pub enum EventBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
+    ResearchOverview { page: research_desk::OverviewPage },
     ResearchQuestions {
         thread_id: String,
         questions: Vec<research_desk::ResearchQuestion>,

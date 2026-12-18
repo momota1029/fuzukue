@@ -237,7 +237,7 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
-        for round in 0..3 {
+        for round in 0..4 {
             let (stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -269,6 +269,10 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
             assert!(ack.supports(RESEARCH_DESK));
             send(Response::HelloAck { ack });
             line.clear();
+            if round == 3 {
+                assert_eq!(io.read_line(&mut line).unwrap(), 0);
+                continue;
+            }
             io.read_line(&mut line).unwrap();
             assert!(matches!(
                 serde_json::from_str::<Request>(&line).unwrap(),
@@ -297,6 +301,7 @@ fn reconnect_negotiates_again_and_an_old_server_receives_no_desk_operation() {
     assert!(matches!(fetch(), Err(Connection::Unsupported)));
     assert!(matches!(fetch(), Err(Connection::Disconnected)));
     assert!(fetch().unwrap().is_empty());
+    assert!(matches!(smol::block_on(transport::overview_stream(address)), Err(Connection::Unsupported)));
     peer.join().unwrap();
 }
 

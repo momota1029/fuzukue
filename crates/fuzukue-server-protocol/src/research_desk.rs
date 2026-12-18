@@ -69,3 +69,43 @@ pub struct ResearchEvent {
     pub job_id: Option<String>,
     pub event: Event,
 }
+
+/// Read-only, endpoint-wide materialized activity. A watermark bounds each sweep.
+pub const OVERVIEW_PAGE: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverviewPage {
+    pub generation: String,
+    pub through: u64,
+    pub rows: Vec<OverviewRow>,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverviewRow {
+    pub sequence: u64,
+    pub thread_id: String,
+    pub title: String,
+    pub question_id: String,
+    pub text: String,
+    pub sources: Vec<String>,
+    pub archived: bool,
+    pub unseen: bool,
+    pub activity: Activity,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Activity {
+    pub latest: u64,
+    pub running: usize,
+    pub waiting: usize,
+    pub accepted: usize,
+    pub status: String,
+    pub progress: String,
+    pub outcome: String,
+    /// Only a count. Evidence references stay with the originating worker report.
+    pub evidence: usize,
+    pub results: usize,
+    pub last_result: Option<(u64, String)>,
+}

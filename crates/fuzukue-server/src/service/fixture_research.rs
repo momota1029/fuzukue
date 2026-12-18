@@ -4,6 +4,10 @@ use super::*;
 use fuzukue_server_protocol::{Thread, WorkerEvidence, WorkerReport};
 
 impl FixtureEditorTabs {
+    pub fn overview_fixture(&self, after: u64, through: Option<u64>) -> Result<Response> {
+        self.store.research_overview(after, through)
+    }
+
     pub fn research_fixture(
         &self,
         thread_id: String,
@@ -89,7 +93,7 @@ impl FixtureEditorTabs {
                 )? {
                     Admission::Replay(c) => c,
                     Admission::New(c) => {
-                        self.research_reply(&thread_id, c)?;
+                        self.research_reply(&thread_id, c, &text)?;
                         c
                     }
                     Admission::Busy => return Ok((error("busy", "Chat is busy"), None)),
@@ -105,17 +109,33 @@ impl FixtureEditorTabs {
         Ok((response, changed))
     }
 
-    fn research_reply(&self, thread: &str, cursor: u64) -> Result<()> {
+    fn research_reply(&self, thread: &str, cursor: u64, text: &str) -> Result<()> {
         let db = &self.store;
         let turn = db.active_turn(thread)?.context("Missing synthetic turn")?;
         let ja = std::env::var("FUZUKUE_HARNESS_LANG").as_deref() == Ok("ja");
         let path = std::env::var("FUZUKUE_SHOT_DESK_PATH").ok();
         let proof = path.as_deref() == Some("proof");
-        if cursor == 1 {
+        // The parallel Linux fixture is entirely synthetic. A second post
+        // finishes only the original worker in this conversation, then starts
+        // the independent follow-up. No checkout or document is involved.
+        let parallel = std::env::var("FUZUKUE_SHOT_RESEARCH").as_deref() == Ok("parallel");
+        let paper = text.contains("mm-CLT");
+        if parallel && cursor != 1 {
+            let job = db.active_workers()?.into_iter().find(|j| j.thread_id == thread)
+                .context("Missing original verification worker")?;
+            let (summary, check) = match (paper, ja) {
+                (false, true) => ("名前解決のテスト 18 件がすべて成功。", "resolver-suite"),
+                (false, false) => ("All 18 resolver tests passed.", "resolver-suite"),
+                (true, true) => ("補題 3 の分散の上界を確認。", "lemma-3-bound"),
+                (true, false) => ("Verified the variance bound in Lemma 3.", "lemma-3-bound"),
+            };
+            self.finish_research_worker(&job, summary, Some(check))?;
+        }
+        if cursor == 1 || parallel {
             let (job_id, _) = db.delegate_with_start(
                 thread,
                 "fixture",
-                &serde_json::json!({"instruction": if proof { "Check the order of (10)" } else { "Compare the survey years" }}),
+                &serde_json::json!({"instruction": if parallel { text } else if proof { "Check the order of (10)" } else { "Compare the survey years" }}),
                 1,
                 true,
                 None,
@@ -125,7 +145,14 @@ impl FixtureEditorTabs {
                 .into_iter()
                 .find(|j| j.id == job_id)
                 .context("Missing synthetic worker")?;
-            let message = if proof {
+            let message = if parallel {
+                match (paper, ja) {
+                    (false, true) => "入れ子のスコープを検証中",
+                    (false, false) => "Checking nested scopes",
+                    (true, true) => "剰余項を評価中",
+                    (true, false) => "Estimating the remainder",
+                }
+            } else if proof {
                 if ja {
                     "剰余を h² で割って比較中"
                 } else {

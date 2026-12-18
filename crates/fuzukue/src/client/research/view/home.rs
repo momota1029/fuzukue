@@ -358,7 +358,8 @@ impl Client {
             .px(px(if narrow { 16. } else { 32. }))
             .py(px(if narrow { 20. } else { 40. }))
             .gap_6()
-            .child(header);
+            .child(header)
+            .child(self.home_overview(narrow,cx));
         if pins.disk_error {
             panel = panel.child(
                 div()
@@ -549,6 +550,20 @@ impl Client {
             label.push_str(&format!(" · {location}"));
             detail = detail.child(div().flex_none().child(format!("· {location}")));
         }
+        // Keep the failure in the clicked row, even at the bottom of a long list.
+        let detail = if missing {
+            label.push_str(&format!(" · {}", l.text("desk-missing")));
+            div()
+                .id("desk-missing")
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(l.text("desk-missing"))
+                .into_any_element()
+        } else {
+            detail.into_any_element()
+        };
         let mut heading = h_flex().w_full().min_w_0().gap_2().child(
             div()
                 .min_w_0()
@@ -646,18 +661,6 @@ impl Client {
                 r.border_t_1().border_color(cx.theme().border)
             })
             .child(line)
-            .when(missing, |r| {
-                r.child(
-                    div()
-                        .id("desk-missing")
-                        .px_4()
-                        .pb_2()
-                        .text_sm()
-                        .whitespace_normal()
-                        .text_color(cx.theme().danger)
-                        .child(l.text("desk-missing")),
-                )
-            })
             .into_any_element()
     }
 }

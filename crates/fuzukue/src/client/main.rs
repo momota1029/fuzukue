@@ -412,7 +412,7 @@ impl Client {
                 if let Some(thread) = created {
                     if for_research {
                         if this.research.active && selection == this.local_selection_version {
-                            this.research_thread(thread.id, window, cx);
+                            this.created_research_thread(thread.id, window, cx);
                         }
                     } else if selection == this.local_selection_version {
                         this.open_conversation(thread.id, window, cx);

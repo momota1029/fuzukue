@@ -26,6 +26,8 @@ pub(super) struct Draft {
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Local {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<super::notebook::Note>,
     pub draft: Option<Draft>,
     pub pending: BTreeMap<String, Post>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -41,6 +43,18 @@ impl Storage {
     pub fn open(root: &Path, address: SocketAddr, thread: &str) -> (Self, Local) {
         let key = Sha256::digest(format!("{address}\n{thread}"));
         let path = root.join("research-desk").join(format!("{key:x}.json"));
+        Self::at(path)
+    }
+
+    pub fn notebook(root: &Path, address: SocketAddr) -> (Self, Local) {
+        let key = Sha256::digest(address.to_string());
+        Self::at(
+            root.join("research-desk")
+                .join(format!("questions-{key:x}.json")),
+        )
+    }
+
+    fn at(path: PathBuf) -> (Self, Local) {
         let saved = Self::read(&path).ok();
         let local = saved.clone().unwrap_or_default();
         (Self { path, saved }, local)

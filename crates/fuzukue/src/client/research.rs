@@ -1,4 +1,6 @@
 mod local;
+mod overview;
+mod notebook;
 mod pins;
 pub(crate) mod recent;
 pub(crate) use pins::Resource;
@@ -38,6 +40,9 @@ pub(super) struct Desk {
     pins: pins::Pins,
     history: recent::History,
     questions: bool,
+    overview: overview::Overview,
+    identity: Option<(String, String)>,
+    notebook: notebook::Notebook,
     pub reveal: Option<Subscription>,
     pub open: bool,
     pub active: bool,
@@ -203,7 +208,7 @@ impl Desk {
     }
 
     pub fn unsaved(&self) -> bool {
-        self.boards
+        (self.notebook.disk_error && self.notebook.editor.is_some()) || self.boards
             .values()
             .any(|board| board.disk_error && board.local.draft.is_some())
     }
@@ -267,8 +272,11 @@ impl Client {
         window.remove_notification::<pins::PinAdded>(cx);
         self.local_selection_version += 1;
         self.research.questions = false;
+        self.research.identity = None;
         self.research.resume.active = false;
-        self.research.poll = None;
+        self.research.notebook.open(self.address);
+        self.refresh_overview(cx);
+        self.poll_research(cx);
         self.research.pins.reload(self.address);
         self.research.history.reload(self.address);
         self.tab_focus.focus(window, cx);
@@ -287,12 +295,21 @@ impl Client {
             self.local_selection_version += 1;
         }
         self.load_threads(None, window, cx);
+        self.poll_research(cx);
+        cx.notify();
+    }
+
+    fn poll_research(&mut self, cx: &mut Context<Self>) {
         self.research.poll = Some(cx.spawn(async move |view, cx| loop {
             smol::Timer::after(Duration::from_secs(5)).await;
             if view
                 .update(cx, |this, cx| {
                     if this.research.active {
-                        this.refresh_research(cx);
+                        if this.research.questions {
+                            this.refresh_research(cx);
+                        } else if this.research.overview.connection != Connection::Unsupported {
+                            this.refresh_overview(cx);
+                        }
                     }
                 })
                 .is_err()
@@ -316,8 +333,18 @@ impl Client {
         cx.notify();
     }
 
+    pub(super) fn created_research_thread(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.research.questions {
+            self.research_thread(thread, window, cx);
+        } else if let Some(editor) = &mut self.research.notebook.editor {
+            editor.chat = Some(thread);
+            cx.notify();
+        }
+    }
+
     pub(super) fn research_thread(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
         self.local_selection_version += 1;
+        self.research.identity = None;
         self.research.thread = Some(thread.clone());
         let board = self
             .research
@@ -338,6 +365,7 @@ impl Client {
     pub(super) fn refresh_research(&mut self, cx: &mut Context<Self>) {
         if !self.research.questions {
             if self.research.active && self.research.pins.opening.is_none() {
+                self.refresh_overview(cx);
                 self.research.history.reload(self.address);
                 self.research.pins.reload(self.address);
                 cx.notify();
@@ -614,7 +642,7 @@ impl Client {
     }
 
     fn send_research(&mut self, thread: &str, id: &str, frozen: &Post, cx: &mut Context<Self>) {
-        if frozen.manuscript || !self.research.active || self.research.thread.as_deref() != Some(thread) {
+        if frozen.manuscript || !self.research.questions || !self.research.active || self.research.thread.as_deref() != Some(thread) {
             return;
         }
         let Some(board) = self.research.board_mut() else {
@@ -858,6 +886,30 @@ impl Client {
 
 #[cfg(all(target_os = "linux", feature = "headless-shot"))]
 impl Desk {
+    pub(crate) fn note_input(&self) -> Option<Entity<TextareaState>> {
+        Some(self.notebook.editor.as_ref()?.input.clone())
+    }
+
+    pub(crate) fn note_target(&self) -> Option<&str> {
+        self.notebook.editor.as_ref()?.chat.as_deref()
+    }
+
+    pub(crate) fn overview_rows(&self) -> &[fuzukue_server_protocol::research_desk::OverviewRow] {
+        &self.overview.rows
+    }
+
+    pub(crate) fn shown_evidence(&self, thread: &str, id: &str) -> Option<(u64, &str)> {
+        if self.thread.as_deref() != Some(thread) || self.board()?.expanded.as_deref() != Some(id) {
+            return None;
+        }
+        let report = self.board()?.entry(id)?.history.posts.first_key_value()?.1.outcomes.first()?;
+        Some((report.cursor, &report.evidence.first()?.id))
+    }
+
+    pub(crate) fn overview_ready(&self) -> bool {
+        self.overview.read.is_none() && self.overview.status()==Connection::Ready
+    }
+
     pub fn recent(&self) -> &[recent::Entry] {
         &self.history.items
     }

@@ -1,13 +1,43 @@
 # Research desk
 
-## Personal desk · Stage 2 of 4
+## Personal desk · Stage 3 of 4
 
 **＋ → Open research desk** (研究机を開く) opens the document home, including on a profile with no chats, questions or files. The sidebar returns to the desk view you left. Use the back arrow in Questions or Resume to return home. Links from a manuscript or a result retain their question and destination. The usual application startup tab is unchanged.
 
 - **Work in progress** (作業中) shows open document and memo tabs. Open a file, start a memo, or browse **Files** from an empty desk. Select a row to return to the editor. A pin moves the item to **Pinned resources** (いつもの資料), where open and unsaved indicators remain visible. Only one row represents each item.
 - **Add to desk** (研究机に置く) opens the file chooser. Select a file, use a folder’s **⋯** menu in the tree, or use the pin on an open work row. The **⋯** menu in either Files pane or on a document or memo tab offers the same action. Pinning the sidebar tab itself is independent. The manuscript comment action of the same name still saves a question.
 - Select a pinned row to open its original. Rust and Lean sources open in the source editor. Markdown specs, test notes, TeX manuscripts, Beamer slides and PDFs use the existing document editor or viewer. Memos use their own editor. Folders open in Files. An existing editor retains unsaved changes. Use **−** (Unpin from desk / 研究机から外す) to remove only the shortcut. An open editor then appears under Work in progress. A closed file may reappear in its recent list.
-- **Questions** (問い) opens the conversation board, including **Archived** (保管済み). **Resume** (昨日の続き) goes straight to the return view for the selected conversation. You can choose a chat there. With no conversation, creation requires an explicit **New chat** action. Home does not poll questions.
+- **Questions** (問い) opens the conversation board, including **Archived** (保管済み). **Resume** (昨日の続き) goes straight to the return view for the selected conversation. You can choose a chat there. With no conversation, creation requires an explicit **New chat** action.
+
+### Across chats / 会話をまたぐ問い
+
+**New question** (新しい問い) on Home starts a private, unassigned question. Write several, use **Keep here** (ここに残す) and reopen a row to edit it. The text stays on this device. Leaving the desk or refreshing activity never creates a chat, saves a server question or posts a message.
+
+1. Open a local question. Choose a chat, or explicitly create one with **New chat**. Creating a chat leaves the question local. Numbered labels distinguish matching names. Use the information button beside a selection to check its full identity.
+2. **Continue in this chat** (この会話で続ける) moves the text to that conversation’s working draft. An existing draft or open preview blocks the move. The destination is fixed before the transfer. Switching chats later changes which board you see. It leaves this draft and every saved question, source and pending send in their original conversation.
+3. Add open points or select verified sources there. **Save question** stores the question in the selected chat’s research data. Check the full text and destination in **Preview message**. Only **Send to chat** posts. The separate manuscript flow still rechecks the quote and source permissions.
+
+Home shows linked work across conversations. A dot marks unreviewed activity. A running count includes actual linked turns and workers. An accepted request can still be waiting to start. Step fractions come from worker milestones. A finished reply can leave workers running. Questions retain their slots when updates arrive. Selecting a question opens its own board and history. **Active** (進行中・待ち) shows questions with running, queued or waiting work across all pages, including archived questions. **Results** (成果) includes archived questions with outcomes, replies or linked results. The result shortcut opens the latest linked artifact in its own chat. Older handoffs and individual results remain in Details. Opening an item never marks it reviewed.
+
+Combine **All chats** (すべての会話) and **Papers & files** (原稿・ファイル) filters. A manuscript, specification or source file matches by the document identity of a saved, scoped reference. A matching open, recent or pinned file supplies its name, including its closest pinned project folder when available. The Home row shows the selected file or one linked file and a count of additional files. Otherwise the label is generic. Titles with the same opening receive a number, and compact labels preserve the end of a long title. While the desk is open, conversation tabs share its numbering. Menus and send previews show the full title. Renaming still edits the original title. The information button reveals the selected identity. Labels are display hints only. The overview does not open files or authorize reading a passage. A question with no saved reference has no inferred paper. Local questions appear in the Questions view with both filters clear.
+
+#### Parallel development and research
+
+For example, a Yulang resolver check and an mm-CLT lemma check can run in conversations with similar titles. Keep both in **Active**, select a conversation to focus on one workflow, or choose its linked file. A follow-up can run while the earlier work remains in **Results**. Neither workflow needs a predefined project, file path or group.
+
+- **Evidence** (根拠) opens the original question with its reports expanded. Each verification reference appears under the worker summary that supplied it, also in Resume. Use ⓘ to inspect the reference. Opaque references are never treated as file paths, links or result IDs.
+- **Result** (成果) opens the linked artifact at its original chat and handoff. The result pane names that conversation and offers the same identity check. A result ID is meaningful only within that chat. Reading either shortcut leaves review state and pending sends alone.
+- The overview exposes an evidence count only. An older overview lacking the count still shows linked artifacts and summaries. Open Details for individual references.
+
+The plaintext local notebook lives in `research-desk/questions-<endpoint hash>.json` in the client profile. Like the per-chat drafts it locks, compares the last read version and replaces the file atomically. The transfer first persists a fixed chat binding and the same question ID, then writes the scoped draft and removes the local entry. An interrupted transfer can continue only in that conversation. The unassigned question type has no references, revisions or pending sends.
+
+#### Read contract
+
+The regular server negotiates `research_overview_v1` alongside `research_desk_v1`. Each request passes the normal access check with the same conversation visibility as ListThreads. A v1-only peer retains the original board. An older peer receives no overview operation and the local notebook still works. Home never falls back to one query per chat.
+
+- Send `{"op":"research_overview","after":0}` for the first page. Continue with the last sequence as exclusive `after` and the original `through` watermark while `has_more`. After the last page, use that watermark as `after` and omit `through`. A row changed during a sweep can move past its watermark and arrives in the next sweep.
+- The [index](../crates/fuzukue-server/src/store/research/overview.rs) stores one compact projection per thread and question. Save, title and linked event changes advance the sequence in the same transaction. Initial migration reads existing linked events in cursor order. Ordinary reads use the indexed range and at most 32 summaries per page. No transcript, open points, source bytes or attachment bodies are requested. The server retains short excerpts for status and results. The underlying event links remain authoritative.
+- While Home is active, one reader checks for changes every five seconds and on activation. It reads at most four pages at a time and continues unfinished sweeps. The [client](../crates/fuzukue/src/client/research/overview.rs) checks generation, page order, scope and bounds before installing a sweep. The overview is memory-only and separate from the working boards. After 15 seconds without confirmation, old observations are out of date. A lost connection is shown separately. Refreshing never changes keyboard focus, initiates a send or advances a review cursor.
 
 ### Recent work and positions / 最近の作業と再開位置
 
@@ -44,13 +74,13 @@ Rows show the file type and a short folder label. For matching names across the 
 
 The [local pin list](../crates/fuzukue/src/client/research/pins.rs) is a plaintext ordered array under the client profile at `research-desk/pins-<endpoint hash>.json`. It contains document IDs and locators, folder roots and paths, or memo IDs. Paths and filenames can be sensitive. Memo headings come from open editors only. The desk stores no file or memo bodies, credentials, grants, or conversation data in this list. Each change locks, rereads and atomically replaces the list. A failed write is reported and unreadable data is preserved.
 
-Adding the same item again keeps its place. Scope is the endpoint, profile, Toryo host, root and resource kind. Files match by stable document ID or scoped path, folders by scoped path, and memos by their own ID. The home uses only local shortcuts, local history and open tabs. Pinning and unpinning never scan directories, send a list of pins, create chats or post to a model.
+Adding the same item again keeps its place. Scope is the endpoint, profile, Toryo host, root and resource kind. Files match by stable document ID or scoped path, folders by scoped path, and memos by their own ID. The resource sections use only local shortcuts, local history and open tabs. Pinning and unpinning never scan directories, send a list of pins, create chats or post to a model.
 
-The separate [recent list](../crates/fuzukue/src/client/research/recent.rs) is plaintext in `research-desk/recent-<endpoint hash>.json` in the same profile. It stores identity, activity kind, local visit time, a random visit identifier and optional edition and position metadata. A paired study locator can be present. Treat paths and activity times as private. A file lock, reread and atomic replace merge window changes. A delayed position update must match the latest visit identifier, so another window's clear, dismissal or newer visit wins. Returning to the desk or activating its window reloads the lists locally. Building the home never scans a folder, fetches previews, reads document bodies, queries a chat or uploads history.
+The separate [recent list](../crates/fuzukue/src/client/research/recent.rs) is plaintext in `research-desk/recent-<endpoint hash>.json` in the same profile. It stores identity, activity kind, local visit time, a random visit identifier and optional edition and position metadata. A paired study locator can be present. Treat paths and activity times as private. A file lock, reread and atomic replace merge window changes. A delayed position update must match the latest visit identifier, so another window's clear, dismissal or newer visit wins. Returning to the desk or activating its window reloads the lists locally. Building the resource sections never scans a folder, fetches previews, reads document bodies or uploads history.
 
 Opening a document checks the server ID and locator, then requests the first revision event through the ordinary file grant. Failed checks leave the shortcut available for retry or removal. A changed binding requires selecting the current file again. A folder must still belong to a listed root. Files checks the requested location on navigation and shows its usual unavailable state if it cannot list it. Opening a memo requires a matching server memo. Browsing and opening use the existing connection to the selected endpoint.
 
-Stage 3 covers the cross-chat overview. Stage 4 covers groups and validation. The six phases below describe the integrated question and manuscript features this redesign builds on.
+Stage 4 covers groups and validation. The six phases below describe the integrated question and manuscript features this redesign builds on.
 
 ### Synthetic check
 
@@ -126,7 +156,7 @@ Focused checks use temporary databases and loopback fixtures. Run `cargo test --
 Open **＋ → Open research desk → Questions** (研究机を開く → 問い). The desk is a closable, client-side tab. When entered from a chat, Questions starts with that destination. Choose another conversation in the header or create one there. A manuscript is optional. The server still admits only one chat turn at a time. Workers for earlier questions can continue during later turns.
 
 1. Choose **New question**. Write a question and optionally list open points, one per line. **Save question** stores both in that conversation's research data. No chat message is created.
-2. Check **Preview message** for the chat title, thread ID and exact text. **Send to chat** sends only the displayed question. Open points and source references stay out of the model input. A busy chat leaves the saved question available for a later explicit send.
+2. Check **Preview message** for the chat title and exact text. Use the information button for the full thread ID. **Send to chat** sends only the displayed question. Open points and source references stay out of the model input. A busy chat leaves the saved question available for a later explicit send.
 3. Expand **Details** to see earlier handoffs, worker milestones, brief outcomes and replies. **Open chat** returns to the accepted message. **Open result** uses its linked result ID in the same thread. A server can withdraw a result.
 4. **Mark reviewed** saves the displayed linked cursor. Newer activity stays unread. **Archive** moves a question off the desk without stopping it or marking it read. **Archived → Details → Restore** brings it back. Neither visiting a chat nor opening an artifact changes these flags.
 
@@ -144,11 +174,20 @@ FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-c
 FUZUKUE_SHOT_RESEARCH=1 FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/research-en
 ```
 
+For parallel workflows run the following isolated checks. The fixtures create a temporary Markdown specification and TeX passage. They use the source picker to attach each to its own question and invent all worker milestones, verification summaries and evidence. They require no real repository or paper. Inspect `parallel{,-narrow}-{light,dark}.png`, `parallel-report-{0,1}.png` and `parallel-result-{0,1}.png`. The two similarly titled conversations each receive exactly two explicit messages. The scenario opens both reports and the corresponding result contents and checks the transcripts again.
+
+```sh
+FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client /tmp/parallel-ja
+FUZUKUE_SHOT_RESEARCH=parallel FUZUKUE_HARNESS_LANG=en bash scripts/shot.sh --fuzukue-client /tmp/parallel-en
+```
+
+The original research scenario starts an unassigned question with no chat and revisits it after testing the original board. It creates a separate destination, verifies an empty transcript at preview, sends once, opens the original result from Home and checks the messages in all three chats. Inspect `desk-local.png`, `desk-local-preview.png` and `desk-overview{,-narrow}-{light,dark}.png` at 1280 and 420 px.
+
 The positional fixture uses temporary SQLite storage, real chat admission and synthetic worker checkpoints. The scenario creates a first chat from an empty desk, then chooses a different conversation for the handoffs. The fixture drops the first post receipt after commit. The client recovers the handoff by reading its linked message. The first worker returns a result during the second question's turn. That turn fails, and a third question asks for input. The scenario checks the actual chat transcript before and after confirmation, follows the result and tests review and archive separately. See [headless setup](headless.md) for fonts, link libraries and Windows-only checks.
 
 ## Phase 3 · Manuscript questions / 原稿からの問い
 
-In an editable TeX manuscript, select text or math in SudaRe and choose **Comment**. You can also edit a saved comment. Check the destination (title and thread ID), quoted TeX and question. When no conversation is associated, choose one in this editor. This choice applies to the single note. The existing batch chooser still binds unassigned saved comments as a group. The editor checks desk support while loading conversations. Each save negotiates it again and cannot fall back to a plain chat message.
+In an editable TeX manuscript, select text or math in SudaRe and choose **Comment**. You can also edit a saved comment. Check the destination (title, with the thread ID available on demand), quoted TeX and question. When no conversation is associated, choose one in this editor. This choice applies to the single note. The existing batch chooser still binds unassigned saved comments as a group. The editor checks desk support while loading conversations. Each save negotiates it again and cannot fall back to a plain chat message.
 
 - **Save** keeps an ordinary local comment. **Add to desk** (研究机に置く) moves only the displayed note to that conversation's desk. The manuscript stays open. Other notes, the chat composer and the desk's working draft are independent. Neither action writes the manuscript or posts to chat. **Send comments** still batches only ordinary saved drafts for its chosen chat.
 - **Ask AI…** (AI に聞く…) opens a review in the editor. Check the destination and entire raw message. **Back** leaves the original comment input intact. **Send to AI** (AI に送る) posts the question followed by a blank line and the mapped selection in a TeX code fence. No surrounding text, file paths, source metadata, other drafts or attachments are appended. For an unsaved manuscript, **Include this unsaved quote** is off on every new review, including a retry. The send button stays disabled until explicitly enabled. Sending never saves manuscript edits.

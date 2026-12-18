@@ -39,7 +39,7 @@ impl State {
         }
     }
 
-    fn worker(status: &str) -> Self {
+    pub(super) fn worker(status: &str) -> Self {
         match status {
             "queued" | "draft" => Self::Accepted,
             "running" => Self::Running,

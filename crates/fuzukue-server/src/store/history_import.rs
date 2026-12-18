@@ -88,6 +88,10 @@ fn source_schema(
     if !actual.iter().any(|(table, _)| research.contains(&table.as_str())) {
         expected.retain(|(table, _)| !research.contains(&table.as_str()));
     }
+    let overview = ["research_overview", "research_generation"];
+    if !actual.iter().any(|(table, _)| overview.contains(&table.as_str())) {
+        expected.retain(|(table, _)| !overview.contains(&table.as_str()));
+    }
     if actual != expected {
         fn tables(rows: &[(String, String)]) -> HashSet<&str> {
             rows.iter().map(|(name, _)| name.as_str()).collect()
@@ -485,6 +489,7 @@ fn verify(store: &Store) -> Result<()> {
         for table in [
             "turns",
             "research_questions",
+            "research_overview",
             "research_handoffs",
             "research_events",
             "worker_jobs",

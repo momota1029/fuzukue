@@ -599,6 +599,11 @@ impl Client {
     }
 
     pub(super) fn sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep the desk's distinguishing numbers on clipped chat tabs. Rename
+        // still starts with the original title, and activation uses the target.
+        let chats = (self.research.open && self.tabs.iter().any(|tab| {
+            matches!(tab.opening.target, EditorTabTarget::Conversation { .. })
+        })).then(|| self.desk_chats());
         v_flex()
             .id("open-tabs")
             .w(width)
@@ -610,7 +615,15 @@ impl Client {
             .children(
                 [true, false].into_iter().flat_map(|pinned| {
                     self.tabs.iter().enumerate().filter(move |(_, tab)| tab.pinned == pinned)
-                }).map(|(index, tab)| self.sidebar_tab(index, tab, cx)),
+                }).map(|(index, tab)| {
+                    let label = match &tab.opening.target {
+                        EditorTabTarget::Conversation { thread_id } => {
+                            chats.as_ref().and_then(|labels| labels.get(thread_id)).cloned()
+                        }
+                        _ => None,
+                    };
+                    self.sidebar_tab(index, tab, label, cx)
+                }),
             )
             .when(self.research.open, |tabs| {
                 let theme = cx.theme();
@@ -671,10 +684,10 @@ impl Client {
                 .on_click(cx.listener(move |this, _, window, cx| this.close_files(id, window, cx))))
     }
 
-    fn sidebar_tab(&self, index: usize, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar_tab(&self, index: usize, tab: &Tab, chat: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let opening = tab.opening.clone();
         let target = opening.target.clone();
-        let label = self.tab_label(tab, cx);
+        let label = chat.unwrap_or_else(|| self.tab_label(tab, cx));
         let tooltip = tab.document.as_ref().map_or_else(
             || label.clone(),
             |document| document.locator.relative_path.clone(),

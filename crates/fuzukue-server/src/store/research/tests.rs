@@ -179,3 +179,140 @@ fn pages_resume_by_exact_cursor_across_gaps_and_independent_handoffs() -> Result
     assert_eq!(events.len() + tail.len(), 52);
     Ok(())
 }
+
+#[test]
+fn overview_sweeps_all_pages_and_isolates_equal_ids_and_late_activity() -> Result<()> {
+    use fuzukue_server_protocol::{research_desk::OVERVIEW_PAGE, Response};
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("db");
+    let db = Store::open(&path)?;
+    let a = db.create("Same")?.id;
+    let b = db.create("Same")?.id;
+    for n in 0..OVERVIEW_PAGE + 3 {
+        db.save_question(&a, &format!("q{n}"), 0, &content("one"))?;
+    }
+    db.save_question(&b, "q0", 0, &content("two"))?;
+    let Response::ResearchOverview { page } = db.research_overview(0, None)? else {
+        panic!()
+    };
+    assert_eq!(page.rows.len(), OVERVIEW_PAGE);
+    assert!(page.has_more);
+    let Response::ResearchOverview { page: tail } =
+        db.research_overview(page.rows.last().unwrap().sequence, Some(page.through))?
+    else {
+        panic!()
+    };
+    assert!(!tail.has_more);
+    assert_eq!(tail.rows.len(), 4);
+    for thread in [&a, &b] {
+        assert_eq!(
+            db.admit_post(thread, "request", "explicit", &[], Some(("q0", 1)))?,
+            Admission::New(1)
+        );
+        assert_eq!(
+            db.admit_post(thread, "request", "explicit", &[], Some(("q0", 1)))?,
+            Admission::Replay(1)
+        );
+        db.checkpoint(
+            &db.active_turn(thread)?.unwrap(),
+            None,
+            None,
+            &[EventBody::Progress {
+                text: "checking".into(),
+                worker_report: None,
+            }],
+        )?;
+    }
+    let Response::ResearchOverview { page: delta } = db.research_overview(page.through, None)?
+    else {
+        panic!()
+    };
+    assert_eq!(delta.rows.len(), 2);
+    assert!(delta
+        .rows
+        .iter()
+        .all(|r| r.activity.running == 1 && r.activity.latest == 2));
+    db.checkpoint(
+        &db.active_turn(&a)?.unwrap(),
+        None,
+        None,
+        &[
+            EventBody::ReplyDelta {
+                text: "evidence".into(),
+                document_edit: None,
+            },
+            EventBody::TurnFinished {
+                outcome: "completed".into(),
+            },
+        ],
+    )?;
+    db.save_question(&a, "q0", 1, &content("edited"))?;
+    drop(db);
+    let db = Store::open(&path)?;
+    let Response::ResearchOverview { page: latest } = db.research_overview(delta.through, None)?
+    else {
+        panic!()
+    };
+    assert_eq!(latest.rows.len(), 1);
+    assert_eq!(latest.rows[0].thread_id, a);
+    assert_eq!(latest.rows[0].activity.outcome, "evidence");
+    assert_eq!(latest.rows[0].activity.running, 0);
+    assert_eq!(latest.rows[0].text, "edited");
+    assert_eq!(db.events_after(&b, 0)?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn overview_upgrades_existing_links_and_tracks_renames_without_reposting() -> Result<()> {
+    use fuzukue_server_protocol::{
+        source_reference::{SourceLocation, SourceReference},
+        Response,
+    };
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("db");
+    let db = Store::open(&path)?;
+    let thread = db.create("Before")?.id;
+    let mut q = content("Question");
+    q.sources.push(
+        SourceReference::new(
+            &thread,
+            "paper",
+            b"abc",
+            SourceLocation::Utf8Span {
+                bytes: [0, 1].try_into().unwrap(),
+            },
+        )
+        .unwrap(),
+    );
+    db.save_question(&thread, "q", 0, &q)?;
+    db.admit_post(&thread, "once", "explicit", &[], Some(("q", 1)))?;
+    db.checkpoint(
+        &db.active_turn(&thread)?.unwrap(),
+        None,
+        None,
+        &[
+            EventBody::ReplyDelta {
+                text: "durable".into(),
+                document_edit: None,
+            },
+            EventBody::TurnFinished {
+                outcome: "completed".into(),
+            },
+        ],
+    )?;
+    db.write(|tx|Ok(tx.execute_batch("DROP TRIGGER research_new; DROP TRIGGER research_edit; DROP TRIGGER research_title; DROP TRIGGER research_dirty; DROP TABLE research_overview; DROP TABLE research_generation;")?))?;
+    drop(db);
+    let db = Store::open(&path)?;
+    let Response::ResearchOverview { page } = db.research_overview(0, None)? else {
+        panic!()
+    };
+    assert_eq!(page.rows[0].sources, ["paper"]);
+    assert_eq!(page.rows[0].activity.outcome, "durable");
+    db.write(|tx| Ok(tx.execute("UPDATE threads SET title='After' WHERE id=?1", [&thread])?))?;
+    let Response::ResearchOverview { page } = db.research_overview(page.through, None)? else {
+        panic!()
+    };
+    assert_eq!(page.rows[0].title, "After");
+    assert_eq!(db.events_after(&thread, 0)?.len(), 3);
+    Ok(())
+}

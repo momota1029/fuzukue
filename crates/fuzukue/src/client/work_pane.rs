@@ -226,12 +226,28 @@ impl Client {
             Some(WorkSelection::Desk) => {
                 body.children(transcript.map(|t| self.job_detail(&t.desk_progress)))
             }
-            Some(WorkSelection::Result(id)) => body.children(
-                self.selected
-                    .as_ref()
-                    .and_then(|thread| self.results.get(&(thread.clone(), id.clone())))
-                    .map(|result| div().id("work-result").text_sm().child(result.clone())),
-            ),
+            Some(WorkSelection::Result(id)) => body.children(self.selected.as_ref().and_then(|thread| {
+                // Read the heading and content from the same conversation, even
+                // when a delayed response arrives for an equally named result.
+                let result = self.results.get(&(thread.clone(), id.clone()))?;
+                Some(v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(h_flex()
+                        .w_full()
+                        .gap_1()
+                        .child(div()
+                            .id("work-result-chat")
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(self.research_destination(thread)))
+                        .child(self.identity_button("result", thread, cx)))
+                    .children(self.identity_label("result", thread, cx))
+                    .child(div().id("work-result").text_sm().child(result.clone())))
+            })),
             None => return v_flex().id("work-pane").size_full().min_h_0().bg(background)
                 .child(header).child(self.render_work_overview(cx)),
         };

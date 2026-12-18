@@ -281,6 +281,8 @@ impl Client {
                 l.text("research-chat"),
                 review.destination
             )))
+            .child(self.identity_button("handoff",review.link.thread(),cx))
+            .children(self.identity_label("handoff",review.link.thread(),cx))
             .child(
                 div()
                     .id("question-payload")

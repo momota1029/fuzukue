@@ -54,16 +54,7 @@ impl Client {
         let Some(thread) = thread else {
             return self.locale.text("editor-comment-unbound").into();
         };
-        let title = self
-            .threads
-            .iter()
-            .find(|t| t.id == thread)
-            .map(|t| t.title.as_str())
-            .unwrap_or(self.locale.text("editor-comment-unavailable"));
-        format!(
-            "{} · {title} ({thread})",
-            self.locale.text("editor-comment-destination")
-        )
+        format!("{} · {}", self.locale.text("editor-comment-destination"), self.research_destination(thread))
     }
 
     pub(crate) fn comment_panel(
@@ -201,7 +192,7 @@ impl Client {
                 .any(|t| Some(&t.id) == draft.thread.as_ref());
             let dirty = viewer.read(cx).has_unsaved_changes(cx);
             let choose = if draft.thread.is_none() {
-                let choices = self.threads.clone();
+                let choices = self.research_choices();
                 let client = cx.weak_entity();
                 let id = document.id.clone();
                 let draft_id = draft.id.clone();
@@ -212,9 +203,9 @@ impl Client {
                         .dropdown_menu_with_anchor(
                             gpui_kit::Anchor::TopLeft,
                             move |mut menu, _, _| {
-                                for thread in &choices {
-                                    let name = format!("{} · {}", thread.title, thread.id);
-                                    let thread = thread.id.clone();
+                                for (thread, name) in &choices {
+                                    let name = name.clone();
+                                    let thread = thread.clone();
                                     let client = client.clone();
                                     let id = id.clone();
                                     let key = draft_id.clone();
@@ -269,6 +260,8 @@ impl Client {
                                     },
                                 ),
                             ))
+                            .children(draft.thread.as_deref().map(|id|self.identity_button("comment",id,cx)))
+                            .children(draft.thread.as_deref().and_then(|id|self.identity_label("comment",id,cx)))
                             .children(choose),
                     )
                     .child(
@@ -401,7 +394,7 @@ impl Client {
                         .child(
                             div()
                                 .truncate()
-                                .child(format!("{} ({target})", thread.title)),
+                                .child(self.research_destination(&target)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let state = this.manuscript_comments.get_mut(&id).unwrap();
@@ -487,7 +480,9 @@ impl Client {
                             .min_w_0()
                             .whitespace_normal()
                             .text_color(muted)
-                            .child(self.destination(thread)),
+                            .child(self.destination(thread))
+                            .children(thread.map(|id|self.identity_button(&format!("batch-{group}"),id,cx)))
+                            .children(thread.and_then(|id|self.identity_label(&format!("batch-{group}"),id,cx))),
                     )
                     .child(action),
             );

@@ -117,6 +117,7 @@ impl Connection {
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::RESEARCH_DESK,
+            negotiation::RESEARCH_OVERVIEW,
             negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
             negotiation::CLIENT_PUSH_UPDATE,
             negotiation::MANAGED_UPDATE,
@@ -186,6 +187,11 @@ impl Connection {
     }
 
     fn append_request(&mut self, buffer: &mut Vec<u8>, request: &Request) -> Result<()> {
+        if matches!(request, Request::ResearchOverview { .. })
+            && self.supports(negotiation::RESEARCH_OVERVIEW) != Some(true)
+        {
+            anyhow::bail!("Server update required for the research overview");
+        }
         if matches!(request, Request::ResearchDesk { .. })
             && self.supports(negotiation::RESEARCH_DESK) != Some(true)
         {

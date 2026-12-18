@@ -421,3 +421,23 @@ async fn late_worker_outcome_and_notification_follow_origin_after_todo_completio
     assert_eq!(other["events"][1]["handoff_cursor"], second);
     Ok(())
 }
+
+#[tokio::test]
+async fn overview_requires_both_negotiated_capabilities() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = Arc::new(fixture(home.path())?);
+    let query = json!({"op":"research_overview","after":0});
+    let mut old = open(&server).await?;
+    assert_eq!(
+        exchange(&mut old, query.clone()).await?["code"],
+        "unsupported_capability"
+    );
+    let mut io = connect(server).await?;
+    hello(
+        &mut io,
+        Hello::local(&[negotiation::RESEARCH_DESK, negotiation::RESEARCH_OVERVIEW]),
+    )
+    .await?;
+    assert_eq!(exchange(&mut io, query).await?["page"]["rows"], json!([]));
+    Ok(())
+}

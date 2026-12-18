@@ -1,5 +1,6 @@
 //! Question metadata belongs to the user. Only the producer of an event can
 //! associate it with a handoff, in the same transaction as the event itself.
+mod overview;
 use super::*;
 use fuzukue_server_protocol::research_desk::{QuestionContent, ResearchEvent, ResearchQuestion};
 
@@ -37,7 +38,7 @@ pub(super) fn init(tx: &Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS research_handoff_events
             ON research_events(thread_id, handoff_cursor, cursor);",
     )?;
-    Ok(())
+    overview::init(tx)
 }
 
 const QUESTIONS: &str = "SELECT q.question_id, q.revision, q.content,
@@ -226,7 +227,7 @@ pub(super) fn admit(
         "INSERT INTO research_events(thread_id,cursor,handoff_cursor,turn_cursor) VALUES (?1,?2,?2,?2)",
         params![thread, cursor],
     )?;
-    Ok(())
+    overview::linked(tx, thread, cursor)
 }
 
 /// The source is the exact admitted turn (or the original for regeneration).
@@ -237,12 +238,15 @@ pub(super) fn link_turn(
     turn: i64,
     cursor: i64,
 ) -> Result<()> {
-    tx.prepare_cached(
+    let count = tx.prepare_cached(
         "INSERT INTO research_events(thread_id,cursor,handoff_cursor,turn_cursor)
          SELECT thread_id,?4,handoff_cursor,?3 FROM research_events
          WHERE thread_id=?1 AND cursor=?2",
     )?
     .execute(params![thread, source, turn, cursor])?;
+    if count > 0 {
+        overview::linked(tx, thread, cursor)?;
+    }
     Ok(())
 }
 
@@ -255,13 +259,16 @@ pub(super) fn link_worker(
     cursor: i64,
     opens_turn: bool,
 ) -> Result<()> {
-    tx.prepare_cached(
+    let count = tx.prepare_cached(
         "INSERT INTO research_events(thread_id,cursor,handoff_cursor,turn_cursor,job_id)
          SELECT j.thread_id,?3,e.handoff_cursor,CASE WHEN ?4 THEN ?3 ELSE j.origin END,j.id
          FROM worker_jobs j JOIN research_events e ON e.thread_id=j.thread_id AND e.cursor=j.origin
          WHERE j.thread_id=?1 AND j.id=?2",
     )?
     .execute(params![thread, job, cursor, opens_turn])?;
+    if count > 0 {
+        overview::linked(tx, thread, cursor)?;
+    }
     Ok(())
 }
 
