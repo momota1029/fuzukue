@@ -108,6 +108,14 @@ case $1 in
 esac
 shift
 [[ $# -le 1 ]] || usage
+if [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_APP:-} ]]; then
+    FUZUKUE_SHOT_YUMARK_APP=$(realpath -e -- "$FUZUKUE_SHOT_YUMARK_APP")
+    [[ -f $FUZUKUE_SHOT_YUMARK_APP ]] || { echo "Expected a Yumark app source file" >&2; exit 2; }
+    [[ ${FUZUKUE_YUMARK_APP:-} == /* && -f $FUZUKUE_YUMARK_APP && -x $FUZUKUE_YUMARK_APP ]] || {
+        echo "Set FUZUKUE_YUMARK_APP to the absolute path of the yumark-app executable" >&2
+        exit 2
+    }
+fi
 temp_root=$(realpath -m -- "${TMPDIR:-/tmp}")
 out=$(realpath -m -- "${1:-$temp_root/lab-shots/${stem%.json}}")
 source "$root/scripts/compat-env.sh"
@@ -665,6 +673,10 @@ elif [[ -n $desk_path ]]; then
             file="$out/$desk_path-$stage-$variant.png"
             [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }
         done
+    done
+elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_APP:-} ]]; then
+    for stage in initial added error recovered undo; do
+        [[ -s $out/yumark-app-$stage.png ]] || { echo "Missing Yumark app capture $stage" >&2; exit 1; }
     done
 elif [[ $editor_fixture == true && -n ${FUZUKUE_SHOT_YUMARK_ARTICLE:-} ]]; then
     for stage in split actual second draft error recovered compact companions chapter bibliography discard external sibling-error sibling-recovered; do

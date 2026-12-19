@@ -419,6 +419,10 @@ impl Viewer {
 
     pub(super) fn yumark_changed(&mut self, cx: &mut Context<Self>) {
         self.publish_yumark_draft(cx);
+        if let Some(app) = self.workspace.as_mut().and_then(|w| w.yumark_app.as_mut()) {
+            app.edited();
+            return;
+        }
         self.sync_paper(true, cx);
         if let Some(preview) = self.yumark_mut() {
             preview.edited();
@@ -426,6 +430,9 @@ impl Viewer {
     }
 
     pub(super) fn close_yumark(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(workspace) = &mut self.workspace {
+            workspace.yumark_app = None;
+        }
         if let Some(preview) = self.workspace.as_mut().and_then(|w| w.yumark.take()) {
             if let Some(drag) = preview.drag {
                 drag.dispose(window, cx);
@@ -438,9 +445,9 @@ impl Viewer {
     }
 
     pub(super) fn toggle_yumark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.yumark_mut().is_some() {
-            self.close_yumark(window, cx);
-        } else {
+        let open = self.yumark_mut().is_some();
+        self.close_yumark(window, cx);
+        if !open {
             let Some(remote) = &self.remote else { return };
             let (file, locale) = (remote.file.clone(), remote.locale);
             let (tracking, mut cache) = Tracking::start(self, cx);

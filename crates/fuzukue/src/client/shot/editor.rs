@@ -21,6 +21,7 @@ mod split_tex;
 mod tex_profile;
 mod wrapped;
 mod yumark;
+mod yumark_app;
 
 const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
@@ -33,6 +34,11 @@ const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みな�
 
 pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
     let introduction = dir.join("introduction.md");
+    if let Some(book) = std::env::var_os("FUZUKUE_SHOT_YUMARK_APP") {
+        fs::write(&introduction, INTRODUCTION)?;
+        fs::copy(book, dir.join("book.yu"))?;
+        return Ok(introduction);
+    }
     if let Some(article) = std::env::var_os("FUZUKUE_SHOT_YUMARK_ARTICLE") {
         fs::write(&introduction, INTRODUCTION)?;
         for entry in fs::read_dir(article)? {
@@ -173,6 +179,9 @@ impl Runner {
             viewer.shot_content_ready()
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_YUMARK_APP").is_some() {
+            return self.verify_yumark_app(&dir, cx).await;
+        }
         if std::env::var_os("FUZUKUE_SHOT_YUMARK_ARTICLE").is_some() {
             return self.verify_yumark(&dir, cx).await;
         }

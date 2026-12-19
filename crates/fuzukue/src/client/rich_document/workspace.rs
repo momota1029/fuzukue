@@ -184,6 +184,7 @@ pub(super) struct Workspace {
     settings_error: Option<String>,
     source: Option<Entity<EditorState>>,
     pub(super) yumark: Option<yumark::Preview>,
+    pub(super) yumark_app: Option<yumark_app::Panel>,
     pub(super) yumark_drafts: Entity<YumarkDrafts>,
     // Inactive inputs must not participate in saving, shortcuts or citation insertion.
     paused_source: Option<Entity<EditorState>>,
@@ -237,6 +238,7 @@ impl Workspace {
             settings_error,
             source: None,
             yumark: None,
+            yumark_app: None,
             yumark_drafts,
             paused_source: None,
             previous_manuscript: None,
@@ -825,6 +827,17 @@ impl Viewer {
                     .child(caption(if width < px(360.) { "Yumark" } else { locale.text("editor-yumark") }))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_yumark(window, cx))),
             );
+            let live = workspace.yumark_app.is_some();
+            if live || yumark_app::configured() {
+                let label = locale.text(if live { "editor-app-stop" } else { "editor-app-start" });
+                row = row.child(
+                    touch_button("toggle-yumark-app")
+                        .ghost().flex_none().selected(live).toggled(live)
+                        .tooltip(label).accessibility_label(label)
+                        .child(caption(locale.text("editor-app")))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_yumark_app(window, cx))),
+                );
+            }
         }
         row = row.child(div().flex_1().min_w_0());
 
@@ -945,7 +958,8 @@ impl Viewer {
         let workspace = self.workspace.as_ref()?;
         let input = workspace.source_input()?;
         let manuscript = workspace.format != Format::Source;
-        let compact = (manuscript && width < px(540.)) || (workspace.yumark.is_some() && width < px(640.));
+        let split = workspace.yumark.is_some() || workspace.yumark_app.is_some();
+        let compact = (manuscript && width < px(540.)) || (split && width < px(640.));
         input.update(cx, |state, cx| state.set_line_number(!compact, window, cx));
         let font = crate::fonts::editing(cx);
         let size = font.size().unwrap_or(px(if manuscript { 16. } else { 14. }));

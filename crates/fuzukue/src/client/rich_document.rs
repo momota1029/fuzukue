@@ -11,6 +11,7 @@ mod synctex_navigation;
 mod tex;
 mod workspace;
 mod yumark;
+mod yumark_app;
 pub(super) use yumark::YumarkDrafts;
 
 use std::{
@@ -1206,7 +1207,10 @@ impl Render for Viewer {
         if let Some(body) = self.remote_body(cx) {
             root = root.child(div().flex_1().min_h_0().overflow_hidden().child(body));
         } else if let Some(editor) = source_editor {
-            root = if let Some(preview) = self.workspace.as_ref().and_then(|w| w.yumark.as_ref()) {
+            root = if let Some(app) = self.workspace.as_ref().and_then(|w| w.yumark_app.as_ref()) {
+                root.child(div().flex().flex_1().min_h_0().min_w_0()
+                    .child(editor).child(app.pane(self.locale(), cx)))
+            } else if let Some(preview) = self.workspace.as_ref().and_then(|w| w.yumark.as_ref()) {
                 root.child(div().flex().flex_1().min_h_0().min_w_0()
                     .child(editor).child(preview.pane(self.locale(), cx)))
             } else {

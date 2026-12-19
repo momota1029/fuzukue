@@ -1,0 +1,174 @@
+//! Exercise the live app on an unsaved draft of the book example.
+use super::Runner;
+use anyhow::{ensure, Context as _, Result};
+use gpui_kit::AsyncApp;
+use std::{fs, path::Path};
+
+const ADD: &str = "yumark-app-button-add";
+
+impl Runner {
+    pub(super) async fn verify_yumark_app(&self, dir: &Path, cx: &mut AsyncApp) -> Result<()> {
+        self.resize_scenario(cx, 1600., 1120.).await?;
+        self.focus_editor_window(cx).await?;
+        let file = dir.join("book.yu");
+        let original = fs::read_to_string(&file)?;
+        self.open_editor_file(cx, "book.yu").await?;
+        self.wait_document_button(cx, "toggle-yumark-app").await?;
+        self.click(cx, "toggle-yumark-app")?;
+        self.wait_editor(cx, "empty book and idle Inbox", |v, _| {
+            v.shot_app_revision().is_some()
+                && v.shot_app_error().is_none()
+                && v.shot_app_text("add") == Some("章を追加")
+                && v.shot_app_text("outline") == Some("")
+                && v.shot_app_text("status") == Some("待機")
+        })
+        .await?;
+        let source = self
+            .editor_bounds(cx, "document-source-editor")?
+            .context("Missing source editor")?;
+        let button = self
+            .editor_bounds(cx, ADD)?
+            .context("Missing chapter button")?;
+        ensure!(
+            source.right() <= button.left(),
+            "App overlaps source editor"
+        );
+        self.capture(cx, "yumark-app-initial.png")?;
+
+        self.click(cx, ADD)?;
+        self.wait_editor(cx, "first chapter and Inbox notice", |v, _| {
+            v.shot_app_error().is_none()
+                && v.shot_app_text("outline") == Some("第1章")
+                && v.shot_app_text("status") == Some("追加　第1章")
+        })
+        .await?;
+        let revision = self
+            .update(cx, |client, _, cx| {
+                client.tabs[client.active_tab?]
+                    .viewer
+                    .as_ref()?
+                    .read(cx)
+                    .shot_app_revision()
+            })?
+            .context("Missing first chapter revision")?;
+        self.capture(cx, "yumark-app-added.png")?;
+        self.click(cx, "yumark-app-editor-outline")?;
+        self.key(cx, "ctrl-a")?;
+        self.wait_editor(cx, "select text in the native outline editor", |v, cx| {
+            v.shot_app_selection("outline", cx).as_deref() == Some("第1章")
+        })
+        .await?;
+
+        let replace = |cx: &mut AsyncApp, draft: &str| -> Result<()> {
+            self.click(cx, "document-source-editor")?;
+            self.key(cx, "ctrl-a")?;
+            self.paste_editor(cx, draft)?;
+            self.key(cx, "ctrl-home")
+        };
+        // Changing both parts makes a partial install visible even if the
+        // rejected action alone would have left the entire screen unchanged.
+        let renamed = original
+            .replace("\r\n", "\n")
+            .replace("[章を追加]", "[新規章]");
+        let broken = renamed.replace("outline::append ch.title", "outline::append 1");
+        replace(cx, &broken)?;
+        self.wait_editor(cx, "last good book during a type error", |v, cx| {
+            v.shot_working_source(cx) == broken
+                && v.shot_app_error().is_some()
+                && v.shot_app_revision() == Some(revision)
+                && v.shot_app_text("add") == Some("章を追加")
+                && v.shot_app_text("outline") == Some("第1章")
+                && v.shot_app_text("status") == Some("追加　第1章")
+        })
+        .await?;
+        ensure!(
+            self.editor_element(cx, ADD)?,
+            "Lost the book on an invalid draft"
+        );
+        self.capture(cx, "yumark-app-error.png")?;
+
+        // A brand new control can also call an already registered operation.
+        let fixed = renamed
+            .replace(
+                "outline::append ch.title",
+                r#"outline::append: "改訂 " + ch.title"#,
+            )
+            .replace("[新規章]", concat!(
+                "[新規章]\n\n",
+                r#"\button("undo", "undo_chapter", removal {count:count, confirm:true})[末尾を取り消す]"#
+            ));
+        replace(cx, &fixed)?;
+        self.wait_editor(cx, "reloaded button and retained chapter", |v, cx| {
+            v.shot_working_source(cx) == fixed
+                && v.shot_app_error().is_none()
+                && v.shot_app_revision()
+                    .is_some_and(|current| current > revision)
+                && v.shot_app_text("add") == Some("新規章")
+                && v.shot_app_text("undo") == Some("末尾を取り消す")
+                && v.shot_app_selection("outline", cx).as_deref() == Some("第1章")
+                && v.shot_app_text("outline") == Some("第1章")
+        })
+        .await?;
+        self.click(cx, ADD)?;
+        self.wait_editor(cx, "reloaded append action and Inbox notice", |v, cx| {
+            v.shot_app_error().is_none()
+                && v.shot_app_text("outline") == Some("第1章\n改訂 第2章")
+                && v.shot_app_text("status") == Some("追加　改訂 第2章")
+                && v.shot_app_selection("outline", cx).as_deref() == Some("第1章")
+                && v.shot_working_source(cx) == fixed
+        })
+        .await?;
+        self.capture(cx, "yumark-app-recovered.png")?;
+        let undo = "yumark-app-button-undo";
+        self.click(cx, undo)?;
+        self.wait_editor(cx, "new button removes the last chapter", |v, _| {
+            v.shot_app_error().is_none()
+                && v.shot_app_text("outline") == Some("第1章")
+                && v.shot_app_text("status") == Some("取り消し　改訂 第2章")
+        })
+        .await?;
+        self.capture(cx, "yumark-app-undo.png")?;
+        self.click(cx, undo)?;
+        self.wait_editor(cx, "empty outline", |v, _| {
+            v.shot_app_text("outline") == Some("")
+        })
+        .await?;
+        self.click(cx, undo)?;
+        self.wait_editor(
+            cx,
+            "rejected action leaves the last valid screen",
+            |v, _| {
+                v.shot_app_error()
+                    .is_some_and(|e| e.contains("取り消せる章がない"))
+                    && v.shot_app_text("outline") == Some("")
+                    && v.shot_app_text("status") == Some("取り消し　第1章")
+            },
+        )
+        .await?;
+        self.click(cx, ADD)?;
+        self.wait_editor(cx, "can still add after an action error", |v, _| {
+            v.shot_app_error().is_none() && v.shot_app_text("outline") == Some("改訂 第1章")
+        })
+        .await?;
+        self.click(cx, "toggle-yumark-app")?;
+        self.wait_editor(cx, "app closed", |v, _| v.shot_app_revision().is_none())
+            .await?;
+        self.click(cx, "toggle-yumark-app")?;
+        self.wait_editor(
+            cx,
+            "reopened app uses the unsaved source with fresh state",
+            |v, cx| {
+                v.shot_app_revision() == Some(1)
+                    && v.shot_app_text("outline") == Some("")
+                    && v.shot_app_text("undo") == Some("末尾を取り消す")
+                    && v.shot_working_source(cx) == fixed
+            },
+        )
+        .await?;
+        ensure!(
+            fs::read_to_string(file)? == original,
+            "Live reload saved the draft"
+        );
+        Ok(())
+    }
+}
