@@ -34,7 +34,12 @@ rustc --edition 2021 -O scripts/release/v3-launcher.rs -o "$bin/fuzukue"
 cp target/release/{fuzukue-v3-client,fuzukue-v3-server,yumark-app,examples/yumark_canvas} "$bin/"
 for exe in "$bin"/*; do
     [[ $(lipo -archs "$exe") == "$arch" ]]
-    codesign --force --sign - "$exe"
+    # Signing the bundle's main executable can trigger a bundle scan.
+    # Sign nested code first. Intel binaries have no linker ad hoc signature.
+    if [[ $exe != "$bin/fuzukue" ]]; then
+        codesign --force --sign - "$exe"
+        codesign --verify --strict "$exe"
+    fi
 done
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
