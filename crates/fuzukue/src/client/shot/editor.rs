@@ -19,6 +19,7 @@ mod comments;
 mod math_audit;
 mod tex_profile;
 mod wrapped;
+mod yumark;
 
 const SLIDES: &str = include_str!("../../../../../tests/shots/fixtures/beamer-editor.tex");
 const PAPER: &str = include_str!("../../../../../tests/shots/fixtures/paper-editor.tex");
@@ -31,6 +32,16 @@ const INTRODUCTION: &str = "# 序論\n\nこの研究では、資料を読みな�
 
 pub(super) fn prepare_fixture(dir: &Path) -> Result<PathBuf> {
     let introduction = dir.join("introduction.md");
+    if let Some(article) = std::env::var_os("FUZUKUE_SHOT_YUMARK_ARTICLE") {
+        fs::write(&introduction, INTRODUCTION)?;
+        for entry in fs::read_dir(article)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|ext| ext == "yu") {
+                fs::copy(entry.path(), dir.join(entry.file_name()))?;
+            }
+        }
+        return Ok(introduction);
+    }
     if std::env::var_os("FUZUKUE_SHOT_MATH_AUDIT").is_some() {
         fs::write(&introduction, INTRODUCTION)?;
         return Ok(introduction);
@@ -161,6 +172,9 @@ impl Runner {
             viewer.shot_content_ready()
         })
         .await?;
+        if std::env::var_os("FUZUKUE_SHOT_YUMARK_ARTICLE").is_some() {
+            return self.verify_yumark(&dir, cx).await;
+        }
         if std::env::var_os("FUZUKUE_SHOT_MATH_AUDIT").is_some() {
             if std::env::var_os("FUZUKUE_SHOT_TEX_PROFILE").is_some() {
                 return self.profile_tex(&dir, cx).await;

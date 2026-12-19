@@ -1,0 +1,233 @@
+//! Rasterize the engine's positioned outlines. In particular, math variants need
+//! not have a Unicode character or a corresponding font installed in GPUI.
+use std::{collections::HashMap, sync::Arc};
+
+use anyhow::{bail, ensure, Context as _, Result};
+use gpui_kit::RenderImage;
+use serde::Deserialize;
+use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+#[derive(Deserialize)]
+pub(super) struct Book {
+    pub width: f32,
+    height: f32,
+    pub count: usize,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(untagged)]
+enum Mark {
+    Glyph(u32, f32, f32, f32, u32),
+    Rule(i8, f32, f32, f32, f32, u32),
+    Stroke(i8, f32, f32, f32, f32, f32, u32),
+}
+
+#[derive(Deserialize)]
+struct View<T> {
+    first: usize,
+    pages: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct Patch {
+    start: usize,
+    end: usize,
+    items: Vec<Mark>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Frame {
+    view: String,
+    paths: Vec<(u32, String)>,
+    patch: bool,
+}
+
+struct Glyph {
+    em: f32,
+    path: Option<Path>,
+}
+
+impl Glyph {
+    fn parse(data: &str) -> Result<Self> {
+        let (metrics, outline) = data.split_once(' ').context("Missing glyph outline")?;
+        let em: f32 = metrics.split(',').next().unwrap_or_default().parse()?;
+        ensure!(em > 0. && em.is_finite(), "Invalid glyph scale");
+        let mut pen = PathBuilder::new();
+        for segment in SimplifyingPathParser::from(outline) {
+            match segment? {
+                MoveTo { x, y } => pen.move_to(x as f32, y as f32),
+                LineTo { x, y } => pen.line_to(x as f32, y as f32),
+                Quadratic { x1, y1, x, y } => pen.quad_to(x1 as f32, y1 as f32, x as f32, y as f32),
+                CurveTo {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x,
+                    y,
+                } => pen.cubic_to(
+                    x1 as f32, y1 as f32, x2 as f32, y2 as f32, x as f32, y as f32,
+                ),
+                ClosePath => pen.close(),
+            }
+        }
+        // Whitespace has an advance but no outline.
+        Ok(Self {
+            em,
+            path: pen.finish(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Canvas {
+    glyphs: HashMap<u32, Glyph>,
+    shown: Option<(u64, usize)>,
+    marks: Vec<Mark>,
+}
+
+impl Canvas {
+    pub fn base(&self, page: usize) -> Option<u64> {
+        self.shown
+            .filter(|&(_, index)| index == page)
+            .map(|(revision, _)| revision)
+    }
+
+    pub fn draw(
+        &mut self,
+        revision: u64,
+        page: usize,
+        book: &Book,
+        frame: Frame,
+    ) -> Result<Arc<RenderImage>> {
+        // The process sends an outline only once, even for superseded requests.
+        for (key, data) in frame.paths {
+            self.glyphs.insert(key, Glyph::parse(&data)?);
+        }
+        if frame.patch {
+            let mut view: View<Patch> = serde_json::from_str(&frame.view)?;
+            ensure!(
+                self.base(page).is_some() && view.first == page && view.pages.len() == 1,
+                "Unexpected page patch"
+            );
+            let part = view.pages.remove(0);
+            ensure!(
+                part.start <= part.end && part.end <= self.marks.len(),
+                "Invalid page patch"
+            );
+            self.marks.splice(part.start..part.end, part.items);
+        } else {
+            let mut view: View<Vec<Mark>> = serde_json::from_str(&frame.view)?;
+            ensure!(
+                view.first == page && view.pages.len() == 1,
+                "Unexpected page range"
+            );
+            self.marks = view.pages.remove(0);
+        }
+        self.shown = Some((revision, page));
+        self.rasterize(book)
+    }
+
+    fn rasterize(&self, book: &Book) -> Result<Arc<RenderImage>> {
+        ensure!(
+            book.width > 0.
+                && book.height > 0.
+                && book.width.is_finite()
+                && book.height.is_finite(),
+            "Invalid paper size"
+        );
+        // Keep one page at a bounded resolution, independent of window resizing.
+        let scale = (1200. / book.width).min(1800. / book.height);
+        let width = (book.width * scale).round() as u32;
+        let height = (book.height * scale).round() as u32;
+        let mut paper = Pixmap::new(width, height).context("Invalid paper size")?;
+        paper.fill(Color::WHITE);
+        let mut paint = Paint::default();
+        let sheet = Transform::from_scale(scale, scale);
+        for &item in &self.marks {
+            let color = match item {
+                Mark::Glyph(_, _, _, _, c)
+                | Mark::Rule(_, _, _, _, _, c)
+                | Mark::Stroke(_, _, _, _, _, _, c) => c,
+            };
+            // RenderImage consumes BGRA and the page is opaque.
+            let [_, r, g, b] = color.to_be_bytes();
+            paint.set_color_rgba8(b, g, r, 255);
+            match item {
+                Mark::Glyph(id, x, y, size, _) => {
+                    let glyph = self.glyphs.get(&id).context("Missing glyph")?;
+                    if let Some(path) = &glyph.path {
+                        let s = scale * size / glyph.em;
+                        let pos = Transform::from_row(s, 0., 0., -s, x * scale, y * scale);
+                        paper.fill_path(path, &paint, FillRule::Winding, pos, None);
+                    }
+                }
+                Mark::Rule(-2, x, y, w, h, _) => {
+                    if let Some(rect) = Rect::from_xywh(x, y, w, h) {
+                        paper.fill_rect(rect, &paint, sheet, None);
+                    }
+                }
+                Mark::Stroke(-1, x, y, dx, dy, width, _) => {
+                    let mut pen = PathBuilder::new();
+                    pen.move_to(x, y);
+                    pen.line_to(x + dx, y + dy);
+                    if let Some(path) = pen.finish() {
+                        let stroke = Stroke {
+                            width,
+                            ..Default::default()
+                        };
+                        paper.stroke_path(&path, &paint, &stroke, sheet, None);
+                    }
+                }
+                _ => bail!("Unknown Yumark drawing command"),
+            }
+        }
+        let pixels = image::RgbaImage::from_raw(width, height, paper.take())
+            .context("Invalid page bitmap")?;
+        Ok(Arc::new(RenderImage::new([image::Frame::new(pixels)])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuses_outlines_across_patches_and_checks_page_and_splice_bounds() {
+        let book = Book {
+            width: 1200.,
+            height: 80.,
+            count: 2,
+        };
+        let mut canvas = Canvas::default();
+        let frame = Frame {
+            paths: vec![(2, "10,11 M0 0L10 0L10 10L0 10Z".into())],
+            view: r#"{"first":0,"pages":[[[2,10,20,10,16711680],[-2,30,10,10,10,255],[-1,50,15,20,0,2,0]]]}"#.into(),
+            patch: false,
+        };
+        let image = canvas.draw(1, 0, &book, frame).unwrap();
+        let pixel = |image: &RenderImage, x: usize| {
+            let i = (1200 * 15 + x) * 4;
+            <[u8; 4]>::try_from(&image.as_bytes(0).unwrap()[i..i + 4]).unwrap()
+        };
+        assert_eq!(pixel(&image, 15), [0, 0, 255, 255]);
+        assert_eq!(pixel(&image, 35), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 55), [0, 0, 0, 255]);
+        assert_eq!(canvas.base(0), Some(1));
+        assert_eq!(canvas.base(1), None);
+        let patch = |end: usize| {
+            Frame {
+            paths: vec![],
+            view: serde_json::json!({"first":0,"pages":[{"start":0,"end":end,"items":[[2,80,20,10,0]]}]}).to_string(),
+            patch: true,
+        }
+        };
+        assert!(canvas.draw(2, 1, &book, patch(1)).is_err());
+        assert!(canvas.draw(2, 0, &book, patch(4)).is_err());
+        let updated = canvas.draw(2, 0, &book, patch(1)).unwrap();
+        assert_eq!(pixel(&updated, 15), [255; 4]);
+        assert_eq!(pixel(&updated, 85), [0, 0, 0, 255]);
+        assert_eq!(pixel(&updated, 35), [255, 0, 0, 255]);
+    }
+}

@@ -181,6 +181,8 @@ pub(super) struct Workspace {
     settings: Preferences,
     settings_error: Option<String>,
     source: Option<Entity<EditorState>>,
+    pub(super) yumark: Option<yumark::Preview>,
+    pub(super) yumark_drafts: Entity<YumarkDrafts>,
     // Inactive inputs must not participate in saving, shortcuts or citation insertion.
     paused_source: Option<Entity<EditorState>>,
     pub(super) previous_manuscript: Option<Entity<sudare_gpui::SudaRe>>,
@@ -193,7 +195,7 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-    fn open(file: &DocumentFile, locale: Locale, paths: Option<DocumentPaths>) -> Self {
+    fn open(file: &DocumentFile, locale: Locale, paths: Option<DocumentPaths>, yumark_drafts: Entity<YumarkDrafts>) -> Self {
         let directory = crate::client_state_dir().join("document-views");
         let key = Sha256::digest(file.id.as_bytes());
         let settings_path = directory.join(format!("{key:x}.json"));
@@ -230,6 +232,8 @@ impl Workspace {
             settings: settings.unwrap_or_default(),
             settings_error,
             source: None,
+            yumark: None,
+            yumark_drafts,
             paused_source: None,
             previous_manuscript: None,
             draft_base: None,
@@ -295,6 +299,7 @@ impl Viewer {
             remote.resume_manuscript = false;
             remote.file.locator = locator.clone();
             self.path = locator.relative_path.clone().into();
+            self.close_yumark(window, cx);
             self.rename_pending = false;
             let is_tex = self.is_tex();
             if let Some(workspace) = &mut self.workspace {
@@ -306,6 +311,7 @@ impl Viewer {
                 }
                 self.watch(window, cx);
                 self.restore_source_editor(window, cx);
+                self.publish_yumark_draft(cx);
             }
             cx.notify();
         }
@@ -327,16 +333,18 @@ impl Viewer {
     pub(crate) fn start_workspace(
         &mut self,
         paths: Option<DocumentPaths>,
+        yumark_drafts: Entity<YumarkDrafts>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let remote = self.remote.as_ref().unwrap();
-        self.workspace = Some(Workspace::open(&remote.file, remote.locale, paths));
+        self.workspace = Some(Workspace::open(&remote.file, remote.locale, paths, yumark_drafts));
         self.watch(window, cx);
         self.load_reference(window, cx);
     }
 
-    pub(super) fn close_source_editor(&mut self) {
+    pub(super) fn close_source_editor(&mut self, window: &mut Window, cx: &mut App) {
+        self.close_yumark(window, cx);
         if let Some(workspace) = &mut self.workspace {
             workspace.source = None;
             workspace.paused_source = None;
@@ -388,6 +396,7 @@ impl Viewer {
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
                 this.apply_latest_if_clean(window, cx);
+                this.yumark_changed(cx);
                 cx.notify();
             }
         })
@@ -447,7 +456,7 @@ impl Viewer {
             }
         }
         if self.reading_only() {
-            self.close_source_editor();
+            self.close_source_editor(window, cx);
         }
         let workspace = self.workspace.as_mut().unwrap();
         workspace.settings.source = workspace.source.is_some();
@@ -480,7 +489,7 @@ impl Viewer {
             self.apply_source(input.read(cx).value().to_string());
         }
         if self.reading_only() {
-            self.close_source_editor();
+            self.close_source_editor(window, cx);
         }
         if self.tex_files.values().any(|file| file.dirty()) || self.is_tex() {
             self.save_manuscript(window, cx);
@@ -507,6 +516,8 @@ impl Viewer {
     }
 
     pub(crate) fn release_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_yumark_draft(cx);
+        self.close_yumark(window, cx);
         self.release_reference(window, cx);
         self.release_remote(window, cx);
         self.close_origin(window, cx);
@@ -703,6 +714,17 @@ impl Viewer {
                 };
             }
         }
+        if editable && source && self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("yu")) {
+            let open = workspace.yumark.is_some();
+            let label = locale.text(if open { "editor-yumark-hide" } else { "editor-yumark-show" });
+            row = row.child(
+                touch_button("toggle-yumark-preview")
+                    .ghost().flex_none().selected(open).toggled(open)
+                    .tooltip(label).accessibility_label(label)
+                    .child(caption(if width < px(360.) { "Yumark" } else { locale.text("editor-yumark") }))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_yumark(window, cx))),
+            );
+        }
         row = row.child(div().flex_1().min_w_0());
 
         let mut overflow = Vec::new();
@@ -822,7 +844,7 @@ impl Viewer {
         let workspace = self.workspace.as_ref()?;
         let input = workspace.source_input()?;
         let manuscript = workspace.format != Format::Source;
-        let compact = manuscript && width < px(540.);
+        let compact = (manuscript && width < px(540.)) || (workspace.yumark.is_some() && width < px(640.));
         input.update(cx, |state, cx| state.set_line_number(!compact, window, cx));
         let font = crate::fonts::editing(cx);
         let size = font.size().unwrap_or(px(if manuscript { 16. } else { 14. }));
