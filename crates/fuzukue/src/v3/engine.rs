@@ -156,7 +156,7 @@ impl Renderer {
         let page = smol::block_on(self.canvas.draw(
             view.revision,
             view.page,
-            &r.file,
+            fuzukue_v3::leaf(&r.file),
             &r.source,
             &view.info,
             view.frame,

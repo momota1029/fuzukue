@@ -150,6 +150,10 @@ impl Server {
             ..Default::default()
         });
         store.commit(&file, doc)?;
+        let app_id = references
+            .as_ref()
+            .map_or(fuzukue_v3::DIALOGUE, |r| r.kind.as_str());
+        let config = store.configured(self.chat.clone(), app_id);
         drop(store);
         if let Some(app) = app {
             documents.insert("app.yu".into(), app);
@@ -176,7 +180,7 @@ impl Server {
                 .await
                 .expect("memory search")
             };
-            let runner = tokio::spawn(chat::run(owner.chat.clone().with_memory(memory), input, tx));
+            let runner = tokio::spawn(chat::run(config.with_memory(memory), input, tx));
             while let Some(event) = rx.recv().await {
                 if let Err(e) = progress(&mut owner.store.lock().unwrap(), &file, &id, event) {
                     eprintln!("chat progress: {e:#}");
@@ -207,6 +211,7 @@ fn progress(store: &mut Store, file: &str, id: &str, event: Event) -> Result<()>
         .filter(|t| t.id == id && t.phase.active())
         .context("inactive turn")?;
     match event {
+        Event::Model(model) => t.model = model,
         Event::Plan(tasks) => {
             t.tasks = tasks
                 .into_iter()

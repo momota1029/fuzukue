@@ -20,14 +20,54 @@ schema = Path(args[args.index("--output-schema") + 1])
 assert schema.parent == Path.cwd()
 assert list(Path.cwd().iterdir()) == [schema]
 record = Path(__file__).parent
-data = json.loads(sys.stdin.read().splitlines()[-1])
+prompt = sys.stdin.read()
+data = json.loads(prompt.splitlines()[-1])
 msg = data["input"]["message"]
 assert msg not in " ".join(args)
 stage = data["stage"]
 phase = stage["phase"]
 index = stage.get("index")
 key = phase if index is None else f"worker-{index}"
+assert args.count("--model") <= 1
+model = args[args.index("--model") + 1] if "--model" in args else None
+(record / f"model-{key}").write_text(json.dumps(model))
 (record / key).write_text(json.dumps([os.getpid(), str(Path.cwd())]))
+if phase == "select":
+    # Even a turn with selected material must have a context-free selector.
+    assert set(data) == {"input", "stage"}
+    assert set(data["input"]) == {"message", "app"}
+    assert set(stage) == {"phase", "conditions"}
+    assert "mcp_servers" not in " ".join(args)
+    assert "Earlier answer" not in prompt and "private" not in prompt
+    assert model is None or model not in prompt
+    assert "compromise" in prompt and "global" in prompt and "app-specific" in prompt
+    choices = json.loads(schema.read_text())["properties"]["choice"]["enum"]
+    assert choices == list(range(len(stage["conditions"]) + 1))
+    if msg == "本の章をまとめつつ表記も整えて":
+        assert data["input"]["app"] == "book"
+        assert stage["conditions"] == [
+            "全体　軽い",
+            "本　執筆と推敲の両方",
+            "全体　重い",
+        ]
+        answer = {"choice": 2}
+    elif msg == "selector error":
+        print("private failure", file=sys.stderr)
+        sys.exit(3)
+    elif msg == "selector timeout":
+        time.sleep(30)
+        answer = {"choice": 1}
+    elif msg == "bad answer":
+        answer = {"choice": "arbitrary-model"}
+    elif msg == "out of range":
+        answer = {"choice": 99}
+    elif msg == "direct":
+        answer = {"choice": 1}
+    else:
+        answer = {"choice": 0}
+    print(json.dumps(answer))
+    sys.exit(0)
+assert "conditions" not in stage
 if msg == "timeout":
     time.sleep(30)
 if msg == "oversize":

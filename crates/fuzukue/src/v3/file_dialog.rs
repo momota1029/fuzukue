@@ -1,7 +1,13 @@
 //! A window-local chooser. Directory work runs outside GPUI and no local
 //! destination is ever sent to the typesetting server.
+mod choice;
 mod paths;
+mod server;
+
+pub(super) use choice::Choice;
+use choice::{Folder, Purpose};
 use futures::channel::oneshot;
+use fuzukue_v3::wire::Endpoint;
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -15,8 +21,7 @@ use gpui_kit::{
     px, rgb, uniform_list, AnyElement, App, Context, Entity, Focusable as _,
     UniformListScrollHandle, Window,
 };
-pub(super) use paths::Choice;
-use paths::{Listing, Target};
+use paths::Target;
 use std::{
     path::PathBuf,
     rc::Rc,
@@ -31,11 +36,32 @@ const MUTED: u32 = 0x657876;
 const LINE: u32 = 0xe1e8e5;
 const ACTIVE: u32 = 0xe5f3ee;
 
+#[derive(Clone)]
+pub(super) struct Servers {
+    pub current: usize,
+    pub items: Vec<(String, Endpoint)>,
+}
+
+impl Servers {
+    pub(super) fn endpoint(&self, server: usize) -> anyhow::Result<&Endpoint> {
+        self.items
+            .get(server)
+            .map(|(_, endpoint)| endpoint)
+            .ok_or_else(|| anyhow::anyhow!("接続先を選んでください。"))
+    }
+    pub(super) fn name(&self, server: usize) -> &str {
+        self.items.get(server).map_or("サーバー", |(name, _)| name)
+    }
+}
+
 struct Picker {
-    format: Option<&'static str>,
+    purpose: Purpose,
+    servers: Servers,
+    suggested: String,
+    roots: Vec<String>,
     result: Option<oneshot::Sender<Choice>>,
     places: Vec<(String, PathBuf)>,
-    folder: PathBuf,
+    folder: Folder,
     address: Entity<InputState>,
     name: Entity<InputState>,
     entries: Rc<Vec<paths::Entry>>,
@@ -53,10 +79,47 @@ impl Drop for Picker {
     }
 }
 
+pub(super) fn open_manuscript(
+    servers: Servers,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    choose(servers, Purpose::Manuscript, "", w, cx)
+}
+
+pub(super) fn save_manuscript(
+    servers: Servers,
+    suggested: &str,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    save_as(servers, "yu", suggested, w, cx)
+}
+
+pub(super) fn material(
+    servers: Servers,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    choose(servers, Purpose::Material, "", w, cx)
+}
+
+pub(super) fn save_as(
+    servers: Servers,
+    format: &'static str,
+    suggested: &str,
+    w: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<Choice> {
+    let leaf = suggested.rsplit(['/', '\\']).next().unwrap_or_default();
+    choose(servers, Purpose::Save(format), leaf, w, cx)
+}
+
 /// Dropping the sender is cancellation, including Escape, outside click,
 /// window teardown and dismissal while a slow share is still responding.
-pub(super) fn choose(
-    format: Option<&'static str>,
+fn choose(
+    servers: Servers,
+    purpose: Purpose,
     suggested: &str,
     w: &mut Window,
     cx: &mut App,
@@ -97,35 +160,34 @@ pub(super) fn choose(
             })
             .detach();
         }
-        cx.spawn_in(w, async move |picker, cx| {
-            let (places, start) = smol::unblock(|| {
-                let places = paths::places();
-                let start = places
-                    .iter()
-                    .find(|(name, _)| name == "ドキュメント")
-                    .or_else(|| places.first())
-                    .map(|(_, p)| p.clone())
-                    .unwrap_or_else(std::env::temp_dir);
-                (places, start)
+        if purpose.device_allowed() {
+            cx.spawn_in(w, async move |picker, cx| {
+                let places = smol::unblock(paths::places).await;
+                let _ = picker.update_in(cx, |this, w, cx| {
+                    this.places = places;
+                    if matches!(&this.folder, Folder::Local(p) if p.as_os_str().is_empty())
+                        && this.pending.is_none()
+                        && this.address.read(cx).value().is_empty()
+                    {
+                        this.browse(this.home(), w, cx);
+                    }
+                    cx.notify();
+                });
             })
-            .await;
-            let _ = picker.update_in(cx, |this, w, cx| {
-                this.places = places;
-                if this.folder.as_os_str().is_empty()
-                    && this.pending.is_none()
-                    && this.address.read(cx).value().is_empty()
-                {
-                    this.browse(start, w, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            .detach();
+        }
         Picker {
-            format,
+            purpose,
+            servers,
+            suggested: suggested.to_owned(),
+            roots: vec![],
             result: Some(tx),
             places: vec![],
-            folder: PathBuf::new(),
+            folder: if purpose.device_allowed() {
+                Folder::Local(PathBuf::new())
+            } else {
+                Folder::Server(String::new())
+            },
             address,
             name,
             entries: Rc::default(),
@@ -137,10 +199,12 @@ pub(super) fn choose(
             confirm_focus: cx.focus_handle(),
         }
     });
-    let title = match format {
-        Some("pdf") => "PDF を保存",
-        Some(_) => "TeX を保存",
-        None => "この端末の資料を開く",
+    let title = match purpose {
+        Purpose::Save("pdf") => "PDF を保存",
+        Purpose::Save("tex") => "TeX を保存",
+        Purpose::Save(_) => "原稿を保存",
+        Purpose::Manuscript => "原稿を開く",
+        Purpose::Material => "資料を開く",
     };
     let dialog = picker.clone();
     w.open_dialog(cx, move |d, w, _| {
@@ -154,6 +218,9 @@ pub(super) fn choose(
             })
             .child(dialog.clone())
     });
+    if !purpose.device_allowed() {
+        picker.update(cx, |this, cx| this.submit(true, w, cx));
+    }
     let name = picker.read(cx).name.clone();
     name.update(cx, |e, cx| {
         e.focus(w, cx);
@@ -163,7 +230,7 @@ pub(super) fn choose(
 }
 
 enum Outcome {
-    Listing(Listing),
+    Listing(Folder, Vec<paths::Entry>),
     File(Choice),
 }
 
@@ -183,10 +250,40 @@ impl Picker {
             w.close_dialog(cx);
         }
     }
-    fn browse(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        self.address.update(cx, |e, cx| {
-            e.set_value(path.to_string_lossy().to_string(), w, cx)
+    fn home(&self) -> Folder {
+        Folder::Local(
+            self.places
+                .iter()
+                .find(|(name, _)| name == "ドキュメント")
+                .or_else(|| self.places.first())
+                .map(|(_, p)| p.clone())
+                .unwrap_or_else(std::env::temp_dir),
+        )
+    }
+    fn switch(&mut self, server: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        if w.has_marked_text(cx) || self.overwrite.is_some() {
+            return;
+        }
+        self.folder = if let Some(i) = server {
+            self.servers.current = i;
+            Folder::Server(String::new())
+        } else if self.purpose.device_allowed() {
+            self.home()
+        } else {
+            return;
+        };
+        self.entries = Rc::default();
+        self.roots.clear();
+        self.name.update(cx, |e, cx| {
+            e.set_value(self.suggested.clone(), w, cx);
+            e.focus(w, cx);
+            e.select_all(w, cx);
         });
+        self.browse(self.folder.clone(), w, cx)
+    }
+    fn browse(&mut self, folder: Folder, w: &mut Window, cx: &mut Context<Self>) {
+        self.address
+            .update(cx, |e, cx| e.set_value(folder.address(), w, cx));
         self.submit(true, w, cx)
     }
     fn submit(&mut self, address: bool, w: &mut Window, cx: &mut Context<Self>) {
@@ -199,7 +296,9 @@ impl Picker {
         self.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.pending = Some(cancel.clone());
-        let (format, all) = (self.format, self.all);
+        let (purpose, all) = (self.purpose, self.all);
+        let servers = self.servers.clone();
+        let roots = self.roots.clone();
         let address = self.address.read(cx).value();
         let name = self.name.read(cx).value();
         cx.notify();
@@ -208,6 +307,16 @@ impl Picker {
             let directory = address.clone();
             let filename = name.clone();
             let result = smol::unblock(move || -> anyhow::Result<_> {
+                let Folder::Local(folder) = folder else {
+                    return server::submit(
+                        &servers,
+                        &roots,
+                        purpose,
+                        all,
+                        &directory,
+                        (!browse).then_some(filename.as_str()),
+                    );
+                };
                 let item = if browse {
                     // "Go" only visits directories. A typo must never start an export.
                     Target::Folder(paths::resolve(&folder, &directory)?)
@@ -219,13 +328,20 @@ impl Picker {
                     } else {
                         paths::resolve(&folder, &directory)?
                     };
-                    paths::inspect(paths::resolve(&base, &filename)?, format)?
+                    paths::inspect(paths::resolve(&base, &filename)?, purpose.extension())?
                 };
                 Ok(match item {
-                    Target::Folder(p) => Outcome::Listing(paths::listing(p, format, all, || {
-                        stop.load(Ordering::Relaxed)
-                    })?),
-                    Target::File(file) => Outcome::File(file),
+                    Target::Folder(p) => {
+                        let list = paths::listing(p, purpose.filter(), all, || {
+                            stop.load(Ordering::Relaxed)
+                        })?;
+                        Outcome::Listing(Folder::Local(list.dir), list.entries)
+                    }
+                    Target::File(file) => {
+                        let choice = Choice::Local(file);
+                        purpose.check_name(&choice.name()?)?;
+                        Outcome::File(choice)
+                    }
                 })
             })
             .await;
@@ -236,24 +352,29 @@ impl Picker {
                 this.pending = None;
                 cx.notify();
                 // A typed path can change while opening a network folder.
-                if this.address.read(cx).value() != address
-                    || (!browse && this.name.read(cx).value() != name)
-                {
+                let address_changed = this.address.read(cx).value() != address;
+                // Typing a public path while Roots is arriving should not
+                // discard the only list of valid aliases or erase the input.
+                let top = matches!(&result, Ok(Outcome::Listing(Folder::Server(path), _)) if path.is_empty());
+                if (address_changed && !top) || (!browse && this.name.read(cx).value() != name) {
                     return;
                 }
                 match result {
-                    Ok(Outcome::Listing(list)) => {
-                        if this.folder != list.dir
-                            && this.format.is_none()
+                    Ok(Outcome::Listing(dir, entries)) => {
+                        if matches!(&dir, Folder::Server(path) if path.is_empty()) {
+                            this.roots = entries.iter().map(|e| e.name.clone()).collect();
+                        }
+                        if this.folder != dir
+                            && this.purpose.extension().is_none()
                             && this.name.read(cx).value() == name
                         {
                             this.name.update(cx, |e, cx| e.set_value("", w, cx));
                         }
-                        this.folder = list.dir;
-                        this.address.update(cx, |e, cx| {
-                            e.set_value(this.folder.to_string_lossy().to_string(), w, cx)
-                        });
-                        this.entries = Rc::new(list.entries);
+                        this.folder = dir;
+                        if !address_changed {
+                            this.address.update(cx, |e, cx| e.set_value(this.folder.address(), w, cx));
+                        }
+                        this.entries = Rc::new(entries);
                         this.scroll = UniformListScrollHandle::new();
                     }
                     Ok(Outcome::File(file)) if file.exists() => {
@@ -276,6 +397,8 @@ impl Picker {
                 .text_color(rgb(MUTED))
                 .child(if self.pending.is_some() {
                     "読み込み中…"
+                } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
+                    "公開フォルダがありません。"
                 } else {
                     "該当するファイルはありません。"
                 })
@@ -319,14 +442,10 @@ impl Picker {
                                     return;
                                 }
                                 if folder {
-                                    this.browse(this.folder.join(&file), w, cx);
+                                    this.browse(this.folder.child(&file), w, cx);
                                 } else {
                                     this.address.update(cx, |e, cx| {
-                                        e.set_value(
-                                            this.folder.to_string_lossy().to_string(),
-                                            w,
-                                            cx,
-                                        )
+                                        e.set_value(this.folder.address(), w, cx)
                                     });
                                     this.name.update(cx, |e, cx| {
                                         e.set_value(file.clone(), w, cx);
@@ -366,7 +485,7 @@ impl Render for Picker {
                     div()
                         .text_color(rgb(MUTED))
                         .whitespace_normal()
-                        .child(file.path.display().to_string()),
+                        .child(file.label(&self.servers)),
                 )
                 .child(
                     h_flex()
@@ -400,29 +519,85 @@ impl Render for Picker {
             .gap_1()
             .border_r_1()
             .border_color(rgb(LINE));
-        for (i, (label, dir)) in self.places.iter().enumerate() {
-            let target = dir.clone();
+        let server = matches!(self.folder, Folder::Server(_));
+        if self.purpose.device_allowed() {
             places = places.child(
-                Button::new(format!("files-place-{i}"))
+                Button::new("files-device")
+                    .ghost()
+                    .label("この端末")
+                    .justify_start()
+                    .flex_none()
+                    .when(!server, |b| b.bg(rgb(ACTIVE)))
+                    .on_click(cx.listener(|this, _, w, cx| this.switch(None, w, cx))),
+            );
+        }
+        for (i, (label, _)) in self.servers.items.iter().enumerate() {
+            places = places.child(
+                Button::new(format!("files-server-{i}"))
                     .ghost()
                     .justify_start()
-                    .label(label.clone())
                     .flex_none()
-                    .when(dir == &self.folder, |b| b.bg(rgb(ACTIVE)))
-                    .on_click(
-                        cx.listener(move |this, _, w, cx| this.browse(target.clone(), w, cx)),
-                    ),
+                    .accessibility_label(label.clone())
+                    .tooltip(label.clone())
+                    .child(div().w_full().min_w_0().truncate().child(label.clone()))
+                    .when(server && i == self.servers.current, |b| b.bg(rgb(ACTIVE)))
+                    .on_click(cx.listener(move |this, _, w, cx| this.switch(Some(i), w, cx))),
+            );
+        }
+        places = places.child(
+            div()
+                .border_t_1()
+                .border_color(rgb(LINE))
+                .pt_2()
+                .px_2()
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .child(if server {
+                    "公開フォルダ"
+                } else {
+                    "場所"
+                }),
+        );
+        let locations: Vec<_> = if server {
+            self.roots
+                .iter()
+                .map(|root| (root.clone(), Folder::Server(root.clone())))
+                .collect()
+        } else {
+            self.places
+                .iter()
+                .map(|(label, dir)| (label.clone(), Folder::Local(dir.clone())))
+                .collect()
+        };
+        for (i, (label, target)) in locations.into_iter().enumerate() {
+            places = places.child(
+                Button::new(if server {
+                    format!("files-root-{i}")
+                } else {
+                    format!("files-place-{i}")
+                })
+                .ghost()
+                .justify_start()
+                .accessibility_label(label.clone())
+                .tooltip(label.clone())
+                .child(div().w_full().min_w_0().truncate().child(label))
+                .flex_none()
+                .when(target == self.folder, |b| b.bg(rgb(ACTIVE)))
+                .on_click(cx.listener(move |this, _, w, cx| this.browse(target.clone(), w, cx))),
             );
         }
         let hint = if self.pending.is_some() {
             "読み込み中…".into()
         } else if let Some(e) = self.error.as_ref() {
             e.clone()
+        } else if matches!(&self.folder, Folder::Server(path) if path.is_empty()) {
+            "公開フォルダを選ぶか、フォルダ名から / 区切りで入力".into()
         } else {
             format!("{} 件", self.entries.len())
         };
         let height = (w.viewport_size().height - px(312.)).clamp(px(88.), px(344.));
-        let filter = match self.format {
+        let filter = match self.purpose.filter() {
+            Some("yu") => "原稿（.yu）",
             Some("pdf") => "PDF（.pdf）",
             Some(_) => "TeX（.tex）",
             None if self.all => "すべてのファイル",
@@ -436,13 +611,25 @@ impl Render for Picker {
                 h_flex()
                     .gap_2()
                     .child(
+                        div()
+                            .w(px(144.))
+                            .truncate()
+                            .font_semibold()
+                            .text_color(rgb(GREEN))
+                            .child(if server {
+                                self.servers.name(self.servers.current).to_owned()
+                            } else {
+                                "この端末".into()
+                            }),
+                    )
+                    .child(
                         Button::new("files-up")
                             .ghost()
                             .label("上へ")
                             .disabled(self.folder.parent().is_none())
                             .on_click(cx.listener(|this, _, w, cx| {
                                 if let Some(dir) = this.folder.parent() {
-                                    this.browse(dir.to_owned(), w, cx)
+                                    this.browse(dir, w, cx)
                                 }
                             })),
                     )
@@ -476,7 +663,7 @@ impl Render for Picker {
                                 .aria_label("ファイル名"),
                         ),
                     )
-                    .when(self.format.is_none(), |d| {
+                    .when(matches!(self.purpose, Purpose::Material), |d| {
                         d.child(
                             Button::new("files-filter")
                                 .ghost()
@@ -519,7 +706,7 @@ impl Render for Picker {
                     )
                     .child(
                         Button::new("files-choose")
-                            .label(if self.format.is_some() {
+                            .label(if self.purpose.extension().is_some() {
                                 "保存"
                             } else {
                                 "開く"
@@ -535,7 +722,7 @@ impl Render for Picker {
 #[cfg(test)]
 pub(super) fn new_destination(path: PathBuf, format: &str) -> anyhow::Result<Choice> {
     match paths::inspect(path, Some(format))? {
-        Target::File(choice) if !choice.exists() => Ok(choice),
+        Target::File(choice) if !choice.exists() => Ok(Choice::Local(choice)),
         _ => anyhow::bail!("Expected a fresh destination"),
     }
 }

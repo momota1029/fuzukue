@@ -1,0 +1,147 @@
+use super::{paths, Servers};
+use anyhow::{ensure, Context as _, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use fuzukue_v3::{Reply, Request};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug)]
+pub enum Choice {
+    Local(paths::Choice),
+    Server {
+        server: usize,
+        path: String,
+        base: Option<String>,
+    },
+}
+impl Choice {
+    pub fn name(&self) -> Result<String> {
+        match self {
+            Choice::Local(file) => file.path.file_name().and_then(|name| name.to_str()),
+            Choice::Server { path, .. } => path.rsplit('/').next(),
+        }
+        .map(str::to_owned)
+        .context("ファイル名を読み取れません。")
+    }
+
+    pub(super) fn exists(&self) -> bool {
+        match self {
+            Choice::Local(file) => file.exists(),
+            Choice::Server { base, .. } => base.is_some(),
+        }
+    }
+
+    pub(super) fn label(&self, servers: &Servers) -> String {
+        match self {
+            Choice::Local(file) => format!("この端末　{}", file.path.display()),
+            Choice::Server { server, path, .. } => format!("{}　{path}", servers.name(*server)),
+        }
+    }
+
+    /// Blocking. Only a confirmed server destination ever leaves this device.
+    pub fn save(self, servers: &Servers, bytes: &[u8]) -> Result<()> {
+        match self {
+            Choice::Local(file) => {
+                let mut tmp = tempfile::NamedTempFile::new_in(
+                    file.path.parent().context("保存先が不明です。")?,
+                )?;
+                tmp.write_all(bytes)?;
+                tmp.flush()?;
+                file.persist(tmp)?;
+            }
+            Choice::Server { server, path, base } => {
+                let endpoint = servers.endpoint(server)?;
+                let limit = if path.to_ascii_lowercase().ends_with(".yu") {
+                    1
+                } else {
+                    20
+                };
+                ensure!(
+                    bytes.len() <= limit * 1024 * 1024,
+                    "サーバーには {limit} MiB まで保存できます。"
+                );
+                let result = endpoint.connection().call(Request::WriteFile {
+                    path,
+                    base,
+                    bytes: STANDARD.encode(bytes),
+                })?;
+                match result {
+                    Reply::Saved { .. } => {}
+                    Reply::Conflict => {
+                        anyhow::bail!("保存先のファイルが変更されました。もう一度選んでください。")
+                    }
+                    _ => anyhow::bail!("サーバーに保存できませんでした。"),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Material,
+    Manuscript,
+    Save(&'static str),
+}
+impl Purpose {
+    pub(super) fn device_allowed(self) -> bool {
+        !matches!(self, Self::Manuscript | Self::Save("yu"))
+    }
+    pub(super) fn extension(self) -> Option<&'static str> {
+        match self {
+            Self::Save(ext) => Some(ext),
+            _ => None,
+        }
+    }
+    pub(super) fn filter(self) -> Option<&'static str> {
+        match self {
+            Self::Manuscript => Some("yu"),
+            purpose => purpose.extension(),
+        }
+    }
+    pub(super) fn check_name(self, name: &str) -> Result<()> {
+        if let Some(ext) = self.filter() {
+            ensure!(
+                paths::matches(name, Some(ext), false),
+                ".{ext} ファイルを指定してください。"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Use a separate type for server paths. A Windows drive letter is meaningful
+/// only on the device and must never be leaked by a location switch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) enum Folder {
+    Local(PathBuf),
+    Server(String),
+}
+impl Folder {
+    pub(super) fn address(&self) -> String {
+        match self {
+            Self::Local(p) => p.to_string_lossy().into_owned(),
+            Self::Server(s) => s.clone(),
+        }
+    }
+    pub(super) fn child(&self, file: &str) -> Self {
+        match self {
+            Self::Local(p) => Self::Local(p.join(file)),
+            Self::Server(s) => Self::Server(super::server::join(s, file)),
+        }
+    }
+    pub(super) fn parent(&self) -> Option<Self> {
+        match self {
+            Self::Local(p) => p.parent().map(Path::to_owned).map(Self::Local),
+            Self::Server(s) if s.is_empty() => None,
+            Self::Server(s) => Some(Self::Server(
+                s.rsplit_once('/')
+                    .map_or("", |(parent, _)| parent)
+                    .to_owned(),
+            )),
+        }
+    }
+}

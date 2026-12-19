@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Check v3 model settings and routing over loopback with an offline CLI.
+
+Linux: python3 scripts/test-v3-models.py /path/to/fuzukue-v3-server
+"""
+
+import argparse
+import json
+import os
+import runpy
+import socket
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Timer
+
+DIALOGUE = ":dialogue"
+EMPTY = {"default": "", "rules": []}
+PREFERENCES = {
+    "default": "model-general",
+    "rules": [
+        {"app": "", "condition": "軽い依頼", "model": "model-fast"},
+        {"app": "book", "condition": "章の推敲", "model": "model-editor"},
+        {"app": "research", "condition": "研究の検証", "model": "model-review"},
+        {"app": "", "condition": "大量の作業", "model": "model-large"},
+        {"app": DIALOGUE, "condition": "日程調整", "model": "model-planner"},
+    ],
+}
+
+
+def mock(args, prompt, log):
+    """Log the model actually passed to each subprocess, without using credentials."""
+    assert args[0] == "exec" and args[-1] == "-" and args.count("--model") <= 1
+    assert args[args.index("--sandbox") + 1] == "read-only"
+    model = args[args.index("--model") + 1] if "--model" in args else ""
+    packet = json.loads(prompt.splitlines()[-1])
+    stage = packet["stage"]
+    phase = stage["phase"]
+    message = packet["input"]["message"]
+    if phase == "select":
+        assert set(packet) == {"input", "stage"}
+        assert set(packet["input"]) == {"app", "message"}
+        assert set(stage) == {"conditions", "phase"}
+        assert "PrivateMarker" not in prompt
+        assert all("mcp_servers" not in a for a in args)
+        assert all(rule["model"] not in prompt for rule in PREFERENCES["rules"])
+        app = packet["input"]["app"] or DIALOGUE
+        expected = [
+            rule["condition"]
+            for rule in PREFERENCES["rules"]
+            if rule["app"] in ("", app)
+        ]
+        conditions = stage["conditions"]
+        assert len(conditions) == len(expected)
+        assert all(text.endswith(tail) for text, tail in zip(conditions, expected))
+    # Record only successful assertions. A selector exception can legitimately
+    # fall back to the default, so a model ID alone cannot prove selection ran.
+    with open(log, "a", encoding="utf-8") as stream:
+        print(json.dumps([message, phase, model]), file=stream)
+    if phase == "select":
+        if message == "判断できない場合":
+            return {"choice": 999}
+        return {"choice": expected.index(message) + 1 if message in expected else 0}
+    if phase == "plan":
+        if message == "章の推敲":
+            return {"reply": "", "tasks": ["構成を点検", "言葉の統一を確認"]}
+        return {"reply": "直接回答", "tasks": []}
+    if phase == "worker":
+        return {"report": stage["task"] + "済み"}
+    assert phase == "synthesize" and len(stage["reports"]) == 2
+    return {"reply": "推敲の提案", "edits": []}
+
+
+@contextmanager
+def server(binary, folder, cli):
+    env = {"PATH": os.environ["PATH"], "HOME": str(folder), "LANG": "C.UTF-8"}
+    cmd = [
+        binary,
+        "--root",
+        folder / "documents",
+        "--home",
+        folder / "state",
+        "--listen",
+        "127.0.0.1:0",
+        "--codex",
+        cli,
+    ]
+    with subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env
+    ) as proc:
+        timer = Timer(45, proc.kill)
+        timer.start()
+        try:
+            line = proc.stdout.readline().decode().strip()
+            assert line.startswith("LISTEN 127.0.0.1:"), line
+            yield "127.0.0.1", int(line.rsplit(":", 1)[1])
+        finally:
+            timer.cancel()
+            proc.kill()
+
+
+def settings(address, expect="models", **args):
+    # Settings belong to the host. Unlike ordinary requests they have no file.
+    data = json.dumps({"op": "set_models" if args else "models", **args}).encode()
+    with (
+        socket.create_connection(address, timeout=10) as sock,
+        sock.makefile("rb") as f,
+    ):
+        sock.sendall(len(data).to_bytes(4, "big") + data)
+        length = int.from_bytes(f.read(4), "big")
+        assert 0 < length < 1 << 20
+        reply = json.loads(f.read(length))
+        assert reply["result"] == expect, reply
+        return reply
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    binary = parser.parse_args().server.resolve(strict=True)
+    v3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "documents").mkdir()
+        log = folder / "calls.jsonl"
+        fake = folder / "fake-codex"
+        fake.write_text(
+            "#!/usr/bin/env python3\nimport json, runpy, sys\n"
+            f"mock = runpy.run_path({str(Path(__file__).resolve())!r})['mock']\n"
+            f"print(json.dumps(mock(sys.argv[1:], sys.stdin.read(), {str(log)!r})))\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+
+        def ask(call, key, message, expected, app=None, *, select=True):
+            file = v3["FILE"] if app else DIALOGUE
+            params = {}
+            if app:
+                state = call("sync", "snapshot", file=file, app_id=app)
+                params = {
+                    "scope": {"app_id": app, "known": state["known"], "selected": []},
+                    "app": "-- skill: PrivateMarker\n",
+                }
+            log.write_text("", encoding="utf-8")
+            call("ask", "accepted", file=file, id=key, message=message, **params)
+            turn = v3["until_complete"](call, key, file)["chat"][-1]
+            assert turn["phase"] == "done" and turn.get("model", "") == expected, turn
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            stages = ["plan"]
+            if message == "章の推敲":
+                stages += ["worker", "worker", "synthesize"]
+            expected_calls = [[message, s, expected] for s in stages]
+            if select:
+                expected_calls.insert(0, [message, "select", PREFERENCES["default"]])
+            assert calls == expected_calls, calls
+            return turn
+
+        with server(binary, folder, fake) as address, v3["client"](address) as call:
+            call("create", "saved", source="...\n\nPrivateMarker\n")
+            ask(call, "before", "未設定", "", select=False)
+            initial = settings(address)
+            stale = settings(address)["revision"]
+            assert initial["models"] == EMPTY
+            saved = settings(address, base=initial["revision"], models=PREFERENCES)
+            assert saved["models"] == PREFERENCES and saved["revision"] != stale
+            settings(address, "conflict", base=stale, models=EMPTY)
+            for invalid in [
+                {"default": "--help", "rules": []},
+                {
+                    "default": "",
+                    "rules": [dict(PREFERENCES["rules"][0], condition=" ")],
+                },
+            ]:
+                settings(address, "error", base=saved["revision"], models=invalid)
+            assert settings(address) == saved
+            paper = [
+                ask(call, "book", "章の推敲", "model-editor", "book"),
+                ask(call, "other", "章の推敲", "model-general", "reading"),
+                ask(call, "large", "大量の作業", "model-large", "reading"),
+                ask(call, "bad", "判断できない場合", "model-general", "research"),
+            ]
+            talk = ask(call, "date", "日程調整", "model-planner")
+
+        with server(binary, folder, fake) as address, v3["client"](address) as call:
+            assert settings(address) == saved
+            assert call("sync", "snapshot")["chat"] == paper
+            assert call("sync", "snapshot", file=DIALOGUE)["chat"][-1] == talk
+            ask(call, "after", "研究の検証", "model-review", "research")
+            settings(
+                address, base=saved["revision"], models={"default": "new", "rules": []}
+            )
+            ask(call, "fixed", "軽い依頼", "new", "book", select=False)
+            assert call("sync", "snapshot")["chat"][: len(paper)] == paper
+    print(
+        "v3 models: persistence, conflict, app scope, CLI selection and turn history passed"
+    )
+
+
+if __name__ == "__main__":
+    main()

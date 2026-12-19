@@ -8,6 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -387,6 +388,86 @@ def exercise(api, directory):
     )
 
 
+def exercise_servers(addr, second, source, target):
+    # Two private loopback servers stand in for the Windows and WSL peers.
+    settings = runpy.run_path(str(ROOT / "scripts/test-v3-models.py"))["settings"]
+    before = source.read_bytes()
+    initial = target.read_text()
+    time.sleep(5)
+    click(1237, 20)
+    time.sleep(0.6)
+    click(458, 121)
+    time.sleep(0.8)
+    click(978, 295)
+    time.sleep(0.6)
+    condition = "論文の推敲や表現の調整をするとき"
+    paste(condition)
+    click(887, 419)
+    paste("example-editor")
+    click(978, 827)
+    wait(lambda: settings(addr)["models"]["rules"], "model preferences")
+    assert settings(addr)["models"]["rules"] == [
+        {"app": "", "condition": condition, "model": "example-editor"}
+    ]
+    assert not settings(second)["models"]["rules"]
+    shot("models")
+    click(1237, 20)
+    time.sleep(1)
+    click(152, 65)
+    time.sleep(0.75)
+    shot("servers")
+    click(378, 229)
+    time.sleep(1)
+    shot("roots")
+    click(380, 297)
+    time.sleep(0.8)
+    click(546, 194)
+    time.sleep(0.9)
+    click(551, 194)
+    time.sleep(0.6)
+    shot("directory")
+    click(1045, 602)
+    time.sleep(3.5)
+    shot("editing")
+    click(489, 685)
+    paste("別の原稿")
+    wait(lambda: "別の原稿" in target.read_text(), "second server save")
+    assert source.read_bytes() == before
+    time.sleep(0.9)
+    shot("remote-edit")
+    key("Control_L", "z")
+    wait(lambda: target.read_text() == initial, "second server undo")
+    assert source.read_bytes() == before
+    time.sleep(0.9)
+
+    # Export the second server's saved revision onto the first. The client
+    # filesystem appears as an extra location only for PDF and TeX.
+    for x, ext in [(965, "pdf"), (1013, "tex"), (830, "yu")]:
+        click(x, 65)
+        time.sleep(0.85)
+        offset = 0 if ext == "yu" else 36
+        click(375, 192 + offset)
+        time.sleep(0.85)
+        click(366, 296 + offset)
+        time.sleep(0.9)
+        shot("save-" + ext)
+        click(1035, 587)
+        dest = source.parent / target.with_suffix("." + ext).name
+        wait(dest.exists, "save to first server: " + ext)
+        data = dest.read_bytes()
+        if ext == "pdf":
+            assert data.startswith(b"%PDF-")
+        elif ext == "tex":
+            assert b"\\begin{document}" in data
+        else:
+            assert data == initial.encode()
+        assert source.read_bytes() == before and target.read_text() == initial
+        time.sleep(1.1)
+    print(
+        "v3 desktop: settings isolation, server switching, nested editing, undo and cross-server PDF, TeX and manuscript saves passed"
+    )
+
+
 def check_templates(server, directory):
     root = directory / "templates"
     root.mkdir()
@@ -413,13 +494,25 @@ def check_templates(server, directory):
 
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
-    check_templates(os.environ["V3SERVER"], d)
+    multiple = os.environ.get("V3_SHOT_SERVERS") == "1"
+    if not multiple:
+        check_templates(os.environ["V3SERVER"], d)
     root = d / "papers"
     root.mkdir()
     yu = Path(os.environ["YULANG_DIR"])
     for name, example in [(PAPER, "yumark_structure"), (SLIDES, "yumark_slides")]:
         (root / name).write_bytes((yu / "examples" / example / "main.yu").read_bytes())
+    peer = nullcontext()
+    if multiple:
+        other = d / "second"
+        target = other / "数学" / "月までの距離.yu"
+        target.parent.mkdir(parents=True)
+        target.write_text(
+            (root / PAPER).read_text().replace("成田てみ", "WSL サーバーの原稿")
+        )
+        peer = helpers["server"](os.environ["V3SERVER"], other, d / "other-home")
     with (
+        peer as second,
         helpers["server"](os.environ["V3SERVER"], root, d / "home") as addr,
         helpers["client"](addr) as api,
     ):
@@ -434,11 +527,13 @@ with tempfile.TemporaryDirectory() as tmp:
         (docs / "章ごとの原稿").mkdir()
         (docs / "読書メモ.txt").write_text("資料の覚え書き。")
         (docs / "参考文献.bib").write_text("")
+        extras = ["--server", f"WSL={second[0]}:{second[1]}"] if second else []
         client = sp.Popen(
             [
                 os.environ["V3CLIENT"],
                 "--connect",
                 f"{addr[0]}:{addr[1]}",
+                *extras,
                 "--profile",
                 d / "local",
                 "--file",
@@ -451,7 +546,10 @@ with tempfile.TemporaryDirectory() as tmp:
             },
         )
         try:
-            exercise(api, d)
+            if second:
+                exercise_servers(addr, second, root / PAPER, target)
+            else:
+                exercise(api, d)
         finally:
             client.terminate()
             client.wait(timeout=5)

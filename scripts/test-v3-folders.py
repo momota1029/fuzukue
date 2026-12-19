@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Check public folders over loopback with real Yumark and offline demo chat.
+
+Set FUZUKUE_YUMARK_CANVAS and YUMARK_FONTS as for test-v3.py, then run
+python3 scripts/test-v3-folders.py /path/to/fuzukue-v3-server
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import runpy
+import socket
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Timer
+
+V3 = runpy.run_path(str(Path(__file__).with_name("test-v3.py")))
+PAPER = r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::article::*
+
+write_article manuscript::get()
+
+...
+
+\title: Survey
+
+\embed mod chapter
+"""
+FOLDERS = {"原稿": "documents", "研究": "papers", "教材": "lessons"}
+
+
+def launch(binary, work, folders):
+    cmd = [
+        binary,
+        "--demo",
+        "--listen",
+        "127.0.0.1:0",
+        "--root",
+        work / FOLDERS["原稿"],
+        "--home",
+        work / "documents" / "履歴",
+    ]
+    for name, directory in folders.items():
+        if name != "原稿":
+            cmd += ["--folder", f"{name}={work / directory}"]
+    return cmd
+
+
+@contextmanager
+def server(cmd):
+    with subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE
+    ) as proc:
+        timer = Timer(15, proc.kill)
+        timer.start()
+        try:
+            line = proc.stdout.readline().decode().strip()
+            timer.cancel()
+            assert line.startswith("LISTEN 127.0.0.1:"), line
+            yield "127.0.0.1", int(line.rsplit(":", 1)[1])
+        finally:
+            timer.cancel()
+            proc.kill()
+
+
+@contextmanager
+def client(address):
+    # Directory requests use path, whereas manuscript requests use file.
+    with (
+        socket.create_connection(address, timeout=45) as sock,
+        sock.makefile("rb") as f,
+    ):
+
+        def call(op, expected, **kwargs):
+            data = json.dumps({"op": op, **kwargs}).encode()
+            sock.sendall(len(data).to_bytes(4, "big") + data)
+            length = int.from_bytes(f.read(4), "big")
+            assert 0 < length <= 32 << 20, (op, length)
+            reply = json.loads(f.read(length))
+            assert reply["result"] == expected, (op, expected, str(reply)[:300])
+            return reply
+
+        yield call
+
+
+def encoded(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def save_as(call, directory, path, data):
+    assert call("check_destination", "destination", path=path)["current"] is None
+    saved = call("write_file", "saved", path=path, base=None, bytes=encoded(data))
+    token = hashlib.sha256(data).hexdigest()
+    assert saved["revision"] == token
+    assert call("check_destination", "destination", path=path)["current"] == token
+    # A second window cannot replace an existing destination without its token.
+    other = encoded(data + b"\n")
+    call("write_file", "conflict", path=path, base=None, bytes=other)
+    call("write_file", "conflict", path=path, base="stale", bytes=other)
+    actual = directory / path.rsplit("/", 1)[1]
+    assert actual.read_bytes() == data
+    read = call("read_material", "material", path=path)
+    assert base64.b64decode(read["bytes"], validate=True) == data
+    return token
+
+
+def check_paths(call, work):
+    roots = call("roots", "roots")["roots"]
+    assert roots == list(FOLDERS), roots
+    assert call("browse", "entries", path="原稿")["entries"] == []
+    assert call("browse", "entries", path="研究")["entries"] == [
+        {"name": "共通", "folder": True},
+        {"name": "メモ.txt", "folder": False},
+    ]
+    memo = call("read_material", "material", path="研究/メモ.txt")
+    assert base64.b64decode(memo["bytes"]).decode() == "下書き"
+    if os.name != "nt":
+        (work / "papers" / "リンク").symlink_to(
+            work / "lessons", target_is_directory=True
+        )
+        call("browse", "error", path="研究/リンク")
+        call("check_destination", "error", path="研究/リンク/追記.yu")
+        assert all(
+            e["name"] != "リンク"
+            for e in call("browse", "entries", path="研究")["entries"]
+        )
+    for path in (
+        "未登録",
+        "原稿/履歴",
+        "研究/../教材",
+        "研究//共通",
+        str(work / "papers"),
+    ):
+        call("browse", "error", path=path)
+        call("check_destination", "error", path=path + "/new.yu")
+        call("read_material", "error", path=path + "/メモ.txt")
+    for leaf in (r"別\原稿.yu", ".別.yu", "別.txt", "別", "NUL.pdf", "別.YU"):
+        call("check_destination", "error", path="研究/" + leaf)
+    for leaf, data in (
+        ("無効.yu", b"\xff"),
+        ("無効.tex", b"\xff"),
+        ("無効.pdf", b"plain"),
+    ):
+        call("write_file", "error", path="教材/" + leaf, bytes=encoded(data))
+        assert not (work / "lessons" / leaf).exists()
+
+
+def check_document(a, b, directory, prefix, marker):
+    path = prefix + "/main.yu"
+    file = "main.yu" if prefix == "原稿" else path
+    chapter = f"emit manuscript::get()\n\n...\n\n{marker} tides.\n"
+    save_as(a, directory, prefix + "/chapter.yu", chapter.encode())
+    source = save_as(a, directory, path, PAPER.encode())
+    first = b("sync", "snapshot", file=file)
+    known = first["known"]
+    assert first["source"] == PAPER and known["source"] == source
+    assert first["inputs"] == {"chapter.yu": chapter}
+    assert first["chat"] == [] and first["app"] == []
+    # The manuscript and companion have identical filenames in every folder.
+    edited = PAPER.replace("Survey", marker)
+    saved = a("save", "saved", file=file, base=source, source=edited)
+    b("save", "conflict", file=file, base=source, source=PAPER)
+    b("write_file", "conflict", path=path, base=source, bytes=encoded(PAPER.encode()))
+    assert (directory / "main.yu").read_bytes() == edited.encode()
+    a("state", "saved", file=file, base=known["app"], state=[marker])
+    a("ask", "accepted", file=file, id="edit", message=f"{marker} 文字数は？")
+    state = V3["until_complete"](b, "edit", file)
+    [turn] = state["chat"]
+    assert turn["phase"] == "done" and marker in turn["message"]
+    assert state["source"] == edited and state["app"] == [marker]
+    assert state["known"]["source"] == saved["revision"]
+    page = a("view", "view", file=file, base=saved["revision"], page=0)
+    [runs] = page["frame"]["selection"]
+    assert marker + "tides" in "".join("".join(r[-1] for r in runs).split())
+    for fmt in ("pdf", "tex"):
+        output = V3["export"](a, file, state["known"], fmt)
+        if fmt == "tex":
+            assert marker + " tides" in output
+            output = output.encode()
+        dest = prefix + "/output." + fmt
+        token = save_as(b, directory, dest, output)
+        b("write_file", "saved", path=dest, base=token, bytes=encoded(output + b"\n"))
+        assert (directory / ("output." + fmt)).read_bytes() == output + b"\n"
+    return file, state
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    binary = parser.parse_args().server.resolve(strict=True)
+    for variable in ("FUZUKUE_YUMARK_CANVAS", "YUMARK_FONTS"):
+        if not os.environ.get(variable):
+            parser.error(f"set {variable}")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for name in FOLDERS.values():
+            (work / name).mkdir()
+        (work / "papers" / "共通").mkdir()
+        (work / "lessons" / "共通").mkdir()
+        (work / "papers" / "メモ.txt").write_text("下書き", encoding="utf-8")
+        (work / "papers" / "共通" / "古いメモ.txt").write_bytes("表紙".encode("cp932"))
+        cmd = launch(binary, work, FOLDERS)
+        snapshots = {}
+        with server(cmd) as address, client(address) as a, client(address) as b:
+            check_paths(a, work)
+            for name, marker in zip(FOLDERS, ("Sun", "Moon", "Earth")):
+                suffix = "" if name == "原稿" else "/共通"
+                directory = work / (FOLDERS[name] + suffix)
+                file, state = check_document(a, b, directory, name + suffix, marker)
+                snapshots[file] = state
+            assert a("list", "files")["files"] == ["chapter.yu", "main.yu"]
+            a("sync", "error", file="原稿/main.yu")
+            for file, state in snapshots.items():
+                assert a("sync", "snapshot", file=file) == state
+        with server(cmd) as address, client(address) as after:
+            for file, state in snapshots.items():
+                assert after("sync", "snapshot", file=file) == state
+        # A reused public name must not inherit the history of a different folder.
+        # Overlapping names for the same document must not fork its history.
+        for aliases in (
+            {"研究": "lessons"},
+            {"A": "papers", "B": "papers/共通"},
+            {"A": "papers/共通", "B": "papers"},
+        ):
+            status = subprocess.run(
+                launch(binary, work, aliases),
+                check=False,
+                timeout=10,
+                capture_output=True,
+            )
+            assert status.returncode != 0 and b"LISTEN" not in status.stdout
+    print(
+        "v3 folders: private paths, reads, save conflicts, per-folder history, canvas and PDF/TeX passed"
+    )
+
+
+if __name__ == "__main__":
+    main()

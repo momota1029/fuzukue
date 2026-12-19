@@ -120,9 +120,38 @@ pub(super) fn inspect(mut path: PathBuf, extension: Option<&str>) -> Result<Targ
     Ok(Target::File(Choice { path, previous }))
 }
 
-pub(super) struct Entry {
-    pub name: String,
-    pub folder: bool,
+pub(super) use fuzukue_v3::Entry;
+
+pub(super) fn matches(name: &str, extension: Option<&str>, all: bool) -> bool {
+    if all {
+        return true;
+    }
+    let ext = Path::new(name)
+        .extension()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension {
+        Some(format) => ext == format,
+        None => matches!(
+            ext.to_str(),
+            Some(
+                "txt"
+                    | "pdf"
+                    | "md"
+                    | "yu"
+                    | "bib"
+                    | "tex"
+                    | "csv"
+                    | "tsv"
+                    | "toml"
+                    | "json"
+                    | "yaml"
+                    | "yml"
+                    | "rst"
+                    | "log"
+            )
+        ),
+    }
 }
 
 pub(super) struct Listing {
@@ -162,36 +191,8 @@ pub(super) fn listing(
             if !ty.is_file() && !ty.is_symlink() {
                 continue;
             }
-            if !all {
-                let ext = Path::new(&name)
-                    .extension()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let matches = match extension {
-                    Some(format) => ext == format,
-                    None => matches!(
-                        ext.to_str(),
-                        Some(
-                            "txt"
-                                | "pdf"
-                                | "md"
-                                | "yu"
-                                | "bib"
-                                | "tex"
-                                | "csv"
-                                | "tsv"
-                                | "toml"
-                                | "json"
-                                | "yaml"
-                                | "yml"
-                                | "rst"
-                                | "log"
-                        )
-                    ),
-                };
-                if !matches {
-                    continue;
-                }
+            if !matches(&name, extension, all) {
+                continue;
             }
         }
         entries.push(Entry { name, folder });

@@ -1,4 +1,4 @@
-//! One folder per endpoint. State tokens are scoped to a document.
+//! An endpoint can publish several named folders. State tokens are scoped to a document.
 pub mod layout;
 pub mod memory;
 pub mod replica;
@@ -7,6 +7,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+/// The default folder retains leaf-only keys, including all earlier histories.
+pub const PRIMARY: &str = "原稿";
+pub fn document_key(path: &str) -> &str {
+    match path.split_once('/') {
+        Some((PRIMARY, leaf)) if !leaf.contains('/') => leaf,
+        _ => path,
+    }
+}
+
+pub fn leaf(file: &str) -> &str {
+    file.rsplit('/').next().unwrap_or(file)
+}
 
 pub const DIALOGUE: &str = ":dialogue";
 
@@ -22,6 +35,60 @@ pub fn is_dialogue(key: &str) -> bool {
 pub struct Thread {
     pub key: String,
     pub title: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub default: String,
+    pub rules: Vec<ModelRule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRule {
+    pub app: String,
+    pub condition: String,
+    pub model: String,
+}
+
+impl Models {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        fn model(id: &str) -> bool {
+            !id.is_empty()
+                && !id.starts_with('-')
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/:[]".contains(&b))
+        }
+        ensure!(
+            self.default.is_empty() || model(&self.default),
+            "既定のモデル名を確認してください"
+        );
+        ensure!(self.rules.len() <= 32, "モデルの条件は32件までです");
+        for r in &self.rules {
+            ensure!(
+                r.app.len() <= 128 && !r.app.chars().any(char::is_control),
+                "対象アプリを確認してください"
+            );
+            ensure!(model(&r.model), "モデル名を確認してください");
+            ensure!(
+                !r.condition.trim().is_empty()
+                    && r.condition.chars().count() <= 256
+                    && !r.condition.chars().any(char::is_control),
+                "使い分けの条件は1行、256文字までです"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -49,6 +116,26 @@ pub fn stamp(bytes: impl AsRef<[u8]>) -> String {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Models,
+    SetModels {
+        base: String,
+        models: Models,
+    },
+    Roots,
+    Browse {
+        path: String,
+    },
+    ReadMaterial {
+        path: String,
+    },
+    CheckDestination {
+        path: String,
+    },
+    WriteFile {
+        path: String,
+        base: Option<String>,
+        bytes: String,
+    },
     MemorySpace,
     MemoryIds,
     MemoryExport {
@@ -134,6 +221,22 @@ pub enum Request {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply {
+    Models {
+        revision: String,
+        models: Models,
+    },
+    Roots {
+        roots: Vec<String>,
+    },
+    Entries {
+        entries: Vec<Entry>,
+    },
+    Material {
+        bytes: String,
+    },
+    Destination {
+        current: Option<String>,
+    },
     MemorySpace {
         key: String,
     },
@@ -194,6 +297,8 @@ pub struct Snapshot {
 }
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Turn {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     pub id: String,
     pub base: String,
     #[serde(default)]

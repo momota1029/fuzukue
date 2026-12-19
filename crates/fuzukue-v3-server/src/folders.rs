@@ -1,0 +1,242 @@
+//! Public folder names are stable workspace identities. Only the server knows
+//! their native paths. Reads and directory enumeration run outside the store lock.
+use crate::store::{legal, regular, replace, stage};
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use fuzukue_v3::{stamp, Entry, Reply, PRIMARY};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const LIMIT: usize = 20 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Folders {
+    roots: Vec<(String, PathBuf)>,
+    home: PathBuf,
+}
+
+fn plain(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        } // reparse point
+    }
+    !meta.is_symlink() && (meta.is_file() || meta.is_dir())
+}
+
+impl Folders {
+    pub fn new(root: &Path, home: &Path) -> Self {
+        Self {
+            roots: vec![(PRIMARY.to_owned(), root.to_owned())],
+            home: home.to_owned(),
+        }
+    }
+
+    pub fn register(&mut self, extra: Vec<String>) -> Result<()> {
+        // An alias must never silently inherit another folder's conversation.
+        let index = self.home.join("folders.json");
+        let mut past: BTreeMap<String, PathBuf> = if index.try_exists()? {
+            serde_json::from_slice(&fs::read(&index)?)?
+        } else {
+            BTreeMap::new()
+        };
+        for item in extra {
+            let (name, path) = item.split_once('=').context("--folder NAME=DIR")?;
+            ensure!(
+                legal(name) && !path.is_empty() && name.len() <= 90,
+                "公開名とフォルダを確認してください"
+            );
+            let dir = Path::new(path).canonicalize()?;
+            ensure!(
+                dir.is_dir() && !dir.starts_with(&self.home),
+                "公開するフォルダが不正です"
+            );
+            ensure!(
+                self.roots
+                    .iter()
+                    .all(|(other, d)| other != name && !dir.starts_with(d) && !d.starts_with(&dir)),
+                "公開名が重複しているか、公開フォルダが重なっています"
+            );
+            ensure!(
+                past.get(name).is_none_or(|old| old == &dir),
+                "別のフォルダで使用済みの公開名です"
+            );
+            past.insert(name.to_owned(), dir.clone());
+            self.roots.push((name.to_owned(), dir));
+        }
+        if self.roots.len() > 1 {
+            replace(&index, &serde_json::to_vec(&past)?)?;
+        }
+        Ok(())
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.roots.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    fn resolve(&self, key: &str, new_leaf: bool) -> Result<PathBuf> {
+        ensure!(key.len() <= 4096, "パスが長すぎます");
+        let mut parts = key.split('/').peekable();
+        let label = parts.next().context("公開名が必要です")?;
+        let root = &self
+            .roots
+            .iter()
+            .find(|(name, _)| name == label)
+            .context("未登録のフォルダです")?
+            .1;
+        let mut dir = root.clone();
+        ensure!(
+            plain(&dir.symlink_metadata()?) && dir.canonicalize()? == *root,
+            "公開先が変わりました"
+        );
+        while let Some(name) = parts.next() {
+            ensure!(
+                legal(name) && !name.ends_with('.'),
+                "パスを確認してください"
+            );
+            dir.push(name);
+            ensure!(!dir.starts_with(&self.home), "非公開のフォルダです");
+            let meta = match dir.symlink_metadata() {
+                Err(e)
+                    if new_leaf
+                        && parts.peek().is_none()
+                        && e.kind() == io::ErrorKind::NotFound =>
+                {
+                    break
+                }
+                other => other?,
+            };
+            ensure!(
+                plain(&meta) && (parts.peek().is_none() || meta.is_dir()),
+                "リンクや特殊ファイルは使えません"
+            );
+            #[cfg(windows)]
+            ensure!(
+                dir.canonicalize()?.file_name() == dir.file_name(),
+                "パスの大文字と小文字を確認してください"
+            );
+        }
+        Ok(dir)
+    }
+
+    pub fn manuscript(&self, file: &str) -> Result<PathBuf> {
+        let leaf = file.rsplit('/').next().unwrap_or(file);
+        super::store::manuscript(leaf)?;
+        if !file.contains('/') {
+            return Ok(self.roots[0].1.join(leaf));
+        }
+        ensure!(
+            fuzukue_v3::document_key(file) == file,
+            "原稿の識別子が不正です"
+        );
+        self.resolve(file, false)
+    }
+    pub fn browse(&self, path: &str) -> Result<Reply> {
+        let mut entries = Vec::new();
+        let mut total = 0;
+        for item in fs::read_dir(self.resolve(path, false)?)? {
+            let item = item?;
+            let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !legal(&name) || name.ends_with('.') || item.path().starts_with(&self.home) {
+                continue;
+            }
+            let Ok(ty) = item.file_type() else { continue };
+            if !(ty.is_dir() || ty.is_file()) {
+                continue;
+            }
+            #[cfg(windows)]
+            if !item.metadata().is_ok_and(|m| plain(&m)) {
+                continue;
+            }
+            total += name.len() + 64;
+            ensure!(total < 16 * 1024 * 1024, "フォルダ内の項目が多すぎます");
+            entries.push(Entry {
+                name,
+                folder: ty.is_dir(),
+            });
+        }
+        entries.sort_by_cached_key(|e| (!e.folder, e.name.to_lowercase()));
+        Ok(Reply::Entries { entries })
+    }
+    pub fn material(&self, path: &str) -> Result<Reply> {
+        let file = self.resolve(path, false)?;
+        regular(&file, LIMIT)?;
+        Ok(Reply::Material {
+            bytes: STANDARD.encode(fs::read(file)?),
+        })
+    }
+    fn target(&self, path: &str) -> Result<(PathBuf, Option<String>)> {
+        ensure!(path.contains('/'), "ファイル名を指定してください");
+        let file = self.resolve(path, true)?;
+        let extension = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        ensure!(
+            extension == "yu"
+                || extension.eq_ignore_ascii_case("pdf")
+                || extension.eq_ignore_ascii_case("tex"),
+            "保存形式が不正です"
+        );
+        if !file.try_exists()? {
+            return Ok((file, None));
+        }
+        regular(&file, LIMIT)?;
+        ensure!(
+            !file.metadata()?.permissions().readonly(),
+            "読み取り専用のファイルです"
+        );
+        let previous = stamp(fs::read(&file)?);
+        Ok((file, Some(previous)))
+    }
+    pub fn check(&self, path: &str) -> Result<Reply> {
+        Ok(Reply::Destination {
+            current: self.target(path)?.1,
+        })
+    }
+    pub fn write(&self, path: &str, base: Option<String>, body: String) -> Result<Reply> {
+        let data = STANDARD.decode(body)?;
+        ensure!(data.len() <= LIMIT, "保存上限は20 MiBです");
+        let (file, previous) = self.target(path)?;
+        if previous != base {
+            return Ok(Reply::Conflict);
+        }
+        match file
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "pdf" => ensure!(data.starts_with(b"%PDF-"), "PDF 形式を確認してください"),
+            "yu" => ensure!(
+                data.len() <= 1024 * 1024 && std::str::from_utf8(&data).is_ok(),
+                "原稿は UTF-8、1 MiB までです"
+            ),
+            "tex" => {
+                std::str::from_utf8(&data)?;
+            }
+            _ => bail!("保存形式が不正です"),
+        }
+        let temp = stage(&file, &data)?;
+        if previous.is_some() {
+            if self.target(path)?.1 != previous {
+                return Ok(Reply::Conflict);
+            }
+            temp.as_file()
+                .set_permissions(file.metadata()?.permissions())?;
+            temp.persist(&file)?;
+        } else {
+            temp.persist_noclobber(&file)?;
+        }
+        Ok(Reply::Saved {
+            revision: stamp(&data),
+        })
+    }
+}

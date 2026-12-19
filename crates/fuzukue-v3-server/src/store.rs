@@ -36,13 +36,15 @@ impl Document {
     }
 }
 pub struct Store {
+    pub folders: crate::folders::Folders,
     root: PathBuf,
     home: PathBuf,
     cache: HashMap<String, Document>,
     threads: Vec<Thread>,
+    models: fuzukue_v3::Models,
     _lock: File,
 }
-fn legal(name: &str) -> bool {
+pub(crate) fn legal(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -72,14 +74,14 @@ fn picture(name: &str) -> bool {
             "png" | "jpeg" | "jpg"
         )
 }
-fn manuscript(name: &str) -> Result<()> {
+pub(crate) fn manuscript(name: &str) -> Result<()> {
     ensure!(
         legal(name) && name.ends_with(".yu"),
         "原稿名には同じフォルダの .yu を指定してください"
     );
     Ok(())
 }
-fn regular(path: &Path, limit: usize) -> Result<()> {
+pub(crate) fn regular(path: &Path, limit: usize) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && meta.len() <= limit as u64,
@@ -87,13 +89,13 @@ fn regular(path: &Path, limit: usize) -> Result<()> {
     );
     Ok(())
 }
-fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> Result<NamedTempFile> {
     let mut file = NamedTempFile::new_in(path.parent().context("missing parent")?)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
     Ok(file)
 }
-fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     stage(path, bytes)?.persist(path)?;
     Ok(())
 }
@@ -101,6 +103,46 @@ pub fn key(value: &impl Serialize) -> Result<String> {
     Ok(stamp(serde_json::to_vec(value)?))
 }
 impl Store {
+    pub fn models(&self) -> Result<Reply> {
+        Ok(Reply::Models {
+            revision: key(&self.models)?,
+            models: self.models.clone(),
+        })
+    }
+    pub fn set_models(&mut self, base: &str, models: fuzukue_v3::Models) -> Result<Reply> {
+        if key(&self.models)? != base {
+            return Ok(Reply::Conflict);
+        }
+        models.validate()?;
+        replace(
+            &self.home.join("models.json"),
+            &serde_json::to_vec_pretty(&models)?,
+        )?;
+        self.models = models;
+        self.models()
+    }
+    pub fn configured(
+        &self,
+        config: fuzukue_v3_chat::Config,
+        app: &str,
+    ) -> fuzukue_v3_chat::Config {
+        let rules = self
+            .models
+            .rules
+            .iter()
+            .filter(|r| r.app.is_empty() || r.app == app)
+            .map(|r| {
+                let label = if r.app.is_empty() {
+                    "全体"
+                } else {
+                    "現在のアプリ"
+                };
+                (format!("【{label}】{}", r.condition), r.model.clone())
+            })
+            .collect();
+        config.with_models(self.models.default.clone(), rules)
+    }
+
     pub fn open(root: &Path, home: &Path) -> Result<Self> {
         fs::create_dir_all(home)?;
         let root = root.canonicalize()?;
@@ -141,7 +183,16 @@ impl Store {
                 && threads.iter().all(|t| is_dialogue(&t.key)),
             "対話一覧の形式が不正です"
         );
+        let model_path = home.join("models.json");
+        let models = if model_path.try_exists()? {
+            serde_json::from_slice(&fs::read(model_path)?)?
+        } else {
+            fuzukue_v3::Models::default()
+        };
+        models.validate()?;
         Ok(Self {
+            folders: crate::folders::Folders::new(&root, &home),
+            models,
             threads,
             root,
             home,
@@ -220,8 +271,7 @@ impl Store {
         Ok(out)
     }
     pub fn source(&self, file: &str) -> Result<String> {
-        manuscript(file)?;
-        let path = self.root.join(file);
+        let path = self.folders.manuscript(file)?;
         regular(&path, MAX_TEXT)?;
         let text = fs::read_to_string(&path)?;
         // Windows resolves case-insensitively. Require the real leaf name for state keys.
@@ -235,7 +285,10 @@ impl Store {
     fn inputs(&self, file: &str) -> Result<Files> {
         let mut out = Files::new();
         let mut total = 0;
-        for entry in fs::read_dir(&self.root)? {
+        let path = self.folders.manuscript(file)?;
+        let file = fuzukue_v3::leaf(file);
+        for entry in fs::read_dir(path.parent().context("原稿のフォルダがありません")?)?
+        {
             let e = entry?;
             let Some(name) = e.file_name().into_string().ok() else {
                 continue;
@@ -250,12 +303,22 @@ impl Store {
             {
                 continue;
             }
-            total += e.metadata()?.len();
+            // A workspace can also contain non-UTF-8 notes. Only pass valid
+            // UTF-8 sidecars to Yumark. A referenced missing file is still
+            // diagnosed by the compositor, and raw materials stay available.
+            if e.metadata()?.len() > MAX_INPUTS as u64 {
+                continue;
+            }
+            let text = match fs::read_to_string(e.path()) {
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                result => result?,
+            };
+            total += text.len() as u64;
             ensure!(
                 total <= MAX_INPUTS as u64 && out.len() < 256,
                 "組版用ファイルが多すぎます"
             );
-            out.insert(name, fs::read_to_string(e.path())?);
+            out.insert(name, text);
         }
         Ok(out)
     }
@@ -365,9 +428,11 @@ impl Store {
         Ok(Reply::Saved { revision })
     }
     pub fn save(&self, file: &str, base: Option<&str>, source: &str) -> Result<Reply> {
-        manuscript(file)?;
+        if base.is_none() {
+            manuscript(file)?;
+        }
         ensure!(source.len() <= MAX_TEXT, "原稿は 1 MiB までです");
-        let path = self.root.join(file);
+        let path = self.folders.manuscript(file)?;
         let staged = stage(&path, source.as_bytes())?;
         if let Some(base) = base {
             if stamp(self.source(file)?) != base {
@@ -408,7 +473,9 @@ impl Store {
             },
             "画像の形式と拡張子が異なります"
         );
-        let mut temp = stage(&self.root.join(name), &bytes)?;
+        let path = self.folders.manuscript(file)?;
+        let parent = path.parent().context("原稿のフォルダがありません")?;
+        let mut temp = stage(&parent.join(name), &bytes)?;
         for n in 1..=999 {
             let name = if n == 1 {
                 name.to_owned()
@@ -416,7 +483,7 @@ impl Store {
                 format!("{stem}-{n}.{ext}")
             };
             ensure!(picture(&name), "画像名が長すぎます");
-            match temp.persist_noclobber(self.root.join(&name)) {
+            match temp.persist_noclobber(parent.join(&name)) {
                 Ok(_) => return Ok(Reply::Imported { name }),
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => temp = e.file,
                 Err(e) => return Err(e.into()),
@@ -427,7 +494,7 @@ impl Store {
     pub fn image(&self, file: &str, name: &str) -> Result<Reply> {
         self.source(file)?;
         ensure!(picture(name), "不正な画像名");
-        let path = self.root.join(name);
+        let path = self.folders.manuscript(file)?.with_file_name(name);
         regular(&path, MAX_IMAGE)?;
         Ok(Reply::Image {
             bytes: STANDARD.encode(fs::read(path)?),

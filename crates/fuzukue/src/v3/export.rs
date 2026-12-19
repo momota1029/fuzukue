@@ -1,12 +1,17 @@
-//! Compose an accepted server revision and save it through the local desktop.
-//! Both the destination and the overwrite decision stay on the client.
+//! Export a confirmed revision to the selected device or published folder.
 use super::*;
 use anyhow::ensure;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::{io::Write, path::Path};
+use std::path::Path;
 
-fn save(destination: file_dialog::Choice, format: &str, bytes: &[u8]) -> Result<()> {
-    let path = &destination.path;
+fn save(
+    servers: &file_dialog::Servers,
+    destination: file_dialog::Choice,
+    format: &str,
+    bytes: &[u8],
+) -> Result<()> {
+    let name = destination.name()?;
+    let path = Path::new(&name);
     ensure!(
         path.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case(format)),
@@ -19,10 +24,7 @@ fn save(destination: file_dialog::Choice, format: &str, bytes: &[u8]) -> Result<
         "pdf" => ensure!(bytes.starts_with(b"%PDF-"), "PDF を受け取れませんでした"),
         _ => bail!("未対応の形式です"),
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
-    tmp.write_all(bytes)?;
-    tmp.flush()?;
-    destination.persist(tmp)
+    destination.save(servers, bytes)
 }
 
 impl Desk {
@@ -42,7 +44,14 @@ impl Desk {
         }
         let file = self.file.clone();
         let suggested = Path::new(&file).with_extension(format);
-        let prompt = file_dialog::choose(Some(format), &suggested.to_string_lossy(), window, cx);
+        let servers = self.servers.clone();
+        let prompt = file_dialog::save_as(
+            servers.clone(),
+            format,
+            &suggested.to_string_lossy(),
+            window,
+            cx,
+        );
         self.exporting = true;
         self.status.clear();
         let base = self.known.source.clone();
@@ -51,7 +60,7 @@ impl Desk {
         cx.spawn_in(window, async move |desk, cx| {
             let result = async {
                 let Ok(path) = prompt.await else {
-                    return Ok::<_, anyhow::Error>(false);
+                    return Ok::<_, anyhow::Error>(None);
                 };
                 let request = Request::Export {
                     file: file.clone(),
@@ -67,7 +76,8 @@ impl Desk {
                 })
                 .await?;
                 let current = desk.update_in(cx, |s, w, cx| {
-                    s.file == file
+                    s.servers.current == servers.current
+                        && s.file == file
                         && s.known.source == base
                         && s.known.inputs == inputs
                         && !s.dirty(cx)
@@ -75,15 +85,19 @@ impl Desk {
                         && !w.has_marked_text(cx)
                 })?;
                 ensure!(current, "原稿が変わりました。もう一度書き出してください");
-                smol::unblock(move || save(path, format, &data)).await?;
-                Ok(true)
+                let place = match &path {
+                    file_dialog::Choice::Server { server, .. } => servers.name(*server).to_owned(),
+                    file_dialog::Choice::Local(_) => "この端末".to_owned(),
+                };
+                smol::unblock(move || save(&servers, path, format, &data)).await?;
+                Ok(Some(place))
             }
             .await;
             let _ = desk.update(cx, |s, cx| {
                 s.exporting = false;
                 s.status = match result {
-                    Ok(false) => String::new(),
-                    Ok(true) => format!(".{format} をこの端末に保存しました"),
+                    Ok(None) => String::new(),
+                    Ok(Some(place)) => format!(".{format} を{place}に保存しました"),
                     Err(e) => format!("書き出しを中止しました　{e:#}"),
                 };
                 cx.notify();
@@ -99,7 +113,11 @@ mod tests {
     use std::fs;
     fn save(path: PathBuf, format: &str, bytes: &[u8]) -> Result<()> {
         let choice = file_dialog::new_destination(path, format)?;
-        super::save(choice, format, bytes)
+        let offline = file_dialog::Servers {
+            current: 0,
+            items: vec![],
+        };
+        super::save(&offline, choice, format, bytes)
     }
     #[test]
     fn export_keeps_manuscript_and_implicit_names_intact() -> Result<()> {

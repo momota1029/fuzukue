@@ -17,6 +17,13 @@ param(
     [string]$FuzukueTarget,
     [string]$YulangTarget,
     [string]$Root,
+    [string[]]$Folder,
+    [string]$Name,
+    [string[]]$Peer = @(),
+    [string[]]$PeerTls,
+    [switch]$WithWsl,
+    [string]$WslServer,
+    [string]$WslCanvas,
     [Alias('Home')][string]$ServerHome,
     [string]$Listen = '127.0.0.1:39741',
     [string]$Codex,
@@ -60,7 +67,7 @@ if ($Mode -eq 'Build') {
 if ($Mode -eq 'Package') {
     if (!$Destination -or !$Fonts) { throw 'Package needs -Destination DIR and -Fonts DIR.' }
     & (Join-Path $PSScriptRoot 'package-v3-windows.ps1') -Destination $Destination -Fonts $Fonts `
-        -Yulang $Yulang -FuzukueTarget $FuzukueTarget -YulangTarget $YulangTarget
+        -Yulang $Yulang -FuzukueTarget $FuzukueTarget -YulangTarget $YulangTarget -WslServer $WslServer -WslCanvas $WslCanvas
     return
 }
 
@@ -86,6 +93,7 @@ try {
     if ($Mode -eq 'Server') {
         if (!$Root -or !$ServerHome) { throw 'Server needs -Root DIR and -Home DIR.' }
         $options = @('--home', $ServerHome, '--root', $Root, '--listen', $Listen)
+        foreach ($item in $Folder) { $options += @('--folder', $item) }
         if ($Codex) { $options += @('--codex', (Resolve-Path -LiteralPath $Codex).ProviderPath) }
         else { $options += '--demo' }
         if ($Tls) { $options += @('--tls', $Tls) }
@@ -94,6 +102,7 @@ try {
         return
     }
 
+    $wslDemo = $null
     $demoServer = $null
     try {
         if ($Mode -eq 'Demo') {
@@ -118,6 +127,24 @@ try {
                 throw 'Demo server did not announce its loopback address.'
             }
             $Connect = $Matches[1]
+            if ($WithWsl) {
+                # The directory is passed by the OS. No user paths are interpolated into a shell command.
+                $wsl = [Diagnostics.ProcessStartInfo]::new()
+                $wsl.FileName = Join-Path $env:SystemRoot 'System32\wsl.exe'
+                $wsl.WorkingDirectory = $Yulang
+                $wsl.Arguments = '--exec /bin/bash scripts/demo-v3-wsl.sh'
+                $wsl.UseShellExecute = $false
+                $wsl.RedirectStandardOutput = $true
+                $wsl.RedirectStandardInput = $true
+                $wsl.CreateNoWindow = $true
+                $wslDemo = [Diagnostics.Process]::Start($wsl)
+                $remote = $wslDemo.StandardOutput.ReadLineAsync()
+                if (!$remote.Wait(30000) -or $remote.Result -notmatch '^LISTEN (127\.0\.0\.1:\d+)$') {
+                    throw 'WSL demo unavailable. Check the default distribution or use Start.cmd.'
+                }
+                if ($Connect -eq $Matches[1]) { throw 'Demo servers chose the same port. Try again.' }
+                $Peer += "WSL=$($Matches[1])"
+            }
         } elseif (!$ClientProfile) {
             throw 'Client needs -Profile DIR.'
         }
@@ -125,6 +152,9 @@ try {
         $options = @('--connect', $Connect, '--profile', $ClientProfile)
         if ($Mode -eq 'Demo') { $options += @('--file', '観察ノート.yu') }
         elseif ($Tls) { $options += @('--tls', $Tls) }
+        if ($Name) { $options += @('--name', $Name) }
+        foreach ($item in $Peer) { $options += @('--server', $item) }
+        foreach ($item in $PeerTls) { $options += @('--server-tls', $item) }
         if ($Local) { $options += '--local' }
         & $client @options | Out-Host
         if ($LASTEXITCODE) { throw "Client exited with code $LASTEXITCODE" }
@@ -133,6 +163,12 @@ try {
             if (!$demoServer.HasExited) { $demoServer.Kill() }
             $demoServer.WaitForExit()
             $demoServer.Dispose()
+        }
+        if ($wslDemo) {
+            # EOF releases only this launcher's child in WSL. Other sessions keep running.
+            $wslDemo.StandardInput.Close()
+            if (!$wslDemo.WaitForExit(8000)) { $wslDemo.Kill() }
+            $wslDemo.Dispose()
         }
     }
 } finally {

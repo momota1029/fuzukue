@@ -10,6 +10,7 @@ use tokio::{
 
 mod codex;
 mod demo;
+mod models;
 mod workspace;
 pub use workspace::serve_workspace;
 #[derive(Serialize, Deserialize)]
@@ -28,12 +29,20 @@ const MAX_INPUT: usize = 384 * 1024;
 #[derive(Clone)]
 pub struct Config {
     memory: Arc<str>,
+    models: Arc<models::Models>,
     executable: Option<PathBuf>,
     slots: Arc<Semaphore>,
     process_limit: Duration,
 }
 
 impl Config {
+    /// Rules are ordered pairs of (condition, model ID). An empty default
+    /// preserves the local CLI's choice. Clones keep the same process budget.
+    pub fn with_models(mut self, default: String, rules: Vec<(String, String)>) -> Self {
+        self.models = Arc::new(models::Models { default, rules });
+        self
+    }
+
     pub fn with_memory(mut self, memory: String) -> Self {
         self.memory = memory.into();
         self
@@ -42,6 +51,7 @@ impl Config {
     pub fn demo() -> Self {
         Self {
             memory: Arc::from(""),
+            models: Default::default(),
             executable: None,
             slots: Arc::new(Semaphore::new(WORKERS)),
             process_limit: Duration::from_secs(75),
@@ -70,6 +80,8 @@ pub struct Input {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
+    /// One model for the whole turn. Empty means the CLI default.
+    Model(String),
     /// Empty for a direct answer. All worker indices are zero-based.
     Plan(Vec<String>),
     Started(usize),
@@ -115,6 +127,7 @@ struct Edit {
 /// stream does not cancel the turn. Dropping the future cancels all workers.
 pub async fn run(config: Config, input: Input, tx: mpsc::Sender<Event>) -> Result<Output> {
     validate(&input)?;
+    config.models.validate()?;
     timeout(TURN_LIMIT, execute(config, Arc::new(input), tx))
         .await
         .context("Chat turn exceeded its time limit")?
@@ -147,7 +160,16 @@ fn validate(input: &Input) -> Result<()> {
     Ok(())
 }
 
-async fn execute(config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>) -> Result<Output> {
+async fn execute(mut config: Config, input: Arc<Input>, tx: mpsc::Sender<Event>) -> Result<Output> {
+    if let Some(path) = config
+        .executable
+        .as_deref()
+        .filter(|_| config.models.configured())
+    {
+        let name = models::select(&config, path, &input).await;
+        let _ = tx.send(Event::Model(name.clone())).await;
+        config = config.with_models(name, vec![]);
+    }
     let plan = match config.executable.as_ref() {
         Some(path) => codex::invoke(&config, path, &input, codex::Stage::Plan).await?,
         None => demo::plan(&input),

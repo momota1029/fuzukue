@@ -121,7 +121,7 @@ fn normalized_files(file: &str, source: &str, inputs: &Files) -> Files {
         .iter()
         .map(|(k, v)| (k.clone(), normalize(v)))
         .collect::<Files>();
-    next.insert(file.to_owned(), normalize(source));
+    next.insert(crate::leaf(file).to_owned(), normalize(source));
     next
 }
 
@@ -198,7 +198,7 @@ impl Composer {
         if self.0.as_ref().is_none_or(|s| s.entry != file) {
             let fonts = std::env::var("YUMARK_FONTS").context("YUMARK_FONTS が未設定")?;
             self.0 = Some(Session {
-                host: Host::launch("FUZUKUE_YUMARK_CANVAS", &[file, &fonts, ""])?,
+                host: Host::launch("FUZUKUE_YUMARK_CANVAS", &[crate::leaf(file), &fonts, ""])?,
                 entry: file.to_owned(),
                 sent: Files::new(),
                 info: None,

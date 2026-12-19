@@ -1,7 +1,9 @@
 //! Per-document reading list. A selection pins the edition, not the cursor.
 //! A local import remains a private preview until an explicit chat request.
+use super::file_dialog::{self, Choice, Servers};
 use anyhow::{bail, ensure, Context as _, Result};
-use fuzukue_v3::{stamp, Files, Selection};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use fuzukue_v3::{stamp, Files, Reply, Request, Selection};
 use gpui_kit::{
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -18,6 +20,7 @@ use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 
 const MAX_FILE: usize = 1024 * 1024;
 const MAX_PDF: usize = 32 * MAX_FILE;
+const MAX_SHARED: usize = 20 * MAX_FILE;
 const MAX_TOTAL: usize = 4 * MAX_FILE;
 const GREEN: u32 = 0x126759;
 const MUTED: u32 = 0x657876;
@@ -63,7 +66,7 @@ impl Shelf {
             self.local.len() < 64
                 && self.local.values().map(|s| s.source.len()).sum::<usize>() + text.len()
                     <= MAX_TOTAL,
-            "この端末の資料は合計 4 MiB、64 件までです。"
+            "開いた資料は合計 4 MiB、64 件までです。"
         );
         self.local.insert(name, Text::new(text));
         Ok(())
@@ -212,10 +215,6 @@ async fn read_file(path: PathBuf) -> Result<(String, String)> {
         .and_then(|n| n.to_str())
         .context("資料名を読み取れません。")?
         .to_owned();
-    ensure!(
-        name.len() <= 512 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
-        "資料名に使えない文字があります。"
-    );
     let is_pdf = name.to_ascii_lowercase().ends_with(".pdf");
     let limit = if is_pdf { MAX_PDF } else { MAX_FILE };
     let bytes = smol::unblock(move || -> Result<Vec<u8>> {
@@ -232,6 +231,49 @@ async fn read_file(path: PathBuf) -> Result<(String, String)> {
         Ok(bytes)
     })
     .await?;
+    imported(name, bytes).await
+}
+
+async fn read_import(choice: Choice, servers: Servers) -> Result<(String, String)> {
+    let name = choice.name()?;
+    match choice {
+        Choice::Local(file) => read_file(file.path).await,
+        Choice::Server { server, path, .. } => {
+            let bytes = smol::unblock(move || -> Result<_> {
+                let Reply::Material { bytes } = servers
+                    .endpoint(server)?
+                    .connection()
+                    .call(Request::ReadMaterial { path })?
+                else {
+                    bail!("サーバーから資料を読み取れません。")
+                };
+                ensure!(
+                    bytes.len() <= MAX_SHARED.div_ceil(3) * 4,
+                    "サーバーの資料は 20 MiB までです。"
+                );
+                let data = STANDARD.decode(bytes)?;
+                ensure!(
+                    data.len() <= MAX_SHARED,
+                    "サーバーの資料は 20 MiB までです。"
+                );
+                Ok(data)
+            })
+            .await?;
+            imported(name, bytes).await
+        }
+    }
+}
+
+async fn imported(name: String, bytes: Vec<u8>) -> Result<(String, String)> {
+    ensure!(
+        name.len() <= 512 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
+        "資料名に使えない文字があります。"
+    );
+    let is_pdf = name.to_ascii_lowercase().ends_with(".pdf");
+    ensure!(
+        is_pdf || bytes.len() <= MAX_FILE,
+        "テキストは 1 MiB までです。"
+    );
     let data = if is_pdf {
         pdf_text(bytes).await?
     } else {
@@ -246,6 +288,7 @@ async fn read_file(path: PathBuf) -> Result<(String, String)> {
 }
 
 pub struct Materials {
+    servers: Servers,
     shelf: Shelf,
     opened: Option<(String, Entity<EditorState>)>,
     loading: bool,
@@ -253,8 +296,9 @@ pub struct Materials {
 }
 
 impl Materials {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+    pub fn new(servers: Servers) -> Self {
         Self {
+            servers,
             shelf: Shelf::default(),
             opened: None,
             loading: false,
@@ -369,10 +413,11 @@ impl Materials {
         self.loading = true;
         self.error = None;
         cx.notify();
-        let picker = super::file_dialog::choose(None, "", w, cx);
+        let servers = self.servers.clone();
+        let picker = file_dialog::material(servers.clone(), w, cx);
         cx.spawn_in(w, async move |view, cx| {
             let result = match picker.await {
-                Ok(choice) => Some(read_file(choice.path).await),
+                Ok(choice) => Some(read_import(choice, servers).await),
                 Err(_) => None,
             };
             let _ = view.update_in(cx, |this, w, cx| {
@@ -509,7 +554,7 @@ impl Materials {
         );
         if self.shelf.pins.is_empty() {
             let hint = if self.shelf.local.is_empty() && self.shelf.folder.is_empty() {
-                "まだ資料がありません。下のボタンから、この端末のテキストや PDF を開けます。"
+                "この端末かサーバーのテキストや PDF を開けます。"
             } else {
                 "資料を開き、全文または選択範囲を追加できます。"
             };
@@ -568,7 +613,7 @@ impl Materials {
             );
         }
         for (key, group, items) in [
-            ("local", "この端末", &self.shelf.local),
+            ("local", "開いた資料", &self.shelf.local),
             ("folder", "原稿フォルダ", &self.shelf.folder),
         ] {
             if items.is_empty() {
@@ -594,7 +639,7 @@ impl Materials {
                     .truncate()
                     .child(name.clone());
                 if collision {
-                    row = row.text_color(rgb(MUTED)).child("（同名の端末資料あり）");
+                    row = row.text_color(rgb(MUTED)).child("（同名の資料あり）");
                 } else {
                     row = row
                         .cursor_pointer()
@@ -638,13 +683,13 @@ impl Render for Materials {
                     .label(if self.loading {
                         "読み込み中…"
                     } else {
-                        "＋ 端末のテキスト・PDF を開く"
+                        "＋ テキスト・PDF を開く"
                     })
                     .on_click(cx.listener(|this, _, w, cx| this.pick(w, cx))),
             );
         }
         let note =
-            "PDF は 32 MiB、抽出後の本文とテキストファイルは 1 MiB まで。依頼時に資料名と選んだ本文を送ります。";
+            "PDF は端末 32 MiB、サーバー 20 MiB、抽出後の本文とテキストは 1 MiB まで。依頼時に資料名と選んだ本文を送ります。";
         body.child(
             div()
                 .flex_none()
@@ -717,6 +762,57 @@ mod tests {
         Ok(())
     }
 
+    fn shared(path: &'static str, content: Vec<u8>) -> Result<(String, String)> {
+        use fuzukue_v3::wire::{self, Endpoint};
+        use std::net::TcpListener;
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let servers = Servers {
+            current: 0,
+            items: vec![
+                ("手元".into(), Endpoint::new("127.0.0.1:0".parse()?, None)?),
+                ("別端末".into(), Endpoint::new(server.local_addr()?, None)?),
+            ],
+        };
+        let thread = std::thread::spawn(move || -> Result<()> {
+            let mut io: wire::Pipe = Box::new(server.accept()?.0);
+            let Request::ReadMaterial { path: request } = wire::read(&mut io)? else {
+                bail!("expected material")
+            };
+            assert_eq!(request, path);
+            wire::write(
+                &mut io,
+                &Reply::Material {
+                    bytes: STANDARD.encode(content),
+                },
+            )
+        });
+        let choice = Choice::Server {
+            server: 1,
+            path: path.to_owned(),
+            base: None,
+        };
+        let text = smol::block_on(read_import(choice, servers))?;
+        thread.join().unwrap()?;
+        Ok(text)
+    }
+
+    #[test]
+    fn selected_server_material_is_a_snapshot_without_the_folder_path() -> Result<()> {
+        let source = "omitted\n引用\nprivate";
+        let (name, text) = shared("資料/文献/参考.txt", source.as_bytes().to_vec())?;
+        assert_eq!(name, "参考.txt");
+        assert_eq!(text, source);
+        let mut shelf = Shelf::default();
+        shelf.add(name.clone(), text)?;
+        assert!(shelf.selection()?.is_empty());
+        shelf.pin(&name, Some([8, 14]))?;
+        let selected = shelf.selection()?;
+        assert_eq!(selected[0].attachment.as_deref(), Some("引用"));
+        assert_eq!(selected[0].name, "参考.txt");
+        assert!(smol::block_on(imported("大.txt".into(), vec![b'x'; MAX_FILE + 1])).is_err());
+        Ok(())
+    }
+
     #[test]
     fn physical_pages_keep_blanks_and_limit_includes_page_numbers() -> Result<()> {
         assert_eq!(
@@ -755,8 +851,10 @@ write_presentation manuscript::get()
         )?;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("資料.PDF");
-        std::fs::write(&path, pdf)?;
+        std::fs::write(&path, &pdf)?;
         let (name, text) = smol::block_on(read_file(path))?;
+        let (remote_name, remote_text) = shared("原稿/資料.PDF", pdf)?;
+        assert_eq!((remote_name, remote_text), (name.clone(), text.clone()));
         assert_eq!(text.matches("[PDF p. ").count(), 2);
         let start = text.find("[PDF p. 2]").unwrap();
         assert!(text[..start].contains("測点"));

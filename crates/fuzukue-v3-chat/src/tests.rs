@@ -20,9 +20,8 @@ fn input(message: &str) -> Input {
 #[tokio::test]
 async fn demo_proposes_edits_and_keeps_their_source_names() {
     let (tx, mut rx) = mpsc::channel(8);
-    let output = run(Config::demo(), input("「旧」を「新」に置換"), tx)
-        .await
-        .unwrap();
+    let demo = Config::demo().with_models("default".into(), vec![("全体".into(), "other".into())]);
+    let output = run(demo, input("「旧」を「新」に置換"), tx).await.unwrap();
     assert_eq!(output.edits[DOC], "新い文章\n新");
     assert!(matches!(rx.recv().await, Some(Event::Plan(tasks)) if tasks.len() == 2));
     assert_eq!(rx.recv().await, Some(Event::Started(0)));
@@ -85,6 +84,11 @@ mod cli {
     // Do not fork while another test holds the mock executable open for
     // writing. An inherited descriptor can otherwise cause ETXTBSY.
     static MOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    fn model(dir: &tempfile::TempDir, key: &str) -> Option<String> {
+        serde_json::from_slice(&fs::read(dir.path().join(format!("model-{key}"))).unwrap()).unwrap()
+    }
+
     fn mock() -> (tempfile::TempDir, Config) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fake codex");
@@ -128,10 +132,144 @@ mod cli {
         let (tx, mut rx) = mpsc::channel(2);
         let output = run(config, request, tx).await.unwrap();
         assert_eq!(output.reply, "Earlier answer");
+        assert_eq!(model(&dir, "plan"), None);
         assert!(output.edits.is_empty());
         assert_eq!(rx.recv().await, Some(Event::Plan(vec![])));
         assert!(rx.recv().await.is_none());
         assert!(!dir.path().join("worker-0").exists());
+    }
+
+    #[tokio::test]
+    async fn selection_sees_only_the_message_app_and_conditions_then_routes_all_work() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let config = config.with_memory("private memory".into()).with_models(
+            "default-1".into(),
+            vec![
+                ("全体　軽い".into(), "light".into()),
+                ("本　執筆と推敲の両方".into(), "private-medium".into()),
+                ("全体　重い".into(), "large".into()),
+            ],
+        );
+        let mut request = input("本の章をまとめつつ表記も整えて");
+        request.references = Some(References {
+            kind: "book".into(),
+            skill: "private skill".into(),
+            notes: vec!["private notes".into()],
+            materials: BTreeMap::from([("file".into(), "private material".into())]),
+        });
+        let (tx, mut rx) = mpsc::channel(12);
+        let answer = run(config, request, tx).await.unwrap();
+        assert_eq!(answer.reply, "Complete");
+        assert_eq!(rx.recv().await, Some(Event::Model("private-medium".into())));
+        assert!(matches!(rx.recv().await, Some(Event::Plan(_))));
+        assert_eq!(model(&dir, "select").as_deref(), Some("default-1"));
+        for key in ["plan", "worker-0", "worker-1", "synthesize"] {
+            assert_eq!(model(&dir, key).as_deref(), Some("private-medium"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_direct_answer_can_use_a_rule_with_the_cli_default_as_selector() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let config = config.with_models(String::new(), vec![("軽い作業".into(), "fast".into())]);
+        let mut request = input("direct");
+        request.documents.clear();
+        let (tx, mut rx) = mpsc::channel(3);
+        run(config, request, tx).await.unwrap();
+        assert_eq!(model(&dir, "select"), None);
+        assert_eq!(model(&dir, "plan").as_deref(), Some("fast"));
+        assert_eq!(rx.recv().await, Some(Event::Model("fast".into())));
+        assert_eq!(rx.recv().await, Some(Event::Plan(vec![])));
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bad_or_missing_choice_never_becomes_a_model_argument() {
+        let _guard = MOCK.lock().await;
+        for message in ["out of range", "bad answer", "selector error", "no match"] {
+            let (dir, config) = mock();
+            let default = if message == "no match" {
+                ""
+            } else {
+                "fallback"
+            };
+            let config = config.with_models(default.into(), vec![("執筆".into(), "author".into())]);
+            let (tx, mut rx) = mpsc::channel(12);
+            let result = run(config, input(message), tx).await.unwrap();
+            assert_eq!(result.reply, "Complete");
+            assert_eq!(rx.recv().await, Some(Event::Model(default.into())));
+            let expected = (!default.is_empty()).then_some(default);
+            for key in ["select", "plan", "worker-0", "worker-1", "synthesize"] {
+                assert_eq!(model(&dir, key).as_deref(), expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selector_timeout_releases_the_slot_and_continues_on_the_default() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let mut config =
+            config.with_models("default-2".into(), vec![("重い".into(), "large".into())]);
+        config.process_limit = Duration::from_secs(1);
+        let (tx, mut rx) = mpsc::channel(12);
+        run(config.clone(), input("selector timeout"), tx)
+            .await
+            .unwrap();
+        assert_eq!(rx.recv().await, Some(Event::Model("default-2".into())));
+        assert_eq!(model(&dir, "plan").as_deref(), Some("default-2"));
+        assert_eq!(config.slots.available_permits(), WORKERS);
+        let (_, cwd): (u64, PathBuf) =
+            serde_json::from_slice(&fs::read(dir.path().join("select")).unwrap()).unwrap();
+        assert!(!cwd.exists());
+    }
+
+    #[tokio::test]
+    async fn configured_default_is_one_argument_for_every_stage() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        let name = "demo-model_1.2";
+        let configured = config.clone().with_models(name.into(), vec![]);
+        assert!(Arc::ptr_eq(&config.slots, &configured.slots));
+        let (tx, mut rx) = mpsc::channel(12);
+        run(configured, input("write"), tx).await.unwrap();
+        assert!(!dir.path().join("select").exists());
+        assert_eq!(rx.recv().await, Some(Event::Model(name.into())));
+        for key in ["plan", "worker-0", "worker-1", "synthesize"] {
+            assert_eq!(model(&dir, key).as_deref(), Some(name));
+        }
+        run(config, input("direct"), discard_events())
+            .await
+            .unwrap();
+        assert_eq!(model(&dir, "plan"), None);
+    }
+
+    #[tokio::test]
+    async fn invalid_model_ids_are_rejected_before_the_first_process() {
+        let _guard = MOCK.lock().await;
+        let (dir, config) = mock();
+        for name in ["--model", "a\nb", "bad name", "x=bad", &"x".repeat(129)] {
+            let config = config.clone().with_models(name.into(), vec![]);
+            let error = run(config, input("direct"), discard_events())
+                .await
+                .unwrap_err();
+            assert!(!error.to_string().contains(name));
+            assert!(!dir.path().join("plan").exists());
+        }
+        for rules in [
+            vec![("条件".into(), "--bad".into())],
+            vec![(" \t ".into(), "name".into())],
+            vec![("条".repeat(513), "name".into())],
+            vec![("条件".into(), "name".into()); 33],
+        ] {
+            let configured = config.clone().with_models(String::new(), rules);
+            assert!(run(configured, input("direct"), discard_events())
+                .await
+                .is_err());
+            assert!(!dir.path().join("select").exists() && !dir.path().join("plan").exists());
+        }
     }
 
     #[tokio::test]

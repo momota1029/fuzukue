@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$Fonts,
     [Parameter(Mandatory)][string]$Yulang,
     [Parameter(Mandatory)][string]$FuzukueTarget,
-    [Parameter(Mandatory)][string]$YulangTarget
+    [Parameter(Mandatory)][string]$YulangTarget,
+    [string]$WslServer,
+    [string]$WslCanvas
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,6 +37,14 @@ $files = [ordered]@{
     'Start.cmd' = "$PSScriptRoot/fuzukue-v3-demo.cmd"
 }
 
+if ($WslServer -or $WslCanvas) {
+    if (!$WslServer -or !$WslCanvas) { throw 'Pass both -WslServer and -WslCanvas.' }
+    $files['data/linux/fuzukue-v3-server'] = (Resolve-Path -LiteralPath $WslServer).ProviderPath
+    $files['data/linux/yumark_canvas'] = (Resolve-Path -LiteralPath $WslCanvas).ProviderPath
+    $files['data/scripts/demo-v3-wsl.sh'] = "$PSScriptRoot/demo-v3-wsl.sh"
+    $files['Start-WSL.cmd'] = "$PSScriptRoot/fuzukue-v3-wsl.cmd"
+}
+
 # Validate before creating the folder. Copy the launcher last, never overwrite.
 foreach ($source in $files.Values) {
     if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $source" }
@@ -42,6 +52,12 @@ foreach ($source in $files.Values) {
 foreach ($file in $files.GetEnumerator()) {
     $path = Join-Path $Destination $file.Key
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $path))
-    [IO.File]::Copy($file.Value, $path)
+    if ($file.Key -eq 'data/scripts/demo-v3-wsl.sh') {
+        # A Windows checkout may use CRLF. Bash needs LF without a BOM.
+        $script = [IO.File]::ReadAllText($file.Value).Replace("`r`n", "`n")
+        [IO.File]::WriteAllText($path, $script, [Text.UTF8Encoding]::new($false))
+    } else {
+        [IO.File]::Copy($file.Value, $path)
+    }
 }
 Write-Host "Demo: $Destination\Start.cmd"

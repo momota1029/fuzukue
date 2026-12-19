@@ -1,5 +1,6 @@
-//! One document root, many independent conversations and layout sessions.
+//! Named document roots with independent conversations and layout sessions.
 mod chat;
+mod folders;
 mod store;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -15,6 +16,7 @@ use tokio::{runtime::Handle, sync::Semaphore};
 
 #[derive(Clone)]
 struct Server {
+    folders: folders::Folders,
     store: Arc<Mutex<Store>>,
     home: PathBuf,
     space: String,
@@ -26,6 +28,12 @@ struct Server {
 impl Server {
     fn process(&self, composer: &mut Composer, r: Request) -> Result<Reply> {
         match r {
+            Request::Roots => Ok(Reply::Roots {
+                roots: self.folders.names(),
+            }),
+            Request::Browse { path } => self.folders.browse(&path),
+            Request::ReadMaterial { path } => self.folders.material(&path),
+            Request::CheckDestination { path } => self.folders.check(&path),
             Request::MemorySpace => Ok(Reply::MemorySpace {
                 key: self.space.clone(),
             }),
@@ -92,6 +100,11 @@ impl Server {
             r => {
                 let mut s = self.store.lock().unwrap();
                 match r {
+                    Request::Models => s.models(),
+                    Request::SetModels { base, models } => s.set_models(&base, models),
+                    Request::WriteFile { path, base, bytes } => {
+                        self.folders.write(&path, base, bytes)
+                    }
                     Request::List => Ok(Reply::Files {
                         files: s.files()?,
                         threads: s.threads(),
@@ -155,16 +168,18 @@ fn main() -> Result<()> {
     }
     let mut addr: SocketAddr = "127.0.0.1:39741".parse()?;
     let (mut root, mut home, mut tls, mut codex, mut demo) = (None, None, None, None, false);
+    let mut extra = Vec::new();
     while let Some(option) = args.next() {
         let mut path = || args.next().map(PathBuf::from).context("expected path");
         match option.as_str() {
+            "--folder" => extra.push(args.next().context("--folder NAME=DIR")?),
             "--root" => root = Some(path()?),
             "--home" => home = Some(path()?),
             "--tls" => tls = Some(path()?),
             "--codex" => codex = Some(path()?),
             "--demo" => demo = true,
             "--connect" | "--listen" => addr = args.next().context("expected ip:port")?.parse()?,
-            _ => bail!("usage: fuzukue-v3-server --root DIR --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE)"),
+            _ => bail!("usage: fuzukue-v3-server --root DIR [--folder NAME=DIR ...] --home DIR [--listen IP:PORT] [--tls DIR] (--demo | --codex EXE)"),
         }
     }
     let home = home.context("--home DIR")?;
@@ -186,7 +201,8 @@ fn main() -> Result<()> {
     } else {
         Config::demo()
     };
-    let store = Store::open(&root.context("--root DIR")?, &home)?;
+    let mut store = Store::open(&root.context("--root DIR")?, &home)?;
+    store.folders.register(extra)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -208,6 +224,7 @@ fn main() -> Result<()> {
         "invalid memory space"
     );
     let server = Server {
+        folders: store.folders.clone(),
         space,
         store: Arc::new(Mutex::new(store)),
         home,

@@ -268,6 +268,11 @@ impl Desk {
                                 this.last_list = Instant::now();
                                 this.demo = demo;
                                 this.files = files;
+                                for name in &this.opened {
+                                    if !this.files.contains(name) {
+                                        this.files.push(name.clone());
+                                    }
+                                }
                                 this.threads = threads;
                                 if this.file.is_empty() && !this.files.is_empty() {
                                     this.switch(this.files[0].clone(), this.active, w, cx);

@@ -1,0 +1,192 @@
+//! Opening a manuscript never uploads it to another server. An explicit
+//! Save As copies only the .yu source, leaving notes and history in place.
+use super::*;
+use anyhow::ensure;
+use file_dialog::{Choice, Servers};
+use fuzukue_v3::{document_key, leaf};
+
+pub(super) fn servers(
+    name: Option<String>,
+    endpoint: Endpoint,
+    names: Vec<String>,
+    tls: Vec<String>,
+) -> Result<Servers> {
+    let name = name.unwrap_or_else(|| {
+        if endpoint.address().ip().is_loopback() {
+            "手元".to_owned()
+        } else {
+            endpoint.address().to_string()
+        }
+    });
+    let valid = |name: &str| {
+        !name.trim().is_empty()
+            && name == name.trim()
+            && name.chars().count() <= 64
+            && !name.chars().any(char::is_control)
+    };
+    ensure!(valid(&name), "接続先の名前を確認してください");
+    let mut items = vec![(name, endpoint)];
+    let mut certs = HashMap::new();
+    for pair in &tls {
+        let (name, dir) = pair.split_once('=').context("--server-tls NAME=DIR")?;
+        ensure!(
+            certs.insert(name, std::path::Path::new(dir)).is_none(),
+            "証明書の指定が重複しています"
+        );
+    }
+    for pair in names {
+        let (name, target) = pair.split_once('=').context("--server NAME=IP:PORT")?;
+        ensure!(
+            valid(name) && !items.iter().any(|(n, _)| n == name),
+            "接続先の名前が無効か重複しています"
+        );
+        let endpoint = Endpoint::new(target.parse()?, certs.remove(name))?;
+        items.push((name.to_owned(), endpoint));
+    }
+    ensure!(
+        certs.is_empty(),
+        "--server-tls に対応する接続先がありません"
+    );
+    Ok(Servers { items, current: 0 })
+}
+
+impl Desk {
+    pub(super) fn choose_manuscript(&mut self, save: bool, w: &mut Window, cx: &mut Cx) {
+        if w.has_marked_text(cx) || self.paper.read(cx).composing() || !self.can_close(cx) {
+            return;
+        }
+        if save && (self.known.source.is_empty() || self.file.is_empty() || is_dialogue(&self.file))
+        {
+            self.status = "原稿の読み込みを待っています".into();
+            return;
+        }
+        self.new_open = false;
+        let servers = self.servers.clone();
+        let prompt = if save {
+            file_dialog::save_manuscript(servers.clone(), leaf(&self.file), w, cx)
+        } else {
+            file_dialog::open_manuscript(servers.clone(), w, cx)
+        };
+        let original = self.file.clone();
+        let revision = self.known.source.clone();
+        self.exporting = true;
+        cx.spawn_in(w, async move |desk, cx| {
+            let result = async {
+                let Ok(choice) = prompt.await else {
+                    return Ok(None);
+                };
+                let Choice::Server {
+                    server, ref path, ..
+                } = choice
+                else {
+                    bail!("原稿のサーバーを選んでください")
+                };
+                let file = document_key(path).to_string();
+                let endpoint = servers.endpoint(server)?.clone();
+                if save {
+                    let source = desk.update_in(cx, |this, w, cx| {
+                        ensure!(
+                            this.file == original
+                                && this.known.source == revision
+                                && !this.dirty(cx)
+                                && !this.paper.read(cx).composing()
+                                && !w.has_marked_text(cx),
+                            "原稿が変わりました。もう一度保存してください"
+                        );
+                        Ok::<_, anyhow::Error>(this.base.clone())
+                    })??;
+                    smol::unblock(move || choice.save(&servers, source.as_bytes())).await?;
+                }
+                // Save may have succeeded even when a concurrent change or a
+                // sidecar prevents opening the new project. Keep the old desk.
+                let key = file.clone();
+                let opened = smol::unblock(move || {
+                    let Reply::Snapshot(_) = endpoint.connection().call(Request::Sync {
+                        file: key,
+                        app_id: String::new(),
+                        known: Default::default(),
+                    })?
+                    else {
+                        bail!("原稿を開けません")
+                    };
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await;
+                if save {
+                    opened.context("保存は完了しましたが、保存先を開けませんでした")?;
+                } else {
+                    opened?;
+                }
+                Ok::<_, anyhow::Error>(Some((server, file)))
+            }
+            .await;
+            let _ = desk.update_in(cx, |s, w, cx| {
+                s.exporting = false;
+                s.status.clear();
+                match result {
+                    Ok(None) => {}
+                    Ok(Some((server, file))) => {
+                        if server != s.servers.current {
+                            // A separate window owns the endpoint's history, sync loop,
+                            // compositor, and memory replica for its whole lifetime.
+                            let mut config = s.config.clone();
+                            config.servers.current = server;
+                            config.endpoint = config.servers.items[server].1.clone();
+                            config.addr = config.endpoint.address();
+                            config.file = file;
+                            if let Err(error) = open_desk(config, cx) {
+                                s.status = error.to_string();
+                            }
+                        } else {
+                            if file.contains('/') && !s.opened.contains(&file) {
+                                s.opened.push(file.clone());
+                            }
+                            if !s.files.contains(&file) {
+                                s.files.push(file.clone());
+                            }
+                            s.switch(file, s.active, w, cx);
+                        }
+                    }
+                    Err(error) => s.status = format!("{error:#}"),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loopback_peers_have_distinct_names_and_explicit_roots() -> Result<()> {
+        let endpoint = Endpoint::new("127.0.0.1:4201".parse()?, None)?;
+        let list = servers(
+            None,
+            endpoint.clone(),
+            vec!["WSL=127.0.0.1:4202".into()],
+            vec![],
+        )?;
+        assert_eq!(list.name(0), "手元");
+        assert_eq!(list.name(1), "WSL");
+        assert_eq!(document_key("原稿/原稿.yu"), "原稿.yu");
+        assert_eq!(document_key("研究/原稿.yu"), "研究/原稿.yu");
+        assert_eq!(document_key("原稿/章/原稿.yu"), "原稿/章/原稿.yu");
+        assert!(servers(
+            None,
+            endpoint.clone(),
+            vec!["手元=127.0.0.1:4202".into()],
+            vec![]
+        )
+        .is_err());
+        assert!(servers(
+            None,
+            endpoint,
+            vec!["別の場所=192.0.2.1:4203".into()],
+            vec![]
+        )
+        .is_err());
+        Ok(())
+    }
+}

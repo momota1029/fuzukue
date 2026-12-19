@@ -99,6 +99,9 @@ pub struct Endpoint {
     tls: Option<Arc<ClientConfig>>,
 }
 impl Endpoint {
+    pub fn address(&self) -> SocketAddr {
+        self.addr
+    }
     pub fn new(addr: SocketAddr, dir: Option<&Path>) -> Result<Self> {
         let tls = if let Some(dir) = dir {
             let (roots, cert, key) = identity(dir)?;

@@ -223,6 +223,15 @@ fn header(turn: &Turn, demo: bool, reply: SharedString) -> Div {
         } else {
             "fuzukue"
         }))
+        .when(!turn.model.is_empty(), |row| {
+            row.child(
+                div()
+                    .truncate()
+                    .min_w_0()
+                    .text_color(rgb(MUTED))
+                    .child(turn.model.clone()),
+            )
+        })
         .child(div().flex_1())
         .child(
             div()

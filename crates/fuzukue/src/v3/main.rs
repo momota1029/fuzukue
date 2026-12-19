@@ -31,7 +31,9 @@ mod conversation;
 mod engine;
 mod export;
 mod file_dialog;
+mod manuscripts;
 mod merge;
+mod models;
 mod paper;
 mod picture;
 mod recall;
@@ -58,7 +60,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 struct Settings {
+    servers: file_dialog::Servers,
     endpoint: Endpoint,
     profile: PathBuf,
     app: Option<PathBuf>,
@@ -115,6 +119,9 @@ fn main() -> Result<()> {
     let mut profile = dirs::data_local_dir()
         .context("profile directory")?
         .join("fuzukue-v3");
+    let mut names = Vec::new();
+    let mut identities = Vec::new();
+    let mut name = None;
     let mut fetch = None;
     let mut enable = None;
     while let Some(key) = args.next() {
@@ -132,6 +139,9 @@ fn main() -> Result<()> {
                 }
                 return Ok(());
             }
+            "--name" => name = Some(arg()?),
+            "--server" => names.push(arg()?),
+            "--server-tls" => identities.push(arg()?),
             "--connect" => addr = arg()?.parse()?,
             "--tls" => tls = Some(PathBuf::from(arg()?)),
             "--local" => local = true,
@@ -142,6 +152,7 @@ fn main() -> Result<()> {
             "--enable" => enable = Some((arg()?, arg()?)),
             _ => bail!(concat!(
                 "fuzukue-v3-client [--connect IP:PORT] [--tls DIR] [--profile DIR] ",
+                "[--name NAME] [--server NAME=IP:PORT] [--server-tls NAME=DIR] ",
                 "[--local] [--file NAME] [--app PATH] [--github-login] ",
                 "[--fetch OWNER/REPO | --enable OWNER/REPO FILE]"
             )),
@@ -158,8 +169,11 @@ fn main() -> Result<()> {
         println!("{}", catalog::enable(&profile, &slug, &path)?.display());
         return Ok(());
     }
+    let endpoint = Endpoint::new(addr, tls.as_deref())?;
+    let servers = manuscripts::servers(name, endpoint.clone(), names, identities)?;
     let config = Settings {
-        endpoint: Endpoint::new(addr, tls.as_deref())?,
+        servers,
+        endpoint,
         profile,
         app,
         file,
@@ -172,22 +186,29 @@ fn main() -> Result<()> {
             gpui_kit::init(cx);
             math_render::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
-            let bounds = Bounds::centered(None, size(px(1360.), px(866.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_decorations: Some(gpui_kit::WindowDecorations::Client),
-                    ..gpui_kit::component::TitleBar::window_options()
-                },
-                cx,
-                move |window, cx| {
-                    window.set_window_title("fuzukue  /  Studio");
-                    Theme::change(ThemeMode::Light, Some(window), cx);
-                    cx.new(|cx| Desk::new(config, window, cx))
-                },
-            )
-            .expect("open v3 window");
+            open_desk(config, cx).expect("open v3 window");
         });
+    Ok(())
+}
+
+fn open_desk(config: Settings, cx: &mut gpui_kit::App) -> Result<()> {
+    let bounds = Bounds::centered(None, size(px(1360.), px(866.)), cx);
+    gpui_kit::open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_decorations: Some(gpui_kit::WindowDecorations::Client),
+            ..gpui_kit::component::TitleBar::window_options()
+        },
+        cx,
+        move |window, cx| {
+            window.set_window_title(&format!(
+                "fuzukue  /  {}",
+                config.servers.items[config.servers.current].0
+            ));
+            Theme::change(ThemeMode::Light, Some(window), cx);
+            cx.new(|cx| Desk::new(config, window, cx))
+        },
+    )?;
     Ok(())
 }
 
@@ -201,6 +222,8 @@ struct Review {
     manuscript: Option<String>,
 }
 struct Desk {
+    servers: file_dialog::Servers,
+    opened: Vec<String>,
     config: Settings,
     apps: Vec<Application>,
     active: usize,
@@ -239,6 +262,7 @@ struct Desk {
     panes: view::Panes,
     chatting: bool,
     settings: bool,
+    models: Option<Entity<models::Panel>>,
     materials: Entity<materials::Materials>,
     last_file: String,
     last_app: usize,
@@ -281,6 +305,7 @@ fn replace(e: &Input, value: &str, w: &mut Window, cx: &mut Cx) {
 }
 impl Desk {
     fn new(config: Settings, w: &mut Window, cx: &mut Cx) -> Self {
+        let servers = config.servers.clone();
         Self::bind_chat(w, cx);
         let source = input(w, cx, "");
         let prompt = cx.new(|cx| chat_input::new(4, w, cx));
@@ -401,9 +426,15 @@ impl Desk {
             weak.update(cx, |this, cx| this.can_close(cx))
                 .unwrap_or(true)
         });
-        let materials = cx.new(|cx| materials::Materials::new(w, cx));
+        let materials = cx.new(|_| materials::Materials::new(servers.clone()));
         cx.observe(&materials, |_, _, cx| cx.notify()).detach();
         Self {
+            servers,
+            opened: if config.file.contains('/') {
+                vec![config.file.clone()]
+            } else {
+                vec![]
+            },
             file: config.file.clone(),
             handle: Some(config.endpoint.connection()),
             render: Some(Renderer::new(config.endpoint.connection())),
@@ -446,6 +477,7 @@ impl Desk {
             panes: view::Panes::Paper,
             chatting: false,
             settings: false,
+            models: None,
             materials,
             last_file: String::new(),
             last_app: active,
@@ -539,7 +571,7 @@ impl Desk {
         }
         self.settings = false;
         self.chatting = false;
-        self.materials = cx.new(|cx| materials::Materials::new(w, cx));
+        self.materials = cx.new(|_| materials::Materials::new(self.servers.clone()));
         cx.observe(&self.materials, |_, _, cx| cx.notify()).detach();
         self.market = None;
         w.blur(cx);

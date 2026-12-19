@@ -230,6 +230,16 @@ impl Desk {
                         self.apps[self.active].name.clone()
                     }))
                     .child(div().flex_1())
+                    .when(!global, |row| {
+                        row.child(symbol(
+                            "open-manuscript",
+                            "原稿を開く",
+                            icon!("folder"),
+                            false,
+                            cx,
+                            |s, w, cx| s.choose_manuscript(false, w, cx),
+                        ))
+                    })
                     .child(symbol(
                         "new",
                         if global {
@@ -1054,6 +1064,14 @@ impl Desk {
                     }))
                 })
                 .child(symbol(
+                    "save-manuscript",
+                    "原稿に名前を付けて保存",
+                    icon!("v3-save"),
+                    false,
+                    cx,
+                    |s, w, cx| s.choose_manuscript(true, w, cx),
+                ))
+                .child(symbol(
                     "preview",
                     if self.panes.paper() {
                         "紙面を隠す"
@@ -1256,7 +1274,9 @@ impl Desk {
                     )
                     .child(div().font_semibold().child("fuzukue"))
                     .child(label(" / "))
-                    .child(label(title)),
+                    .child(label(title))
+                    .child(label(" / "))
+                    .child(label(self.servers.items[self.servers.current].0.clone())),
             )
             .child(symbol(
                 "settings",
@@ -1266,6 +1286,7 @@ impl Desk {
                 cx,
                 |s, w, cx| {
                     s.settings = !s.settings;
+                    s.models = None;
                     w.blur(cx)
                 },
             ));
@@ -1375,18 +1396,56 @@ impl Render for Desk {
                         .gap_2()
                         .child(icon!("server"))
                         .child(label(self.config.addr.to_string()))
+                        .child(btn(
+                            "memory-settings",
+                            "記憶",
+                            self.models.is_none(),
+                            cx,
+                            |s, _, _| s.models = None,
+                        ))
+                        .child(btn(
+                            "model-settings",
+                            "使用モデル",
+                            self.models.is_some(),
+                            cx,
+                            |s, w, cx| {
+                                if s.models.is_none() {
+                                    let apps =
+                                        std::iter::once((DIALOGUE.to_owned(), "対話".to_owned()))
+                                            .chain(
+                                                s.apps
+                                                    .iter()
+                                                    .map(|a| (a.key.clone(), a.name.clone())),
+                                            )
+                                            .collect();
+                                    s.models = Some(cx.new(|cx| {
+                                        models::Panel::new(
+                                            s.config.endpoint.clone(),
+                                            s.demo,
+                                            apps,
+                                            w,
+                                            cx,
+                                        )
+                                    }));
+                                }
+                            },
+                        ))
                         .child(btn("github", &self.github, false, cx, |s, _, cx| {
                             s.github(cx)
                         })),
                 )
-                .child(line())
-                .child(
+                .child(line());
+            if let Some(models) = &self.models {
+                panel = panel.child(models.clone());
+            } else {
+                panel = panel.child(
                     div()
                         .font_semibold()
                         .child(format!("共通の{}", self.memory_status)),
                 );
-            if let Some((_, recall)) = &self.recall {
-                panel = panel.child(recall.clone())
+                if let Some((_, recall)) = &self.recall {
+                    panel = panel.child(recall.clone())
+                }
             }
             panel.into_any_element()
         } else if self.dialogue() && !self.special() {
