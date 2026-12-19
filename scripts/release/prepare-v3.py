@@ -1,0 +1,130 @@
+"""Stage preview assets offline from the three preview-* workflow artifacts.
+
+Pass a flat input directory, a new output directory and the tag. This command
+never creates a tag, contacts GitHub or publishes a release.
+"""
+
+import argparse
+import gzip
+import hashlib
+import re
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ARCHIVES = {
+    "WINDOWS": "fuzukue-v3-windows-wsl-x64.zip",
+    "ARM64": "fuzukue-v3-macos-arm64.tar.gz",
+    "INTEL": "fuzukue-v3-macos-x86_64.tar.gz",
+    "WSL": "fuzukue-v3-wsl-x64.tar.gz",
+}
+PROGRAMS = ("fuzukue-v3-client", "fuzukue-v3-server", "yumark-app", "yumark_canvas")
+RESOURCES = (
+    "scripts/start-v3-linux.sh",
+    "fonts/latinmodern-math.otf",
+    "fonts/HaranoAjiMincho-Regular.otf",
+    "fonts/HaranoAjiGothic-Medium.otf",
+    "fonts/LatinModernMath-LICENSE.txt",
+    "fonts/HaranoAji-LICENSE.txt",
+    "examples/yumark_structure/main.yu",
+    "examples/yumark_slides/main.yu",
+    "licenses/yulang/LICENSE-MIT",
+    "licenses/yulang/LICENSE-APACHE",
+    "licenses/fuzukue/LICENSE-MIT",
+    "licenses/fuzukue/LICENSE-APACHE",
+    "licenses/fuzukue/NOTICE",
+    "licenses/fuzukue/THIRD_PARTY_NOTICES",
+)
+
+
+def checksum(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def check_mac(path):
+    with tarfile.open(path, "r:gz") as archive:
+        members = {m.name: m for m in archive}
+        for name in ("fuzukue", *PROGRAMS):
+            member = members["Fuzukue v3.app/Contents/MacOS/" + name]
+            if not (member.isfile() and member.size and member.mode & 0o111):
+                raise ValueError(f"Missing executable {name} in {path}")
+        for name in RESOURCES:
+            if not members["Fuzukue v3.app/Contents/Resources/" + name].size:
+                raise ValueError(f"Empty {name} in {path}")
+
+
+def package_linux(windows, linux):
+    # Only include the WSL payload. The original zip remains byte-identical
+    # to the one that passed the Windows installer test in Actions.
+    with zipfile.ZipFile(windows) as source:
+        files = {}
+        for member in source.infolist():
+            path = member.filename.replace("\\", "/")
+            if path in files:
+                raise ValueError(f"Duplicate path {path}")
+            files[path] = member
+        for name in (
+            "Install.ps1",
+            "Start.cmd",
+            "Start-WSL.cmd",
+            "data/target/release/examples/yumark_canvas.exe",
+            *(f"data/target/release/{exe}.exe" for exe in PROGRAMS[:-1]),
+        ):
+            if not files["Fuzukue-v3/" + name].file_size:
+                raise ValueError(f"Empty {name}")
+        names = ["Install.sh", *("data/" + name for name in RESOURCES)]
+        names.extend("data/linux/" + name for name in PROGRAMS)
+        with (
+            gzip.GzipFile(str(linux), "xb", mtime=0, compresslevel=6) as compressed,
+            tarfile.open(fileobj=compressed, mode="w|") as dest,
+        ):
+            for name in names:
+                path = "Fuzukue-v3/" + name
+                entry = tarfile.TarInfo(path)
+                entry.size = files[path].file_size
+                if not entry.size:
+                    raise ValueError(f"Empty {path}")
+                entry.mode = (
+                    0o755
+                    if name.startswith("data/linux/") or name.endswith(".sh")
+                    else 0o644
+                )
+                with source.open(files[path]) as data:
+                    dest.addfile(entry, data)
+
+
+def prepare(source, output, tag):
+    if not re.fullmatch(r"v3\.0\.0-preview\.[1-9][0-9]*", tag):
+        raise ValueError("Expected a v3.0.0-preview.N tag")
+    output.mkdir()
+    for key, name in ARCHIVES.items():
+        if key != "WSL":
+            shutil.copyfile(source / name, output / name)
+    for key in ("ARM64", "INTEL"):
+        check_mac(output / ARCHIVES[key])
+    package_linux(output / ARCHIVES["WINDOWS"], output / ARCHIVES["WSL"])
+    hashes = {key: checksum(output / name) for key, name in ARCHIVES.items()}
+    for name in ("install-v3.ps1", "install-v3.sh"):
+        script = (HERE / (name + ".in")).read_text(encoding="utf-8")
+        for key, value in dict(TAG=tag, **hashes).items():
+            script = script.replace(f"@{key}@", value)
+        if re.search(r"@[A-Z0-9]+@", script):
+            raise ValueError(f"Unexpanded placeholder in {name}")
+        (output / name).write_bytes(script.encode("utf-8"))
+    manifest = "".join(f"{checksum(p)}  {p.name}\n" for p in sorted(output.iterdir()))
+    (output / "SHA256SUMS").write_bytes(manifest.encode("ascii"))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifacts", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("tag")
+    args = parser.parse_args()
+    prepare(args.artifacts, args.output, args.tag)
