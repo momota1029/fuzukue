@@ -27,6 +27,13 @@ install_preview() (
     stage=$(mktemp -d "${TMPDIR:-/tmp}/fuzukue-v3.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     file="fuzukue-v3-$platform.tar.gz"
+    if [[ $platform == macos-x86_64 && $expected == pending ]]; then
+        # A delayed Intel build gets its own checksum on the same tagged release.
+        curl -fLsS --proto '=https' --retry 2 "$base/SHA256SUMS-intel" -o "$stage/manifest" ||
+            fail 'The Intel build is not available yet. Please check the release page.'
+        read -r expected archive <"$stage/manifest"
+        [[ $archive == "$file" && $expected =~ ^[0-9a-f]{64}$ ]] || fail 'Invalid Intel checksum.'
+    fi
     printf 'Downloading %s (%s)\n' "$file" '@TAG@'
     curl -fLsS --proto '=https' --retry 2 "$base/$file" -o "$stage/$file"
     if [[ $platform == wsl-x64 ]]; then

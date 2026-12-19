@@ -99,17 +99,22 @@ def package_linux(windows, linux):
                     dest.addfile(entry, data)
 
 
-def prepare(source, output, tag):
+def prepare(source, output, tag, *, defer_intel=False):
     if not re.fullmatch(r"v3\.0\.0-preview\.[1-9][0-9]*", tag):
         raise ValueError("Expected a v3.0.0-preview.N tag")
     output.mkdir()
-    for key, name in ARCHIVES.items():
+    archives = ARCHIVES.copy()
+    if defer_intel:
+        del archives["INTEL"]
+    for key, name in archives.items():
         if key != "WSL":
             shutil.copyfile(source / name, output / name)
-    for key in ("ARM64", "INTEL"):
-        check_mac(output / ARCHIVES[key])
+        if key in ("ARM64", "INTEL"):
+            check_mac(output / name)
     package_linux(output / ARCHIVES["WINDOWS"], output / ARCHIVES["WSL"])
-    hashes = {key: checksum(output / name) for key, name in ARCHIVES.items()}
+    hashes = {key: checksum(output / name) for key, name in archives.items()}
+    if defer_intel:
+        hashes["INTEL"] = "pending"
     for name in ("install-v3.ps1", "install-v3.sh"):
         script = (HERE / (name + ".in")).read_text(encoding="utf-8")
         for key, value in dict(TAG=tag, **hashes).items():
@@ -126,5 +131,10 @@ if __name__ == "__main__":
     parser.add_argument("artifacts", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("tag")
+    parser.add_argument(
+        "--defer-intel",
+        action="store_true",
+        help="Publish Intel later with SHA256SUMS-intel",
+    )
     args = parser.parse_args()
-    prepare(args.artifacts, args.output, args.tag)
+    prepare(args.artifacts, args.output, args.tag, defer_intel=args.defer_intel)

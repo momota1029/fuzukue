@@ -14,7 +14,7 @@ ZnO と HNO3 を別々に更新する場合は、先に[新旧の接続検査と
 起動するとこの端末内だけでサーバーが立ち上がる。デモの会話は定型応答で、LLM の契約も GitHub ログインも不要。
 ［執筆］で見出しをクリックして書き換え、PDF を書き出すところから試せる。
 
-導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 をスクリプトに記録した値と照合してから展開する。
+導入スクリプトは版ごとに取得する。配布ファイルの SHA-256 を照合してから展開する。版ごとにスクリプトに記録した値を使い、後から追加した Intel 版は同じ Release の `SHA256SUMS-intel` を使う。
 Windows 版には Authenticode 署名がない。Mac 版はアドホック署名で、Developer ID 署名と Apple の公証はない。
 組織のポリシーなどで実行できない場合は、設定を変えずにソースからのビルドを検討する。
 
@@ -427,6 +427,7 @@ V3_SHOT_STARTERS=1 bash scripts/shot.sh --fuzukue-v3 /tmp/v3-starters
 
 [Build fuzukue v3 preview](../../.github/workflows/v3-demo.yml) を対象のコミットで手動実行する。
 Yulang のコミットは同ファイルの `YULANG_REV` に固定している。ビルドには公開権限を渡さない。
+Intel 版だけを再検査する場合は `intel-only` を選ぶ。
 Windows と WSL をまとめた ZIP、Apple Silicon と Intel のアプリを含む tar.gz がそれぞれ
 `preview-*` の成果物に入る。Mac はアーカイブを展開した後にも署名を確認する。
 
@@ -441,6 +442,10 @@ python3 -B scripts/release/prepare-v3.py input staged v3.0.0-preview.1
 
 WSL 専用の tar.gz は Windows 用 ZIP の中から Linux に必要なファイルだけを取り出して作る。
 各導入スクリプトには対象タグとアーカイブの SHA-256 が入る。
+Intel 版の完成を待たずに他の環境を配布するときは、`prepare-v3.py` に `--defer-intel` を付ける。
+この場合は先に 6 ファイルを添付する。後から Intel の成果物の検査が通ったら、入力ディレクトリで
+`sha256sum fuzukue-v3-macos-x86_64.tar.gz > SHA256SUMS-intel` を実行する。
+アーカイブを添付してから `SHA256SUMS-intel` を追加する。既に配布したファイルは変更しない。
 この照合で検出できるのは、取得したアーカイブとスクリプトに記録された値の不一致である。
 `prepare-v3.py` はタグ作成、アップロード、公開を行わない。
-公開するときはビルドしたコミットにタグを付け、`staged` の 7 ファイルをプレビューの Release に添付する。
+公開するときはビルドしたコミットにタグを付け、`staged` のファイルをプレビューの Release に添付する。

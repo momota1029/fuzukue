@@ -66,7 +66,9 @@ class Preview(unittest.TestCase):
             "sw_vers": "echo 15.0",
             "codesign": 'test -x "$4/Contents/MacOS/fuzukue"',
             "curl": (
-                f'test "$6" = "https://github.com/momota1029/fuzukue/releases/download/{TAG}/$FILE"\n'
+                f"base=https://github.com/momota1029/fuzukue/releases/download/{TAG}\n"
+                'if [ "$6" = "$base/SHA256SUMS-intel" ]; then FILE=SHA256SUMS-intel; fi\n'
+                'test "$6" = "$base/$FILE"\n'
                 'test "$7" = -o\ncp "$RELEASE/$FILE" "$8"'
             ),
         }.items():
@@ -132,6 +134,21 @@ class Preview(unittest.TestCase):
         command.write_text("modified")
         self.install("INTEL", success=False)
         self.assertEqual(command.read_text(), "modified")
+
+    def test_deferred_intel(self):
+        self.out = self.out.parent / "staged"
+        BUILD["prepare"](self.input, self.out, TAG, defer_intel=True)
+        self.install("INTEL", success=False)
+        self.assertFalse(list(self.home.iterdir()))
+        name = ARCHIVES["INTEL"]
+        archive = self.out / name
+        archive.write_bytes((self.input / name).read_bytes())
+        manifest = self.out / "SHA256SUMS-intel"
+        manifest.write_text(f"{BUILD['checksum'](archive)}  wrong-name\n")
+        self.install("INTEL", success=False)
+        manifest.write_text(f"{BUILD['checksum'](archive)}  {name}\n")
+        self.install("INTEL")
+        self.assertEqual((self.home / ".local/bin/fuzukue").read_text(), "INTEL")
 
     def test_corrupt_download_stops_before_extracting(self):
         for key in ("WSL", "ARM64", "INTEL"):
