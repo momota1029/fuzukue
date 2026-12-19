@@ -43,7 +43,7 @@ pub(super) fn watch(address: SocketAddr, cx: &mut Context<Client>) -> Task<()> {
 }
 
 impl Client {
-    fn schedule_rate_limit_reset(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_rate_limit_reset(&mut self, cx: &mut Context<Self>) {
         let now = rate_limits::now();
         let next = self
             .rate_limits

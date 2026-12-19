@@ -210,10 +210,19 @@ impl Client {
                 return Some(super::work_pane::activity_label(self.locale, activity));
             }
         }
-        if let Some(job) = self.work_jobs().iter().find(|job| job["open"] != false && job["state"] == "running") {
-            let activity = serde_json::from_value(job["activity"].clone()).ok()
+        if let Some(job) = self
+            .work_jobs()
+            .iter()
+            .find(|job| job["open"] != false && job["state"] == "running")
+        {
+            let activity = serde_json::from_value(job["activity"].clone())
+                .ok()
                 .map(|activity| super::work_pane::activity_label(self.locale, activity))
-                .unwrap_or_else(|| self.locale.text("fuzukue-client-delegation-running").to_owned());
+                .unwrap_or_else(|| {
+                    self.locale
+                        .text("fuzukue-client-delegation-running")
+                        .to_owned()
+                });
             return Some(self.task_label(job, &activity));
         }
         None
@@ -706,4 +715,22 @@ fn compaction_snapshot_supersedes_local_requests_and_old_servers_are_unavailable
         assert_eq!(compaction_state(&next, Some(&request)), state);
     }
     assert_eq!(compaction_state(&json!(null), None), "unsupported");
+}
+
+impl PaneWidth {
+    pub(super) fn desk_width(&mut self, width: f32) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status::*;
+        if self.drag.is_some() {
+            return Busy;
+        }
+        if !(MIN_WIDTH..=MAX_WIDTH).contains(&width) {
+            return OutOfRange;
+        }
+        self.preferred = width;
+        if self.save_to(&Self::path()).is_ok() {
+            Applied
+        } else {
+            Failed
+        }
+    }
 }

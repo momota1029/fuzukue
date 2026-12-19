@@ -70,7 +70,18 @@ impl Panel {
         }
     }
 
-    fn visible_offer(&self) -> Option<&ClientUpdate> {
+    pub(super) fn review(&mut self, dismiss: bool) -> bool {
+        if self.busy || self.offer.is_none() { return false; }
+        if dismiss {
+            if self.visible_offer().is_none() { return false; }
+            self.dismiss();
+        } else {
+            self.dismissed = None;
+        }
+        true
+    }
+
+    pub(super) fn visible_offer(&self) -> Option<&ClientUpdate> {
         self.offer
             .as_ref()
             .filter(|update| Some(update.sequence) != self.dismissed)

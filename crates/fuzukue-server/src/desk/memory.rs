@@ -108,9 +108,11 @@ fn validate_scope(server: &Server, scope: &str) -> Result<()> {
 async fn handle(
     State(server): State<Arc<Server>>,
     Path(thread): Path<String>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Response {
+    let post = uri.query().and_then(|q| q.strip_prefix("post="));
     let bearer = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -129,6 +131,8 @@ async fn handle(
     let completion = turn.as_ref().and_then(jobs::tools::CompletionNotice::from_turn);
     let allowed = |tool: &Value| !plan
         || tool["annotations"]["readOnlyHint"] == true
+        // ui_tool checks each action's own policy before delivery.
+        || tool["name"] == "ui_action"
         || tool["name"] == "delegate"
         || tool["name"] == "start_job";
     let result = match input["method"].as_str() {
@@ -170,7 +174,10 @@ async fn handle(
                     "content":[{"type":"text","text":text}],"isError":failed
                 }})).into_response();
             }
-            let result = if name == "open_paper" {
+            let result = if matches!(name, "ui_catalog" | "ui_state" | "ui_action" | "open_file")
+                || (name == "open_paper" && post.is_some()) {
+                server.ui_tool(turn.as_ref(), post, name, args).await
+            } else if name == "open_paper" {
                 server.open_paper(turn.as_ref(), args).await
             } else if name == "folder_grants" {
                 #[cfg(unix)]
@@ -209,6 +216,10 @@ async fn handle(
                 jobs::tools::call(&server, &thread, name, args, completion.as_ref())
             };
             let (failed, message) = match result {
+                Ok(result) if matches!(name, "open_file" | "open_paper" | "ui_state" | "ui_action") => (
+                    !matches!(result["status"].as_str(), Some("queued" | "applied" | "confirmation")),
+                    result.to_string(),
+                ),
                 Ok(result) => (false, result.to_string()),
                 Err(error) => (true, error.to_string()),
             };
@@ -417,6 +428,7 @@ fn tools(mail: bool) -> Vec<Value> {
     #[cfg(not(unix))]
     let _ = mail;
     definitions.push(crate::service::paper::definition());
+    definitions.extend(crate::service::ui::definitions());
     definitions.extend(super::source::definitions());
     definitions.extend(jobs::tools::definitions());
     definitions
@@ -426,6 +438,11 @@ pub(super) fn connection(server: &Server, thread: &str) -> AgentMcpConnection {
     let mut connection = server.memory_mcp.clone();
     connection.url.push('/');
     connection.url.push_str(thread);
+    if let Some(scope) = server.store.active_turn(thread).ok().flatten()
+        .and_then(|turn| server.desk.ui.scope(&turn)) {
+        connection.url.push_str("?post=");
+        connection.url.push_str(&scope);
+    }
     connection
 }
 
@@ -498,6 +515,39 @@ pub(super) fn claude_servers(server: &Server, turn: &Turn) -> Result<ClaudeServe
 #[cfg(test)]
 mod memo_tests {
     use super::*;
+
+    #[test]
+    fn desk_tools_are_documented() -> Result<()> {
+        let guide = include_str!("../../../../docs/mcp-actions.md");
+        let matrix = include_str!("../../../../docs/mcp-matrix.md");
+        let mut names = std::collections::HashSet::new();
+        for tool in super::tools(true) {
+            let name = tool["name"].as_str().unwrap();
+            assert!(names.insert(name.to_owned()));
+            let prefix = format!("| \u{60}{name}\u{60} | ");
+            let row = guide.lines().find_map(|s| s.strip_prefix(&prefix)).expect(name);
+            let args = row.split('|').next().unwrap().trim();
+            let schema = &tool["inputSchema"];
+            let props = schema["properties"].as_object().unwrap();
+            let required = schema["required"].as_array().unwrap();
+            let actual: std::collections::BTreeSet<_> = props.keys().map(|key| {
+                if required.iter().any(|v| v == key.as_str()) {
+                    key.to_owned()
+                } else {
+                    format!("{key}?")
+                }
+            }).collect();
+            let expected: std::collections::BTreeSet<_> = args.split(", ").filter(|a| *a != "なし").map(str::to_owned).collect();
+            assert_eq!(actual, expected, "{name}");
+        }
+        for action in fuzukue_server_protocol::ui::Action::ALL {
+            let spec = action.spec();
+            let prefix = format!("| \u{60}{}\u{60} | ", spec.name);
+            assert!(matrix.lines().any(|s| s.starts_with(&prefix) && s.contains(spec.description)),
+                "Regenerate mcp-matrix.md for {}", spec.name);
+        }
+        Ok(())
+    }
 
     #[test]
     fn response_agent_reads_the_same_saved_memo_after_restart() -> Result<()> {

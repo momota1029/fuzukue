@@ -756,7 +756,6 @@ impl Viewer {
         cx.notify();
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
     pub(crate) fn remote_pdf(&self) -> Option<&Entity<gpui_pdf::PdfView>> {
         self.remote.as_ref()?.pdf.as_ref()
     }
@@ -774,8 +773,7 @@ impl Viewer {
             .is_some_and(|remote| remote.revision.is_some())
     }
 
-    #[cfg(all(target_os = "linux", feature = "headless-shot"))]
-    pub(super) fn read_failed(&self) -> bool {
+    pub(crate) fn read_failed(&self) -> bool {
         self.remote
             .as_ref()
             .is_some_and(|remote| remote.read_notice.is_some())

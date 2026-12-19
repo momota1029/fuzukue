@@ -42,6 +42,7 @@ mod research;
 mod fixture_research;
 mod fixture_development;
 pub(crate) mod paper;
+pub(crate) mod ui;
 #[cfg(windows)]
 mod native;
 mod tab_inactivity;
@@ -775,6 +776,7 @@ impl Server {
         let mut create_file = false;
         let mut tab_work_events = false;
         let mut desk_papers = false;
+        let mut desk_ui = false;
         let mut role_model_stream = false;
         let mut role_model_fast = false;
         let mut chat_title_updates = false;
@@ -879,7 +881,7 @@ impl Server {
                         negotiation::RESEARCH_OVERVIEW,
                         negotiation::FILE_STREAM, negotiation::PDF_BATCH,
                         negotiation::CREATE_FILE_PROTOCOL,
-                        negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
+                        negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS, negotiation::DESK_UI,
                         negotiation::DESK_REPLY_PREVIEW,
                         negotiation::CHAT_FOLLOWUPS,
                         negotiation::DESK_ACTIVITY, negotiation::JOB_ORCHESTRATION,
@@ -908,6 +910,7 @@ impl Server {
                     pdf_batch = ack.supports(negotiation::PDF_BATCH);
                     create_file = ack.supports(negotiation::CREATE_FILE_PROTOCOL);
                     desk_papers = ack.supports(negotiation::DESK_PAPERS);
+                    desk_ui = ack.supports(negotiation::DESK_UI);
                     tab_work_events = ack.supports(negotiation::TAB_WORK_EVENTS);
                     role_model_stream = ack.supports(negotiation::ROLE_MODEL_STREAM);
                     role_model_fast = ack.supports(negotiation::ROLE_MODEL_FAST);
@@ -932,6 +935,13 @@ impl Server {
                         return send(&mut output, error("tab_closed", "The conversation tab has closed")).await;
                     }
                     let (response, new) = self.admit_post(thread_id.clone(), &client_request_id, &text, &attachment_ids, None)?;
+                    if let (true, Response::Accepted { cursor, .. }) = (desk_ui && new, &response) {
+                        let pending = self.desk.ui.listen(thread_id, *cursor, source.generation);
+                        self.announce_changes();
+                        permit.take();
+                        send(&mut output, response).await?;
+                        return pending.serve(self, &access, client_request_id, &mut input, &mut output).await;
+                    }
                     let pending = match &response {
                         Response::Accepted { cursor, .. } if new => {
                             let pending = self.desk.papers.listen(thread_id, *cursor, source.generation);

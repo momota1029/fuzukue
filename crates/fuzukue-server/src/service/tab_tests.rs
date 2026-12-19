@@ -1542,3 +1542,167 @@ async fn editor_tab_inactivity_recovers_first_offline_draft_once() -> Result<()>
     assert!(server.store.open_editor_tabs()?.is_empty());
     Ok(())
 }
+
+/// Exercise the real JSON-RPC route and framing against a private desktop peer.
+pub(super) async fn ui_round_trip(
+    mut server: Server,
+    workspace: &str,
+    directory: Option<&str>,
+    files: &[(&str, Value)],
+) -> Result<()> {
+    let (listener, connection_info) = memory::bind().await?;
+    let address = listener.local_addr()?;
+    let bearer = connection_info.bearer.clone();
+    server.memory_mcp = connection_info;
+    let server = Arc::new(server);
+    let thread = server.store.create("Live UI")?.id;
+    let tab = open(
+        &server,
+        &json!({"type":"conversation","thread_id":thread}),
+        "ui-source",
+    )
+    .await?;
+    let offer = Hello::local(&[negotiation::DESK_PAPERS, negotiation::DESK_UI]);
+    let mut peer = connection(&server, serde_json::to_value(Request::Hello { offer })?).await?;
+    assert_eq!(frame(&mut peer).await?.unwrap()["type"], "hello_ack");
+    let post = json!({"op":"post_from_editor_tab","source":tab,"client_request_id":"live","text":"Open a file","attachment_ids":[]});
+    peer.get_mut()
+        .write_all(format!("{post}\n").as_bytes())
+        .await?;
+    assert_eq!(frame(&mut peer).await?.unwrap()["type"], "accepted");
+    let turn = server.store.active_turn(&thread)?.unwrap();
+    let scope = server.desk.ui.scope(&turn).unwrap();
+    let path = format!("{thread}?post={scope}");
+    let runner = tokio::spawn(memory::serve(listener, server.clone()));
+    let listed = mcp_request(address, &bearer, &path, "tools/list", json!({})).await?;
+    for name in [
+        "ui_state",
+        "open_file",
+        "open_paper",
+        "ui_action",
+        "ui_catalog",
+    ] {
+        assert!(listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name));
+    }
+    let mcp = async |name: &str, args: Value| -> Result<Value> {
+        Ok(mcp_request(
+            address,
+            &bearer,
+            &path,
+            "tools/call",
+            json!({"name":name,"arguments":args}),
+        )
+        .await?["result"]
+            .clone())
+    };
+    let bad = mcp_request(
+        address,
+        &bearer,
+        &format!("{thread}?post=expired"),
+        "tools/call",
+        json!({"name":"ui_state","arguments":{}}),
+    )
+    .await?;
+    assert_eq!(bad["result"]["isError"], true);
+    for bad in [
+        json!({"path":"../file"}),
+        json!({"path":".env"}),
+        json!({"path":"source.txt","page":1}),
+        json!({"path":"source.txt","line":null}),
+        json!({"path":"file","thread_id":"other"}),
+        json!({"path":"missing","workspace":workspace}),
+    ] {
+        assert_eq!(mcp("open_file", bad).await?["isError"], true);
+    }
+    let catalog = mcp("ui_catalog", json!({})).await?;
+    let catalog: Value = serde_json::from_str(catalog["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(
+        catalog["actions"].as_array().unwrap().len(),
+        fuzukue_server_protocol::ui::Action::ALL.len()
+    );
+    let mut requests = vec![
+        ("ui_state", json!({})),
+        (
+            "ui_action",
+            json!({"action":"sidebar_toggle","request_id":"one"}),
+        ),
+    ];
+    for (file, options) in files {
+        let mut args = options.clone();
+        args["workspace"] = json!(workspace);
+        args["path"] = json!(file);
+        if let Some(dir) = directory {
+            args["working_directory"] = json!(dir);
+        }
+        if let Some(dir) = directory {
+            let mut absolute = args.clone();
+            absolute.as_object_mut().unwrap().remove("working_directory");
+            absolute["path"] = json!(format!("{dir}/{file}"));
+            requests.push(("open_file", absolute));
+        }
+        requests.push(("open_file", args));
+    }
+    if directory.is_none() {
+        requests.push((
+            "open_paper",
+            json!({"workspace":workspace,"path":"sample.pdf"}),
+        ));
+    }
+    for (index, (name, args)) in requests.into_iter().enumerate() {
+        let client = async {
+            let request = frame(&mut peer).await?.context("Missing UI frame")?;
+            assert_eq!(request["type"], "ui_requested");
+            assert_eq!(request["client_request_id"], "live");
+            assert_eq!(request["sequence"], index + 1);
+            if name.starts_with("open_") {
+                let command = &request["command"];
+                assert_eq!(command["kind"], "open");
+                for k in ["line", "column", "page"] {
+                    assert_eq!(command[k], args[k]);
+                }
+                assert!(command["locator"]["relative_path"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(args["path"].as_str().unwrap()));
+            }
+            let tabs = if name.starts_with("open_") {
+                json!([{"tab":index+1,"kind":"document","source":false,"active":true,"pinned":false,"dirty":false}])
+            } else {
+                json!([])
+            };
+            let receipt = json!({"sequence":index+1,"status":"applied","tabs":tabs,"blocked":false,
+                "window":{"sidebar":true,"search":false,"menu":false,"research":false,"update":false,"right":null}});
+            peer.get_mut()
+                .write_all(format!("{receipt}\n").as_bytes())
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, ()) = timeout(Duration::from_secs(5), async {
+            tokio::try_join!(mcp(name, args.clone()), client)
+        })
+        .await??;
+        assert_eq!(result["isError"], false, "{result}");
+        if name=="open_file" && directory.is_some() {
+            let changed = mcp("ui_action",json!({"action":"editor_save","tab":index+1,
+                "request_id":format!("no-write-{index}")})).await?;
+            assert_eq!(changed["isError"],true,"environment file writes must be denied");
+        }
+        if name != "ui_state" {
+            let retry = mcp(name, args).await?;
+            if name == "open_paper" {
+                assert_eq!(retry["isError"], true);
+            } else {
+                assert_eq!(retry, result);
+            }
+        }
+    }
+    close(&server, &tab, "ui-close").await?;
+    assert!(frame(&mut peer).await?.is_none());
+    assert_eq!(mcp("ui_state", json!({})).await?["isError"], true);
+    runner.abort();
+    Ok(())
+}

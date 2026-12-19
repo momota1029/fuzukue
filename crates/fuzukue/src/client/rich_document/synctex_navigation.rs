@@ -912,3 +912,39 @@ mod tests {
         );
     }
 }
+
+impl Viewer {
+    pub(super) fn desk_inverse(
+        &mut self,
+        page: usize,
+        x: f32,
+        y: f32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        if remote.navigation.pending.is_some()
+            || remote
+                .pdf
+                .as_ref()
+                .is_none_or(|p| page >= p.read(cx).page_count())
+        {
+            return false;
+        }
+        let event = PdfEvent::PageClicked {
+            page,
+            x,
+            y,
+            position: Default::default(),
+            secondary: true,
+            click_count: 1,
+        };
+        let Some(request) = remote.locate_request(&event) else {
+            return false;
+        };
+        self.navigate(request, None, w, cx);
+        true
+    }
+}

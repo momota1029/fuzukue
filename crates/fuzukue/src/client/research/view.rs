@@ -269,14 +269,7 @@ impl Client {
                                 })
                                 .label(format!("{}  {n}", l.text(key)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.research.resume.active = false;
-                                    if let Some(board) = this.research.board_mut() {
-                                        board.pinned = None;
-                                        board.archived = archived;
-                                        board.preview = None;
-                                        board.expanded = None;
-                                    }
-                                    cx.notify();
+                                    this.show_question_archive(archived, cx);
                                 }))
                         }),
                     )

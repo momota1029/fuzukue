@@ -482,7 +482,7 @@ impl Client {
         })
     }
 
-    fn preview_document_edit(
+    pub(super) fn preview_document_edit(
         &mut self,
         reference: DocumentEditReference,
         window: &mut Window,

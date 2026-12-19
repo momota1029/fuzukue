@@ -430,13 +430,19 @@ impl Viewer {
         {
             return;
         }
-        let mut offset = self.body.offset();
-        let line = window.line_height();
-        offset.y = (offset.y + if down { -line } else { line })
-            .clamp(-self.body.max_offset().y, px(0.));
-        self.body.set_offset(offset);
+        self.scroll_preview_line(down,window);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn scroll_preview_line(&self, down: bool, window: &Window) -> bool {
+        let mut offset = self.body.offset();
+        let before = offset.y;
+        let line = window.line_height();
+        offset.y =
+            (offset.y + if down { -line } else { line }).clamp(-self.body.max_offset().y, px(0.));
+        self.body.set_offset(offset);
+        offset.y != before
     }
 
     fn focus_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1212,3 +1212,53 @@ impl Render for SudaRe {
             .children(preview.map(|body| layout::formula_preview(body, self.theme)))
     }
 }
+
+impl SudaRe {
+    /// Select an editable projection, using the same source spans and formula
+    /// state as pointer navigation. No synthetic keys or implicit replacement.
+    pub fn edit_manuscript_part(
+        &mut self,
+        index: usize,
+        math: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only
+            || self.accept_edit.is_none()
+            || self.is_composing()
+            || self.press.is_some()
+            || self.beamer.is_some()
+        {
+            return false;
+        }
+        let Some(span) = self
+            .manuscript_parts()
+            .iter()
+            .filter(|part| match &part.kind {
+                projection::PartKind::Math { .. } => math,
+                projection::PartKind::Text(_) => {
+                    !math
+                        && part
+                            .span
+                            .slice(self.source())
+                            .is_some_and(|s| !s.trim().is_empty())
+                }
+                _ => false,
+            })
+            .nth(index)
+            .map(|part| part.span)
+        else {
+            return false;
+        };
+        if !self.reveal_selection(span, window, cx) {
+            return false;
+        }
+        if math {
+            self.open_formula = Some(span);
+            self.reflow_layout();
+            self.set_head(SourcePoint::new(span.start, Affinity::After), false, cx);
+            window.notify_text_input_changed(&self.focus);
+        }
+        true
+    }
+}

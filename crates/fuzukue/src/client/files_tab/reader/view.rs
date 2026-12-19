@@ -425,8 +425,16 @@ impl Reader {
                 }),
                 ..Default::default()
             };
-            let styled = StyledText::new(text.clone())
-                .with_highlights(hits.iter().map(|(r, _)| (r.clone(), style)));
+            let selection=self.study_selection.as_ref().filter(|(index,_)|*index==i && key=="fuzukue-client-reading-explanation");
+            let mut spans:Vec<_>=hits.iter().filter(|(r,_)|selection.is_none_or(|(_,s)|r.end<=s.start || r.start>=s.end))
+                .map(|(r,_)|(r.clone(),style)).collect();
+            if let Some((_,range))=selection {
+                spans.push((range.clone(),HighlightStyle{
+                    background_color:Some(cx.theme().primary.opacity(0.25)),..Default::default()
+                }));
+                spans.sort_by_key(|(r,_)|r.start);
+            }
+            let styled=StyledText::new(text.clone()).with_highlights(spans);
             let reader = cx.weak_entity();
             let rich = InteractiveText::new(key, styled).on_click(
                 hits.iter().map(|(r, _)| r.clone()).collect(),
@@ -482,7 +490,7 @@ impl Reader {
             .into_any_element()
     }
 
-    fn define(&mut self, term: &str, cx: &mut Context<Self>) {
+    pub(super) fn define(&mut self, term: &str, cx: &mut Context<Self>) {
         self.term = (self.term.as_deref() != Some(term)).then(|| term.to_owned());
         cx.notify();
     }

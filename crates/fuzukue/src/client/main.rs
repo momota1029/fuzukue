@@ -59,6 +59,7 @@ mod tabs;
 mod tab_inactivity;
 mod transcript;
 mod wire;
+mod ui;
 mod remote_enrollment;
 #[cfg(windows)]
 mod enrollment_commands;
@@ -154,6 +155,7 @@ struct Client {
     threads: Vec<ThreadSummary>,
     selected: Option<String>,
     tabs: Vec<Tab>,
+    window_tab_order: Vec<EditorTab>,
     yumark_drafts: Entity<rich_document::YumarkDrafts>,
     active_tab: Option<usize>,
     work_history: navigation::WorkHistory,
@@ -196,6 +198,7 @@ struct Client {
     folder_picker: Option<Entity<document_browser::FolderPicker>>,
     main_menu_anchor: title_bar::FolderAnchor,
     main_menu_open: bool,
+    add_menu_open: bool,
     main_menu_group: Option<title_bar::MenuGroup>,
     reference_folders: Vec<fuzukue_server_protocol::ReferenceFolder>,
     reference_roots: Option<Result<Vec<fuzukue_server_protocol::DocumentRoot>, String>>,
@@ -281,6 +284,7 @@ impl Client {
             folder_picker: None,
             main_menu_anchor: Default::default(),
             main_menu_open: false,
+            add_menu_open: false,
             main_menu_group: None,
             reference_folders: Vec::new(),
             reference_roots: None,
@@ -288,6 +292,7 @@ impl Client {
             threads: Vec::new(),
             selected: None,
             tabs: Vec::new(),
+            window_tab_order: Vec::new(),
             yumark_drafts: cx.new(|_| Default::default()),
             active_tab: None,
             work_history: Default::default(),
@@ -1008,13 +1013,50 @@ impl Client {
                 cx.notify();
             });
             if let (true, Some(source), Some(mut stream)) = (accepted, source, stream) {
-                if let Ok(Response::PaperRequested { client_request_id, document_id }) = stream.receive().await {
-                    let _ = view.update_in(cx, |this, window, cx| {
-                        if this.address == address && request_id == client_request_id {
-                            this.pending_papers.push_back((source, document_id));
-                            this.open_queued_documents(window, cx);
+                let mut session = ui::Session::default();
+                let mut next = 1;
+                while let Ok(response) = stream.receive_document().await {
+                    match response {
+                        Response::PaperRequested { client_request_id, document_id }
+                            if request_id == client_request_id && next == 1
+                                && stream.supports(negotiation::DESK_UI) != Some(true) => {
+                            let _ = view.update_in(cx, |this, window, cx| {
+                                if this.address == address {
+                                    this.pending_papers.push_back((source.clone(), document_id));
+                                    this.open_queued_documents(window, cx);
+                                }
+                            });
+                            break;
                         }
-                    });
+                        Response::UiRequested { client_request_id, sequence, command }
+                            if request_id == client_request_id && sequence == next
+                                && stream.supports(negotiation::DESK_UI) == Some(true) => {
+                            next += 1;
+                            let start = std::time::Instant::now();
+                            let mut dispatched = false;
+                            loop {
+                                let Ok(receipt) = view.update_in(cx, |this, window, cx| {
+                                    if this.address != address || !this.tabs.iter().any(|tab| tab.opening == source) {
+                                        return Err(());
+                                    }
+                                    Ok(session.receive(this, &source, &command, sequence, dispatched,
+                                        start.elapsed() >= Duration::from_secs(8), window, cx))
+                                }) else { return };
+                                match receipt {
+                                    Err(()) => return,
+                                    Ok(Some(receipt)) => {
+                                        if stream.ui_receipt(&receipt).await.is_err() { return }
+                                        break;
+                                    }
+                                    Ok(None) => {
+                                        dispatched = true;
+                                        smol::Timer::after(Duration::from_millis(35)).await;
+                                    }
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
                 }
             }
         })

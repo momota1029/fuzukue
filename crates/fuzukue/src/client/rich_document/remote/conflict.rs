@@ -255,3 +255,12 @@ impl Viewer {
         )
     }
 }
+
+impl Viewer {
+    pub(in crate::rich_document) fn desk_compare(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.conflict().is_some_and(|c| c.diff.is_none()) {
+            self.compare_draft(cx)
+        }
+        self.conflict().is_some_and(|c| c.diff.is_some())
+    }
+}

@@ -172,6 +172,15 @@ async fn environment_paths_work_without_a_registered_project() -> Result<()> {
     assert!(server.settings.workspace(None)?.project_workspace.is_empty());
 
     let absolute = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    fs::write(project.join("draft.yu"), "見出し\n本文")?;
+    fs::write(project.join("source.rs"), "fn main() {}")?;
+    fs::write(project.join("photo.png"), b"image fixture")?;
+    fs::write(project.join("sample.pdf"), b"%PDF-1.7")?;
+    super::tab_tests::ui_round_trip(open_server("server-ui")?, "fixture-os", Some(&absolute(&project)), &[
+        ("draft.yu",json!({"line":2,"column":1})), ("source.rs",json!({"line":1})),
+        ("photo.png",json!({})), ("sample.pdf",json!({"page":1})),
+    ]).await?;
+    for name in ["draft.yu","source.rs","photo.png","sample.pdf"] {fs::remove_file(project.join(name))?;}
     let list = Request::ListEnvironmentFiles { toryo_id: "fixture-os".into(), path: absolute(&project) };
     let Response::FileEntries { entries, .. } = server.document_request(list.clone()).await
         else { anyhow::bail!("Could not open the unregistered folder"); };

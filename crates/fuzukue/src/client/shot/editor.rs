@@ -1927,7 +1927,7 @@ The sensors record angles at regular intervals. We start with a single path.
         }
     }
 
-    async fn wait_for_pdf(&self, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn wait_for_pdf(&self, cx: &mut AsyncApp) -> Result<()> {
         let start = Instant::now();
         loop {
             let pane = self.editor_bounds(cx, "document-reference-pane")?;

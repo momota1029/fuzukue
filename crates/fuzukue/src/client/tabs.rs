@@ -755,6 +755,12 @@ impl Client {
             }
         }
 
+        // A local reorder survives refresh. Never inherit a closed opening's rank.
+        if !self.window_tab_order.is_empty() {
+            self.window_tab_order.retain(|opening|self.tabs.iter().any(|t|&t.opening==opening));
+            self.tabs.sort_by_cached_key(|t| (!t.pinned, self.window_tab_order.iter()
+                .position(|opening|*opening==t.opening).unwrap_or(usize::MAX)));
+        }
         let focused = focus.as_ref().and_then(|target| self.tab_index(target));
         let index = focused.or_else(|| {
             previous.as_ref().and_then(|tab| self.tab_index(&tab.target))
@@ -904,7 +910,7 @@ impl Client {
         None
     }
 
-    fn restore_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn restore_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.fetching {
             self.change_tabs(TabAction::Restore, window, cx);
         }

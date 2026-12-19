@@ -327,6 +327,116 @@ impl Studio {
         .detach();
     }
 
+    pub(super) fn editing(&self) -> bool {
+        self.busy || self.draft.is_some()
+    }
+
+    pub(super) fn desk_slide(
+        &mut self,
+        action: fuzukue_server_protocol::ui::Action,
+        args: &fuzukue_server_protocol::ui::Args,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::{Action::*, Status::*};
+        if self.busy || self.draft.is_some() {
+            return Busy;
+        }
+        let Some(deck) = &self.deck else {
+            return Unavailable;
+        };
+        let index = args
+            .page
+            .or(args.line)
+            .and_then(|n| n.checked_sub(1))
+            .map(|n| n as usize);
+        let command = match action {
+            SlideImport => Action::Screen(Screen::Import),
+            SlideBlank => Action::Blank,
+            SlideQuote => {
+                let Some(i) = index.filter(|i| *i < self.choices.slides.len()) else {
+                    return OutOfRange;
+                };
+                Action::Import(i)
+            }
+            SlidePage if self.choices.pdf.is_some() => match args.query.as_deref() {
+                Some("page") => Action::Page(false),
+                Some("area") if self.choices.area.is_some() => Action::Page(true),
+                _ => return Unavailable,
+            },
+            SlideFrames if self.choices.tex.is_some() => Action::Frames,
+            SlideUndo if !self.history.is_empty() => Action::Undo,
+            _ if deck.slides.get(self.current).is_none() => return Unavailable,
+            SlideEdit => Action::Screen(Screen::Edit),
+            SlideText if self.screen == Screen::Edit => Action::AddText(false),
+            SlideBox if self.screen == Screen::Edit => Action::Box,
+            SlideChange | SlideAdjust if self.screen == Screen::Edit => {
+                let Some(item) = deck.slides[self.current].items.get(self.selected) else {
+                    return OutOfRange;
+                };
+                if action == SlideChange {
+                    if matches!(item.content, Content::Image(_)) {
+                        return Unavailable;
+                    }
+                    Action::Change
+                } else {
+                    let Some(step @ 1..=960) = args.column else {
+                        return OutOfRange;
+                    };
+                    let v = step as i32;
+                    let (x, y, w, h) = match args.query.as_deref() {
+                        Some("left") => (-v, 0, 0, 0),
+                        Some("right") => (v, 0, 0, 0),
+                        Some("up") => (0, -v, 0, 0),
+                        Some("down") => (0, v, 0, 0),
+                        Some("wider") => (0, 0, v, 0),
+                        Some("narrower") => (0, 0, -v, 0),
+                        Some("taller") => (0, 0, 0, v),
+                        Some("shorter") => (0, 0, 0, -v),
+                        _ => return Unavailable,
+                    };
+                    let mut rect = item.rect;
+                    rect.adjust(x, y, w, h);
+                    if rect == item.rect {
+                        return OutOfRange;
+                    }
+                    Action::Adjust(x, y, w, h)
+                }
+            }
+            SlideReview => Action::Screen(Screen::Review(false)),
+            SlideGo if self.screen != Screen::Import => {
+                let Some(i) = index.filter(|&i| i < deck.slides.len()) else {
+                    return OutOfRange;
+                };
+                Action::Go(i)
+            }
+            SlideSelect if self.screen == Screen::Edit => {
+                let Some(i) = index.filter(|&i| i < deck.slides[self.current].items.len()) else {
+                    return OutOfRange;
+                };
+                Action::Select(i)
+            }
+            _ => return Unavailable,
+        };
+        self.act(command, window, cx);
+        if self.notice.is_some() {
+            return Failed;
+        }
+        if let Some(draft) = &self.draft {
+            if let Some(text) = args.text.clone() {
+                draft
+                    .text
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            return Confirmation;
+        }
+        if self.busy {
+            Queued
+        } else {
+            Applied
+        }
+    }
+
     fn act(&mut self, a: Action, window: &mut Window, cx: &mut Context<Self>) {
         use Action::*;
         if self.busy {

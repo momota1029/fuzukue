@@ -28,8 +28,8 @@ pub(crate) struct Connection {
     timing: Option<std::collections::VecDeque<(String, Instant, usize)>>,
 }
 
-// The connection belongs to this post until the desk finishes or asks
-// for a paper. A legacy peer only receives the original command.
+// A live UI connection belongs to this post until the desk finishes.
+// Older clients and servers retain the one-shot paper protocol.
 pub(super) async fn post(
     address: SocketAddr, source: Option<&fuzukue_server_protocol::EditorTab>, request: Request,
 ) -> Result<(Response, Option<Connection>)> {
@@ -113,7 +113,7 @@ impl Connection {
             negotiation::THREAD_HISTORY_PAGES,
             negotiation::FILE_STREAM, negotiation::PDF_BATCH,
             negotiation::CREATE_FILE_PROTOCOL,
-            negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS,
+            negotiation::TAB_WORK_EVENTS, negotiation::DESK_PAPERS, negotiation::DESK_UI,
             negotiation::DESK_REPLY_PREVIEW,
             negotiation::CHAT_FOLLOWUPS,
             negotiation::RESEARCH_DESK,
@@ -165,6 +165,17 @@ impl Connection {
 
     pub(crate) async fn bounded_receive(&mut self) -> Result<Response> {
         bounded(self.receive()).await?
+    }
+
+    pub(crate) async fn ui_receipt(&mut self, receipt: &fuzukue_server_protocol::ui::Receipt) -> Result<()> {
+        let mut bytes = serde_json::to_vec(receipt)?;
+        bytes.push(b'\n');
+        let stream = self.stream.get_mut();
+        bounded(async {
+            stream.write_all(&bytes).await?;
+            stream.flush().await
+        }).await??;
+        Ok(())
     }
 
     pub(crate) async fn send(&mut self, request: &Request) -> Result<()> {

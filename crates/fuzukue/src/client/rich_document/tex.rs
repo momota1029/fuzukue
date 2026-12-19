@@ -1668,3 +1668,29 @@ impl Viewer {
         }
     }
 }
+
+impl Viewer {
+    pub(super) fn desk_tex_child(
+        &mut self,
+        path: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(preview) = self.tex_preview.as_ref().filter(|p| !p.loading) else {
+            return false;
+        };
+        let Some(segment) = preview.map.segments.iter().find(|s| {
+            !s.expanded.is_empty()
+                && s.origin
+                    .as_ref()
+                    .and_then(|id| self.tex_files.get(id))
+                    .is_some_and(|f| f.file.locator.relative_path == path)
+        }) else {
+            return false;
+        };
+        let range = SourceRange::new(segment.expanded.start, segment.expanded.end);
+        preview
+            .view
+            .update(cx, |view, cx| view.reveal_selection(range, w, cx))
+    }
+}

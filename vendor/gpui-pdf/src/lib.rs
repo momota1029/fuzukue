@@ -1598,6 +1598,20 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Start the same search as entering text in the find bar.
+    #[cfg(feature = "search")]
+    pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_open = true;
+        self.search_query = query;
+        self.on_search_query_changed(cx);
+        cx.notify();
+    }
+
+    #[cfg(feature = "search")]
+    pub fn has_matches(&self) -> bool {
+        !self.matches.is_empty()
+    }
+
     /// Close the find bar and clear matches. (`search` feature.)
     #[cfg(feature = "search")]
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
@@ -2003,6 +2017,7 @@ impl PdfView {
     /// calculation as the pen, including word and line selection gestures.
     #[cfg(feature = "markup")]
     pub fn selected_highlight(&self) -> Option<(usize, Selection)> {
+        if self.selecting && self.area_mode { return None; }
         let span = self.text_sel?;
         let page = span.start.page;
         if page != span.end.page {
@@ -2027,6 +2042,7 @@ impl PdfView {
     /// Text selected for copying, in document order, with blank lines between pages.
     /// Returns `None` while a selected page's text layer is loading.
     pub fn selected_text(&self) -> Option<String> {
+        if self.selecting && self.area_mode { return None; }
         let span = self.text_sel?;
         let (start, end) = span.ordered();
         let mut text = Vec::new();
@@ -2267,7 +2283,7 @@ impl PdfView {
     }
 
     /// The topmost visible page index for the current scroll position.
-    fn current_page_index(&self) -> usize {
+    pub fn current_page_index(&self) -> usize {
         let scroll_y = f32::from(-self.scroll.offset().y);
         current_page(&self.dims, self.page_width(), scroll_y)
     }
@@ -3712,5 +3728,60 @@ mod tests {
         assert_eq!(render_scale(PAGE_WIDTH, 4.0, 3.0, 100.0), MAX_RENDER_SCALE);
         // Zero-width page falls back, never divides by zero.
         assert_eq!(render_scale(PAGE_WIDTH, 2.0, 1.0, 0.0), 1.5);
+    }
+}
+
+impl PdfView {
+    pub fn jump_to_outline(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(page) = self.outline.get(index).and_then(|item| item.page) else {
+            return false;
+        };
+        if page >= self.page_count() {
+            return false;
+        }
+        self.go_to_page(page, cx);
+        true
+    }
+
+    /// Select in page coordinates. None means extraction is still pending.
+    #[cfg(feature = "markup")]
+    pub fn select_page_span(
+        &mut self,
+        page: usize,
+        start: NormPoint,
+        end: NormPoint,
+        area: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        if page >= self.page_count()
+            || self.sel_drag.is_some()
+            || [start.x, start.y, end.x, end.y]
+                .iter()
+                .any(|v| !(0.0..=1.0).contains(v))
+            || start == end
+            || area && (start.x >= end.x || start.y >= end.y)
+        {
+            return Some(false);
+        }
+        if !area {
+            self.ensure_page_text(page, cx);
+            match self.page_text.get(&page) {
+                Some(TextSlot::Ready(text)) if text.select(start, end).is_some() => {}
+                Some(TextSlot::Loading) => return None,
+                _ => return Some(false),
+            }
+        }
+        self.selection_release = None;
+        self.palette_open = false;
+        self.selecting = area;
+        self.area_mode = area;
+        self.text_sel = Some(TextSpan {
+            start: PagePosition { page, point: start },
+            end: PagePosition { page, point: end },
+            kind: SelectionKind::Drag,
+        });
+        self.reveal_position(page, start.y, cx);
+        cx.notify();
+        Some(true)
     }
 }

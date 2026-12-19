@@ -925,7 +925,7 @@ impl Client {
             .child(control)
     }
 
-    fn open_tab_rename(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_tab_rename(&mut self, opening: &EditorTab, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_available() {
             return;
         }
@@ -1102,5 +1102,47 @@ mod tests {
     #[test]
     fn memo_and_document_icons_are_distinct() {
         assert_ne!(PAPER, FILE);
+    }
+}
+
+impl Client {
+    pub(super) fn desk_search_result(
+        &mut self,
+        index: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status::*;
+        if !self.sidebar_search.visible || self.sidebar_search.loading {
+            return Busy;
+        }
+        let Some(result) = self.search_results(cx).into_iter().nth(index) else {
+            return OutOfRange;
+        };
+        self.toggle_search(w, cx);
+        self.open_search_result(result.target, w, cx);
+        if self.activating.is_some() || self.tab_busy {
+            Queued
+        } else {
+            Applied
+        }
+    }
+}
+
+impl Sidebar {
+    pub(super) fn desk_width(&mut self, width: f32) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status::*;
+        if self.drag.is_some() {
+            return Busy;
+        }
+        if !(MIN_WIDTH..=MAX_WIDTH).contains(&width) {
+            return OutOfRange;
+        }
+        self.preferences.width = width;
+        if crate::preferences::save(&Self::path(), &self.preferences).is_ok() {
+            Applied
+        } else {
+            Failed
+        }
     }
 }

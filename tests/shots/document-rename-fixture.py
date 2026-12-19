@@ -131,6 +131,38 @@ def run(target, run_dir):
     if folder_actions:
         fixtures = Path(__file__).resolve().parents[1] / "fixtures"
         (root / "observations.pdf").write_bytes((fixtures / "reading-companion/synthetic/note/main.pdf").read_bytes())
+        if os.environ.get("FUZUKUE_SHOT_MCP") == "1":
+            (root / "paper.tex").write_text(r"""\documentclass{article}
+\begin{document}
+Here is some prose with $x+y$.
+\input{chapter}
+\end{document}
+""")
+            (root / "talk.tex").write_text(r"""\documentclass{beamer}
+\begin{document}
+\begin{frame}{Observation}
+Light from a star.
+\end{frame}
+\end{document}
+""")
+            (root / "block.md").write_text('# Notes\n\n<fuzukue:markdown id="observation">\nStarlight.\n</fuzukue:markdown>\n')
+            (root / "chapter.tex").write_text("Some text from the included chapter.\n")
+            (root / "observations.study.json").write_bytes((fixtures / "reading-companion/synthetic/note/main.study.json").read_bytes())
+            (root / "paper.pdf").write_bytes((root / "observations.pdf").read_bytes())
+            (root / "観測.yu").write_text(r"""use std::mark::format::*
+use std::mark::typeset::*
+use std::mark::article::*
+write_article manuscript::get()
+...
+\title: 観測記録
+\author: Test
+
+星の色と明るさ
+""", encoding="utf-8")
+            if os.environ.get("FUZUKUE_YUMARK_CANVAS"):
+                (root.parent / "render-yumark").touch()
+            (root / "model.rs").write_text("fn main() {}\n")
+            (root / "figure.png").write_bytes((Path(__file__).resolve().parents[2] / "screenshots/sudare-chat-unit.png").read_bytes())
         drafts = root / "Notes" / "Archive" / "Drafts"
         drafts.mkdir(parents=True)
         for index in range(64):
@@ -192,7 +224,10 @@ def run(target, run_dir):
         if folder_actions:
             models = "front = 'fixture-front'\nfront_effort = 'low'\nchat_title = 'fixture-chat-title'"
         config_text = f"port = 0\ndefault_workspace = 'fixture-toryo'\n[models]\n{models}\n"
+        if folder_actions and os.environ.get("FUZUKUE_SHOT_MCP") == "1":
+            routes.append(("fixture-environment", None))
         for host, workspace in routes:
+            project = f"project_workspace = {json.dumps(workspace)}" if workspace else ""
             config_text += f'''
 [[toryo]]
 host = {json.dumps(host)}
@@ -201,7 +236,7 @@ user = 'fixture'
 bridge = {json.dumps(str(target / "toryo-server"))}
 socket = {json.dumps(str(bridge_path))}
 owner_key_file = {json.dumps(str(key))}
-project_workspace = {json.dumps(workspace)}
+{project}
 writable = {json.dumps(folder_actions)}
 project_model = 'fixture'
 '''
@@ -210,7 +245,7 @@ project_model = 'fixture'
             # Exercise the real desk MCP and Toryo bridge without starting a provider.
             desk = Path(__file__).resolve().parents[2] / "crates/fuzukue-server/tests/resident_desk.py"
             mock = home / "mock-codex"
-            mock.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(desk), "--fixture"]) + "\n")
+            mock.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, str(desk), "--fixture", str(root), "--live-ui" if os.environ.get("FUZUKUE_SHOT_MCP")=="1" else "--folder"]) + "\n")
             mock.chmod(0o700)
             os.environ["FUZUKUE_SERVER_CODEX"] = str(mock)
             os.environ["FUZUKUE_SERVER_CLAUDE"] = "/bin/false"

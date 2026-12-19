@@ -41,7 +41,7 @@ impl Client {
         (transcript.turn_cursor() == Some(cursor) && self.followups.is_some()).then_some(cursor)
     }
 
-    fn edit_followup(&mut self, cursor: u64, entry: &ChatFollowup, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_followup(&mut self, cursor: u64, entry: &ChatFollowup, window: &mut Window, cx: &mut Context<Self>) {
         if self.followup_cursor() != Some(cursor) {
             return;
         }

@@ -306,6 +306,16 @@ impl Client {
         let anchor = FolderAnchor::default();
         div().relative().flex_none().on_prepaint(title_anchor(anchor.clone()))
             .child(Popover::new("title-add-popover")
+                .open(self.add_menu_open)
+                .on_open_change({
+                    let view = cx.weak_entity();
+                    move |open, _, cx| {
+                        let _ = view.update(cx, |client, cx| {
+                            client.add_menu_open = *open;
+                            cx.notify();
+                        });
+                    }
+                })
                 .trigger(title_icon(
                     "title-add",
                     self.locale.text("fuzukue-client-add"),
@@ -441,7 +451,7 @@ impl Client {
         }
     }
 
-    fn connection_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn connection_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         let path = self.connection_file.clone();
         let form = ConnectionForm::new(window, cx);
@@ -491,7 +501,7 @@ impl Client {
         focus.focus(window, cx);
     }
 
-    fn global_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn global_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address;
         let locale = self.locale;
         let sounds = self.sound_setting.clone();

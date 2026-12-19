@@ -1035,3 +1035,52 @@ impl Desk {
         ))
     }
 }
+
+impl Client {
+    fn show_question_archive(&mut self, archived: bool, cx: &mut Context<Self>) {
+        self.research.resume.active = false;
+        if let Some(board) = self.research.board_mut() {
+            board.pinned = None;
+            board.archived = archived;
+            board.preview = None;
+            board.expanded = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn desk_research(
+        &mut self,
+        action: fuzukue_server_protocol::ui::Action,
+        source: &fuzukue_server_protocol::EditorTab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::{Action::*, Status};
+        let fuzukue_server_protocol::EditorTabTarget::Conversation { thread_id } = &source.target
+        else {
+            return Status::Stale;
+        };
+        if self.research.notebook.editor.is_some() || self.research.plan.is_some() {
+            return Status::Busy;
+        }
+        self.open_research(true, w, cx);
+        match action {
+            ResearchCurrent | ResearchArchive | ResearchQuestions | ResearchResume => {
+                self.research.thread = Some(thread_id.clone());
+                self.show_questions(action == ResearchResume, w, cx);
+                if matches!(action, ResearchCurrent | ResearchArchive) {
+                    self.show_question_archive(action == ResearchArchive, cx);
+                }
+            }
+            ResearchBreak => self.open_break(Some(thread_id.clone()), None, w, cx),
+            ResearchNote => {
+                self.edit_note(None, w, cx);
+                return Status::Confirmation;
+            }
+            _ => return Status::Unavailable,
+        }
+        Status::Applied
+    }
+}
+
+mod desk_actions;

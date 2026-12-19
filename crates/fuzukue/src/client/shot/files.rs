@@ -11,6 +11,9 @@ use crate::{fonts, sizes::TOUCH_TARGET};
 
 impl Runner {
     pub(super) async fn verify_folder_actions(&self, cx: &mut AsyncApp) -> Result<()> {
+        if std::env::var_os("FUZUKUE_SHOT_MCP").is_some() {
+            return self.verify_live_ui(cx).await;
+        }
         let notes = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?).join("Notes");
         let archive = notes.join("Archive");
         self.wait(cx, "folder menu startup", |client| client.tabs_available()).await?;
@@ -181,6 +184,194 @@ impl Runner {
         self.assert_visible(cx, "sidebar-folder-menu", false)?;
         ensure!(self.update(cx, |v, _, cx| v.files_panes.tabs.first()
             .is_some_and(|tab| tab.read(cx).sidebar_title() == title))?, "Expected Files title {title}");
+        Ok(())
+    }
+
+    async fn verify_live_ui(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.wait(cx, "startup", |v| v.tabs_available()).await?;
+        self.click(cx, "title-add")?;
+        self.click(cx, "new-thread")?;
+        self.wait(cx, "sending tab", |v| {
+            v.transcript.is_some() && v.tabs_available()
+        })
+        .await?;
+        let source = self.update(cx, |v, _, _| v.tabs[v.active_tab.unwrap()].opening.clone())?;
+        for text in ["Mention observations.pdf", "Fixture live UI"] {
+            self.update(cx, |v, w, cx| {
+                let input = &v.drafts[v.selected.as_ref().unwrap()].input;
+                input.update(cx, |input, cx| input.set_value(text, w, cx));
+                v.send(w, cx);
+            })?;
+            if text.starts_with("Mention") {
+                self.wait(cx, "first turn", |v| {
+                    v.selected.as_ref().is_some_and(|id| {
+                        v.drafts[id].post.is_none()
+                            && v.transcript.as_ref().is_some_and(|t| !t.active)
+                    })
+                })
+                .await?;
+            }
+        }
+        self.wait(cx, "MCP pin after opening four files", |v| {
+            v.tabs_available()
+                && v.active_tab.is_some_and(|i| {
+                    v.tabs[i].pinned
+                        && v.tabs[i]
+                            .document
+                            .as_ref()
+                            .is_some_and(|d| d.locator.relative_path == "観測.yu")
+                })
+        })
+        .await?;
+        ensure!(
+            self.update(cx, |v, _, cx| {
+                let Some(Ok(viewer)) = v.active_document() else {
+                    return false;
+                };
+                viewer
+                    .read(cx)
+                    .shot_source_input()
+                    .is_some_and(|input| input.read(cx).selected_value().as_ref() == "星の色")
+                    && ["観測.yu", "figure.png", "observations.pdf", "model.rs"]
+                        .iter()
+                        .all(|path| {
+                            v.tabs
+                                .iter()
+                                .filter(|t| {
+                                    t.document
+                                        .as_ref()
+                                        .is_some_and(|d| d.locator.relative_path == *path)
+                                })
+                                .count()
+                                == 1
+                        })
+            })?,
+            "MCP selection or file identity changed"
+        );
+        self.wait_editor(cx, "MCP Yumark render or diagnostic", |viewer, _| {
+            viewer.shot_yumark().is_some() || viewer.shot_yumark_error().is_some()
+        })
+        .await?;
+        if std::env::var_os("FUZUKUE_YUMARK_CANVAS").is_some() {
+            self.wait_editor(cx, "Yumark page", |viewer, _| {
+                viewer.shot_yumark().is_some()
+            })
+            .await?;
+            let trace = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
+                .with_file_name("ui-actions.log");
+            std::fs::write(trace.with_file_name("yumark-ready"),"ready")?;
+            self.wait(cx, "Yumark commands", |_| {
+                std::fs::read_to_string(&trace)
+                    .unwrap_or_default()
+                    .matches("yumark_zoom ok")
+                    .count()
+                    == 2
+            })
+            .await?;
+        }
+        self.capture(cx, "mcp-open-file.png")?;
+        let trace = std::path::PathBuf::from(std::env::var("FUZUKUE_SHOT_DOCUMENT_ROOT")?)
+            .with_file_name("ui-actions.log");
+        self.update(cx, |v, w, cx| {
+            let index = v.tabs.iter().position(|t| t.opening == source).unwrap();
+            v.activate_tab(index, w, cx);
+        })?;
+        for group in 0..3 {
+            self.wait(cx, "guard source", |v| {
+                v.tabs_available()
+                    && v.selected_opening.as_ref() == Some(&source)
+                    && v.transcript.as_ref().is_some_and(|t| !t.active)
+            })
+            .await?;
+            self.update(cx, |v, w, cx| {
+                let input = &v.drafts[v.selected.as_ref().unwrap()].input;
+                input.update(cx, |input, cx| {
+                    input.set_value(format!("Fixture modal {group}"), w, cx)
+                });
+                v.send(w, cx);
+            })?;
+            let marker = trace.with_file_name(format!("guard-{group}"));
+            let start = std::time::Instant::now();
+            while !marker.exists() {
+                ensure!(
+                    start.elapsed() < std::time::Duration::from_secs(30),
+                    "Modal rejection group {group} did not finish"
+                );
+                smol::Timer::after(std::time::Duration::from_millis(50)).await;
+            }
+            self.update(cx, |v, w, cx| {
+                assert!(w.has_active_dialog(cx));
+                w.close_dialog(cx);
+                let index = v.tabs.iter().position(|t| t.opening == source).unwrap();
+                v.activate_tab(index, w, cx);
+            })?;
+        }
+        for (text, marker, image) in [
+            ("Fixture extended UI", "chat_draft ok", "mcp-draft.png"),
+            ("Fixture plan UI", "plan_field rejected", "mcp-plan.png"),
+        ] {
+            self.wait(cx, "source available", |v| {
+                v.tabs_available()
+                    && v.selected_opening.as_ref() == Some(&source)
+                    && v.transcript.as_ref().is_some_and(|t| !t.active)
+            })
+            .await?;
+            self.update(cx, |v, w, cx| {
+                let input = &v.drafts[v.selected.as_ref().unwrap()].input;
+                input.update(cx, |input, cx| input.set_value(text, w, cx));
+                v.send(w, cx);
+            })?;
+            let start = std::time::Instant::now();
+            loop {
+                let log = std::fs::read_to_string(&trace).unwrap_or_default();
+                if log.contains("tex_output_pdf ok") && !trace.with_file_name("tex-ready").exists()
+                {
+                    self.wait_editor(cx, "MCP split TeX output", |viewer, cx| {
+                        viewer.shot_reference_is("paper.pdf", cx)
+                    })
+                    .await?;
+                    self.wait_for_pdf(cx).await?;
+                    self.capture(cx, "mcp-tex-output.png")?;
+                    std::fs::write(trace.with_file_name("tex-ready"), "ready")?;
+                }
+                let done = if text == "Fixture extended UI" {
+                    log.matches(marker).count() == 2
+                } else {
+                    log.contains(marker)
+                };
+                if done {
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < std::time::Duration::from_secs(45),
+                    "Incomplete {text}\n{log}"
+                );
+                smol::Timer::after(std::time::Duration::from_millis(60)).await;
+            }
+            if text == "Fixture extended UI" {
+                self.wait(cx, "extended turn", |v| {
+                    v.transcript.as_ref().is_some_and(|t| !t.active)
+                })
+                .await?;
+                ensure!(
+                    self.update(cx, |v, _, cx| v.drafts[v.selected.as_ref().unwrap()]
+                        .input
+                        .read(cx)
+                        .value()
+                        == "Local draft intact")?
+                );
+            } else {
+                ensure!(self.update(cx, |v, _, cx| v
+                    .research
+                    .plan_input(0)
+                    .is_some_and(|i| i.read(cx).value() == "Describe the observations"))?);
+            }
+            self.capture(cx, image)?;
+        }
+        eprintln!(
+            "Live fixture receipts\n{}",
+            std::fs::read_to_string(&trace)?
+        );
         Ok(())
     }
 

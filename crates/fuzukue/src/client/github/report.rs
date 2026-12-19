@@ -37,7 +37,7 @@ struct Report {
 }
 
 impl Client {
-    pub(in crate::github) fn open_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
         }

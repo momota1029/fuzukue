@@ -721,11 +721,18 @@ async fn file_listing_reads_and_watch_cross_toryo_bridge() -> Result<()> {
         format!("distro = 'fixture'\nuser = 'fixture'\nbridge = {:?}\nsocket = {:?}\n", bridge, toryo.socket_path())
     };
     let mut server = fixture(home.path())?;
-    server.settings = toml::from_str(&format!(
+    let ui_settings = format!(
         "port = 0\n[models]\nfront = 'fixture'\n[[toryo]]\nhost = 'fixture-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n[[toryo]]\nhost = 'second-pc'\n{transport}owner_key_file = {:?}\nproject_workspace = {:?}\nproject_model = 'fixture'\n",
         key_file, workspace.id.0, key_file, second_workspace.id.0
-    ))?;
+    );
+    server.settings = toml::from_str(&ui_settings)?;
     let serving = tokio::spawn(toryo.serve());
+    let ui_home = tempfile::tempdir()?;
+    let mut ui = fixture(ui_home.path())?;
+    ui.settings = toml::from_str(&ui_settings)?;
+    super::tab_tests::ui_round_trip(ui, "fixture-pc", None, &[
+        ("note.txt",json!({"line":1})), ("image.png",json!({})), ("sample.pdf",json!({"page":1})),
+    ]).await?;
     let Response::DocumentRoots { roots } = server.document_request(Request::ListDocumentRoots).await
         else { anyhow::bail!("Toryo discovery failed"); };
     assert_eq!(roots.iter().map(|root| (&*root.toryo_id, &*root.root_id)).collect::<Vec<_>>(),

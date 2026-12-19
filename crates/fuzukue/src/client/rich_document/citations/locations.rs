@@ -17,6 +17,7 @@ struct Locations {
     can_read_literature: bool,
     literature: Option<CitationLiterature>,
     review_open: bool,
+    literature_pages: u32,
     pending: Option<Task<()>>,
     error: Option<&'static str>,
 }
@@ -42,10 +43,31 @@ impl Viewer {
         self.open_citation_locations(key, None, window, cx);
     }
 
-    pub(super) fn open_citation_locations(
+    pub(in crate::rich_document) fn open_citation_locations(
         &mut self,
         key: String,
         bib_file: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_locations(key,bib_file,0,window,cx);
+    }
+
+    pub(in crate::rich_document) fn citation_literature(
+        &mut self,
+        key: String,
+        pages: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_locations(key, None, pages, window, cx);
+    }
+
+    fn open_locations(
+        &mut self,
+        key: String,
+        bib_file: Option<String>,
+        literature_pages: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -76,6 +98,7 @@ impl Viewer {
                         != fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT,
                 literature: None,
                 review_open: false,
+                literature_pages,
                 pending: None,
                 error: None,
             };
@@ -133,6 +156,9 @@ impl Locations {
                             }
                         } else {
                             this.result = Some(page);
+                            if this.literature_pages>0 && this.can_read_literature {
+                                this.fetch_literature(cx);
+                            }
                         }
                     }
                     Ok(Response::Error { code, .. }) if code == "unsupported_capability" => {

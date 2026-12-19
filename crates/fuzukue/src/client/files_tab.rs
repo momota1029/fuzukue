@@ -59,6 +59,8 @@ impl Pane {
 struct ViewPreferences {
     size_column: bool,
     modified_column: bool,
+    size_width: u16,
+    modified_width: u16,
     font: FontChoice,
 }
 
@@ -67,6 +69,8 @@ impl Default for ViewPreferences {
         Self {
             size_column: true,
             modified_column: true,
+            size_width: 104,
+            modified_width: 152,
             font: FontChoice::default(),
         }
     }
@@ -78,6 +82,8 @@ impl ViewPreferences {
             kind: false,
             size: self.size_column,
             modified: self.modified_column,
+            size_width: self.size_width.clamp(64,400) as f32,
+            modified_width: self.modified_width.clamp(64,400) as f32,
             ..ColumnPrefs::default()
         }
     }
@@ -942,5 +948,263 @@ impl FilesTab {
             _ => return None,
         }
         Some(candidate)
+    }
+}
+
+impl FilesTab {
+    pub(super) fn desk_reader_busy(&self, cx: &gpui_kit::App) -> bool {
+        matches!(&self.preview,Some((_,Preview::Reader(reader))) if reader.read(cx).desk_busy(cx))
+    }
+
+    pub(super) fn preview_id(&self) -> Option<String> {
+        self.preview
+            .as_ref()?
+            .0
+            .file
+            .as_ref()
+            .map(|file| file.id.clone())
+    }
+
+    pub(super) fn preview_manuscript(&self) -> Option<String> {
+        let file = self.preview.as_ref()?.0.file.as_ref()?;
+        file.locator
+            .relative_path
+            .to_ascii_lowercase()
+            .ends_with(".tex")
+            .then(|| file.id.clone())
+    }
+
+    pub(super) fn has_reader(&self) -> bool {
+        matches!(self.preview, Some((_, Preview::Reader(_))))
+    }
+
+    pub(super) fn desk_action(
+        &mut self,
+        action: fuzukue_server_protocol::ui::Action,
+        args: &fuzukue_server_protocol::ui::Args,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::{Action::*, Status};
+        // Navigating away would drop the live annotation/slide editor.
+        let reading = self.has_reader();
+        match action {
+            FolderPath | Breadcrumb if !reading => {
+                let Some(folder) = &self.history.current else {
+                    return Status::Unavailable;
+                };
+                let path = if action == FolderPath {
+                    let Some(path) = args
+                        .query
+                        .clone()
+                        .filter(|p| folder.is_environment() && is_environment_path(p))
+                    else {
+                        return Status::Unavailable;
+                    };
+                    path
+                } else {
+                    match args.line.unwrap_or(0) {
+                        1 => String::new(),
+                        n if n >= 2 => {
+                            match breadcrumbs(&folder.path).into_iter().nth((n - 2) as usize) {
+                                Some((_, path)) => path,
+                                None => return Status::OutOfRange,
+                            }
+                        }
+                        _ => return Status::OutOfRange,
+                    }
+                };
+                self.navigate(Some(folder.at(path)), window, cx);
+            }
+            RootSelect if !reading => {
+                let Listing::Roots(roots) = &self.listing else {
+                    return Status::Unavailable;
+                };
+                let mut hits = roots
+                    .iter()
+                    .filter(|root| root.root_id == fuzukue_server_protocol::ENVIRONMENT_DOCUMENT_ROOT && args.query.as_ref() == Some(&root.name));
+                let Some(root) = hits.next().cloned() else {
+                    return Status::Stale;
+                };
+                if hits.next().is_some() {
+                    return Status::Unavailable;
+                }
+                self.navigate(
+                    Some(Folder {
+                        root,
+                        path: String::new(),
+                    }),
+                    window,
+                    cx,
+                );
+            }
+            ColumnToggle | ColumnWidth => {
+                let (enabled, width) = match args.query.as_deref() {
+                    Some("size") => (&mut self.view.size_column, &mut self.view.size_width),
+                    Some("modified") => (
+                        &mut self.view.modified_column,
+                        &mut self.view.modified_width,
+                    ),
+                    _ => return Status::Unavailable,
+                };
+                if action == ColumnToggle {
+                    *enabled = !*enabled
+                } else {
+                    let Some(n @ 64..=400) = args.column else {
+                        return Status::OutOfRange;
+                    };
+                    *width = n as u16;
+                }
+                cx.notify();
+                return if preferences::save(
+                    &self.pane.preferences_path(&super::client_state_dir()),
+                    &self.view,
+                )
+                .is_ok()
+                {
+                    Status::Applied
+                } else {
+                    Status::Failed
+                };
+            }
+            RowFirst | RowLast | RowNext | RowPrevious if !reading => {
+                let direction = match action {
+                    RowFirst => "home",
+                    RowLast => "end",
+                    RowNext => "down",
+                    _ => "up",
+                };
+                return if self.move_selection(direction, cx) {
+                    Status::Applied
+                } else {
+                    Status::Unavailable
+                };
+            }
+            FilesHide if self.preview.is_some() && !self.desk_reader_busy(cx) => {
+                self.preview = None;
+                self.preview_task = None;
+                self.focus.focus(window, cx);
+                cx.notify();
+                return Status::Applied;
+            }
+            RowSelect | RowFolder | FilesPreview if !reading => {
+                let Some(path) = args.query.as_deref() else {
+                    return Status::Unavailable;
+                };
+                let Listing::Rows(rows) = &self.listing else {
+                    return Status::Unavailable;
+                };
+                let Some(i) = rows.iter().position(|r| r.key.path == path) else {
+                    return Status::Stale;
+                };
+                if matches!(action, RowFolder | FilesPreview) {
+                    if self.row_is_folder(i) != (action == RowFolder)
+                        || action == FilesPreview && rows[i].key.document_id.is_none()
+                    {
+                        return Status::Unavailable;
+                    }
+                    self.activate_row(i, window, cx);
+                } else {
+                    self.select_row(i, cx);
+                    return Status::Applied;
+                }
+            }
+            ReaderText | ReaderRect | StudySelect | MarkNew | MarkColor | PaperScan
+            | PaperAbsent | PaperOpen | PaperReturn | PaperLink | PaperToggle | PaperImport
+            | SlideQuote | SlideBlank | SlidePage | SlideFrames | SlideUndo | SlideText
+            | SlideChange | SlideBox | SlideAdjust | ReaderTerm | ReaderPage | PaperList
+            | PaperAdd | PaperHistory | PaperLinks | PaperFigure | PaperDetail | PaperReview
+            | SlideImport | SlideEdit | SlideReview | SlideGo | SlideSelect | ReaderPanel
+            | ReaderPapers | ReaderSlides | ReaderJump | ReaderNote | NoteDraft | ReaderMark => {
+                let Some((_, self::Preview::Reader(reader))) = &self.preview else {
+                    return Status::Unavailable;
+                };
+                return reader.update(cx, |reader, cx| {
+                    reader.desk_action(action, args, window, cx)
+                });
+            }
+            FilesRefresh => self.load_listing(cx),
+            FilesBack if !reading && !self.history.back.is_empty() => {
+                self.travel(false, window, cx)
+            }
+            FilesForward if !reading && !self.history.forward.is_empty() => {
+                self.travel(true, window, cx)
+            }
+            FilesRoots if !reading => self.navigate(None, window, cx),
+            SortName | SortKind | SortSize | SortModified => {
+                self.toggle_sort(
+                    match action {
+                        SortName => Column::Name,
+                        SortKind => Column::Kind,
+                        SortSize => Column::Size,
+                        _ => Column::Modified,
+                    },
+                    cx,
+                );
+                return Status::Applied;
+            }
+            _ => return Status::Unavailable,
+        }
+        Status::Queued
+    }
+}
+
+impl Client {
+    pub(super) fn desk_other_pane(
+        &mut self,
+        tab: &Entity<FilesTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status::*;
+        let source = tab.read(cx);
+        let Some((file, preview)) = &source.preview else {
+            return Unavailable;
+        };
+        let other = source.pane.other();
+        if other == Pane::Right
+            && self
+                .files_panes
+                .right()
+                .is_some_and(|t| t.read(cx).has_reader())
+        {
+            return Busy;
+        }
+        if source.desk_reader_busy(cx) {
+            return Busy;
+        }
+        let reader = match preview {
+            Preview::Reader(r) => Some(r.clone()),
+            Preview::Image(_) | Preview::Text(_) => None,
+            _ => return Unavailable,
+        };
+        let file = file.clone();
+        let folder = source
+            .history
+            .current
+            .clone()
+            .filter(|_| other == Pane::Main);
+        let Some(target) = self.show_files(other, folder, window, cx) else {
+            return Busy;
+        };
+        if reader.is_some() {
+            // Keep a single live editor and its reading position.
+            tab.update(cx, |source, cx| {
+                source.preview = None;
+                source.preview_task = None;
+                cx.notify()
+            });
+        }
+        target.update(cx, |target, cx| {
+            if let Some(reader) = reader {
+                target.preview_task = None;
+                target.preview = Some((file, Preview::Reader(reader)));
+                cx.notify();
+                Applied
+            } else {
+                target.open_preview(file, window, cx);
+                Queued
+            }
+        })
     }
 }

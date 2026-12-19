@@ -18,7 +18,7 @@ impl Viewer {
             .as_deref()
     }
 
-    fn desk_input(&self) -> Option<&Entity<EditorState>> {
+    pub(in crate::rich_document) fn desk_input(&self) -> Option<&Entity<EditorState>> {
         self.remote
             .as_ref()?
             .view_text

@@ -32,7 +32,7 @@ struct Paper {
     path: String,
 }
 
-fn supported(path: &str) -> bool {
+pub(super) fn supported(path: &str) -> bool {
     valid_relative_path(path)
         && !path.contains(':')
         && !path.chars().any(char::is_control)
@@ -199,6 +199,6 @@ impl Server {
             .send
             .send(id)
             .map_err(|_| anyhow::anyhow!("Files window disconnected"))?;
-        Ok(json!({"requested":true,"workspace":route.name(),"path":path}))
+        Ok(json!({"requested":true,"status":"queued","workspace":route.name(),"path":path}))
     }
 }

@@ -40,6 +40,7 @@ use fuzukue_server_protocol::{
 #[derive(Default)]
 pub struct Desk {
     pub(crate) activity: activity::Activities,
+    pub(crate) ui: crate::service::ui::Requests,
     pub(crate) papers: crate::service::paper::Requests,
     codex: CodexDesk,
     pub(crate) rate_limits: std::sync::Arc<crate::rate_limits::Usage>,
@@ -292,7 +293,9 @@ impl Desk {
                 .await
         }
         .await;
-        if result.is_ok() {
+        if result.is_ok() && servers[memory::NAME]["url"].as_str().is_some_and(|url| url.contains("?post=")) {
+            connection.disconnect(conversation.id).await;
+        } else if result.is_ok() {
             connection.keep(conversation.id, turn.permission_mode, *fast);
         } else {
             connection.disconnect(conversation.id).await;

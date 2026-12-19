@@ -57,6 +57,13 @@ def codex_fixture():
         headers = {**memory["http_headers"], "Content-Type": "application/json"}
         with urlopen(Request(memory["url"], json.dumps(body).encode(), headers), timeout=5) as response:
             result = json.load(response)["result"]
+        if len(sys.argv)==4 and sys.argv[1]=="--fixture" and sys.argv[3]=="--live-ui":
+            # Only fixture operation names and enumerated receipts, never payloads.
+            with (Path(sys.argv[2]).parent / "ui-actions.log").open("a") as log:
+                if arguments.get("request_id","").startswith("guard-"):
+                    print(arguments["action"], "blocked" if result["isError"] else "unexpected", file=log)
+                else:
+                    print(arguments.get("action", name), "rejected" if result["isError"] else "ok", file=log)
         assert result["isError"] == expect_error, result
         if expect_error:
             return
@@ -127,12 +134,13 @@ def codex_fixture():
                 "delegate", "start_job", "list_jobs", "job_status", "running_work_status", "message_worker",
                 "answer_worker", "cancel_job", "push", "retry_integration",
                 "todo_list", "todo_add", "todo_edit", "todo_set_state", "todo_set_spec", "todo_remove",
-                "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git", "open_paper",
+                "consult", "workspace_list", "workspace_read", "workspace_search", "workspace_git", "open_paper", "open_file", "ui_catalog", "ui_state", "ui_action",
             }
             if os.name == "posix":
                 expected_tools.add("folder_grants")
             assert set(memory["tools"]) == expected_tools, sorted(memory["tools"])
             assert "Save a useful durable fact" in params["developerInstructions"]
+            assert "ui_catalog" in params["developerInstructions"]
             assert "proactively use open_paper" in params["developerInstructions"]
             assert configured == {"registered": {"enabled": False}}
             assert params["config"]["thread_unload_delay_secs"] == 0
@@ -276,6 +284,357 @@ def codex_fixture():
                     advice = call_tool(parent, "consult", question=question)
                     answer(parent, current, json.dumps(advice))
                 threading.Thread(target=consult, args=(thread, turn, original)).start()
+                continue
+            if original.startswith("Fixture modal "):
+                # Exercise every catalog entry on the real connection with a modal active.
+                # Partition the catalog across turns to respect the normal request limit.
+                group=int(original.split()[-1])
+                catalog=call_tool(thread,"ui_catalog")["actions"]
+                assert len(catalog)<=360
+                if group==0:
+                    assert call_tool(thread,"open_paper",path="observations.pdf")["requested"]
+                    call_tool(thread,"open_paper",path="observations.pdf",expect_error=True)
+                opened=call_tool(thread,"open_file",path="model.rs")
+                doc=next(t["tab"] for t in opened["tabs"] if t["active"] and t["kind"]=="document")
+                state=call_tool(thread,"ui_action",action="settings_open",request_id="modal")
+                assert state["status"]=="confirmation" and state["blocked"]
+                for i,entry in enumerate(catalog[group::3]):
+                    args={key: {"tab":doc, "text":"guard", "query":"guard"}.get(key,1) for key in entry["required"]}
+                    if entry["action"]=="files_path":
+                        args["query"]=str(Path(sys.argv[2]))
+                    call_tool(thread,"ui_action",request_id=f"guard-{i}",action=entry["action"],expect_error=True,**args)
+                assert call_tool(thread,"ui_state")["blocked"]
+                (Path(sys.argv[2]).parent/f"guard-{group}").touch()
+                answer(thread,turn,"Blocked actions checked.")
+                continue
+            if original in ("Fixture live UI", "Fixture extended UI", "Fixture plan UI"):
+                from time import sleep
+                actions = call_tool(thread, "ui_catalog")["actions"]
+                assert any(a["action"] == "editor_select" for a in actions)
+                state = call_tool(thread, "ui_state")
+                assert any(t["source"] and t["active"] for t in state["tabs"]), state
+                def settled(predicate):
+                    for _ in range(125):
+                        value = call_tool(thread, "ui_state")
+                        if not value["blocked"] and predicate(value):
+                            return value
+                        sleep(0.04)
+                    raise AssertionError(value)
+
+                def act(action, key=None, **args):
+                    return call_tool(thread, "ui_action", request_id=key or action, action=action, **args)
+
+                source = next(t["tab"] for t in state["tabs"] if t["source"])
+                def ready(action, **args):
+                    for i in range(16):
+                        try:
+                            return act(action, f"{action}_{i}", **args)
+                        except AssertionError:
+                            sleep(0.12)
+                    raise AssertionError(action)
+
+                if original == "Fixture plan UI":
+                    # A separate turn has its own handles and request budget. Leave
+                    # real drafts in the fixture to test protection when navigating.
+                    def document(name):
+                        result=call_tool(thread,"open_file",path=name)
+                        assert result["status"]=="applied"
+                        return next(t["tab"] for t in result["tabs"] if t["active"] and t["kind"]=="document")
+                    pdf=document("observations.pdf")
+                    assert act("research_pin",tab=pdf)["status"]=="applied"
+                    listing=act("file_folder",tab=pdf)
+                    files=next(t["tab"] for t in listing["tabs"] if t["active"] and t["kind"]=="files")
+                    preview=ready("files_preview",tab=files,query="observations.pdf")
+                    reader=next(t["tab"] for t in preview["tabs"] if t["active"] and t["kind"]=="files")
+                    assert ready("reading_jump",tab=reader,line=1)["status"]=="applied"
+                    assert act("reading_slides",tab=reader)["status"]=="applied"
+                    assert act("slides_quote",tab=reader,line=1)["status"]=="applied"
+                    hidden=act("files_close_preview",tab=reader)
+                    files=next(t["tab"] for t in hidden["tabs"] if t["active"] and t["kind"]=="files")
+                    talk=act("files_preview","talk",tab=files,query="talk.tex")
+                    deck=next(t["tab"] for t in talk["tabs"] if t["active"] and t["kind"]=="files")
+                    assert ready("reading_slides",tab=deck)["status"]=="applied"
+                    assert act("slides_beamer",tab=deck)["status"]=="applied"
+                    assert act("slides_edit",tab=deck)["status"]=="applied"
+                    assert act("slides_text",tab=deck,text="Local slide")["status"]=="confirmation"
+                    call_tool(thread,"ui_action",action="tab_close",tab=deck,request_id="keep-slide",expect_error=True)
+                    block=document("block.md")
+                    assert act("editor_preview",tab=block)["status"]=="applied"
+                    assert act("markdown_edit",tab=block,line=1)["status"]=="confirmation"
+                    act("tab_focus",tab=source)
+                    settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
+                    assert act("workspace_home")["window"]["research"]
+                    settled(lambda v: v["window"]["research"])
+                    assert act("research_group_create", text="Test plan")["status"]=="applied"
+                    assert act("research_group_name", line=1, text="Observations")["status"]=="applied"
+                    assert act("research_step",line=1,query="down")["status"]=="applied"
+                    assert act("research_move",line=1,column=1)["status"]=="applied"
+                    assert act("research_move","move-second",line=2,column=1)["status"]=="applied"
+                    assert act("plan_open", line=1)["status"]=="applied"
+                    assert act("plan_material",line=1)["status"]=="applied"
+                    assert act("plan_all_pdf")["status"]=="applied"
+                    assert act("plan_field", line=1, text="Describe the observations")["status"]=="confirmation"
+                    call_tool(thread, "ui_action", request_id="keep-goal", action="plan_field",
+                              line=1, text="overwrite", expect_error=True)
+                    answer(thread, turn, "Plan checks passed.")
+                    continue
+                if original == "Fixture extended UI":
+                    root = Path(sys.argv[2])
+                    env = "fixture-environment"
+                    call_tool(thread, "open_file", workspace=env, path="model.rs", expect_error=True)
+                    for path in ["../model.rs", ".env", "absent.rs"]:
+                        call_tool(thread, "open_file", workspace=env, path=path, working_directory=str(root), expect_error=True)
+                    receipt = call_tool(thread, "open_file", workspace=env, path="model.rs", working_directory=str(root), line=1)
+                    assert receipt["status"]=="applied"
+                    model=next(t["tab"] for t in receipt["tabs"] if t["active"] and t["kind"]=="document")
+                    assert act("editor_find_ignore_case", tab=model, query="MAIN")["status"]=="applied"
+                    assert act("editor_search_close", tab=model)["status"]=="applied"
+                    assert act("tab_move", tab=model, line=1)["status"]=="applied"
+                    assert act("tab_refresh")["status"]=="queued"
+                    state=settled(lambda v:any(t["active"] and t["tab"]==model for t in v["tabs"]))
+                    assert next(t["tab"] for t in state["tabs"] if not t["pinned"])==model
+                    assert act("research_pin", tab=model)["status"]=="applied"
+                    assert act("file_folder",tab=model)["status"]=="queued"
+                    browser=next(t["tab"] for t in call_tool(thread,"ui_state")["tabs"] if t["kind"]=="files" and t["active"])
+                    assert act("files_path",tab=browser,query=str(root/"Notes"))["status"]=="queued"
+                    call_tool(thread,"ui_action",action="files_path",request_id="unsafe-dir",tab=browser,query="/dev",expect_error=True)
+                    act("tab_close","env-close",tab=browser)
+                    settled(lambda v:any(t["active"] and t["tab"]==model for t in v["tabs"]))
+                    assert act("file_preview", tab=model)["status"]=="queued"
+                    right=next(t["tab"] for t in call_tool(thread,"ui_state")["tabs"] if t["kind"]=="files_right")
+                    assert ready("files_other_pane",tab=right)["status"]=="queued"
+                    assert act("pane_close")["window"]["right"] is None
+                    for name,options in [("observations.pdf",dict(page=1)),("paper.tex",{})]:
+                        receipt=call_tool(thread, "open_file",path=name, **options)
+                        assert receipt["status"]=="applied"
+                        tab=next(t["tab"] for t in receipt["tabs"] if t["active"] and t["kind"]=="document")
+                        if name.endswith(".pdf"):
+                            rect=dict(page=1,column=1200,line=1700,end_column=4600,end_line=5100)
+                            assert act("pdf_find",tab=tab,query="mean")["status"]=="queued"
+                            assert ready("pdf_next_match",tab=tab)["status"]=="applied"
+                            assert act("pdf_previous_match",tab=tab)["status"]=="applied"
+                            assert ready("pdf_text",tab=tab,**rect)["status"]=="applied"
+                            assert act("pdf_rect",tab=tab,**rect)["status"]=="applied"
+                            assert act("file_reader",tab=tab)["status"]=="queued"
+                            reader=next(t["tab"] for t in call_tool(thread,"ui_state")["tabs"] if t["kind"]=="files" and t["active"])
+                            assert ready("reading_page",tab=reader,page=1)["status"]=="applied"
+                            assert ready("reading_text",tab=reader,**rect)["status"]=="applied"
+                            assert act("reading_rect",tab=reader,**rect)["status"]=="applied"
+                            assert act("annotation_create",tab=reader,query="yellow")["status"]=="applied"
+                            assert act("annotation_color",tab=reader,line=1,query="green")["status"]=="applied"
+                            assert act("annotation_jump",tab=reader,line=1)["status"]=="applied"
+                            assert act("reading_papers",tab=reader)["status"]=="applied"
+                            for action in ["supplements_add_dialog","supplements_history","supplements_links","supplements_figure",
+                                           "supplements_list","supplements_absent"]:
+                                assert act(action,tab=reader)["status"]=="applied"
+                            assert act("supplements_scan",tab=reader)["status"]=="queued"
+                            assert ready("supplements_list",tab=reader)["status"]=="applied"
+                            assert act("reading_papers","hide-papers",tab=reader)["status"]=="applied"
+                            assert act("reading_slides",tab=reader)["status"]=="applied"
+                            for action in ["slides_import_dialog","slides_blank","slides_edit","slides_box"]:
+                                assert act(action,tab=reader)["status"]=="applied"
+                            assert act("slides_select",tab=reader,line=1)["status"]=="applied"
+                            assert act("slides_adjust",tab=reader,query="right",column=8)["status"]=="applied"
+                            assert act("slides_change",tab=reader)["status"]=="applied"
+                            assert act("slides_undo",tab=reader)["status"]=="applied"
+                            assert act("slides_goto",tab=reader,page=1)["status"]=="applied"
+                            assert act("slides_page",tab=reader,query="page")["status"]=="queued"
+                            assert ready("slides_review",tab=reader)["status"]=="applied"
+                            assert act("reading_slides","hide-slides",tab=reader)["status"]=="applied"
+                            assert act("tab_close","close-reader",tab=reader)["status"]=="applied"
+                            act("tab_focus","return-pdf",tab=tab)
+                            settled(lambda v:any(t["active"] and t["tab"]==tab for t in v["tabs"]))
+                            assert act("file_reader","open-again",tab=tab)["status"]=="queued"
+                            reader=next(t["tab"] for t in call_tool(thread,"ui_state")["tabs"] if t["kind"]=="files" and t["active"])
+                            assert ready("annotation_jump",tab=reader,line=1)["status"]=="applied"
+                            draft=act("annotation_draft",tab=reader,text="Local annotation")
+                            assert draft["status"]=="confirmation" and any(t["tab"]==reader and t["dirty"] for t in draft["tabs"])
+                            call_tool(thread,"ui_action",action="tab_close",tab=reader,request_id="keep-note",expect_error=True)
+                            call_tool(thread,"ui_action",action="files_close_preview",tab=reader,request_id="keep-reader",expect_error=True)
+                        else:
+                            assert act("editor_source",tab=tab)["status"]=="applied"
+                            assert act("editor_preview",tab=tab)["status"]=="applied"
+                            assert ready("tex_child",tab=tab,query="chapter.tex")["status"]=="applied"
+                            assert act("tex_edit",tab=tab,line=1)["status"]=="applied"
+                            assert act("tex_math",tab=tab,line=1)["status"]=="applied"
+                            assert act("tex_output_pdf",tab=tab)["status"]=="queued"
+                            for _ in range(300):
+                                if (root.parent/"tex-ready").exists():
+                                    break
+                                sleep(0.05)
+                            else:
+                                raise AssertionError("PDF did not render")
+                            assert act("file_preview","tex-preview",tab=tab)["status"]=="queued"
+                            right=next(t["tab"] for t in call_tool(thread,"ui_state")["tabs"] if t["kind"]=="files_right")
+                            assert ready("files_output_pdf",tab=right)["status"]=="queued"
+                            settled(lambda v: any(t["active"] and t["tab"]==tab for t in v["tabs"]))
+                    act("tab_focus",tab=source)
+                    settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
+                    assert act("menu_add")["window"]["menu"]
+                    assert act("menu_create",query="memo_new")["status"]=="queued"
+                    settled(lambda v:any(t["kind"]=="memo" and t["active"] for t in v["tabs"]))
+                    assert act("memo_new")["status"]=="queued"
+                    settled(lambda v:sum(t["kind"]=="memo" for t in v["tabs"])==2)
+                    state=settled(lambda v:any(t["kind"]=="memo" and t["active"] for t in v["tabs"]))
+                    memo=next(t["tab"] for t in state["tabs"] if t["kind"]=="memo" and t["active"])
+                    assert act("memo_focus",tab=memo)["status"]=="applied"
+                    assert act("memo_append",tab=memo,text="Fixture memo")["status"]=="queued"
+                    settled(lambda v:any(t["tab"]==memo and not t["dirty"] for t in v["tabs"]))
+                    act("tab_focus","return-from-memo",tab=source)
+                    settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
+                    assert act("research_questions")["window"]["research"]
+                    settled(lambda v:v["window"]["research"])
+                    assert ready("research_create",query="What changed?",text="First point")["status"]=="queued"
+                    settled(lambda v:v["window"]["research"])
+                    assert ready("research_edit",line=1,query="What changed?",text="Second point")["status"]=="queued"
+                    settled(lambda v:v["window"]["research"])
+                    assert ready("research_archive",line=1)["status"]=="queued"
+                    settled(lambda v:v["window"]["research"])
+                    for action in ["research_archive_view","research_current_view","research_resume","research_open","research_refresh","research_break"]:
+                        ready(action)
+                        settled(lambda v:v["window"]["research"])
+                    assert ready("research_quote",text="Local test")["status"]=="applied"
+                    act("tab_focus","return-from-research",tab=source)
+                    settled(lambda v:any(t["source"] and t["active"] for t in v["tabs"]))
+                    assert act("chat_draft",text="Local draft")["status"]=="applied"
+                    assert act("chat_draft","append",text=" intact")["status"]=="applied"
+                    answer(thread, turn, "Extended checks passed.")
+                    continue
+
+                for action in ["theme_dark","theme_light","notification_disable","notification_enable"]:
+                    assert act(action)["status"]=="applied"
+                for action in ["menu_file", "menu_view", "menu_connection"]:
+                    assert act(action)["window"]["menu"]
+                assert not act("menu_close")["window"]["menu"]
+                assert act("menu_add")["window"]["menu"]
+                assert not act("menu_close","close-add")["window"]["menu"]
+                assert act("menu_view","choose-view")["window"]["menu"]
+                assert act("menu_choose",query="references_open")["window"]["right"]=="references"
+                assert act("sidebar_width",column=258)["status"]=="applied"
+                assert act("pane_width",column=266)["status"]=="applied"
+                assert act("font_select",query="ui",text="default",column=14)["status"]=="applied"
+                assert act("usage_refresh")["status"]=="queued"
+                assert act("inbox_open")["window"]["right"]=="inbox"
+                visible = state["window"]["sidebar"]
+                assert act("sidebar_toggle")["window"]["sidebar"] != visible
+                assert act("sidebar_toggle", "restore-sidebar")["window"]["sidebar"] == visible
+                assert act("chat_focus")["status"] == "applied"
+                assert act("search_query", query="observations")["window"]["search"]
+                settled(lambda v: v["window"]["search"])
+                assert not act("search_toggle")["window"]["search"]
+                for action, right in [("work_open", "progress"), ("desk_activity", "progress"), ("pane_close", None),
+                                      ("history_open", "history"), ("references_open", "references"),
+                                      ("pane_close", None)]:
+                    receipt = call_tool(thread, "ui_action", action=action, request_id=action+str(state["sequence"]))
+                    assert receipt["status"] == "applied" and receipt["window"]["right"] == right, receipt
+                    state = receipt
+                call_tool(thread, "ui_action", action="tab_close", request_id="source-close",
+                          tab=next(t["tab"] for t in state["tabs"] if t["source"]), expect_error=True)
+                for action in ["files_main", "files_right"]:
+                    state = act(action)
+                    target_kind = "files_right" if action == "files_right" else "files"
+                    browser = next(t["tab"] for t in state["tabs"] if t["active"] and t["kind"] == target_kind)
+                    assert act("files_refresh", action + "_refresh", tab=browser)["status"] == "queued"
+                    assert act("files_roots", action + "_roots", tab=browser)["status"] == "queued"
+                    if action=="files_main":
+                        assert ready("files_environment",tab=browser,query="fixture-toryo")["status"]=="queued"
+                    state = act("tab_close", action + "_close", tab=browser)
+                    assert all(t["tab"] != browser for t in state["tabs"])
+                    settled(lambda v: any(t["source"] and t["active"] for t in v["tabs"]))
+                for path, options in [("model.rs", dict(line=1)), ("figure.png", {}),
+                                      ("observations.pdf", dict(page=1)), ("観測.yu", dict(line=9, column=2))]:
+                    receipt = call_tool(thread, "open_file", path=path, **options)
+                    assert receipt["status"] == "applied", receipt
+                    assert call_tool(thread, "open_file", path=path, **options) == receipt
+                    if path == "model.rs":
+                        source_tab = next(t["tab"] for t in receipt["tabs"] if t["active"])
+                        assert act("file_folder", tab=source_tab)["status"] == "queued"
+                        state = settled(lambda v: any(t["active"] and t["kind"] == "files" for t in v["tabs"]))
+                        browser = next(t["tab"] for t in state["tabs"] if t["active"] and t["kind"] == "files")
+                        assert act("files_column",tab=browser,query="size")["status"]=="applied"
+                        assert act("files_width",tab=browser,query="modified",column=134)["status"]=="applied"
+                        for action in ["files_sort_name", "files_sort_kind", "files_sort_size", "files_sort_modified"]:
+                            assert act(action, tab=browser)["status"] == "applied"
+                        for attempt in range(60):
+                            try:
+                                result = act("files_select", "select-"+str(attempt), tab=browser, query=path)
+                                break
+                            except AssertionError:
+                                sleep(0.05)
+                        else:
+                            raise AssertionError("Could not select the opened file")
+                        for action in ["files_first", "files_next", "files_last", "files_previous"]:
+                            assert act(action, tab=browser)["status"] == "applied"
+                        preview=act("files_preview",tab=browser,query="observations.pdf")
+                        reader=next(t["tab"] for t in preview["tabs"] if t["kind"]=="files" and t["active"])
+                        assert reader!=browser
+                        call_tool(thread,"ui_action",action="tab_close",tab=browser,request_id="stale-preview",expect_error=True)
+                        assert ready("reading_jump",line=1,tab=reader)["status"]=="applied"
+                        assert act("reading_select",line=1,column=1,end_column=4,tab=reader)["status"]=="applied"
+                        assert act("reading_term",query="算術平均",tab=reader)["status"]=="applied"
+                        assert act("reading_panel",tab=reader)["status"]=="applied"
+                        hidden=act("files_close_preview",tab=reader)
+                        browser=next(t["tab"] for t in hidden["tabs"] if t["kind"]=="files" and t["active"])
+                        assert ready("files_enter",tab=browser,query="Notes")["status"]=="queued"
+                        assert act("files_crumb",tab=browser,line=1)["status"]=="queued"
+                        assert act("files_back",tab=browser)["status"]=="queued"
+                        assert act("files_forward",tab=browser)["status"]=="queued"
+                        act("tab_close", "close-list", tab=browser)
+                        settled(lambda v: any(t["active"] and t["tab"] == source_tab for t in v["tabs"]))
+                    if path == "figure.png":
+                        image = next(t["tab"] for t in receipt["tabs"] if t["active"])
+                        call_tool(thread, "ui_action", request_id="background-edit", action="editor_undo",
+                                  tab=source_tab, expect_error=True)
+                        act("tab_focus", tab=source_tab)
+                        settled(lambda v: any(t["active"] and t["tab"] == source_tab for t in v["tabs"]))
+                        assert act("tab_close", "clean-close", tab=image)["status"] == "queued"
+                        settled(lambda v: all(t["tab"] != image for t in v["tabs"]))
+                        assert act("tab_restore")["status"] == "queued"
+                        settled(lambda v: len(v["tabs"]) == len(receipt["tabs"]))
+                        call_tool(thread, "ui_action", request_id="old-handle", action="tab_focus",
+                                  tab=image, expect_error=True)
+                    if path.endswith(".pdf"):
+                        pdf = next(t["tab"] for t in receipt["tabs"] if t["active"])
+                        for action in ["pdf_zoom_in", "pdf_zoom_out", "pdf_reset", "pdf_fit_width", "pdf_fit_page"]:
+                            result = call_tool(thread, "ui_action", request_id=action, tab=pdf, action=action)
+                            assert result["status"] == "applied", result
+                        for action in ["pdf_search_toggle", "pdf_select_toggle", "pdf_area_toggle"]:
+                            assert act(action, tab=pdf)["status"] == "applied"
+                            assert act(action, action + "_off", tab=pdf)["status"] == "applied"
+                        assert act("pdf_next",tab=pdf,key="next-ok")["status"]=="applied"
+                        assert act("pdf_previous",tab=pdf)["status"]=="applied"
+                        assert act("pdf_page", tab=pdf, page=1)["status"] == "applied"
+                        call_tool(thread, "ui_action", request_id="bounds", action="pdf_page", tab=pdf,
+                                  page=9999, expect_error=True)
+                        call_tool(thread, "ui_action", request_id="bounds", action="pdf_page", tab=pdf,
+                                  page=1, expect_error=True)
+                call_tool(thread, "ui_action", request_id="wrong", action="pdf_next", tab=pdf, expect_error=True)
+                current = next(t["tab"] for t in receipt["tabs"] if t["active"])
+                assert act("yumark_toggle",tab=current)["status"]=="queued"
+                for action, extra in [("editor_select_all", {}), ("editor_goto", dict(line=1, column=1)),
+                                      ("editor_find", dict(query="明るさ")), ("editor_next", {}), ("editor_previous", {}), ("editor_search_close", {}),
+                                      ("editor_select", dict(line=9, column=1, end_line=9, end_column=4)),
+                                      ("tab_pin", {})]:
+                    receipt = call_tool(thread, "ui_action", request_id=action, action=action, tab=current, **extra)
+                    assert receipt["status"] == ("queued" if action == "tab_pin" else "applied"), receipt
+                for _ in range(100):
+                    state = call_tool(thread, "ui_state")
+                    if any(t["tab"] == current and t["pinned"] for t in state["tabs"]):
+                        break
+                    sleep(0.04)
+                else:
+                    raise AssertionError(state)
+                if (Path(sys.argv[2]).parent/"render-yumark").exists():
+                    for _ in range(300):
+                        if (Path(sys.argv[2]).parent/"yumark-ready").exists():
+                            break
+                        sleep(0.05)
+                    else:
+                        raise AssertionError("No rendered Yumark page")
+                    assert ready("yumark_page",tab=current,page=1)["status"]=="applied"
+                    assert act("yumark_zoom",tab=current)["status"]=="applied"
+                    act("yumark_zoom","fit",tab=current)
+                answer(thread, turn, "Live UI checks passed.")
                 continue
             if original == "Fixture discuss observations":
                 call_tool(thread, "open_paper", expect_error=True, path="../observations.pdf")

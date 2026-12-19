@@ -31,11 +31,30 @@ struct Picker {
     locations: bool,
     scroll: ScrollHandle,
     selected: usize,
+    initial: usize,
     error: Option<&'static str>,
 }
 
 impl Viewer {
     pub(super) fn insert_citation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.citation_query(None, 0, window, cx);
+    }
+
+    pub(super) fn request_citation_check(&mut self, cx: &mut Context<Self>) -> bool {
+        if Target::active(self).is_none() || self.source_is_dirty(cx) {
+            return false;
+        }
+        self.check_on_open(cx);
+        true
+    }
+
+    pub(super) fn citation_query(
+        &mut self,
+        query: Option<&str>,
+        initial: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(target) = Target::active(self) else {
             return;
         };
@@ -48,6 +67,11 @@ impl Viewer {
         let locale = remote.locale;
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder(locale.text("citations-query")));
+        if let Some(query) = query {
+            input.update(cx, |input, cx| {
+                input.set_value(query.to_owned(), window, cx)
+            });
+        }
         let picker = cx.new(|cx| {
             cx.subscribe(&input, |this: &mut Picker, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -82,6 +106,7 @@ impl Viewer {
                 locations: remote.writing.citation_locations,
                 scroll: ScrollHandle::new(),
                 selected: 0,
+                initial,
                 error: None,
             };
             picker.search(cx);
@@ -107,6 +132,7 @@ impl Picker {
         let query = self.input.read(cx).value().to_string();
         let document = self.document.clone();
         let address = self.address;
+        let initial=std::mem::take(&mut self.initial);
         self.matches.clear();
         self.error = None;
         self.selected = 0;
@@ -125,7 +151,16 @@ impl Picker {
             let _ = picker.update(cx, |this, cx| {
                 this.search = None;
                 match response {
-                    Ok(Response::CitationMatches { matches }) => this.matches = matches,
+                    Ok(Response::CitationMatches { matches }) => {
+                        this.selected=initial;
+                        if initial>0 && initial>=matches.len() {
+                            this.error=Some(this.locale.text("citations-failed"));
+                            this.selected=0;
+                        } else {
+                            this.matches=matches;
+                            this.scroll.scroll_to_item(initial);
+                        }
+                    }
                     Ok(Response::Error { code, .. }) if code == "unsupported_capability" => {
                         this.error = Some(this.locale.text("citations-unsupported"))
                     }

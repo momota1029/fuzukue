@@ -26,6 +26,20 @@ scripts/shot.sh --all /tmp/lab-shots
 
 撮影ごとに専用のホーム、設定、状態、文書ディレクトリと動的なポートを使います。通常はサーバーに一時 JSON のパスを渡してフィクスチャを起動します。画像添付ではテスト用の応答役を備えた通常のサービス、フォルダー操作では一時的な Toryo も起動します。実際のプロバイダー、GitHub、常用の Dev 環境は使いません。ビルドには `scripts/worker-cargo.sh` を使い、`FUZUKUE_WORKER_TARGET_DIR` または `CARGO_TARGET_DIR` で保存先を指定できます。容量の小さい一時ファイルシステムは避けてください。
 
+## 受付 MCP からの画面操作
+
+一時的な Toryo、模擬の受付、サーバーと実クライアントで [画面操作](mcp-actions.md) を検証します。通常のフォルダー操作の検証とは別に、次の環境変数をこのコマンドだけに設定します。
+
+```sh
+FUZUKUE_SHOT_MCP=1 FUZUKUE_HARNESS_LANG=ja bash scripts/shot.sh --fuzukue-client-folder-actions /tmp/desk-ui
+```
+
+`mcp-open-file.png` でソース、画像、PDF、.yu の各タブが一つずつ開き、.yu の「星の色」が選択されてタブが固定された状態を確認します。受付役が実際の MCP エンドポイントを呼び出し、再試行、ペインの状態、一覧の選択と並べ替え、タブ復元後の旧ハンドル拒否、範囲外、送信元の保護も検査します。
+
+[Yumark の設定](yumark.md) で `FUZUKUE_YUMARK_CANVAS` を指定した場合はページの描画・ページ指定・倍率切替も検査します。未指定時は組版環境がない場合の診断も受け付けます。`mcp-tex-output.png` では子ファイルを含む TeX 原稿と描画済みの出力 PDF、`mcp-draft.png` では未送信の追記、`mcp-plan.png` では上書きを拒否した目標欄を確認します。
+
+既定プロジェクトのない環境、旧プレビューのハンドル、解説と注釈、スライド、補足資料、研究の問いも一時データで検査します。ダイアログ中の拒否検査は投稿ごとの上限を守るために分割します。ログの ok は受領、blocked は拒否検査、rejected は範囲外や読込中などの不受理を示します。実行時に使用した引数や本文は操作ログに書きません。
+
 ## ひと息の会話と送信確認
 
 通常の会話では下記の `--development-chat` で、作業中の小さな発見、カップからの引用、完了通知、同じ会話での次の依頼を再現します。`chat-break-{light,dark,narrow-light,narrow-dark}.png` は引用を含む下書き、`chat-result*.png` は報告後、`chat-resumed*.png` は依頼後の画面です。

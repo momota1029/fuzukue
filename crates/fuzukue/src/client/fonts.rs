@@ -380,3 +380,15 @@ fn font_preferences_round_trip() -> anyhow::Result<()> {
     assert_eq!(Preferences::load(&profile), Some(prefs));
     Ok(())
 }
+
+pub(super) fn desk_font(target: &str, family: &str, size: u32, cx: &mut App) -> bool {
+    let Ok(size) = u8::try_from(size) else { return false };
+    if !SIZES.contains(&size) || family != "default" && !cx.text_system().all_font_names().iter().any(|name| name == family) { return false; }
+    let target = match target {
+        "ui" => Target::Ui, "editing" => Target::Editing, _ => return false,
+    };
+    target.select(Value::Family((family != "default").then(||family.to_owned())), cx);
+    target.select(Value::Size(Some(size)),cx);
+    cx.refresh_windows();
+    true
+}

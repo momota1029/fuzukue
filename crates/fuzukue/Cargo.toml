@@ -81,7 +81,7 @@ gpui-kit = { version = "=0.10.0", features = [
     "tree-sitter-scala",
     "tree-sitter-ruby",
 ] }
-gpui-pdf = { version = "=0.7.0", features = ["markup"] }
+gpui-pdf = { version = "=0.7.0", features = ["markup", "search"] }
 ureq = "2"
 ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"

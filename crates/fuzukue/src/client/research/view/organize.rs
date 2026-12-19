@@ -98,7 +98,7 @@ fn option(
 }
 
 impl Client {
-    fn confirm_dissolve_plan(&self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::research) fn confirm_dissolve_plan(&self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         let client = cx.weak_entity();
         let l = self.locale;
         w.open_dialog(cx, move |dialog, _, _| {

@@ -332,7 +332,12 @@ impl Connection {
         let (opened, resumed) = if let Some(saved) = saved {
             let idle = self.idle.lock().expect("idle threads").remove(&saved.id);
             if let Some((_, mode, fast)) = idle {
-                if mode == settings.mode && fast == settings.fast {
+                // A live post carries a fresh, window-bound MCP URL. A cached
+                // native thread would retain the previous post's connection.
+                let scoped = settings.mcp_servers.and_then(|s| s.get(super::memory::NAME))
+                    .and_then(|s| s.get("url")).and_then(|v| v.as_str())
+                    .is_some_and(|url| url.contains("?post="));
+                if !scoped && mode == settings.mode && fast == settings.fast {
                     return Ok(Opened {
                         conversation: Conversation { fast, ..saved.clone() }, resumed: true,
                     });

@@ -38,6 +38,10 @@ impl Locations {
                         } else {
                             this.literature = Some(page);
                         }
+                        this.literature_pages=this.literature_pages.saturating_sub(1);
+                        if this.literature_pages>0 && this.literature.as_ref().is_some_and(|p|p.next_offset.is_some()) {
+                            this.fetch_literature(cx);
+                        }
                     }
                     Ok(Response::Error { code, .. }) if code == "unsupported_capability" => {
                         this.error = Some(this.locale.text("citations-literature-unsupported"));

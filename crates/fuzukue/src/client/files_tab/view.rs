@@ -419,29 +419,31 @@ impl FilesTab {
         if key.modifiers.number_of_modifiers() != 0 {
             return;
         }
-        let Listing::Rows(rows) = &self.listing else {
-            return;
-        };
-        let Some(last) = rows.len().checked_sub(1) else {
-            return;
-        };
+        if key.key == "enter" {
+            if let Listing::Rows(rows) = &self.listing {
+                if let Some(index) = self.selected_index(rows) {
+                    self.activate_row(index, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        } else if self.move_selection(&key.key, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn move_selection(&mut self, direction: &str, cx: &mut Context<Self>) -> bool {
+        let Listing::Rows(rows) = &self.listing else { return false };
+        let Some(last) = rows.len().checked_sub(1) else { return false };
         let selected = self.selected_index(rows);
-        let index = match event.keystroke.key.as_str() {
+        let index = match direction {
             "down" => selected.map_or(0, |index| (index + 1).min(last)),
             "up" => selected.map_or(last, |index| index.saturating_sub(1)),
             "home" => 0,
             "end" => last,
-            "enter" => {
-                if let Some(index) = selected {
-                    self.activate_row(index, window, cx);
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            _ => return,
+            _ => return false,
         };
         self.select_row(index, cx);
-        cx.stop_propagation();
+        true
     }
 
     fn file_rows(&self, count: usize, cx: &Context<Self>) -> AnyElement {

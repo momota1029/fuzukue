@@ -50,7 +50,7 @@ struct Detail {
 }
 
 impl Client {
-    pub(in crate::github) fn open_issue_threads(
+    pub(crate) fn open_issue_threads(
         &self,
         thread: String,
         link: Option<GitHubIssueLink>,

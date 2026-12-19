@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod negotiation;
+pub mod ui;
 pub mod enrollment;
 pub mod update;
 pub mod updater;
@@ -568,7 +569,8 @@ pub enum Request {
         attachment_ids: Vec<String>,
     },
     /// A dedicated connection. Only a newly admitted post can receive a
-    /// single live PaperRequested frame after Accepted, never a replay.
+    /// single live PaperRequested frame after Accepted, or ordered UI requests
+    /// with desk_ui_v1. Neither is replayed.
     PostFromEditorTab {
         source: EditorTab,
         client_request_id: String,
@@ -1215,6 +1217,7 @@ pub enum Response {
     },
     EditorTabDraftSession,
     DocumentPreviewRecorded,
+    UiRequested { client_request_id: String, sequence: u32, command: ui::Command },
     PaperRequested { client_request_id: String, document_id: DocumentId },
     EditorTabDraftSessionClosed,
     EditorTabDraftsSynced { reopened: bool },

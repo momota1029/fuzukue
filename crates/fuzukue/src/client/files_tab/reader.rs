@@ -66,6 +66,7 @@ pub(super) struct Reader {
     active: Option<usize>,
     selected: Option<Anchor>,
     term: Option<String>,
+    study_selection: Option<(usize, Range<usize>)>,
     original_scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
     panel: bool,
@@ -329,6 +330,7 @@ impl Reader {
             active,
             selected,
             term: None,
+            study_selection: None,
             original_scroll: ScrollHandle::new(),
             panel_scroll: ScrollHandle::new(),
             panel,
@@ -351,15 +353,28 @@ impl Reader {
             Document::Pdf(pdf) => pdf.read(cx).reading_position().map(Into::into),
             _ => None,
         };
-        let note = self.book.as_ref().and_then(|book| {
-            self.selected.as_ref().and_then(|a| book.find(a))
-                .or_else(|| book.find(&self.study.0.get(self.active?)?.anchor()))
-        }).map(|entry| entry.id);
+        let note = self
+            .book
+            .as_ref()
+            .and_then(|book| {
+                self.selected
+                    .as_ref()
+                    .and_then(|a| book.find(a))
+                    .or_else(|| book.find(&self.study.0.get(self.active?)?.anchor()))
+            })
+            .map(|entry| entry.id);
         let slide = self.slide.filter(|_| self.showing_studio);
-        if anchor.is_none() && note.is_none() && slide.is_none() { return None; }
+        if anchor.is_none() && note.is_none() && slide.is_none() {
+            return None;
+        }
         Some(Place {
             version: self.source.sha256.clone(),
-            spot: Spot::Reader { study: self.companion.clone(), anchor, note, slide },
+            spot: Spot::Reader {
+                study: self.companion.clone(),
+                anchor,
+                note,
+                slide,
+            },
         })
     }
 
@@ -383,6 +398,7 @@ impl Reader {
     }
 
     fn jump(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.study_selection=None;
         let Some(p) = self.study.0.get(index) else {
             return;
         };
@@ -502,5 +518,204 @@ impl Reader {
             Document::Text(_, ranges) => span(ranges.get(self.active?)?.clone())?,
         };
         Some((self.source.sha256.clone(), location))
+    }
+}
+
+impl Reader {
+    pub(super) fn desk_busy(&self, cx: &gpui_kit::App) -> bool {
+        self.draft.is_some()
+            || self.save_failed
+            || self.desk_paper_busy(cx)
+            || self.studio.as_ref().is_some_and(|s| s.read(cx).editing())
+    }
+
+    pub(super) fn desk_action(
+        &mut self,
+        action: fuzukue_server_protocol::ui::Action,
+        args: &fuzukue_server_protocol::ui::Args,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::{Action::*, Status};
+        if self.desk_busy(cx) {
+            return Status::Busy;
+        }
+        let index = args.line.and_then(|n| n.checked_sub(1)).map(|n| n as usize);
+        match action {
+            PaperScan | PaperAbsent | PaperOpen | PaperReturn | PaperLink | PaperToggle
+            | PaperImport | PaperList | PaperAdd | PaperHistory | PaperLinks | PaperFigure
+            | PaperDetail | PaperReview
+                if self.show_paper && !self.showing_studio =>
+            {
+                return self.desk_paper(action, args, index, w, cx)
+            }
+            SlideQuote | SlideBlank | SlidePage | SlideFrames | SlideUndo | SlideText
+            | SlideChange | SlideBox | SlideAdjust | SlideImport | SlideEdit | SlideReview
+            | SlideGo | SlideSelect
+                if self.showing_studio =>
+            {
+                let Some(studio) = &self.studio else {
+                    return Status::Unavailable;
+                };
+                return studio.update(cx, |s, cx| s.desk_slide(action, args, w, cx));
+            }
+            ReaderText | ReaderRect if !self.showing_studio && !self.show_paper => {
+                let Document::Pdf(pdf) = &self.document else {
+                    return Status::Unavailable;
+                };
+                let result = crate::ui::pdf_selection(pdf, args, action == ReaderRect, cx);
+                if result != Status::Applied {
+                    return result;
+                }
+                let anchor = if action == ReaderRect {
+                    let [x, y, r, b] = crate::ui::pdf_points(args).unwrap();
+                    Anchor::Area {
+                        page: args.page.unwrap() as usize,
+                        rect: [x, y, r - x, b - y],
+                    }
+                } else {
+                    let Some((page, hit)) = pdf.read(cx).selected_highlight() else {
+                        return Status::Unavailable;
+                    };
+                    Anchor::Quote {
+                        page: page + 1,
+                        quote: hit.quote,
+                        occurrence: hit.occurrence,
+                    }
+                };
+                self.show_mark(anchor, cx);
+            }
+            StudySelect if !self.showing_studio && !self.show_paper => {
+                let Some(i) = index.filter(|i| *i < self.study.0.len()) else {
+                    return Status::OutOfRange;
+                };
+                let text = &self.study.0[i].explanation;
+                let at = |n: Option<u32>| {
+                    text.char_indices()
+                        .map(|(i, _)| i)
+                        .chain([text.len()])
+                        .nth(n?.checked_sub(1)? as usize)
+                };
+                let (Some(a), Some(b)) = (at(args.column), at(args.end_column)) else {
+                    return Status::OutOfRange;
+                };
+                if a >= b {
+                    return Status::OutOfRange;
+                }
+                self.jump(i, cx);
+                self.study_selection = Some((i, a..b));
+            }
+            MarkNew | MarkColor if !self.showing_studio && !self.show_paper => {
+                let color = match args.query.as_deref() {
+                    Some("yellow") => Color::Yellow,
+                    Some("green") => Color::Green,
+                    Some("blue") => Color::Blue,
+                    Some("pink") => Color::Pink,
+                    _ => return Status::Unavailable,
+                };
+                let Some(book) = &self.book else {
+                    return Status::Unavailable;
+                };
+                let anchor = if action == MarkColor {
+                    index
+                        .and_then(|i| book.entries.get(i))
+                        .map(|e| e.anchor.clone())
+                } else {
+                    self.selected
+                        .clone()
+                        .or_else(|| self.study.0.get(self.active?).map(|p| p.anchor()))
+                        .filter(|a| book.find(a).is_none())
+                };
+                let Some(anchor) = anchor else {
+                    return Status::Unavailable;
+                };
+                self.mark(anchor, color.label(self.locale), cx);
+                if self.save_failed {
+                    return Status::Failed;
+                }
+            }
+            ReaderTerm if !self.showing_studio && !self.show_paper && self.panel => {
+                let Some(term) = args.query.as_deref() else {
+                    return Status::Unavailable;
+                };
+                if !self
+                    .active
+                    .and_then(|i| self.study.0.get(i))
+                    .is_some_and(|p| p.glossary.contains_key(term))
+                {
+                    return Status::Unavailable;
+                }
+                self.define(term, cx);
+            }
+            ReaderPage if !self.showing_studio => {
+                let Document::Pdf(pdf) = &self.document else {
+                    return Status::Unavailable;
+                };
+                let Some(i) = args
+                    .page
+                    .and_then(|n| n.checked_sub(1))
+                    .map(|n| n as usize)
+                    .filter(|i| *i < pdf.read(cx).page_count())
+                else {
+                    return Status::OutOfRange;
+                };
+                pdf.update(cx, |p, cx| p.go_to_page(i, cx));
+            }
+            ReaderPanel => self.toggle(cx),
+            ReaderPapers if self.is_pdf() => self.toggle_paper(w, cx),
+            ReaderSlides => {
+                let was_showing = self.showing_studio;
+                self.toggle_slides(cx);
+                if was_showing == self.showing_studio {
+                    return Status::Unavailable;
+                }
+            }
+            ReaderJump if !self.showing_studio && !self.show_paper => {
+                let Some(i) = index.filter(|i| *i < self.study.0.len()) else {
+                    return Status::OutOfRange;
+                };
+                self.jump(i, cx);
+            }
+            ReaderMark if !self.showing_studio && !self.show_paper => {
+                let Some(entry) = index.and_then(|i| self.book.as_ref()?.entries.get(i)) else {
+                    return Status::OutOfRange;
+                };
+                if let Document::Pdf(pdf) = &self.document {
+                    pdf.update(cx, |pdf, cx| pdf.reveal_highlight_id(entry.id, cx));
+                }
+                self.show_mark(entry.anchor.clone(), cx);
+            }
+            ReaderNote | NoteDraft
+                if self.book.is_some() && !self.showing_studio && !self.show_paper =>
+            {
+                let Some(anchor) = self
+                    .selected
+                    .clone()
+                    .or_else(|| self.study.0.get(self.active?).map(|p| p.anchor()))
+                else {
+                    return Status::Unavailable;
+                };
+                if action == NoteDraft
+                    && (!self
+                        .book
+                        .as_ref()
+                        .and_then(|b| b.find(&anchor))
+                        .is_some_and(|e| e.note.is_empty())
+                        || args.text.as_deref().is_none_or(|t| t.trim().is_empty()))
+                {
+                    return Status::Unavailable;
+                }
+                self.panel = true;
+                self.edit(anchor, w, cx);
+                if let (Some(draft), Some(text)) = (&self.draft, &args.text) {
+                    draft
+                        .input
+                        .update(cx, |input, cx| input.set_value(text.clone(), w, cx));
+                }
+                return Status::Confirmation;
+            }
+            _ => return Status::Unavailable,
+        }
+        Status::Applied
     }
 }

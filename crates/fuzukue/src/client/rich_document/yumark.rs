@@ -241,6 +241,40 @@ impl Viewer {
         self.workspace.as_mut()?.yumark.as_mut()
     }
 
+    pub(super) fn desk_yumark(
+        &mut self,
+        page: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::Status::*;
+        let Some(preview) = self.yumark_mut() else {
+            return Unavailable;
+        };
+        let Some(current) = preview.page.as_ref() else {
+            return Busy;
+        };
+        if let Some(page) = page {
+            if preview.pending || preview.error.is_some() {
+                return Busy;
+            }
+            if page == 0 || page as usize > current.count {
+                return OutOfRange;
+            }
+            if current.index + 1 == page as usize {
+                return Applied;
+            }
+            preview.requested.page = page as usize - 1;
+            preview.schedule();
+            cx.notify();
+            Queued
+        } else {
+            preview.actual_size = !preview.actual_size;
+            preview.scroll.set_offset(Default::default());
+            cx.notify();
+            Applied
+        }
+    }
+
     pub(super) fn yumark_changed(&mut self, cx: &mut Context<Self>) {
         self.publish_yumark_draft(cx);
         if let Some(preview) = self.yumark_mut() {

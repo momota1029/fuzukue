@@ -50,6 +50,15 @@ enum Action {
     Unlink(usize, usize),
 }
 impl Reader {
+    pub(super) fn desk_paper_busy(&self, cx: &App) -> bool {
+        self.paper.as_ref().is_some_and(|s| {
+            s.busy
+                || [&s.url, &s.label, &s.part]
+                    .iter()
+                    .any(|field| !field.read(cx).value().is_empty())
+        })
+    }
+
     pub(in crate::files_tab) fn is_pdf(&self) -> bool {
         matches!(self.document, Document::Pdf(_))
     }
@@ -133,6 +142,110 @@ impl Reader {
             });
         })
         .detach();
+    }
+
+    pub(super) fn desk_paper(
+        &mut self,
+        action: fuzukue_server_protocol::ui::Action,
+        args: &fuzukue_server_protocol::ui::Args,
+        index: Option<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> fuzukue_server_protocol::ui::Status {
+        use fuzukue_server_protocol::ui::{Action::*, Status::*};
+        let Some(shelf) = &self.paper else {
+            return Unavailable;
+        };
+        if shelf.busy {
+            return Busy;
+        }
+        let Some(lib) = &shelf.library else {
+            return Unavailable;
+        };
+        let part = args.page.unwrap_or(1) as usize;
+        let command = match action {
+            PaperScan if matches!(&self.document,Document::Pdf(p) if p.read(cx).loaded_document().is_some()) => {
+                Some(Action::Scan)
+            }
+            PaperImport => Some(Action::Import),
+            PaperAbsent if lib.absent => return Applied,
+            PaperAbsent => Some(Action::Absent),
+            PaperReturn => lib.back.clone().map(Action::Return),
+            PaperToggle => index.filter(|i| *i < lib.figures.len()).map(Action::Toggle),
+            PaperOpen | PaperLink => {
+                let Some(i) = index else { return OutOfRange };
+                let Some(target) = lib.items.get(i).and_then(|item| item.target(part)) else {
+                    return OutOfRange;
+                };
+                if self.bookmark(cx).is_none() {
+                    return Unavailable;
+                }
+                if action == PaperOpen {
+                    Some(Action::Open(target))
+                } else {
+                    let Some(text) = args.text.clone().filter(|s| valid_label(s)) else {
+                        return Unavailable;
+                    };
+                    if !shelf.label.read(cx).value().is_empty()
+                        || !shelf.part.read(cx).value().is_empty()
+                    {
+                        return Busy;
+                    }
+                    shelf
+                        .label
+                        .update(cx, |field, cx| field.set_value(text, w, cx));
+                    shelf
+                        .part
+                        .update(cx, |field, cx| field.set_value(part.to_string(), w, cx));
+                    Some(Action::Connect(Some(i)))
+                }
+            }
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.paper_action(command, w, cx);
+            let Some(s) = &self.paper else { return Failed };
+            if action == PaperLink && s.message.is_none() {
+                for field in [&s.label, &s.part] {
+                    field.update(cx, |input, cx| input.set_value("", w, cx));
+                }
+            }
+            return if s.message.is_some() {
+                Failed
+            } else if action == PaperImport {
+                Confirmation
+            } else if s.busy || action == PaperOpen {
+                Queued
+            } else {
+                Applied
+            };
+        }
+        let page = match action {
+            PaperList => Page::Inventory,
+            PaperAdd => Page::Add,
+            PaperHistory => Page::History,
+            PaperLinks => Page::Links,
+            PaperFigure => Page::Figure,
+            PaperDetail => {
+                let Some(i) = index.filter(|&i| i < lib.items.len()) else {
+                    return OutOfRange;
+                };
+                Page::Detail(i)
+            }
+            PaperReview => {
+                let Some(i) = index.filter(|&i| i < lib.candidates.len()) else {
+                    return OutOfRange;
+                };
+                Page::Confirm(i)
+            }
+            _ => return Unavailable,
+        };
+        self.paper_action(Action::Show(page), w, cx);
+        if matches!(page, Page::Confirm(_)) {
+            Confirmation
+        } else {
+            Applied
+        }
     }
 
     fn paper_action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {

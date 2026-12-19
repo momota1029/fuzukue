@@ -24,3 +24,9 @@ Git の情報を持たない作業コピーでは、再起動テスト用に `FU
 - テストが必要な実行ファイルや TeX 形式ファイルの不足、またはループバックの利用制限を検出した場合、`SKIPPED: <テスト名>: <理由>` を出力して終了します。`--show-output` で表示できます。実行時のスキップは Rust の集計では `passed` に含まれます。前提確認後のビルド、通信、アサーションの失敗はテストの失敗として報告されます。
 
 `ignored` と表示されるテストは、個別のツールチェーン、外部フィクスチャ、長時間実行などを必要とします。対象の `#[ignore = "..."]` にある前提を用意し、対象名を指定して `-- --ignored --show-output` を付けます。テストが内部で起動する子プロセス用のエントリもあるため、必要な対象だけを選びます。画面の撮影手順は [Linux で fuzukue-client の画面を確認する](headless.md) を参照してください。
+
+## 受付の MCP
+
+[画面操作](mcp-actions.md) の対応表と実装の差分は `python3 -I -B scripts/ui-action-inventory.py --check` で検査します。Linux のサーバーテストでは `ui_inventory_tracks_controls_routes_and_locales` もこの差分検査を実行します。`desk_tools_are_documented` が既存ツールも含めた引数、`catalog_matches_wire_actions_and_rejects_undeclared_arguments` が型とモード、`environment_paths_work_without_a_registered_project` がプロジェクト未登録時の HTTP と投稿接続を検証します。実クライアントでの試験には [撮影手順](headless.md) を使います。
+
+組版エンジンを指定した隔離撮影の全ログは `python3 scripts/ui-action-inventory.py --check --live-log /path/to/mcp.log` でも照合できます。操作名の重複はまとめ、正常な受領とダイアログ表示中の拒否を別々に検査します。後者だけの操作では正常系の画面効果を検証していません。
