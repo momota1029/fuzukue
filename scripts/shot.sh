@@ -665,6 +665,10 @@ elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_EDITOR_WRAP:-} == 1 ]]; then
             [[ -s $out/$editor-wrap-$width.png ]] || { echo "Missing $editor wrap capture at $width" >&2; exit 1; }
         done
     done
+elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_TEX_INPUTS:-} == 1 ]]; then
+    for stage in files preview math saved; do
+        [[ -s $out/paper-input-$stage.png ]] || { echo "Missing split manuscript capture $stage" >&2; exit 1; }
+    done
 elif [[ $editor_fixture == true && ${FUZUKUE_SHOT_CITATIONS:-} == 1 ]]; then
     for stage in counts locations jump; do
         [[ -s $out/citation-$stage.png ]] || { echo "Missing citation capture $stage" >&2; exit 1; }

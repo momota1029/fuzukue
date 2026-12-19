@@ -17,6 +17,7 @@ use super::Runner;
 
 mod comments;
 mod math_audit;
+mod split_tex;
 mod tex_profile;
 mod wrapped;
 
@@ -172,6 +173,9 @@ impl Runner {
         }
         if std::env::var_os("FUZUKUE_SHOT_EDITOR_WRAP").is_some() {
             return self.verify_wrapped_editors(&dir, cx).await;
+        }
+        if std::env::var_os("FUZUKUE_SHOT_TEX_INPUTS").is_some() {
+            return self.verify_split_tex(&dir, cx).await;
         }
         ensure!(
             self.editor_element(cx, "document-toolbar")?

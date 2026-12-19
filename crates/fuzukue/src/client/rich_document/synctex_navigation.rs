@@ -152,9 +152,12 @@ fn manuscript_caret(
                     }
                     files.iter().position(|(f, _)| f.relative_path == path)
                 });
-                let Some(target) = target else { continue };
                 append(self, start..range.start)?;
                 start = range.end;
+                let Some(target) = target else {
+                    tex::unresolved_input(&mut self.text, source, range);
+                    continue;
+                };
                 let include = source[range].starts_with("\\include");
                 if include {
                     self.text.push_str("\n\n")
@@ -690,6 +693,20 @@ mod tests {
         let hit = manuscript_caret(display, 13, &files).unwrap();
         assert_eq!((hit.file, hit.line, hit.column), (sub.clone(), 2, 4));
         assert!(manuscript_caret("different", 7, &files).is_none());
+    }
+
+    #[test]
+    fn missing_inline_input_does_not_shift_the_next_child_caret() {
+        let root = locator("manuscript/main.tex");
+        let sub = locator("manuscript/章.tex");
+        let files = [
+            (&root, "前\\input{不在}後\n\\input{章}"),
+            (&sub, "測定値 $x$"),
+        ];
+        let display = "前\n% (!) \\input{不在}\n後\n測定値 $x$\n";
+        let hit = manuscript_caret(display, display.find('値').unwrap(), &files).unwrap();
+        assert_eq!((hit.file, hit.line, hit.column), (sub.clone(), 1, 7));
+        assert!(manuscript_caret(display, display.find("不在").unwrap(), &files).is_none());
     }
 
     #[test]
