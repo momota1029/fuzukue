@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run as "bash Install.sh" from the unpacked private Linux/WSL bundle.
+# Run as "bash Install.sh" from the unpacked Linux/WSL bundle.
 set -euo pipefail
 umask 077
 unset CDPATH
@@ -102,6 +102,21 @@ elif [[ $old != "$release/$launcher" ]]; then
     ln -s -- "$release/$launcher" "$linkdir/fuzukue"
     [[ $(readlink -- "$command_path") == "$old" ]] || fail 'インストール中に起動コマンドが変わりました。'
     mv -T -- "$linkdir/fuzukue" "$command_path"
+fi
+
+# WSLg and desktop environments discover per-user launchers here.
+menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+shortcut="$menu/fuzukue-v3.desktop"
+if ! exists "$shortcut"; then
+    if [[ $menu == /* && $command_path != *[[:cntrl:]]* ]] && mkdir -p -- "$menu"; then
+        # Quote the desktop entry's Exec argument, including field codes.
+        escaped=$(printf '%s' "$command_path" | sed 's/[\\"$\x60]/\\&/g;s/\\/\\\\/g;s/%/%%/g')
+        if (set -C; printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Fuzukue v3' \
+                "Exec=\"$escaped\"" 'Icon=accessories-text-editor' 'Terminal=false' \
+                'Categories=Office;WordProcessor;' >"$shortcut"); then
+            printf 'ショートカット  %s\n' "$shortcut"
+        fi
+    fi
 fi
 
 printf 'インストール先  %s\n' "$command_path"

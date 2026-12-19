@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Assemble on the native runner so all nested executables keep their signatures.
+set -euo pipefail
+export COPYFILE_DISABLE=1
+arch=$(uname -m)
+case $(uname -s)-$arch in Darwin-arm64|Darwin-x86_64) ;; *) exit 2 ;; esac
+app="dist/Fuzukue v3.app"
+bin="$app/Contents/MacOS"
+data="$app/Contents/Resources"
+mkdir -p "$bin" "$data"/{scripts,fonts,licenses/{yulang,fuzukue},examples/{yumark_structure,yumark_slides}}
+cp fonts/*.otf yulang/web/playground/fonts/{LatinModernMath,HaranoAji}-LICENSE.txt "$data/fonts/"
+cp yulang/LICENSE-{MIT,APACHE} "$data/licenses/yulang/"
+cp LICENSE-{MIT,APACHE} NOTICE THIRD_PARTY_NOTICES "$data/licenses/fuzukue/"
+for example in yumark_structure yumark_slides; do
+    cp "yulang/examples/$example/main.yu" "$data/examples/$example/"
+done
+cp scripts/start-v3-linux.sh "$data/scripts/"
+iconutil -c icns -o "$data/fuzukue.icns" crates/fuzukue/assets/app-icon/macos/fuzukue.iconset
+info="$app/Contents/Info.plist"
+plutil -create xml1 "$info"
+plutil -insert CFBundleIdentifier -string com.fuzukue.v3 "$info"
+plutil -insert CFBundleName -string 'Fuzukue v3' "$info"
+plutil -insert CFBundleExecutable -string fuzukue "$info"
+plutil -insert CFBundleIconFile -string fuzukue.icns "$info"
+plutil -insert CFBundlePackageType -string APPL "$info"
+plutil -insert CFBundleInfoDictionaryVersion -string 6.0 "$info"
+plutil -insert CFBundleShortVersionString -string 3.0.0 "$info"
+plutil -insert CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$info"
+plutil -insert LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$info"
+plutil -insert NSHighResolutionCapable -bool YES "$info"
+plutil -insert FuzukueReleaseCommit -string "$(git rev-parse HEAD)" "$info"
+plutil -lint "$info"
+rustc --edition 2021 -O scripts/release/v3-launcher.rs -o "$bin/fuzukue"
+cp target/release/{fuzukue-v3-client,fuzukue-v3-server,yumark-app,examples/yumark_canvas} "$bin/"
+for exe in "$bin"/*; do
+    [[ $(lipo -archs "$exe") == "$arch" ]]
+    codesign --force --sign - "$exe"
+done
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+"$bin/fuzukue" --help
+archive="dist/fuzukue-v3-macos-$arch.tar.gz"
+tar -czf "$archive" -C dist 'Fuzukue v3.app'
+test_dir=$(mktemp -d)
+trap 'rm -rf -- "$test_dir"' EXIT
+tar -xzf "$archive" -C "$test_dir"
+codesign --verify --deep --strict "$test_dir/Fuzukue v3.app"
+"$test_dir/Fuzukue v3.app/Contents/MacOS/fuzukue" --help

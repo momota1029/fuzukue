@@ -21,9 +21,16 @@ case ${1-} in
 esac
 [[ ${HOME:-} == /* && $HOME != / ]] || fail 'ホームディレクトリを確認してください。'
 
-self=$(readlink -f -- "${BASH_SOURCE[0]}")
-data=$(cd -P -- "$(dirname -- "$self")/.." && pwd)
-bin="$data/linux"
+if [[ $OSTYPE == darwin* ]]; then
+    data=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+    bin="$data/../MacOS"
+    home="$HOME/Library/Application Support/Fuzukue-v3"
+else
+    self=$(readlink -f -- "${BASH_SOURCE[0]}")
+    data=$(cd -P -- "$(dirname -- "$self")/.." && pwd)
+    bin="$data/linux"
+    home="$HOME/.local/share/fuzukue-v3"
+fi
 if [[ ${1-} == --github-login ]]; then
     exec "$bin/fuzukue-v3-client" --github-login
 fi
@@ -31,17 +38,17 @@ export FUZUKUE_YUMARK_APP="$bin/yumark-app"
 export FUZUKUE_YUMARK_CANVAS="$bin/yumark_canvas"
 export YUMARK_FONTS="$data/fonts"
 for program in fuzukue-v3-client fuzukue-v3-server yumark-app yumark_canvas; do
-    [[ -x "$bin/$program" ]] || fail "実行ファイルが見つかりません。bash Install.sh でインストールしてください。"
+    [[ -x "$bin/$program" ]] || fail "実行ファイルが見つかりません。配布物を再度確認してください。"
 done
 
 # An explicit remote connection must not start a second server or seed files.
-profile="$HOME/.local/share/fuzukue-v3/client"
+profile="$home/client"
 if (( $# )); then
     exec "$bin/fuzukue-v3-client" --profile "$profile" "$@"
 fi
 
 # Match the workspace and one-time seeding convention of demo-v3-wsl.sh.
-run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$HOME/.local/share/fuzukue-v3/desk}"
+run="${FUZUKUE_V3_WSL_DEMO_ROOT:-$home/desk}"
 [[ $run == /* && $run != / ]] || fail '原稿の保存先には絶対パスを指定してください。'
 seed_example() {
     # Do not replace a manuscript, including one left by a partial first run.
@@ -55,9 +62,9 @@ if [[ ! -e "$run/examples-ready" && ! -L "$run/examples-ready" ]]; then
     touch -- "$run/examples-ready"
 fi
 printf '原稿の保存先  %s\n' "$run" >&2
-initial=()
+set --
 if [[ -f "$run/documents/数学/月までの距離.yu" ]]; then
-    initial=(--file "原稿/数学/月までの距離.yu")
+    set -- --file "原稿/数学/月までの距離.yu"
 fi
 
 # Only the child that announced the random loopback port belongs to this run.
@@ -90,7 +97,7 @@ if [[ ! $line =~ ^LISTEN\ (127\.0\.0\.1:[0-9]+)$ ]]; then
     fail 'サーバーを起動できません。同じ原稿を使う fuzukue や Start-WSL.cmd が起動中なら終了してください。'
 fi
 address=${BASH_REMATCH[1]}
-"$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "${initial[@]}" &
+"$bin/fuzukue-v3-client" --profile "$profile" --connect "$address" "$@" &
 client_pid=$!
 status=0
 wait "$client_pid" || status=$?

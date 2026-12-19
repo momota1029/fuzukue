@@ -2,7 +2,10 @@
 # Distributed as Install.ps1 beside Start.cmd, optional Start-WSL.cmd and data.
 # No elevation, startup services or changes to the document/profile directory.
 [CmdletBinding()]
-param([switch]$NoPath)
+param(
+    [switch]$NoPath,
+    [string]$ShortcutDirectory = [Environment]::GetFolderPath('Programs')
+)
 
 $ErrorActionPreference = 'Stop'
 if (!$env:LOCALAPPDATA -or ![IO.Path]::IsPathRooted($env:LOCALAPPDATA)) {
@@ -198,6 +201,31 @@ if ($update) {
         [IO.Directory]::Delete($old, $true)
     } catch {
         Write-Warning "前の版を残しました。アプリを閉じてから内容を確認してください。 $old"
+    }
+}
+
+# Keep an existing link, even if customized by the user. The target is
+# stable across updates. Stage the new link before a no-clobber move.
+if ($ShortcutDirectory) {
+    $shortcut = Join-Path $ShortcutDirectory 'Fuzukue v3.lnk'
+    $pending = Join-Path $ShortcutDirectory "Fuzukue-$tag.lnk"
+    try {
+        if (!(Test-Path -LiteralPath $shortcut)) {
+            $null = [IO.Directory]::CreateDirectory($ShortcutDirectory)
+            $shell = New-Object -ComObject WScript.Shell
+            $link = $shell.CreateShortcut($pending)
+            $link.TargetPath = Join-Path $destination 'Start.cmd'
+            $link.WorkingDirectory = $destination
+            $link.IconLocation = (Join-Path $destination 'data\target\release\fuzukue-v3-client.exe') + ',0'
+            $link.Description = 'Fuzukue v3'
+            $link.Save()
+            [IO.File]::Move($pending, $shortcut)
+            Write-Host "ショートカット　$shortcut"
+        }
+    } catch {
+        Write-Warning "ショートカットを作成できません。$command から起動できます。$($_.Exception.Message)"
+    } finally {
+        if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
     }
 }
 

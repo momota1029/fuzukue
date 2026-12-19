@@ -1,0 +1,177 @@
+name: Build fuzukue v3 preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  YULANG_REV: d990a682ca563821bda85c3f678e5b50a7f1a1b1
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  fonts:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Extract preview fonts from TeX Live
+        run: |
+          sudo apt-get update
+          mkdir fonts
+          apt-get download texlive-lang-japanese fonts-lmodern
+          dpkg-deb --fsys-tarfile texlive-lang-japanese_*.deb | tar -x -C fonts --transform='s,.*/,,' \
+            --wildcards '*/haranoaji/HaranoAjiMincho-Regular.otf' '*/haranoaji/HaranoAjiGothic-Medium.otf'
+          dpkg-deb --fsys-tarfile fonts-lmodern_*.deb | tar -x -C fonts --transform='s,.*/,,' \
+            --wildcards '*/lm-math/latinmodern-math.otf'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fonts
+          path: fonts/*.otf
+          if-no-files-found: error
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: momota1029/yulang
+          ref: ${{ env.YULANG_REV }}
+          path: yulang
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
+      - name: Linux desktop libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake pkg-config libasound2-dev \
+            libfontconfig1-dev libfreetype6-dev libgl1-mesa-dev libpipewire-0.3-dev \
+            libudev-dev libvulkan-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Prepare Metal
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun --sdk macosx metal -v; then
+            xcodebuild -downloadComponent metalToolchain
+          fi
+          echo MACOSX_DEPLOYMENT_TARGET=15.0 >> "$GITHUB_ENV"
+      - name: Build desktop, server and both Yulang helpers
+        shell: bash
+        run: |
+          cargo build --locked --release --target-dir target -p fuzukue-v3-server
+          cargo build --locked --release --target-dir target --manifest-path crates/fuzukue/Cargo.toml --bin fuzukue-v3-client
+          cd yulang
+          cargo build --locked --release --target-dir ../target -p yu-core --features pdf,syntax --example yumark_canvas
+          cargo build --locked --release --target-dir ../target -p yumark-app
+      - name: Stage Windows programs
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-programs
+          path: |
+            target/release/fuzukue-v3-client.exe
+            target/release/fuzukue-v3-server.exe
+            target/release/yumark-app.exe
+            target/release/examples/yumark_canvas.exe
+          if-no-files-found: error
+      - uses: actions/download-artifact@v8
+        if: runner.os != 'Windows'
+        with:
+          name: fonts
+          path: fonts
+      - name: Exercise the actual server, editor engine and app runtime
+        if: runner.os != 'Windows'
+        run: |
+          export YUMARK_FONTS="$PWD/fonts"
+          export FUZUKUE_YUMARK_CANVAS="$PWD/target/release/examples/yumark_canvas"
+          export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
+          python3 -B scripts/test-v3-apps.py
+          python3 -B scripts/test-v3-drafts.py target/release/fuzukue-v3-server
+      - name: Test workspace and stage WSL programs
+        if: runner.os == 'Linux'
+        run: |
+          export YUMARK_FONTS="$PWD/fonts"
+          export FUZUKUE_YUMARK_CANVAS="$PWD/target/release/examples/yumark_canvas"
+          export FUZUKUE_YUMARK_APP="$PWD/target/release/yumark-app"
+          python3 -B scripts/test-v3-workspace.py "$PWD/target/release/fuzukue-v3-server" --apps-from crates/fuzukue/src/v3
+          mkdir linux
+          for binary in target/release/{fuzukue-v3-server,fuzukue-v3-client,yumark-app,examples/yumark_canvas}; do
+            strip --strip-unneeded -o "linux/$(basename "$binary")" "$binary"
+          done
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-programs
+          path: linux/
+          if-no-files-found: error
+      - name: Package and check Mac application
+        if: runner.os == 'macOS'
+        run: bash scripts/release/package-v3-macos.sh
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-wsl:
+    needs: [fonts, build]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: momota1029/yulang
+          ref: ${{ env.YULANG_REV }}
+          path: yulang
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-programs
+          path: target/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-programs
+          path: linux
+      - uses: actions/download-artifact@v8
+        with:
+          name: fonts
+          path: fonts
+      - name: Build zip and test the unpacked Windows installation
+        shell: powershell
+        run: |
+          $options = @{
+            Yulang = "$PWD/yulang"
+            YulangTarget = "$PWD/target"
+            Destination = "$PWD/Fuzukue-v3"
+            Fonts = "$PWD/fonts"
+            WslServer = "$PWD/linux/fuzukue-v3-server"
+            WslClient = "$PWD/linux/fuzukue-v3-client"
+            WslCanvas = "$PWD/linux/yumark_canvas"
+            WslApp = "$PWD/linux/yumark-app"
+          }
+          .\scripts\fuzukue-v3.ps1 Package @options
+          $zip = "$PWD/fuzukue-v3-windows-wsl-x64.zip"
+          Compress-Archive -Path Fuzukue-v3 -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath "$PWD/check"
+          $env:LOCALAPPDATA = "$env:RUNNER_TEMP\preview"
+          .\check\Fuzukue-v3\Install.ps1 -NoPath -ShortcutDirectory "$env:LOCALAPPDATA\menu"
+          if (!(Test-Path "$env:LOCALAPPDATA\menu\Fuzukue v3.lnk")) { throw 'Missing shortcut' }
+          if (!(Test-Path "$env:LOCALAPPDATA\Programs\Fuzukue-v3\fuzukue.cmd")) { throw 'Missing launcher' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-windows-wsl
+          path: fuzukue-v3-windows-wsl-x64.zip
+          if-no-files-found: error
+          compression-level: 0
